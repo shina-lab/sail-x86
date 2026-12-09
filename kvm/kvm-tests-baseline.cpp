@@ -900,6 +900,33 @@ void add_baseline_tests(std::vector<TestCase> &tests) {
   cx.rcx = 99;
   add("cmpxchg not equal", {0x48, 0x0F, 0xB1, 0xCB}, cx);
 
+  // The 16-, 32- and 64-bit forms on registers whose bits above the operand
+  // are set: a 32-bit CMPXCHG clears bits 63:32 of the one register it
+  // writes, EBX if equal and EAX if unequal (see the model's 0F B0).
+  {
+    struct Form {
+      const char *operands;
+      std::vector<u8> code;
+      int bits;
+    };
+    const Form forms[] = {
+        {"bx,cx", {0x66, 0x0F, 0xB1, 0xCB}, 16},
+        {"ebx,ecx", {0x0F, 0xB1, 0xCB}, 32},
+        {"rbx,rcx", {0x48, 0x0F, 0xB1, 0xCB}, 64},
+    };
+    for (const Form &f : forms) {
+      u64 operand = f.bits == 64 ? ~0ULL : (1ULL << f.bits) - 1;
+      for (bool equal : {true, false}) {
+        ArchState s;
+        s.rax = 0xA1A2A3A4A5A6A7A8;
+        s.rbx = (0xB1B2B3B4B5B6B7B8 & ~operand) | ((equal ? s.rax : 0x0102030405060708) & operand);
+        s.rcx = 0xC1C2C3C4C5C6C7C8;
+        add(std::format("cmpxchg {} {}, bits above the operand set", f.operands, equal ? "equal" : "unequal"),
+            f.code, s);
+      }
+    }
+  }
+
   // =====================================================================
   // 20. Multi-instruction sequences — tests instruction interaction
   // =====================================================================
