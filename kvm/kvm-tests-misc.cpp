@@ -282,6 +282,18 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
     s.rdx = 0x00000000;
     add_mem("cmpxchg8b no match", {0x0F, 0xC7, 0x0F}, s, FL_ALL,
             {val, val + 8}, 8);
+
+    // Bits 63:32 of RAX and RDX set: EDX:EAX is loaded only when unequal,
+    // which clears them, and equal they stay (SDM Vol.2A CMPXCHG8B,
+    // Operation).
+    s.rax = 0xA1A2A3A444332211;
+    s.rdx = 0xB1B2B3B488776655;
+    add_mem("cmpxchg8b match, upper halves of RAX and RDX set", {0x0F, 0xC7, 0x0F}, s, FL_ALL,
+            {val, val + 8}, 8);
+    s.rax = 0xA1A2A3A400000000;
+    s.rdx = 0xB1B2B3B400000000;
+    add_mem("cmpxchg8b no match, upper halves of RAX and RDX set", {0x0F, 0xC7, 0x0F}, s, FL_ALL,
+            {val, val + 8}, 8);
   }
 
   // =====================================================================

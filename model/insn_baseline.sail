@@ -2417,8 +2417,12 @@ function dispatch_2byte_gpr(op, pfx) = {
               let eq : bit = is_eq(v(32, RAX), mem_lo) & is_eq(v(32, RDX), mem_hi);
               v(m) = blend(mem_val, v(32, RCX) @ v(32, RBX), eq);
               ZF = eq;
-              v(RAX) = blend(mem_lo, v(32, RAX), eq);
-              v(RDX) = blend(mem_hi, v(32, RDX), eq)
+              // EDX:EAX is loaded only when unequal (Operation): a 32-bit
+              // write of the old values would clear bits 63:32.
+              if eq == 0b0 then {
+                v(RAX) = mem_lo;
+                v(RDX) = mem_hi
+              }
             }
           },
           RM_reg(_) => raise_UD(),
