@@ -109,13 +109,11 @@ inline u64 shift_input_flags_mask(int digit, int width, unsigned count) {
   return count ? FL_CF : 0;
 }
 
-// The arithmetic flags defined by a shift/rotate depend on the input count.
+// The arithmetic flags defined by a shift/rotate depend on the masked count,
+// for RCL and RCR too where a count of 9 or 17 rotates by 0 bits.
 // Other flags, including those an instruction preserves, are always checked.
 inline u64 shift_flags_mask(int digit, int width, unsigned count) {
   count &= width == 64 ? 63 : 31;
-  if (digit == 2 || digit == 3) {
-    if (width < 32 && count % (width + 1) == 0) return FL_ALL;
-  }
   if (count == 0) return FL_ALL;
   u64 mask = count == 1 ? FL_ALL : FL_ALL & ~FL_OF;
   if (digit >= 4) {

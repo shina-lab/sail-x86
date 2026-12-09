@@ -431,27 +431,26 @@ function exec_ror(a, count_raw) = {
 //
 // RCL: Rotates (n+1)-bit value (CF:dest) left by count.
 // RCR: Rotates (n+1)-bit value (CF:dest) right by count.
-// OF defined only for count=1. Count masked to 5 bits (6 for 64-bit).
+// Count masked to 5 bits (6 for 64-bit); the 8- and 16-bit forms rotate by
+// it modulo 9 and 17.  OF goes by the masked count, also where that rotates
+// by 0 bits (RCL AL,9): kept for 0, defined for 1, undefined above (SDM
+// Vol.2B RCL/RCR/ROL/ROR, Operation p.4-535; APM Vol.3 RCL, RCR).
 val exec_rcl : forall 'os, 'os in {8, 16, 32, 64}. (bits('os), byte) -> bits('os)
 function exec_rcl(a, count_raw) = {
   let masked : range(0, 63) = match 'os {
     64 => unsigned(count_raw) % 64,
     _  => unsigned(count_raw) % 32,
   };
-  let c = masked % ('os + 1);
-  let old_CF = CF; let old_OF = OF;
+  let masked_bv : bits(6) = to_bits(6, masked);
+  let old_OF = OF;
   let wide = a @ CF;
-  let rotated = rotl(wide, c);
+  let rotated = rotl(wide, masked % ('os + 1));
 
   CF = rotated[0];
   OF = rotated['os] ^ rotated[0];
-  // OF defined only for masked==1; undefined otherwise
-  OF = blend(undefined, OF, is_eq(to_bits(6, masked), 0b000001));
-
-  let c_nz : bit = is_nonzero(to_bits(6, c));
-  CF = blend(old_CF, CF, c_nz);
-  OF = blend(old_OF, OF, c_nz);
-  blend(a, rotated['os..1], c_nz)
+  OF = blend(undefined, OF, is_eq(masked_bv, 0b000001));
+  OF = blend(old_OF, OF, is_nonzero(masked_bv));
+  rotated['os..1]
 }
 
 val exec_rcr : forall 'os, 'os in {8, 16, 32, 64}. (bits('os), byte) -> bits('os)
@@ -460,21 +459,17 @@ function exec_rcr(a, count_raw) = {
     64 => unsigned(count_raw) % 64,
     _  => unsigned(count_raw) % 32,
   };
-  let c = masked % ('os + 1);
-  let old_CF = CF; let old_OF = OF;
+  let masked_bv : bits(6) = to_bits(6, masked);
+  let old_OF = OF;
 
   // OF is set from original value before rotation for RCR
   OF = a['os - 1] ^ CF;
-  // OF defined only for masked==1; undefined otherwise
-  OF = blend(undefined, OF, is_eq(to_bits(6, masked), 0b000001));
+  OF = blend(undefined, OF, is_eq(masked_bv, 0b000001));
+  OF = blend(old_OF, OF, is_nonzero(masked_bv));
   let wide = a @ CF;
-  let rotated = rotr(wide, c);
+  let rotated = rotr(wide, masked % ('os + 1));
   CF = rotated[0];
-
-  let c_nz : bit = is_nonzero(to_bits(6, c));
-  CF = blend(old_CF, CF, c_nz);
-  OF = blend(old_OF, OF, c_nz);
-  blend(a, rotated['os..1], c_nz)
+  rotated['os..1]
 }
 
 // =========================================================================

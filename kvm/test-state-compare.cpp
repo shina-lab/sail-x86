@@ -163,7 +163,8 @@ int main() {
   expect(shift_flags_mask(7, 8, 8) == FL_NO_AF_OF, "large SAR defines CF");
   expect(shift_flags_mask(0, 8, 1) == FL_ALL, "one-bit rotate preserves other flags");
   expect(shift_flags_mask(0, 8, 8) == (FL_ALL & ~FL_OF), "full rotate has nonzero masked count");
-  expect(shift_flags_mask(2, 8, 9) == FL_ALL, "zero effective rotate-through-carry count");
+  expect(shift_flags_mask(2, 8, 32) == FL_ALL, "masked zero rotate-through-carry count");
+  expect(shift_flags_mask(2, 8, 9) == (FL_ALL & ~FL_OF), "rotate through carry by 0 bits, masked count 9");
   expect(shift_flags_mask(2, 8, 10) == (FL_ALL & ~FL_OF), "OF uses masked count, not effective count");
   puts("State comparison regressions passed");
 }

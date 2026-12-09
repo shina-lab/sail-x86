@@ -38,7 +38,9 @@ static const u64 VALS[] = {
 };
 constexpr int NVALS = sizeof(VALS) / sizeof(u64);
 
-static const u64 SHIFT_COUNTS[] = {0, 1, 2, 7, 8, 15, 16, 31, 32, 33, 63};
+// 9 and 17 are the size of an 8- and a 16-bit operand plus 1, the length of
+// RCL's and RCR's rotation: by 0 bits there, with a masked count that is not 0.
+static const u64 SHIFT_COUNTS[] = {0, 1, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63};
 constexpr int NSHIFTS = sizeof(SHIFT_COUNTS) / sizeof(u64);
 
 static const char *GPR_NAMES[] = {
