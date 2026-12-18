@@ -1581,7 +1581,8 @@ static u64 f16_round(u64 sig, int shift, bool negative, int rc, bool &inexact) {
 
 // Convert a finite value sign * sig * 2^exp to binary16. The FP16
 // destination keeps gradual underflow regardless of MXCSR.FTZ.
-static u16 f16_pack(MXCSRState &env, bool negative, u64 sig, int exp) {
+static u16 f16_pack(MXCSRState &env, bool negative, u64 sig, int exp,
+                    bool from_integer = false) {
   u16 sign = negative ? 0x8000 : 0;
   if (!sig) return sign;
   int rc = (env.mxcsr >> 13) & 3;
@@ -1594,7 +1595,9 @@ static u16 f16_pack(MXCSRState &env, bool negative, u64 sig, int exp) {
   int magnitude = (std::max(biased, 1) - 1) * 1024 + rounded;
   if (magnitude >= 0x7C00) {
     env.pending_flags |= 0x08;
-    if (inexact || (env.mxcsr & 0x400)) env.pending_flags |= 0x20;
+    // Integer conversions always set PE on overflow, even when OM is
+    // clear and the significand fits exactly (SDM Vol.2, VCVTSI2SH).
+    if (from_integer || inexact || (env.mxcsr & 0x400)) env.pending_flags |= 0x20;
     bool to_inf = rc == 0 || (negative ? rc == 1 : rc == 2);
     return sign | (to_inf ? 0x7C00 : 0x7BFF);
   }
@@ -1614,7 +1617,7 @@ template <typename T>
 static u16 integer_to_f16(MXCSRState &env, T value) {
   bool negative = value < 0;
   u64 magnitude = negative ? -u64(value) : u64(value);
-  return f16_pack(env, negative, magnitude, 0);
+  return f16_pack(env, negative, magnitude, 0, true);
 }
 
 // Only invalid and precision apply when converting to integers. Range

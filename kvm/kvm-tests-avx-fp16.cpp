@@ -94,6 +94,36 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
   std::string cat = "AVX-512 FP16";
 
   // @@BLOCK fp16_exceptions
+  // With overflow unmasked, 65536 loses precision as an integer
+  // source, but not as a floating-point source with the same value.
+  for (bool wide : {false, true}) {
+    for (bool scalar : {false, true}) {
+      for (u32 value : {65504, 65536, 65537}) {
+        auto check = [&](const char *source, u8 opcode, int pp, ArchState s) {
+          s.mxcsr = 0x1B80;
+          Evex e{.mm = 5, .pp = pp, .W = wide, .vvvv = scalar ? 1 : 0, .rm = 2, .opcode = opcode};
+          auto name = std::format("{}{} to FP16 scalar={} input={}", source, wide ? 64 : 32,
+                                  scalar, value);
+          TestCase tc{name, cat, e.encode_rr(), s};
+          if (value >= 65536) {
+            tc.expect_fault = true;
+            tc.expected_vector = 19;
+          }
+          tests.push_back(std::move(tc));
+        };
+        ArchState s;
+        s.xmm[2] = {};
+        if (wide) s.xmm[2].set<double>(0, value);
+        else s.xmm[2].set<float>(0, value);
+        check("fp", wide ? 0x5A : 0x1D, scalar ? (wide ? 3 : 0) : 1, s);
+        s.rdx = value;
+        s.xmm[2].q[0] = value;
+        check("i", scalar ? 0x2A : 0x5B, scalar ? 2 : 0, s);
+        check("u", scalar ? 0x7B : 0x7A, scalar ? 2 : 3, s);
+      }
+    }
+  }
+
   // At scale 15 the rounded value can itself be subnormal. Suppressing
   // precision with imm8[3] still permits an underflow exception.
   for (bool scalar : {false, true}) {
