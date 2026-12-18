@@ -81,13 +81,10 @@ function raise_NM() = {
 // (#NM)", and "the priority of events within a class is
 // implementation-dependent" (SDM Vol.3A §7.9, Table 7-2, class 9);
 // "interrupt prioritization within a group is implementation dependent"
-// (APM Vol.2 §8.5, Table 8-9, group 6).  The model's choice is to raise
-// every #UD the encoding or the enabled state decides first: an undefined
-// opcode, prefix, ModR/M.reg extension or r/m form, a VSIB operand without
-// a SIB byte, register operands an instruction forbids, a CPUID feature
-// the processor lacks, AVX or AVX-512 state disabled in XCR0, an undefined
-// x87 form.  So the checks come after the decoder's (the tables of
-// insn_dispatch.sail, vex_check_form, evex_check_form, x87_undefined).
+// (APM Vol.2 §8.5, Table 8-9, group 6). The checks generally follow
+// encoding validation (insn_dispatch.sail, vex_check_form,
+// evex_check_form). For x87 the D8-DF escape checks EM and TS before
+// validating its subopcode (dispatch_x87).
 // Both come before the instruction touches its operands: Table 7-2 "does
 // not specify the prioritization of faults that arise during instruction
 // execution" (#GP, #SS, #PF, #AC), which follow the decoding, and the

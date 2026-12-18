@@ -23,8 +23,8 @@
 //   - #NM and #UD are both faults from decoding the instruction, in one
 //     class whose internal order the manuals leave open (SDM Vol.3A §7.9,
 //     Table 7-2, class 9; APM Vol.2 §8.5, Table 8-9, group 6), ahead of
-//     the faults of its memory operands.  The model raises the #UD of the
-//     encoding first. Check that the host takes the same fault.
+//     the faults of its memory operands. The x87 escape opcodes check
+//     EM and TS even for undefined register and memory forms.
 //
 // rdi points to the data page, rsi to an unmapped page (the harness maps
 // nothing below CODE_ADDR).
@@ -75,10 +75,7 @@ void add_cr0_tests(std::vector<TestCase> &tests) {
     }
     tests.push_back(std::move(tc));
   };
-  // An encoding that is #UD, run with TS set (or EM, for an opcode EM
-  // gives #NM): the #UD and the #NM are in one class, in no order (SDM
-  // Vol.3A Table 7-2, class 9; APM Vol.2 Table 8-9, group 6).  The model
-  // raises #UD first.
+  // An invalid encoding that faults before the TS check.
   auto add_ud = [&](const std::string &cat, u64 bits, const std::string &name,
                     std::vector<u8> insn, ArchState init = {}) {
     add(cat, bits, name, std::move(insn), UD, init);
@@ -246,8 +243,7 @@ void add_cr0_tests(std::vector<TestCase> &tests) {
 
     // Encodings that are #UD: undefined opcodes, mandatory prefixes,
     // ModR/M.reg extensions and r/m forms, LOCK, and register operands an
-    // instruction forbids.  With TS set they may raise either fault
-    // (add_ud).
+    // instruction forbids.
     add_ud(cat, bits, "F2 0F 14 (unpcklps with F2) #UD", {0xF2, 0x0F, 0x14, 0xC1});
     add_ud(cat, bits, "66 0F 13 /r reg (movlpd store, register form) #UD",
            {0x66, 0x0F, 0x13, 0xC1});
@@ -301,15 +297,14 @@ void add_cr0_tests(std::vector<TestCase> &tests) {
     add_ud(cat, bits, "vfcmulcph zmm0,zmm0,zmm1 (destination = source) #UD",
            {0x62, 0xF6, 0x7F, 0x48, 0xD6, 0xC1});
 
-    // Encodings that are no instruction but whose opcode is that of an x87
-    // instruction or of FXSAVE and FXRSTOR: an undefined D8-DF form (APM
-    // Vol.3 Table A-15 "invalid"), and 0F AE /0 and /1 with a memory
-    // operand, which are FXSAVE and FXRSTOR without a prefix only (SDM "NP
-    // 0F AE /0"; APM Vol.3 Table A-7), under a 66, F2 or F3 prefix and
-    // VEX- or EVEX-encoded.  They are #UD with CR0.EM = CR0.TS = 0 (the
-    // cases below with bits 0), and with TS set either fault (add_ud), as
-    // with a LOCK prefix.
-    add_ud(cat, bits, "D9 D1 (undefined x87)", {0xD9, 0xD1});
+    // D8-DF raises #NM with TS set even on a reserved register or
+    // memory form (APM Vol.3 Table A-15).
+    add(cat, bits, "D9 D1 (undefined x87)", {0xD9, 0xD1}, NM);
+    add(cat, bits, "D9 /1 (undefined x87 memory form)", {0xD9, 0x0F}, NM, mem);
+
+    // 0F AE /0 and /1 with a memory operand encode FXSAVE and FXRSTOR
+    // without a prefix only (SDM "NP 0F AE /0", APM Vol.3 Table A-7).
+    // Test mandatory prefixes and VEX and EVEX encodings as well.
     add_ud(cat, bits, "66 0F AE /0 (fxsave with 66)", {0x66, 0x0F, 0xAE, 0x07}, mem);
     add_ud(cat, bits, "F3 0F AE /1 (fxrstor with F3)", {0xF3, 0x0F, 0xAE, 0x0F}, mem);
     add_ud(cat, bits, "VEX.0F AE /0", {0xC5, 0xF8, 0xAE, 0x07}, mem);
@@ -319,6 +314,7 @@ void add_cr0_tests(std::vector<TestCase> &tests) {
   }
   for (const auto &[name, insn] : std::vector<std::pair<std::string, std::vector<u8>>>{
            {"D9 D1 (undefined x87) #UD", {0xD9, 0xD1}},
+           {"D9 /1 (undefined x87 memory form) #UD", {0xD9, 0x0F}},
            {"66 0F AE /0 (fxsave with 66) #UD", {0x66, 0x0F, 0xAE, 0x07}},
            {"VEX.0F AE /0 #UD", {0xC5, 0xF8, 0xAE, 0x07}},
            {"EVEX.0F AE /0 #UD", {0x62, 0xF1, 0x7C, 0x48, 0xAE, 0x07}}})
@@ -352,10 +348,7 @@ void add_cr0_tests(std::vector<TestCase> &tests) {
     add_media("cvtpi2ps xmm0,mm1", {0x0F, 0x2A, 0xC1});
     add_media("emms", {0x0F, 0x77});
 
-    // x87 and FXSAVE/FXRSTOR: #NM.  WAIT: #NM only with TS and MP.  An
-    // undefined x87 form and the FXSAVE opcode under a prefix or VEX/EVEX
-    // are no instruction: their #UD and the #NM that EM gives the x87
-    // instructions and FXSAVE are in one class, in no order (add_ud).
+    // EM raises #NM for x87 and FXSAVE/FXRSTOR. WAIT requires TS and MP.
     add(cat, bits, name("fld1"), {0xD9, 0xE8}, NM);
     add(cat, bits, name("fnstsw ax"), {0xDF, 0xE0}, NM);
     add(cat, bits, name("fninit"), {0xDB, 0xE3}, NM);
@@ -363,7 +356,8 @@ void add_cr0_tests(std::vector<TestCase> &tests) {
     add(cat, bits, name("fwait"), {0x9B}, (bits & (MP | TS)) == (MP | TS) ? NM : NONE);
     add(cat, bits, name("fxsave [rsi] (unmapped)"), {0x0F, 0xAE, 0x06}, NM, unmapped);
     add(cat, bits, name("fxrstor [rsi] (unmapped)"), {0x0F, 0xAE, 0x0E}, NM, unmapped);
-    add_ud(cat, bits, name("D9 D1 (undefined x87)"), {0xD9, 0xD1});
+    add(cat, bits, name("D9 D1 (undefined x87)"), {0xD9, 0xD1}, NM);
+    add(cat, bits, name("D9 /1 (undefined x87 memory form)"), {0xD9, 0x0F}, NM, mem);
     add_ud(cat, bits, name("66 0F AE /0 (fxsave with 66)"), {0x66, 0x0F, 0xAE, 0x07}, mem);
     add_ud(cat, bits, name("VEX.0F AE /0"), {0xC5, 0xF8, 0xAE, 0x07}, mem);
     add_ud(cat, bits, name("EVEX.0F AE /1"), {0x62, 0xF1, 0x7C, 0x48, 0xAE, 0x0F}, mem);

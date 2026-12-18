@@ -914,14 +914,11 @@ function dispatch_x87(encoded_opcode, pfx) = {
   };
   let operand = modrm_rm(modrm, pfx);
   let op : range(0, 255) = unsigned(opcode);
-  // #NM if CR0.EM or CR0.TS is set, for every x87 instruction, the control
-  // instructions (FNINIT, FNSTSW, ...) included (SDM Vol.3A Table 2-2;
-  // APM Vol.2 §8.2.8: "Any x87 instruction").  An encoding that is no x87
-  // instruction is #UD; of the two, which comes first is open (SDM Vol.3A
-  // Table 7-2, class 9; APM Vol.2 Table 8-9, group 6), and the model
-  // raises the #UD, as for every other encoding (exceptions.sail).
-  if x87_undefined(opcode, modrm) then raise_UD();
+  // Both Zen 4 and Emerald Rapids check EM and TS on the D8-DF escape
+  // before rejecting a reserved subopcode. LOCK is rejected earlier by
+  // the main decoder. An invalid form still raises #UD if EM and TS are clear.
   check_cr0_x87();
+  if x87_undefined(opcode, modrm) then raise_UD();
   // A fault leaves the status word as it was: the stack-fault flags an
   // operand read may have set before a store faults are undone.  An
   // unmasked stack fault ends the instruction with its flags set and no
