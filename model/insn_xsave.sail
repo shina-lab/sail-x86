@@ -48,12 +48,14 @@ function xsave_comp_bytes(component) = unsigned(xsave_comp_size[component])
 // The standard-format size for the components of mask.
 val xsave_area_size_standard : qword -> dword
 function xsave_area_size_standard(mask) = {
-  var size : int = 576;
+  // The offsets need not be ordered. Keep the carry of the two
+  // 32-bit fields until after selecting the largest enabled end.
+  var size : qword = to_bits(64, 576);
   foreach (i from 2 to 18) {
-    let last : int = xsave_std_offset(i) + xsave_comp_bytes(i);
-    if mask[i] == bitone & last > size then size = last
+    let last = zero_extend(64, xsave_comp_offset[i]) + zero_extend(64, xsave_comp_size[i]);
+    size = blend(size, last, mask[i] & is_gt_u(last, size))
   };
-  get_slice_int(32, size, 0)
+  size[31..0]
 }
 
 // The offset in the compacted format of the component that follows
@@ -68,8 +70,8 @@ val xsave_area_size_compacted : qword -> dword
 function xsave_area_size_compacted(mask) = {
   var offset : qword = to_bits(64, 576);
   foreach (i from 2 to 18) {
-    if mask[i] == bitone then
-      offset = xsave_compacted_place(offset, i) + xsave_comp_bytes(i)
+    let last = xsave_compacted_place(offset, i) + xsave_comp_bytes(i);
+    offset = blend(offset, last, mask[i])
   };
   offset[31..0]
 }

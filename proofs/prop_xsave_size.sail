@@ -31,3 +31,26 @@ function prop_xsave_size(mask : bits(8)) -> bool = {
   let s4 : dword = blend32(s3, to_bits(32, 2432), mask[7]);
   orig == s4
 }
+
+// The model now takes arbitrary component offsets and sizes from CPUID.
+// Prove each fold step independently of the layout and preceding steps.
+val blend64 : (qword, qword, bit) -> qword
+function blend64(a, b, sel) = {
+  let m : qword = sign_extend(sel);
+  (a & ~(m)) | (b & m)
+}
+
+$property
+function prop_xsave_standard_step(size : qword, offset : dword, len : dword, enable : bit) -> bool = {
+  let last = zero_extend(64, offset) + zero_extend(64, len);
+  let expected = if enable == bitone & last >_u size then last else size;
+  let diff = zero_extend(65, size) - zero_extend(65, last);
+  expected == blend64(size, last, enable & diff[64])
+}
+
+$property
+function prop_xsave_compacted_step(offset : qword, aligned : qword, len : dword, enable : bit) -> bool = {
+  let last = aligned + zero_extend(64, len);
+  let expected = if enable == bitone then last else offset;
+  expected == blend64(offset, last, enable)
+}
