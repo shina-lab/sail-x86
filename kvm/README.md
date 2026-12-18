@@ -93,6 +93,17 @@ After a fault the harness uses the saved RIP, RSP and RFLAGS and also
 compares the vector, error code and CR2. Exception handlers preserve RAX
 on their own stack (IST1) and leave the test's pages alone.
 
+The `SIMD exceptions` group in `kvm-tests-fp-edge.cpp` runs each case
+with the relevant MXCSR mask set and clear. It also repeats the case
+with the status bit already set and with CR4.OSXMMEXCPT clear. A fault
+must leave the destination intact, including the upper vector bits.
+The repeated case delivers faults through the guest IDT.
+
+For example, converting binary32 0x00400000 with VCVTPS2PH and MXCSR
+0x1780 raises #XM on both tested CPUs. Zen 4 reports MXCSR 0x1792
+(DE and UE), while Emerald Rapids reports 0x17b2 (also PE). The model
+uses the selected CPU vendor and the harness checks the entire value.
+
 With CR4.OSFXSR clear, the guest saves MXCSR with FXSAVE before the
 final HLT. On Emerald Rapids, KVM_GET_XSAVE2 can still report the old
 value when FXRSTOR has loaded 0x1f80. The harness logs that discrepancy

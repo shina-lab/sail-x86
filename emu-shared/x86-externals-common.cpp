@@ -220,14 +220,98 @@ static void f80_to_lbits(lbits *out, long double val) {
 // IEEE 754 single-precision (f32) operations
 // =========================================================================
 
+// Keep host exceptions masked. FTZ only applies to masked underflow.
+static u32 simd_control(u32 mxcsr) {
+  return (mxcsr & ((mxcsr & 0x800) ? 0xE040 : 0x6040)) | 0x1F80;
+}
+
+// A masked range exception rounds again to a subnormal, infinity or
+// the largest finite value. With the exception unmasked, PE describes
+// only the first rounding, to destination precision with an unbounded
+// exponent (SDM Vol.1 §11.5.2). Test exactness on integer significands
+// only on this exceptional path. A binary64 product needs 106 bits.
+struct BinaryTerm {
+  __int128 sig;
+  int exp;
+
+  __uint128_t magnitude() const { return sig < 0 ? -sig : sig; }
+  int width() const { return std::bit_width(magnitude()); }
+};
+
+template <typename U>
+static BinaryTerm binary_term(U bits, u32 mxcsr) {
+  constexpr int frac = sizeof(U) == 4 ? 23 : 52;
+  constexpr int bias = sizeof(U) == 4 ? 127 : 1023;
+  constexpr U hidden = U(1) << frac;
+  int e = (bits >> frac) & (2 * bias + 1);
+  i64 m = bits & (hidden - 1);
+  if (e) m |= hidden;
+  else if (mxcsr & 0x40) m = 0;  // DAZ
+  return {bits >> (sizeof(U) * 8 - 1) ? -m : m, std::max(e, 1) - bias - frac};
+}
+
+// Count the significant bits of a + b after cancellation. Strip the
+// low term's trailing zeros before aligning. If the high term still
+// exceeds 126 bits, the low term (at most 106 bits) cannot cancel it
+// or its own low bit. The sum must then lose precision.
+static bool sum_inexact(int precision, BinaryTerm a, BinaryTerm b) {
+  if (!a.sig) std::swap(a, b);
+  if (!a.sig) return false;
+  if (b.sig) {
+    if (a.exp < b.exp) std::swap(a, b);
+    int trim = std::min(a.exp - b.exp, std::countr_zero(b.magnitude()));
+    int shift = a.exp - b.exp - trim;
+    if (a.width() + shift > 126) return true;
+    a.sig = (a.sig << shift) + (b.sig >> trim);
+  }
+  return a.width() > precision + std::countr_zero(a.magnitude());
+}
+
+template <typename U, typename Inexact>
+static u32 arithmetic_status(u32 mxcsr, u32 flags, U result, Inexact inexact) {
+  if ((mxcsr & 0xC00) == 0xC00) return flags;
+  constexpr int precision = sizeof(U) == 4 ? 24 : 53;
+  U magnitude = result & (std::numeric_limits<U>::max() >> 1);
+  // An exact subnormal also signals when underflow is unmasked.
+  if (!(mxcsr & 0x800) && magnitude && magnitude < (U(1) << (precision - 1)))
+    flags |= 0x10;
+  if (flags & ~(mxcsr >> 7) & 0x18)
+    flags = (flags & ~0x20U) | (inexact(precision) ? 0x20 : 0);
+  return flags;
+}
+
+enum class RangeOp { None, Add, Sub, Mul, Div, Narrow };
+
+template <RangeOp op, typename U>
+static u32 lane_status(u32 mxcsr, u32 flags, U result, U a, u64 b) {
+  if constexpr (op == RangeOp::None) return flags;
+  return arithmetic_status(mxcsr, flags, result, [&](int precision) {
+    if constexpr (op == RangeOp::Narrow)
+      return sum_inexact(precision, binary_term(b, mxcsr), {});
+    auto x = binary_term(a, mxcsr);
+    auto y = binary_term(U(b), mxcsr);
+    if constexpr (op == RangeOp::Div) {
+      // A quotient terminates in binary iff the odd part of the
+      // divisor divides the dividend. Both inputs already fit.
+      u64 d = y.magnitude();
+      return d && u64(x.magnitude()) % (d >> std::countr_zero(d)) != 0;
+    }
+    if constexpr (op == RangeOp::Mul)
+      return sum_inexact(precision, {x.sig * y.sig, 0}, {});
+    if constexpr (op == RangeOp::Sub) y.sig = -y.sig;
+    return sum_inexact(precision, x, y);
+  });
+}
+
 // Evaluate a lane under the guest's rounding, DAZ and FTZ controls.
 // Mask every host exception, clear the six status bits and collect the
 // flags before restoring the caller's MXCSR. Keep these steps in one
 // asm block so the compiler cannot reorder the operation or fold it.
 // Using the original bit patterns also preserves SNaN and denormal
 // inputs until the operation that reports them.
-#define SSE_LANE(insn, type)                                               \
-  const u32 control = (mxcsr_state.mxcsr & 0xE040) | 0x1F80;              \
+#define SSE_LANE(insn, type, op)                                           \
+  const type lhs = type(a);                                                \
+  const u32 control = simd_control(mxcsr_state.mxcsr);                     \
   u32 saved, result;                                                       \
   asm volatile("stmxcsr %[saved]\n\t"                                      \
                "ldmxcsr %[control]\n\t"                                    \
@@ -236,39 +320,40 @@ static void f80_to_lbits(lbits *out, long double val) {
                "ldmxcsr %[saved]"                                         \
                : [saved] "=&m"(saved), [result] "=m"(result), [a] "+x"(a) \
                : [control] "m"(control), [b] "x"(b));                      \
-  mxcsr_state.pending_flags |= result & 0x3F;                              \
+  mxcsr_state.pending_flags |= lane_status<RangeOp::op>(                   \
+      mxcsr_state.mxcsr, result & 0x3F, type(a), lhs, b);                  \
   return type(a)
 
-u64 Model::z__f32_add(u64 a, u64 b) { SSE_LANE("addss", u32); }
-u64 Model::z__f32_sub(u64 a, u64 b) { SSE_LANE("subss", u32); }
-u64 Model::z__f32_mul(u64 a, u64 b) { SSE_LANE("mulss", u32); }
-u64 Model::z__f32_div(u64 a, u64 b) { SSE_LANE("divss", u32); }
-u64 Model::z__f32_min(u64 a, u64 b) { SSE_LANE("minss", u32); }
-u64 Model::z__f32_max(u64 a, u64 b) { SSE_LANE("maxss", u32); }
+u64 Model::z__f32_add(u64 a, u64 b) { SSE_LANE("addss", u32, Add); }
+u64 Model::z__f32_sub(u64 a, u64 b) { SSE_LANE("subss", u32, Sub); }
+u64 Model::z__f32_mul(u64 a, u64 b) { SSE_LANE("mulss", u32, Mul); }
+u64 Model::z__f32_div(u64 a, u64 b) { SSE_LANE("divss", u32, Div); }
+u64 Model::z__f32_min(u64 a, u64 b) { SSE_LANE("minss", u32, None); }
+u64 Model::z__f32_max(u64 a, u64 b) { SSE_LANE("maxss", u32, None); }
 u64 Model::z__f32_sqrt(u64 b) {
   u64 a = b;
-  SSE_LANE("sqrtss", u32);
+  SSE_LANE("sqrtss", u32, None);
 }
 
-u64 Model::z__f64_add(u64 a, u64 b) { SSE_LANE("addsd", u64); }
-u64 Model::z__f64_sub(u64 a, u64 b) { SSE_LANE("subsd", u64); }
-u64 Model::z__f64_mul(u64 a, u64 b) { SSE_LANE("mulsd", u64); }
-u64 Model::z__f64_div(u64 a, u64 b) { SSE_LANE("divsd", u64); }
-u64 Model::z__f64_min(u64 a, u64 b) { SSE_LANE("minsd", u64); }
-u64 Model::z__f64_max(u64 a, u64 b) { SSE_LANE("maxsd", u64); }
+u64 Model::z__f64_add(u64 a, u64 b) { SSE_LANE("addsd", u64, Add); }
+u64 Model::z__f64_sub(u64 a, u64 b) { SSE_LANE("subsd", u64, Sub); }
+u64 Model::z__f64_mul(u64 a, u64 b) { SSE_LANE("mulsd", u64, Mul); }
+u64 Model::z__f64_div(u64 a, u64 b) { SSE_LANE("divsd", u64, Div); }
+u64 Model::z__f64_min(u64 a, u64 b) { SSE_LANE("minsd", u64, None); }
+u64 Model::z__f64_max(u64 a, u64 b) { SSE_LANE("maxsd", u64, None); }
 u64 Model::z__f64_sqrt(u64 b) {
   u64 a = b;
-  SSE_LANE("sqrtsd", u64);
+  SSE_LANE("sqrtsd", u64, None);
 }
 
 u64 Model::z__f64_to_f32(u64 b) {
   u64 a = 0;
-  SSE_LANE("cvtsd2ss", u32);
+  SSE_LANE("cvtsd2ss", u32, Narrow);
 }
 
 u64 Model::z__f32_to_f64(u64 b) {
   u64 a = 0;
-  SSE_LANE("cvtss2sd", u64);
+  SSE_LANE("cvtss2sd", u64, None);
 }
 
 #undef SSE_LANE
@@ -1010,13 +1095,22 @@ static u64 fma_lane(FmaOp op, U a, U b, U c, MXCSRState &state) {
   fenv_t saved;
   feholdexcept(&saved);
   set_rounding((state.mxcsr >> 13) & 3);
-  _mm_setcsr((state.mxcsr & 0xE040) | 0x1F80);
+  _mm_setcsr(simd_control(state.mxcsr));
   asm volatile("" : "+x"(fa), "+x"(fb), "+x"(fc) : : "memory");
   F result = fma_with_signs(op, fa, fb, fc);
   asm volatile("" : "+x"(result) : : "memory");
-  state.pending_flags |= (_mm_getcsr() | fetestexcept(FE_ALL_EXCEPT)) & 0x3F;
+  u32 flags = (_mm_getcsr() | fetestexcept(FE_ALL_EXCEPT)) & 0x3F;
   fesetenv(&saved);
-  return std::bit_cast<U>(result);
+  U bits = std::bit_cast<U>(result);
+  state.pending_flags |= arithmetic_status(state.mxcsr, flags, bits, [&](int precision) {
+    auto x = binary_term(a, state.mxcsr);
+    auto y = binary_term(b, state.mxcsr);
+    auto z = binary_term(c, state.mxcsr);
+    if (op == FmaOp::NegAdd || op == FmaOp::NegSub) x.sig = -x.sig;
+    if (op == FmaOp::Sub || op == FmaOp::NegSub) z.sig = -z.sig;
+    return sum_inexact(precision, {x.sig * y.sig, x.exp + y.exp}, z);
+  });
+  return bits;
 }
 
 u64 Model::z__f32_fmadd(u64 a, u64 b, u64 c) {
@@ -1538,18 +1632,24 @@ static u16 f16_pack(MXCSRState &env, bool negative, u64 sig, int exp) {
   // Carry out of the 11-bit significand increments the exponent.
   int magnitude = (std::max(biased, 1) - 1) * 1024 + rounded;
   if (magnitude >= 0x7C00) {
-    env.pending_flags |= 0x28;  // overflow and precision
+    env.pending_flags |= 0x08;
+    if (inexact || (env.mxcsr & 0x400)) env.pending_flags |= 0x20;
     bool to_inf = rc == 0 || (negative ? rc == 1 : rc == 2);
     return sign | (to_inf ? 0x7C00 : 0x7BFF);
   }
-  if (inexact) {
-    env.pending_flags |= 0x20;
-    // Test tininess after rounding at full precision with the exponent
-    // range unbounded, before shifting into the subnormal range.
-    if (biased < 0 || (biased == 0 &&
-        f16_round(sig, msb - 10, negative, rc, inexact) < 2048))
-      env.pending_flags |= 0x10;
+  if (biased <= 0) {
+    bool lost = false;
+    u64 normal = f16_round(sig, msb - 10, negative, rc, lost);
+    if (biased < 0 || normal < 2048) {
+      if (!(env.mxcsr & 0x800)) {
+        env.pending_flags |= 0x10;
+        inexact = lost;
+      } else if (inexact) {
+        env.pending_flags |= 0x10;
+      }
+    }
   }
+  if (inexact) env.pending_flags |= 0x20;
   return sign | magnitude;
 }
 

@@ -317,8 +317,8 @@ function fp16_to_fp32(h) = {
   (sign @ body, 0b00000 @ invalid)
 }
 
-val fp32_to_fp16 : (bits(32), bits(2), bit) -> (bits(16), bits(6))
-function fp32_to_fp16(f, rc, daz) = {
+val fp32_to_fp16 : (bits(32), bits(2), bit, bits(2), bit) -> (bits(16), bits(6))
+function fp32_to_fp16(f, rc, daz, um_om, intel) = {
   let sign : bits(1) = f[31..31];
   let exp8 : bits(8) = f[30..23];
   let frac23 : bits(23) = f[22..0];
@@ -371,8 +371,19 @@ function fp32_to_fp16(f, rc, daz) = {
   let tiny = is_lt_u(exp8, 0x71) & ~(is_eq(exp8, 0x70) & carry);
   let overflow = is_overflow | (is_eq(exp8, 0x8E) & carry);
   let inexact = (rs | overflow) & ~(is_inf_nan);
+  // Unmasked underflow includes exact tiny results. On an unmasked
+  // range exception PE reflects rounding to eleven significant bits
+  // before imposing the binary16 exponent limits (SDM Vol.1 §11.5.2).
+  let underflow = tiny & ~(input_zero) & (inexact | ~(um_om[1]));
+  let range_fault = (underflow & ~(um_om[1])) | (overflow & ~(um_om[0]));
+  // On a single-precision denormal, Emerald Rapids always reports PE
+  // for VCVTPS2PH. Zen 4 counts bits after normalizing the input.
+  let normalized = frac23 << clz(frac23);
+  let lost = (~(denormal) & (norm_round | norm_sticky)) |
+             (denormal & (intel | is_nonzero(normalized[11..0])));
+  let precision = (~(range_fault) & inexact) | (range_fault & lost);
   let invalid = nan & ~(frac23[22]);
-  (sign @ body, inexact @ (tiny & inexact) @ overflow @ 0b0 @ denormal @ invalid)
+  (sign @ body, precision @ underflow @ overflow @ 0b0 @ denormal @ invalid)
 }
 
 // Multiply high with rounding and scale: ((a*b) >> (n-2) + 1) >> 1

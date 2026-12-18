@@ -279,6 +279,25 @@ TEST(fp16_conversion_status) {
   model.zGPR.data[0] = 1ULL << 63;
   ASSERT_EQ(run_code(model, 0x100000, from_int, sizeof(from_int), 1), RUN_OK);
   ASSERT_EQ(model.z__stmxcsr(UNIT), 0x1FA8);
+
+  // VCVTPS2PH with underflow unmasked. Both CPUs report DE and UE
+  // on a denormal input. Zen 4 sets PE only if normalization leaves
+  // more than eleven significant bits. Check both profiles on any host.
+  const u8 narrow[] = {0xC4, 0xE3, 0x79, 0x1D, 0xC8, 0};
+  model.zCR4 |= 1ULL << 10;
+  for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
+    model.zvendor = vendor;
+    for (u32 bits : {0x00400000, 0x00400800, 0x00800000}) {
+      const u32 src[16] = {bits};
+      x86::bytes_to_bits(&model.zZMM.data[1], reinterpret_cast<const u8 *>(src), sizeof(src), 512);
+      model.z__ldmxcsr(0x1780);
+      ASSERT_EQ(run_code(model, 0x100000, narrow, sizeof(narrow), 1), RUN_FAULTED);
+      ASSERT_EQ(model.zfault_vector, 19);
+      u32 expected = bits == 0x00800000 ? 0x1790 : 0x17B2;
+      if (bits == 0x00400000 && vendor == x86::zVendor_AMD) expected = 0x1792;
+      ASSERT_EQ(model.z__stmxcsr(UNIT), expected);
+    }
+  }
   model.model_fini();
 }
 

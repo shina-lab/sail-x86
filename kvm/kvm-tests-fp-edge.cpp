@@ -1888,6 +1888,79 @@ void add_fp_edge_tests(std::vector<TestCase> &tests) {
     s.xmm[1].q[0] = 0x40400000;
     check("divss 1/3", {0xF3, 0x0F, 0x5E, 0xC1}, s, 32);
 
+    // On unmasked overflow and underflow, precision describes the
+    // significand before rounding to fit the exponent range. Include
+    // exact tiny results, which signal even with FTZ enabled.
+    auto mul = [&](const char *name, u32 a, u32 b, u32 status, bool ftz = false) {
+      ArchState x;
+      x.xmm[0].lo = a;
+      x.xmm[1].lo = b;
+      if (ftz) x.mxcsr |= 0x8000;
+      check(name, {0xF3, 0x0F, 0x59, 0xC1}, x, status);
+    };
+    mul("mulss exact overflow", 0x7F7FFFFF, 0x40000000, 8);
+    mul("mulss inexact overflow", 0x7F7FFFFF, 0x3F800001, 8);
+    mul("mulss exact subnormal", 0x00800000, 0x3F000000, 16);
+    mul("mulss exact subnormal FTZ", 0x00800000, 0x3F000000, 16, true);
+    mul("mulss tiny before denormal shift", 0x00800000, 0x3F7FFFFF, 16);
+    mul("mulss inexact after denormal shift", 0x00800000, 0x3EAAAAAB, 16);
+    s.xmm[0].lo = 0x00800000;
+    check("divss tiny and inexact", {0xF3, 0x0F, 0x5E, 0xC1}, s, 16);
+    s.xmm[0].lo = 0x00C00000;
+    check("divss exact tiny quotient", {0xF3, 0x0F, 0x5E, 0xC1}, s, 16);
+    s.xmm[0].lo = 0x00800000;
+    s.xmm[1].lo = 0x807FFFFF;
+    check("addss tiny after cancellation", {0xF3, 0x0F, 0x58, 0xC1}, s, 16);
+    s.xmm[0].lo = s.xmm[1].lo = 0x7FEFFFFFFFFFFFFF;
+    check("addsd exact overflow", {0xF2, 0x0F, 0x58, 0xC1}, s, 8);
+    s.xmm[1].lo = 0x47F0000000000000;
+    check("cvtsd2ss exact overflow", {0xF2, 0x0F, 0x5A, 0xC1}, s, 8);
+    if (host_has(feature::FMA)) {
+      ArchState f;
+      f.xmm[0].lo = 0x00800000;
+      f.xmm[1].lo = 0x3F000000;
+      f.xmm[2].lo = 0;
+      check("vfmadd132ss exact tiny", {0xC4, 0xE2, 0x69, 0x99, 0xC1}, f, 16);
+      f.xmm[0].lo = 0x00800001;
+      f.xmm[1].lo = one;
+      f.xmm[2].lo = 0x00800000;
+      check("vfmsub132ss tiny after cancellation", {0xC4, 0xE2, 0x69, 0x9B, 0xC1}, f, 16);
+      f.xmm[0].lo = 0x7FEFFFFFFFFFFFFF;
+      f.xmm[1].lo = 0x4000000000000000;
+      f.xmm[2].lo = 0x3FF0000000000000;
+      check("vfmadd132sd overflow plus one", {0xC4, 0xE2, 0xE9, 0x99, 0xC1}, f, 8);
+    }
+    if (host_has(feature::F16C)) {
+      ArchState f;
+      f.rdi = DATA_ADDR;
+      f.xmm[1] = xmm_from_u64(0x38000000, 0);
+      check("vcvtps2ph tiny to memory", {0xC4, 0xE3, 0x79, 0x1D, 0x0F, 0}, f, 16);
+      f.xmm[1].lo = 0x00400000;
+      check("vcvtps2ph subnormal input", {0xC4, 0xE3, 0x79, 0x1D, 0xC8, 0}, f, 16);
+      if (host_has_avx512() && host_has(feature::AVX512VL))
+        check("evex vcvtps2ph subnormal input", {0x62, 0xF3, 0x7D, 0x08, 0x1D, 0xC8, 0}, f, 16);
+      f.xmm[1].lo = 0x00800000;
+      check("vcvtps2ph smallest normal input", {0xC4, 0xE3, 0x79, 0x1D, 0xC8, 0}, f, 16);
+      f.xmm[1].lo = 0x47800000;
+      check("vcvtps2ph overflow to register", {0xC4, 0xE3, 0x79, 0x1D, 0xC8, 0}, f, 8);
+    }
+    if (host_has_avx512()) {
+      ArchState f;
+      f.mxcsr |= 0x8000;
+      f.xmm[0].lo = 0x00800000;
+      f.xmm[1].lo = 0x3F000000;
+      check("vmulss rn-sae with FTZ", {0x62, 0xF1, 0x7E, 0x18, 0x59, 0xC1}, f, 16, true);
+    }
+    if (host_has_avx512() && host_has(feature::AVX512_FP16)) {
+      ArchState f;
+      f.xmm[0].lo = 0x0400;
+      f.xmm[1].lo = 0x3800;
+      check("vmulsh exact tiny", {0x62, 0xF5, 0x7E, 0x08, 0x59, 0xC1}, f, 16);
+      f.xmm[0].lo = 0x7BFF;
+      f.xmm[1].lo = 0x4000;
+      check("vmulsh exact overflow", {0x62, 0xF5, 0x7E, 0x08, 0x59, 0xC1}, f, 8);
+    }
+
     // If the first lane traps before computation, the last lane's
     // precision exception is suppressed. Both pre-computation exceptions
     // must still be collected in the second case.

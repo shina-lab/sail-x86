@@ -314,8 +314,9 @@ function evex_begin_rc(pfx, is_reg) = {
   let _ = __take_fp_flags();
   if pfx.evex_b & is_reg then {
     let saved = __stmxcsr();
-    // LL encodes rounding control; override MXCSR RC (bits 14:13)
-    __ldmxcsr((saved & 0xFFFF9FFF) | to_bits(32, pfx.evex_ll * 8192));
+    // LL overrides RC (bits 14:13). SAE masks all exceptions during
+    // computation, so FTZ still applies even if MXCSR.UM was clear.
+    __ldmxcsr((saved & 0xFFFF9FFF) | 0x00001F80 | to_bits(32, pfx.evex_ll * 8192));
     (2, Some(saved))  // force 512-bit vector length
   } else {
     (pfx.evex_ll, None())
@@ -334,7 +335,11 @@ val evex_begin_sae : (Prefixes, XRM) -> option(dword)
 function evex_begin_sae(pfx, src) = {
   let _ = __take_fp_flags();
   match src {
-    XRM_reg(_) => if pfx.evex_b then Some(__stmxcsr()) else None(),
+    XRM_reg(_) => if pfx.evex_b then {
+      let saved = __stmxcsr();
+      __ldmxcsr(saved | 0x00001F80);
+      Some(saved)
+    } else None(),
     XRM_mem(_) => None(),
   }
 }

@@ -466,10 +466,11 @@ val avx_vcvtps2ph : forall 'n, 'n in {128, 256, 512}.
 function avx_vcvtps2ph(src, rc, mask) = {
   var r : bits(div('n, 2)) = zeros();
   var flags : bits(6) = zeros();
-  let daz = __stmxcsr()[6];
+  let mxcsr = __stmxcsr();
+  let intel = bool_to_bit(vendor == Vendor_Intel);
   foreach (i from 0 to ('n / 32 - 1)) {
     let lo = i * 16;
-    let (value, status) = fp32_to_fp16(velem(32, src, i), rc, daz);
+    let (value, status) = fp32_to_fp16(velem(32, src, i), rc, mxcsr[6], mxcsr[11..10], intel);
     r[(lo + 15)..lo] = value & sign_extend(mask[i]);
     flags = flags | (status & sign_extend(mask[i]))
   };
