@@ -81,6 +81,30 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
   const F80 five = {0xA000000000000000ull, 0x4001};
   const F80 seven = {0xE000000000000000ull, 0x4001};
 
+  // Even an exact subnormal result raises unmasked underflow on
+  // FST(P). Check the destination and whether FSTP advances TOP.
+  for (bool dbl : {false, true}) {
+    for (bool pop : {false, true}) {
+      for (u16 cw : {0x037F, 0x036F}) {
+        int emin = dbl ? -1022 : -126;
+        auto store = [&](const char *kind, int exp, u64 m) {
+          auto name = std::format("fst{} m{} {} cw={:04x}", pop ? "p" : "",
+                                  dbl ? 64 : 32, kind, cw);
+          F80 a = {m, u16(0x3FFF + exp)};
+          auto tc = x87_case("x87 store range", name, x87_image(cw, 0x0200, {a, seven}),
+                             {u8(dbl ? 0xDD : 0xD9), u8(pop ? 0x1F : 0x17)});
+          memset(tc.init_data.data(), 0xA5, 8);
+          tests.push_back(std::move(tc));
+        };
+        store("min normal", emin, INT_BIT);
+        store("half min normal", emin - 1, INT_BIT);
+        store("min subnormal", emin - (dbl ? 52 : 23), INT_BIT);
+        store("round to normal", emin - 1, ~0ull);
+        store("round to zero", emin - (dbl ? 53 : 24), INT_BIT);
+      }
+    }
+  }
+
   // Compare a tiny dividend modulo a finite value and infinity.
   // With an infinite divisor the input is already the remainder.
   for (u8 modrm : {0xF8, 0xF5}) {

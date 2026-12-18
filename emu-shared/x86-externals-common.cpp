@@ -559,12 +559,12 @@ u64 Model::z__f64_to_uint64_trunc(u64 a) { return fp_to_integer<double, u64>(mxc
 // An unmasked denormal operand stops the calculation before rounding.
 // Unmasked overflow and underflow return a rounded significand with an
 // adjusted exponent (SDM Vol.1, sections 8.5.4 and 8.5.5). Memory stores
-// need a definite temporary even if Sail will suppress the write.
+// instead leave the destination unchanged.
 //
 // Keep the entire sequence in one asm block. The non-waiting FNSTSW
 // and FNCLEX must follow the operation immediately, before any waiting
 // instruction can deliver a pending exception or overwrite C1.
-#define X87_EVAL(masks, op, finish, dst, ...)                                  \
+#define X87_EVAL(masks, out, op, finish, dst, ...)                             \
   do {                                                                         \
     u8 saved[108];                                                             \
     u16 control = (0x007F & ~(masks)) | (zx87_cw & (0x0F00 | (masks)));        \
@@ -576,13 +576,13 @@ u64 Model::z__f64_to_uint64_trunc(u64 a) { return fp_to_integer<double, u64>(mxc
                  "fnclex\n\t"                                                  \
                  finish                                                        \
                  "frstor %[saved]"                                             \
-                 : [saved] "=&m"(saved), [result] "=m"(dst), [sw] "=m"(status) \
+                 : [saved] "=&m"(saved), [result] out(dst), [sw] "=m"(status)  \
                  : [cw] "m"(control) __VA_OPT__(,) __VA_ARGS__);               \
     pending_x87_status |= status & 0x023F;                                     \
   } while (0)
 
-#define X87_OP(...) X87_EVAL(0, __VA_ARGS__)
-#define X87_ARITH(...) X87_EVAL(0x001A, __VA_ARGS__)
+#define X87_OP(...) X87_EVAL(0, "=m", __VA_ARGS__)
+#define X87_ARITH(...) X87_EVAL(0x001A, "=m", __VA_ARGS__)
 
 u64 Model::z__peek_x87_flags(unit) {
   return pending_x87_status;
@@ -648,11 +648,14 @@ enum zFPCompareResult Model::z__f80_compare(lbits a, lbits b) {
   X87_OP(op " %[x]", "fstpt %[result]\n\t", r, [x] "m"(a));                    \
   bytes_to_bits(rop, r, 10, 80)
 
+// FST(P) signals unmasked underflow even for an exact subnormal.
+// Use the guest's range masks and a read/write temporary since the
+// operation can leave it untouched. Sail suppresses the store and pop.
 #define X87_STORE(op, type)                                                    \
   u8 x[10];                                                                    \
-  type r;                                                                      \
+  type r = 0;                                                                  \
   bits_to_bytes(a, x, 10);                                                     \
-  X87_OP("fldt %[x]\n\t" op " %[result]", "", r, [x] "m"(x));                  \
+  X87_EVAL(0x18, "+m", "fldt %[x]\n\t" op " %[result]", "", r, [x] "m"(x));    \
   return r
 
 void Model::z__f80_from_f32(lbits *rop, u64 a) { X87_LOAD("flds"); }
