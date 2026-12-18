@@ -621,6 +621,7 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
     };
     check("VRNDSCALEPS", 0x08, 0, 2);
     check("VREDUCEPS", 0x56, 0, 2);
+    check("VGETMANTPS", 0x26, 0, 8);
     check("VRANGEPS", 0x50, 1, 4);
   }
 
@@ -858,6 +859,24 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
   }
 
   // =====================================================================
+  // Each VFIXUPIMM exception-control bit has its own input class.
+  // Select individual lanes to distinguish invalid and divide by zero.
+  {
+    Evex e{.mm = 3, .pp = 1, .LL = 2, .aaa = 1, .vvvv = 1, .rm = 2, .opcode = 0x54};
+    ArchState s;
+    s.xmm[1] = xmm_from_u64(0x3F80000000000000, 0x800000017F800001);
+    s.xmm[2] = xmm_from_u64(0x1111111111111211, 0x1111111111111111);
+    for (bool daz : {false, true}) {
+      s.mxcsr = daz ? 0x1FC0 : 0x1F80;
+      for (int mask : {1, 2, 4, 8}) {
+        s.kregs[1] = mask;
+        for (int imm : {0x05, 0x5A, 0xFF})
+          tests.push_back({std::format("VFIXUPIMMPS DAZ={} k1={:#x} imm={:#x}", daz, mask, imm),
+                           cat, e.encode_rr_imm(imm), s});
+      }
+    }
+  }
+
   // VFIXUPIMMPS/PD v {k}{z}, v, v/m/bcst, imm8    EVEX.66.0F3A.W0/W1 54
   // VFPCLASSSS/SD k {k}, xmm/m32/m64, imm8         EVEX.66.0F3A.W0/W1 67
   // Scatters (EVEX.66.0F38 A0-A3) and gathers (90-93) with VSIB addressing

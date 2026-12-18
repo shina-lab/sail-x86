@@ -1260,7 +1260,7 @@ u64 Model::z__f64_rndscale(u64 a, u64 imm) {
 // VGETMANT (SDM Vol. 2C). Work on the encoded fields so that quieting
 // a NaN leaves its sign and payload intact and no host rounding applies.
 template <int ExpBits, int FracBits>
-static u64 getmant(u64 a, u64 imm, bool daz) {
+static u64 getmant(u64 a, u64 imm, MXCSRState &state) {
   constexpr int max_exp = (1 << ExpBits) - 1;
   constexpr int bias = max_exp / 2;
   constexpr u64 leading = 1ULL << FracBits;
@@ -1270,15 +1270,21 @@ static u64 getmant(u64 a, u64 imm, bool daz) {
   u64 frac = a & (leading - 1);
   int exp = (a >> FracBits) & max_exp;
   u64 dst_sign = (imm & 4) ? 0 : a & sign;
-  if (exp == max_exp && frac)
-    return (a & sign) | (max_exp * leading) | quiet | frac;
-  if (exp == 0 && (!frac || daz))
+  if (exp == max_exp && frac) {
+    if (!(frac & quiet)) state.pending_flags |= 1;
+    return a | quiet;
+  }
+  // FP16 always normalizes subnormals, even with DAZ set.
+  if (exp == 0 && (!frac || (ExpBits != 5 && (state.mxcsr & 0x40))))
     return dst_sign | (bias * leading);
-  if ((a & sign) && (imm & 8))
+  if ((a & sign) && (imm & 8)) {
+    state.pending_flags |= 1;
     return sign | (max_exp * leading) | quiet;
+  }
   if (exp == max_exp)
     return dst_sign | (bias * leading);
   if (exp == 0) {
+    state.pending_flags |= 2;
     exp = 1;
     while (!(frac & leading)) {
       frac <<= 1;
@@ -1299,11 +1305,11 @@ static u64 getmant(u64 a, u64 imm, bool daz) {
 }
 
 u64 Model::z__f32_getmant(u64 a, u64 imm) {
-  return getmant<8, 23>(a, imm, mxcsr_state.mxcsr & 0x40);
+  return getmant<8, 23>(a, imm, mxcsr_state);
 }
 
 u64 Model::z__f64_getmant(u64 a, u64 imm) {
-  return getmant<11, 52>(a, imm, mxcsr_state.mxcsr & 0x40);
+  return getmant<11, 52>(a, imm, mxcsr_state);
 }
 
 // VREDUCE rounds using the immediate or MXCSR.RC and subtracts under
@@ -1334,9 +1340,16 @@ u64 Model::z__f64_reduce(u64 a, u64 imm) {
   return reduce_fp<11, 52>(a, imm, mxcsr_state, [this](u64 x, u64 y) { return z__f64_sub(x, y); });
 }
 
-// VFIXUPIMM: fix up special FP values based on lookup table
-// Classify src1 into 8 token types, look up 4-bit response in tbl, apply action.
-static u32 fixupimm_sp_response(u32 dst, u32 src1, u32 tbl, u8 imm) {
+// VFIXUPIMM (SDM Vol. 2C): imm8 selects exception reports independently
+// of the response table. Zero and +1 can report both invalid and divide
+// by zero. Token order: qNaN, sNaN, zero, +1, -inf, +inf, negative, positive.
+static u32 fixupimm_flags(int token, u8 imm) {
+  constexpr u8 invalid[] = {0, 0x10, 2, 8, 0x20, 0x80, 0x40, 0};
+  constexpr u8 divzero[] = {0, 0, 1, 4, 0, 0, 0, 0};
+  return (imm & invalid[token] ? 1 : 0) | (imm & divzero[token] ? 4 : 0);
+}
+
+static u32 fixupimm_sp_response(u32 dst, u32 src1, u32 tbl, u8 imm, MXCSRState &state) {
   // Classify src1 into token type (0-7)
   int exp = (src1 >> 23) & 0xFF;
   u32 frac = src1 & 0x7FFFFF;
@@ -1358,11 +1371,12 @@ static u32 fixupimm_sp_response(u32 dst, u32 src1, u32 tbl, u8 imm) {
     j = 6;  // NEG_VALUE
   else
     j = 7;  // POS_VALUE
+  state.pending_flags |= fixupimm_flags(j, imm);
   int resp = (tbl >> (j * 4)) & 0xF;
   switch (resp) {
   case 0x0: return dst;
   case 0x1: return src1;
-  case 0x2: return src1 | 0x00400000;  // QNaN(src1)
+  case 0x2: return src1 | 0x7FC00000;  // QNaN(src1)
   case 0x3: return 0xFFC00000;         // QNaN indefinite
   case 0x4: return 0xFF800000;         // -INF
   case 0x5: return 0x7F800000;         // +INF
@@ -1381,10 +1395,11 @@ static u32 fixupimm_sp_response(u32 dst, u32 src1, u32 tbl, u8 imm) {
 }
 
 u64 Model::z__f32_fixupimm(u64 dst, u64 src1, u64 src2, u64 imm) {
-  return fixupimm_sp_response((u32)dst, (u32)src1, (u32)src2, (u8)imm);
+  src1 = f32_daz_bits(src1, mxcsr_state.mxcsr);
+  return fixupimm_sp_response((u32)dst, (u32)src1, (u32)src2, (u8)imm, mxcsr_state);
 }
 
-static u64 fixupimm_dp_response(u64 dst, u64 src1, u64 tbl, u8 imm) {
+static u64 fixupimm_dp_response(u64 dst, u64 src1, u64 tbl, u8 imm, MXCSRState &state) {
   int exp = (src1 >> 52) & 0x7FF;
   u64 frac = src1 & 0xFFFFFFFFFFFFFULL;
   bool sign = (src1 >> 63) != 0;
@@ -1405,11 +1420,12 @@ static u64 fixupimm_dp_response(u64 dst, u64 src1, u64 tbl, u8 imm) {
     j = 6;  // NEG_VALUE
   else
     j = 7;  // POS_VALUE
+  state.pending_flags |= fixupimm_flags(j, imm);
   int resp = (tbl >> (j * 4)) & 0xF;
   switch (resp) {
   case 0x0: return dst;
   case 0x1: return src1;
-  case 0x2: return src1 | 0x0008000000000000ULL;  // QNaN(src1)
+  case 0x2: return src1 | 0x7FF8000000000000ULL;  // QNaN(src1)
   case 0x3: return 0xFFF8000000000000ULL;          // QNaN indefinite
   case 0x4: return 0xFFF0000000000000ULL;          // -INF
   case 0x5: return 0x7FF0000000000000ULL;          // +INF
@@ -1428,7 +1444,8 @@ static u64 fixupimm_dp_response(u64 dst, u64 src1, u64 tbl, u8 imm) {
 }
 
 u64 Model::z__f64_fixupimm(u64 dst, u64 src1, u64 src2, u64 imm) {
-  return fixupimm_dp_response(dst, src1, src2, (u8)imm);
+  src1 = f64_daz_bits(src1, mxcsr_state.mxcsr);
+  return fixupimm_dp_response(dst, src1, src2, (u8)imm, mxcsr_state);
 }
 
 // =========================================================================
@@ -1802,8 +1819,7 @@ u64 Model::z__f16_rndscale(u64 a, u64 imm) {
 }
 
 u64 Model::z__f16_getmant(u64 a, u64 imm) {
-  // VGETMANTPH/SH normalize subnormals even with MXCSR.DAZ set.
-  return getmant<5, 10>(a, imm, false);
+  return getmant<5, 10>(a, imm, mxcsr_state);
 }
 
 u64 Model::z__f16_reduce(u64 a, u64 imm) {
