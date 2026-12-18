@@ -6,7 +6,7 @@ void add_x87_compat_tests(std::vector<TestCase> &tests) {
   std::string category = "x87 obsolete";
   // Load an explicit x87 state, execute the instruction, and save its
   // result. Compare all eight 80-bit registers, SW including the condition
-  // codes, the full tag word and the CW except its reserved bits. The
+  // codes, the full tag word and the full CW. The
   // remaining image fields depend on x87_env_undefined. `last` describes
   // the last x87 instruction. By default it is a non-control instruction
   // without a memory operand that incurs no unmasked exception; the
@@ -45,10 +45,9 @@ void add_x87_compat_tests(std::vector<TestCase> &tests) {
     tc.category = category;
     tc.code = std::move(code);
     tc.initial.rdi = DATA_ADDR;
-    unsigned open = X87_CW_LOADED | last;
+    unsigned open = last;
     if (last && !compat32) open |= X87_LONG_MODE;
     x87_env_undefined(tc, 0x100, open);
-    tc.undefined.gpr[0] = 0xE0C0;  // the saved CW
     tc.init_data = std::move(data);
     tc.compare_data_len = 80;
     tc.compat_mode = compat32;

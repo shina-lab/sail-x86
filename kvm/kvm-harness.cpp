@@ -1917,11 +1917,6 @@ static void undefined_bytes(TestCase &tc, unsigned off, unsigned len, u8 bits = 
     tc.data_undefined.push_back({u16(off + i), bits});
 }
 
-void x87_cw_undefined(TestCase &tc, u16 off) {
-  undefined_bytes(tc, off, 1, 0xC0);
-  undefined_bytes(tc, off + 1, 1, 0xE0);
-}
-
 // Whether `open` leaves all of FOP, FIP, FCS, FDP and FDS open on this
 // host: after FFREE and the like, and in an image of FXSAVE, or of XSAVE
 // on a host without RstrFpErrPtrs, with FSW.ES = 0.
@@ -1937,8 +1932,6 @@ void x87_env_undefined(TestCase &tc, u16 off, unsigned open, bool o16) {
   if (!o16)
     for (unsigned half : {0x02, 0x06, 0x0A, 0x1A})
       undefined_bytes(tc, off + half, 2);
-  if (open & X87_CW_LOADED)
-    x87_cw_undefined(tc, off);
   if ((open & X87_XSAVE_NO_ES) && host_has(feature::RSTR_FP_ERR_PTRS))
     open &= ~X87_XSAVE_NO_ES;  // XRSTOR loaded the pointers
   bool all = x87_pointers_open(open);
@@ -1973,8 +1966,6 @@ void fxsave_x87_undefined(TestCase &tc, u16 off, unsigned open, bool w) {
     if (open & X87_MMX)
       undefined_bytes(tc, off + 0x20 + 16 * i + 8, 2);
   }
-  if (open & X87_CW_LOADED)
-    x87_cw_undefined(tc, off);
   // An XSAVE with RstrFpErrPtrs zeroes the pointer fields "if there is no
   // pending #MF" (APM Vol.2 §11.5.10).
   if ((open & X87_XSAVE_NO_ES) && host_has(feature::RSTR_FP_ERR_PTRS))

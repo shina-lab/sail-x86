@@ -63,8 +63,8 @@ On both paths the harness compares the general-purpose registers, RIP,
 RFLAGS, all 32 ZMM registers, the opmask registers, DR6 status bits, DR7,
 MXCSR, x87 state, port I/O and the entire data and stack pages. The MXCSR
 and x87 status comparisons include all exception flags. The x87 comparison
-also checks the control word except its reserved bits, the tags and the
-contents of nonempty registers.
+also checks the entire control word, the tags and the contents of
+nonempty registers.
 
 After a fault the harness uses the saved RIP, RSP and RFLAGS and also
 compares the vector, error code and CR2. Exception handlers preserve RAX

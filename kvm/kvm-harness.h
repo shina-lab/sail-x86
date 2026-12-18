@@ -361,9 +361,7 @@ struct ArchState {
       fprintf(stderr, "  MISMATCH MXCSR: kvm=%08x sail=%08x\n", mxcsr, other.mxcsr);
       ok = false;
     }
-    // FCW bits 15:13 and 7:6 are reserved (SDM Vol.1 Figure 8-6,
-    // APM Vol.1 Figure 6-4). Compare the entire status word.
-    if (((fcw ^ other.fcw) & ~0xE0C0) || fsw != other.fsw || ftw != other.ftw) {
+    if (fcw != other.fcw || fsw != other.fsw || ftw != other.ftw) {
       fprintf(stderr, "  MISMATCH x87: kvm FCW=%04x FSW=%04x FTW=%02x"
               " sail FCW=%04x FSW=%04x FTW=%02x\n",
               fcw, fsw, ftw, other.fcw, other.fsw, other.ftw);
@@ -582,11 +580,6 @@ enum X87ImageOpen : unsigned {
   // and does not restore them (FXRSTOR p.24), the SDM saves and loads
   // them (Vol.1 §8.1.8).  FOP, FIP, FCS, FDP and FDS.
   X87_FXSAVE_NO_ES = 1u << 2,
-  // FCW was loaded (FLDCW, FLDENV, FRSTOR, FXRSTOR, XRSTOR) and not
-  // reinitialized since: bits 15:13 and 7:6 are reserved (SDM Vol.1
-  // Figure 8-6; APM Vol.1 Figure 6-4) and no manual says what a load
-  // leaves in them.
-  X87_CW_LOADED = 1u << 3,
   // MMX instructions ran after the last x87 instruction: "the high 16 bits
   // of the field are reserved" for each register in an FXSAVE image (SDM
   // Vol.2A FXSAVE p.3-414); the APM saves the register.  Bytes 8-9 of each
@@ -610,10 +603,6 @@ enum X87ImageOpen : unsigned {
   // XRSTOR loads them.  FOP, FIP, FCS, FDP and FDS where the bit is 0.
   X87_XSAVE_NO_ES = 1u << 7,
 };
-
-// Marks data_undefined the reserved bits 15:13 and 7:6 of a control word
-// stored at data-page offset `off` after a load (X87_CW_LOADED).
-void x87_cw_undefined(TestCase &tc, u16 off);
 
 // Marks data_undefined the open fields, per `open`, of an FNSTENV/FNSAVE
 // image in the 32-bit protected-mode format at data-page offset `off`

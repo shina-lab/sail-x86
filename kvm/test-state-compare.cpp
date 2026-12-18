@@ -141,13 +141,10 @@ int main() {
     changed = original;
     changed.fsw ^= 1u << bit;
     expect(!original.compare(changed), "x87 status bit");
+    changed = original;
+    changed.fcw ^= 1u << bit;
+    expect(!original.compare(changed), "x87 control bit");
   }
-  changed = original;
-  changed.fcw ^= 0x0C00;
-  expect(!original.compare(changed), "x87 control word");
-  changed = original;
-  changed.fcw ^= 0xE0C0;
-  expect(original.compare(changed), "reserved x87 control bits");
   changed = original;
   changed.st[3][9] ^= 0x80;
   expect(original.compare(changed), "empty x87 register");
