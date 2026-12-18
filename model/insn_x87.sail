@@ -1005,7 +1005,11 @@ function dispatch_x87(encoded_opcode, pfx) = {
     x87_sw = x87_sw | flags | summary
   };
   if x87_stack_control(encoded_opcode, encoded_modrm) then x87_forget_last()
-  else if ~(x87_control(encoded_opcode, encoded_modrm)) then
-    x87_record_last(encoded_opcode, encoded_modrm, operand, ~(completed));
+  else if ~(x87_control(encoded_opcode, encoded_modrm)) then {
+    // Some unmasked exceptions, including precision, commit a result.
+    // They still record the opcode and operand address.
+    let unmasked = ~(completed) | (~(x87_stack_faulted) & unmasked_flags == bitone);
+    x87_record_last(encoded_opcode, encoded_modrm, operand, unmasked)
+  };
   x87_mmx_last = false
 }

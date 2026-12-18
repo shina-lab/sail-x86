@@ -2355,6 +2355,28 @@ TEST(x87_numerical_status) {
   model.model_fini();
 }
 
+TEST(x87_unmasked_precision_pointers) {
+  x86::Model model;
+  init_model(model);
+  model.zvendor = x86::zVendor_Intel;
+  model.zhas_fdp_excptn_only = true;
+  model.zGPR.data[7] = 0x8000;
+  model.phys_mem.write64(0x8000, 0x3FF8000000000000ULL); // 1.5
+  model.phys_mem.write16(0x8008, 0x035F); // unmask precision
+  const u8 code[] = {
+    0xDB, 0xE3,        // FNINIT
+    0xD9, 0x6F, 0x08,  // FLDCW [RDI+8]
+    0xDD, 0x07,        // FLD qword [RDI]
+    0xDB, 0x5F, 0x10,  // FISTP dword [RDI+16]
+    0xF4,
+  };
+  ASSERT_EQ(run_code(model, 0x5000, code, sizeof(code)), RUN_HALTED);
+  ASSERT_EQ(model.phys_mem.read32(0x8010), 2u);
+  ASSERT_EQ(model.zx87_fop, 0x35Fu);
+  ASSERT_EQ(model.zx87_fdp, 0x8010u);
+  model.model_fini();
+}
+
 TEST(x87_save_restore_large_memory_operand) {
   for (u64 save_addr : {0x8000UL, 0x8FE0UL}) {
     x86::Model model;
@@ -3633,6 +3655,7 @@ int main() {
   run_test_real_mode_iret_no_pop_sp_ss();
   run_test_x87_host_environment();
   run_test_x87_numerical_status();
+  run_test_x87_unmasked_precision_pointers();
   run_test_x87_save_restore_large_memory_operand();
   run_test_real_mode_iret_with_nt();
   run_test_real_mode_int_iret_preserves_regs();
