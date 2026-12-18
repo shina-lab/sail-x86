@@ -527,10 +527,9 @@ function vp2intersect(eb, src1, src2) = {
   var m2 : qword = zeros();
   foreach (i from 0 to ('vl / 'eb - 1)) {
     foreach (j from 0 to ('vl / 'eb - 1)) {
-      if velem('eb, src1, i) == velem('eb, src2, j) then {
-        m1[i] = bitone;
-        m2[j] = bitone
-      }
+      let hit = is_eq(velem('eb, src1, i), velem('eb, src2, j));
+      m1[i] = m1[i] | hit;
+      m2[j] = m2[j] | hit
     }
   };
   (m1, m2)
