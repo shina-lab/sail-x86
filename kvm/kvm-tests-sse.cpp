@@ -1524,6 +1524,21 @@ void add_sse_tests(std::vector<TestCase> &tests) {
     // VCVTPH2PS: VEX.128.66.0F38 13 — no alignment
     // C4 E2 79 13 07: 3-byte VEX, mm=2(0F38), pp=01(66), reg=0, [rdi]
     add_misalign_ok("vcvtph2ps xmm,[rdi] misaligned", {0xC4, 0xE2, 0x79, 0x13, 0x07});
+    for (bool wide : {false, true}) {
+      u8 width = wide ? 16 : 8;
+      for (bool crosses : {false, true}) {
+        TestCase tc;
+        tc.name = std::format("vcvtph2ps m{} {} page end", width * 8,
+                              crosses ? "crosses" : "at");
+        tc.category = "F16C load";
+        tc.code = {0xC4, 0xE2, u8(wide ? 0x7D : 0x79), 0x13, 0x07};
+        tc.initial.rdi = GUEST_MEM_SIZE - width + crosses;
+        tc.enable_paging = true;
+        tc.expect_fault = crosses;
+        tc.expected_vector = crosses ? 14 : -1;
+        tests.push_back(std::move(tc));
+      }
+    }
     // VCVTPS2PH store: VEX.128.66.0F3A 1D — no alignment
     // C4 E3 79 1D 07 03: mm=3(0F3A), pp=01(66), reg=0, [rdi], imm=03
     add_misalign_ok_st("vcvtps2ph [rdi],xmm,trunc misaligned", {0xC4, 0xE3, 0x79, 0x1D, 0x07, 0x03}, 8);

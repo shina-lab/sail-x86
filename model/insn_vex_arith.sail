@@ -167,8 +167,7 @@ function dispatch_vex_0f38_arith(op, pfx) = {
       write_simd(256, dst, avx_vcvtph2ps(src))
     } else {
       // 128-bit: 4 FP16 -> 4 FP32
-      let src : xmmword = decode_vex_src(128, src2);
-      write_simd(128, dst, avx_vcvtph2ps(src[63..0]))
+      write_simd(128, dst, avx_vcvtph2ps(decode_xmm_partial_src(64, src2)))
     }
   },
 
