@@ -2022,8 +2022,8 @@ void add_baseline_tests(std::vector<TestCase> &tests) {
     // the final value of the stack pointer (within the current stack
     // segment) would do so" (SDM Vol.2A ENTER p.3-295; APM Vol.3 ENTER
     // p.183).  The push of RBP goes to the data page and only the final
-    // RSP, 0xFFF8, is below the mapped memory.  Whether the pushed bytes
-    // stay in memory is given by neither manual, so they are not compared.
+    // RSP, 0xFFF8, is below the mapped memory. Compare the pushed bytes
+    // to see whether the store survives the fault on this host.
     {
       TestCase tc = {"enter 0x1010,0 with the final RSP unmapped → #PF", cat,
                      {0xC8, 0x10, 0x10, 0x00},
@@ -2031,7 +2031,6 @@ void add_baseline_tests(std::vector<TestCase> &tests) {
       tc.expect_fault = true;
       tc.expected_vector = 14;
       tc.enable_paging = true;
-      for (u16 i = 0x08; i < 0x10; i++) tc.data_undefined.push_back({i, 0xFF});
       tests.push_back(std::move(tc));
     }
   }

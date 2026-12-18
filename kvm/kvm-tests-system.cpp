@@ -307,7 +307,7 @@ void add_system_tests(std::vector<TestCase> &tests) {
     const u64 EFER_SCE = 0x501;                      // LME + LMA + SCE
     const u64 STAR = (0x43ULL << 48) | (0x08ULL << 32);  // SYSRET: CS 0x53/0x43, SS 0x4B; SYSCALL: CS 0x08, SS 0x10
     auto sys = [&](const std::string &name, std::vector<u8> code, ArchState init,
-                   std::vector<std::pair<u32, u64>> msrs, int vec = -2) -> TestCase & {
+                   std::vector<std::pair<u32, u64>> msrs, int vec = -2) {
       TestCase tc;
       tc.name = name;
       tc.category = cat;
@@ -322,7 +322,6 @@ void add_system_tests(std::vector<TestCase> &tests) {
         tc.expected_vector = vec;
       }
       tests.push_back(std::move(tc));
-      return tests.back();
     };
     // Layout: the instruction at offset 0, a UD2 behind it that only a
     // missing transfer would reach, NOPs, and the transfer target at
@@ -340,17 +339,14 @@ void add_system_tests(std::vector<TestCase> &tests) {
     const std::vector<std::pair<u32, u64>> to_cpl3 = {{MSR_EFER, EFER_SCE}, {MSR_STAR, STAR}};
     // RF in the RFLAGS that SYSCALL saves, where the manuals differ: "R11
     // := RFLAGS" (SDM Vol.2B SYSCALL 4-699), "R11.q = RFLAGS // with rf
-    // cleared" (APM Vol.3 SYSCALL p.486).  The model leaves R11[16]
-    // undefined.
-    const u64 R11_RF = 1ULL << 16;
+    // cleared" (APM Vol.3 SYSCALL p.486). Compare the host's saved R11.
 
     // SYSCALL: RCX := next RIP, R11 := RFLAGS, RFLAGS &= ~FMASK, RIP := LSTAR,
     // CPL stays 0.  IF and DF are set at the call so FMASK's effect shows.
     for (u64 fmask : {0ULL, 0x600ULL}) {
       ArchState s = {.rflags = initial_flags() | 0x600};
       sys(std::format("syscall (FMASK={:#x})", fmask), layout({0x0F, 0x05}, {}), s,
-          {{MSR_EFER, EFER_SCE}, {MSR_STAR, STAR}, {MSR_LSTAR, TARGET}, {MSR_FMASK, fmask}})
-          .undefined.gpr[11] = R11_RF;
+          {{MSR_EFER, EFER_SCE}, {MSR_STAR, STAR}, {MSR_LSTAR, TARGET}, {MSR_FMASK, fmask}});
     }
 
     // SYSRET: RIP := RCX, RFLAGS := (R11 & 3C7FD7H) | 2, CS/SS from STAR[63:48],
@@ -415,8 +411,7 @@ void add_system_tests(std::vector<TestCase> &tests) {
     for (u64 fmask : {0ULL, 0x1C4600ULL}) {
       ArchState s = {.rcx = TARGET, .r11 = 0x3C7ED7};
       sys(std::format("sysretq then syscall at CPL 3 (FMASK={:#x})", fmask), layout(sysretq, {0x0F, 0x05}), s,
-          {{MSR_EFER, EFER_SCE}, {MSR_STAR, STAR}, {MSR_LSTAR, TARGET + 2}, {MSR_FMASK, fmask}})
-          .undefined.gpr[11] = R11_RF;
+          {{MSR_EFER, EFER_SCE}, {MSR_STAR, STAR}, {MSR_LSTAR, TARGET + 2}, {MSR_FMASK, fmask}});
     }
   }
 
