@@ -1530,8 +1530,7 @@ function decode_execute() = {
       // CR0.EM (SDM Vol.3A §2.5, Table 2-2)
       155 => {
         if CR0[1] == 0b1 & CR0[3] == 0b1 then raise_NM();
-        __wait();
-        x87_undefine_cc(0x4700)
+        __wait()
       },
 
       // 9C: PUSHF (default64)

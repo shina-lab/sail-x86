@@ -81,6 +81,21 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
   const F80 five = {0xA000000000000000ull, 0x4001};
   const F80 seven = {0xE000000000000000ull, 0x4001};
 
+  // A status read must expose the same flags to a second reader. Also
+  // check the implicit wait in FSTSW and the conditions left by FLD.
+  {
+    const std::string cat = "x87 condition codes";
+    for (u16 cc : {0x0000, 0x4700}) {
+      auto image = x87_image(0x037F, cc, {five, seven});
+      tests.push_back(x87_case(cat, std::format("fnstsw twice (SW={:04x})", cc),
+                               image, {0xDF, 0xE0, 0x66, 0x89, 0xC3}));  // mov bx, ax
+      tests.push_back(x87_case(cat, std::format("fstsw ax (SW={:04x})", cc),
+                               image, {0x9B}));
+      tests.push_back(x87_case(cat, std::format("fld st(1) (SW={:04x})", cc),
+                               image, {0xD9, 0xC1}));
+    }
+  }
+
   // FSIN, FCOS, FSINCOS and FPTAN take a source in -2^63 < x < 2^63.
   // Outside it, "the C2 flag in the FPU status word is set, and the value
   // in register ST(0) remains unchanged.  The instruction does not raise

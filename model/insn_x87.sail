@@ -11,74 +11,23 @@ register x87_stack_faulted : bool
 // Status word condition code helpers
 // =========================================================================
 
-// Leave the specified condition codes unconstrained without changing TOP,
-// exception flags, or the condition codes defined by the instruction.
-val x87_undefine_cc : word -> unit
-function x87_undefine_cc(mask) =
-  x87_sw = (x87_sw & ~(mask)) | ((undefined : word) & mask)
-
-// The condition codes an instruction leaves undefined (SDM Vol.1 Table 8-1
-// and the individual Vol.2 instruction entries, "FPU Flags Affected"; APM
-// Vol.5, "x87 Condition Code", U).  FCOMI/FUCOMI preserve C0/C2/C3
-// according to their instruction entries, despite the older Vol.1 table.
-val x87_undefined_cc : (byte, byte) -> word
-function x87_undefined_cc(opcode, modrm) = {
-  let reg = unsigned(modrm[5..3]);
-  let mem = modrm[7..6] != 0b11;
-  match unsigned(opcode) {
-    // Arithmetic has undefined C0/C2/C3; comparisons define them.
-    op if op == 216 | op == 220 | op == 222 =>
-      if reg == 2 | reg == 3 then 0x0000 else 0x4500,
-    217 => if mem then match reg {
-      4 => 0x0000,                 // FLDENV loads all condition codes
-      n if n >= 5 => 0x4700,      // FLDCW, FNSTENV, FNSTCW
-      _ => 0x4500,                // FLD, FST, FSTP
-    } else match unsigned(modrm) {
-      208 => 0x4700,              // FNOP
-      n if n == 228 | n == 229 => 0x0000, // FTST, FXAM
-      n if n == 245 | n == 248 => 0x0000, // FPREM1, FPREM
-      n if n == 242 | n == 251 | n == 254 | n == 255 => 0x4100, // trig
-      _ => 0x4500,
-    },
-    218 => if mem then {
-      if reg == 2 | reg == 3 then 0x0000 else 0x4500
-    } else {
-      if reg <= 3 then 0x4500 else 0x0000 // FCMOVcc versus FUCOMPP
-    },
-    219 => if mem | reg <= 3 then 0x4500
-           else if modrm == 0xE2 then 0x4700 // FNCLEX
-           else 0x0000,                    // FNINIT, FCOMI, FUCOMI
-    221 => if mem then match reg {
-      n if n == 4 | n == 6 => 0x0000, // FRSTOR, FNSAVE
-      7 => 0x4700,                // FNSTSW
-      _ => 0x4500,
-    } else match reg {
-      0 => 0x4700,                // FFREE
-      n if n == 4 | n == 5 => 0x0000, // FUCOM, FUCOMP
-      _ => 0x4500,                // FST, FSTP
-    },
-    223 => if mem then 0x4500
-           else if reg == 0 | modrm == 0xE0 then 0x4700 // FFREEP, FNSTSW AX
-           else 0x0000,                    // FCOMIP, FUCOMIP
-    _ => 0x0000,
-  }
-}
-
-// Apply after the instruction completes: stores must save the incoming
-// condition codes, and a fault (#GP, #PF, ...) must not change them.  After
-// an unmasked stack fault, dispatch_x87 applies only x87_undefined_cc.
+// In the executable model Sail's undefined bits become zero. Both tested
+// CPUs retain C0, C2 and C3 across operations such as FLD and FNSTSW
+// that leave those bits architecturally undefined. Preserve them here,
+// and let instructions that produce condition codes update their bits.
+// Finish only successful operations so that a fault preserves the old
+// status and an unmasked stack fault keeps the C1 written by the fault.
 val x87_finish_cc : (byte, byte) -> unit
 function x87_finish_cc(opcode, modrm) = {
   let reg = unsigned(modrm[5..3]);
   let mem = modrm[7..6] != 0b11;
-  x87_undefine_cc(x87_undefined_cc(opcode, modrm));
   // C1 reports a stack fault, as x87_stack_fault set it.  Otherwise it is
   // 0 after the loads, the stores, the arithmetic and the comparisons, FXCH,
   // FCHS, FABS, FINCSTP and FDECSTP, which clear it or set it only for a
   // result the externs rounded up, which they do not report (SDM Vol.2A,
   // each "FPU Flags Affected").  The control instructions, FCMOVcc and FNOP
   // leave it, FXAM and FPREM/FPREM1 set it to a sign or quotient bit, and
-  // FFREE and FFREEP make it undefined (x87_undefined_cc).  Compatibility
+  // FFREE and FFREEP preserve it on both tested CPUs. Compatibility
   // encodings are normalized before reaching this code.
   let keeps_c1 : bool = match unsigned(opcode) {
     217 => if mem then reg >= 4
@@ -89,16 +38,7 @@ function x87_finish_cc(opcode, modrm) = {
     223 => ~(mem) & reg <= 4,
     _ => false,
   };
-  if ~(x87_stack_faulted | keeps_c1) then x87_sw[9] = 0b0;
-  if opcode == 0xD9 & ~(mem) then {
-    match unsigned(modrm) {
-      // C1 is undefined as well when C2 reports a trigonometric source out
-      // of range (Vol.1 Table 8-1, "Undefined if C2 = 1").
-      n if n == 242 | n == 251 | n == 254 | n == 255 =>
-        x87_undefine_cc(0x0200 & sign_extend(16, x87_sw[10])),
-      _ => (),
-    }
-  }
+  if ~(x87_stack_faulted | keeps_c1) then x87_sw[9] = 0b0
 }
 
 // Set x87 status word condition codes C3(14), C2(10), C0(8) from comparison
@@ -1011,12 +951,7 @@ function dispatch_x87(encoded_opcode, pfx) = {
     X87Unmasked() => false,
     e => { x87_sw = saved_sw; throw e },
   };
-  // After an unmasked stack fault the condition codes that the entry calls
-  // undefined are undefined as well: "C0, C2, C3 Undefined." (SDM Vol.2A
-  // FLD, p.3-352, and the other entries) and "C0 U" (APM Vol.5) do not
-  // depend on the exception.  C1 is the fault's (Vol.1 §8.5.1.1).
-  if completed then x87_finish_cc(opcode, modrm)
-  else x87_undefine_cc(x87_undefined_cc(opcode, modrm));
+  if completed then x87_finish_cc(opcode, modrm);
   if x87_stack_control(encoded_opcode, encoded_modrm) then x87_forget_last()
   else if ~(x87_control(encoded_opcode, encoded_modrm)) then
     x87_record_last(encoded_opcode, encoded_modrm, operand, ~(completed));
