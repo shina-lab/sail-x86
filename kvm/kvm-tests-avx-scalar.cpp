@@ -13,6 +13,10 @@ void add_avx_scalar_tests(std::vector<TestCase> &tests) {
     ArchState merge = s;
     s = with_vector_inputs(s, 0x6);
     e.LL = 0;
+    // Arithmetic uses vvvv for the high bits. VMOVSS/SD have a
+    // separate two-operand load encoding tested below.
+    if (e.opcode != 0x10)
+      add_evex_page_tests(tests, cat, name, e, GUEST_MEM_SIZE, 2, 1);
     // No mask
     e.aaa = 0; e.z = false;
     tests.push_back({std::string(name) + " xmm", cat, e.encode_rr(), s, FL_ALL, 0x7, false});

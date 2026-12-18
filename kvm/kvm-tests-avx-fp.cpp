@@ -71,6 +71,9 @@ void add_avx_fp_tests(std::vector<TestCase> &tests) {
     ArchState sm = s;
     sm.rdi = DATA_ADDR;
     add_evex_rm_tests(tests, cat, name, e, sm, 0x2, zmm_to_data(s.xmm[2]), 0x55);
+    // Only the element-wise cases, excluding VUNPCKL/H.
+    if (opcode != 0x14 && opcode != 0x15)
+      add_evex_page_tests(tests, cat, name, e, GUEST_MEM_SIZE - 8, 1, 2);
 
     // broadcast f64 from [rdi]
     double bcast_val = 42.0;
@@ -93,6 +96,8 @@ void add_avx_fp_tests(std::vector<TestCase> &tests) {
     ArchState sm = s;
     sm.rdi = DATA_ADDR;
     add_evex_rm_tests(tests, cat, name, e, sm, 0x2, zmm_to_data(s.xmm[2]), 0x5555);
+    if (opcode != 0x14 && opcode != 0x15)
+      add_evex_page_tests(tests, cat, name, e, GUEST_MEM_SIZE - 4, 1, 2);
 
     float bcast_val = 42.0f;
     std::vector<u8> bdata(4);
@@ -196,6 +201,7 @@ void add_avx_fp_tests(std::vector<TestCase> &tests) {
     memcpy(s.xmm[1].q, vals, 64);
     for (int i = 0; i < 8; i++) s.xmm[0].q[i] = 0xDEADDEADDEADDEAD;
     add_evex_rr_tests(tests, cat, "VSQRTPD", e, s, 0x2, 0x55);
+    add_evex_page_tests(tests, cat, "VSQRTPD", e, GUEST_MEM_SIZE - 8, 1, 2);
     add_vok("VSQRTPD xmm,[rdi] misaligned", vex_un(1, 0x51, false));
     add_vok("VSQRTPD ymm,[rdi] misaligned", vex_un(1, 0x51, true));
   }
@@ -210,6 +216,7 @@ void add_avx_fp_tests(std::vector<TestCase> &tests) {
     memcpy(s.xmm[1].q, vals, 64);
     for (int i = 0; i < 8; i++) s.xmm[0].q[i] = 0xDEADDEADDEADDEAD;
     add_evex_rr_tests(tests, cat, "VSQRTPS", e, s, 0x2, 0x5555);
+    add_evex_page_tests(tests, cat, "VSQRTPS", e, GUEST_MEM_SIZE - 4, 1, 2);
     add_vok("VSQRTPS xmm,[rdi] misaligned", vex_un(0, 0x51, false));
     add_vok("VSQRTPS ymm,[rdi] misaligned", vex_un(0, 0x51, true));
     // VEX scalar sqrt — no alignment

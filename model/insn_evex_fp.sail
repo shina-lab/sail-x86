@@ -3,48 +3,22 @@
 // FP mov, arithmetic, compare, and convert instructions.
 // Called from dispatch_evex_0f in insn_evex_dispatch.sail.
 
-// EVEX FP binary arithmetic helpers for PS/PD/SS/SD.
-// evex_fp_binop_er: with {er} rounding control (ADD/MUL/SUB/DIV).
-// evex_fp_binop: without {er} (MIN/MAX).
-val evex_fp_binop_er : (PackedBinOp, simd_idx, XRM, MandatoryPrefix, Prefixes, range(0, 3)) -> unit
-function evex_fp_binop_er(op, dst, src, mp, pfx, eff_ll) = match mp {
-  MP_NONE => {
+// Binary FP operations use the effective vector length after decoding
+// embedded rounding (ADD/MUL/SUB/DIV) or SAE (MIN/MAX). In a scalar
+// operation only mask bit zero controls the read and the arithmetic.
+val evex_fp_binop : (PackedBinOp, simd_idx, XRM, MandatoryPrefix, Prefixes, range(0, 3)) -> unit
+function evex_fp_binop(op, dst, src, mp, pfx, eff_ll) = {
+  let 'eb = evex_elem(pfx);
+  if mp == MP_F3 | mp == MP_F2 then {
+    let a : xmmword = read_simd(pfx.evex_vvvvv);
+    let lo : bits('eb) = packed_elem_op(op, a[('eb - 1)..0], evex_scalar_src(eb, src, pfx));
+    evex_write_scalar(dst, a[127..'eb] @ lo, pfx, eb)
+  } else {
     let vl = ll_to_vl(eff_ll);
-    evex_write(dst, evex_wmask(pfx, vl / 32), packed_binop(op, 32, read_simd(vl, pfx.evex_vvvvv), evex_bcast_src(src, pfx, 32)))
-  },
-  MP_66 => {
-    let vl = ll_to_vl(eff_ll);
-    evex_write(dst, evex_wmask(pfx, vl / 64), packed_binop(op, 64, read_simd(vl, pfx.evex_vvvvv), evex_bcast_src(src, pfx, 64)))
-  },
-  MP_F3 => {
-    let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-    evex_write_scalar(dst, src1[127..32] @ packed_elem_op(op, src1[31..0], decode_scalar_src(32, src)), pfx, 32)
-  },
-  MP_F2 => {
-    let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-    evex_write_scalar(dst, src1[127..64] @ packed_elem_op(op, src1[63..0], decode_scalar_src(64, src)), pfx, 64)
-  },
-}
-
-// MIN/MAX have {sae}: see evex_sae_ll.
-val evex_fp_binop : (PackedBinOp, simd_idx, XRM, MandatoryPrefix, Prefixes) -> unit
-function evex_fp_binop(op, dst, src, mp, pfx) = match mp {
-  MP_NONE => {
-    let vl = ll_to_vl(evex_sae_ll(pfx, src));
-    evex_write(dst, evex_wmask(pfx, vl / 32), packed_binop(op, 32, read_simd(vl, pfx.evex_vvvvv), evex_bcast_src(src, pfx, 32)))
-  },
-  MP_66 => {
-    let vl = ll_to_vl(evex_sae_ll(pfx, src));
-    evex_write(dst, evex_wmask(pfx, vl / 64), packed_binop(op, 64, read_simd(vl, pfx.evex_vvvvv), evex_bcast_src(src, pfx, 64)))
-  },
-  MP_F3 => {
-    let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-    evex_write_scalar(dst, src1[127..32] @ packed_elem_op(op, src1[31..0], decode_scalar_src(32, src)), pfx, 32)
-  },
-  MP_F2 => {
-    let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-    evex_write_scalar(dst, src1[127..64] @ packed_elem_op(op, src1[63..0], decode_scalar_src(64, src)), pfx, 64)
-  },
+    let a = read_simd(vl, pfx.evex_vvvvv);
+    let b = evex_masked_src(vl, src, pfx, eb);
+    evex_write(dst, evex_wmask(pfx, vl / eb), packed_binop(op, eb, a, b))
+  }
 }
 
 // VMOVSLDUP — Duplicate Even-Indexed Single-FP Values (per 128-bit lane)
@@ -719,7 +693,7 @@ function dispatch_evex_fp(op, pfx) = {
     let dst = evex_reg_idx(modrm, pfx);
     let src = modrm_xrm_evex(modrm, pfx, evex_fp_disp_n(mp, pfx));
     let (eff_ll, saved_mxcsr) = evex_begin_rc_xrm(pfx, src);
-    evex_fp_binop_er(PB_FAdd, dst, src, mp, pfx, eff_ll);
+    evex_fp_binop(PB_FAdd, dst, src, mp, pfx, eff_ll);
     evex_end_rc(saved_mxcsr)
   },
 
@@ -729,7 +703,7 @@ function dispatch_evex_fp(op, pfx) = {
     let dst = evex_reg_idx(modrm, pfx);
     let src = modrm_xrm_evex(modrm, pfx, evex_fp_disp_n(mp, pfx));
     let (eff_ll, saved_mxcsr) = evex_begin_rc_xrm(pfx, src);
-    evex_fp_binop_er(PB_FMul, dst, src, mp, pfx, eff_ll);
+    evex_fp_binop(PB_FMul, dst, src, mp, pfx, eff_ll);
     evex_end_rc(saved_mxcsr)
   },
 
@@ -834,28 +808,16 @@ function dispatch_evex_fp(op, pfx) = {
     let dst = evex_reg_idx(modrm, pfx);
     let src = modrm_xrm_evex(modrm, pfx, evex_fp_disp_n(mp, pfx));
     let (eff_ll, saved_mxcsr) = evex_begin_rc_xrm(pfx, src);
-    evex_fp_binop_er(PB_FSub, dst, src, mp, pfx, eff_ll);
+    evex_fp_binop(PB_FSub, dst, src, mp, pfx, eff_ll);
     evex_end_rc(saved_mxcsr)
   },
 
   // 0F 54: VANDPS/PD / 0F 55: VANDNPS/PD / 0F 56: VORPS/PD / 0F 57: VXORPS/PD (EVEX bitwise)
   op if 84 <= op & op <= 87 => {
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-    let is_mem : bool = match src { XRM_mem(_) => true, _ => false };
-    let vl = evex_vl(pfx);
-    let eb = evex_elem(pfx);
-    let src1 = read_simd(vl, pfx.evex_vvvvv);
-    let src2 = evex_bcast_src(vl, src, pfx, eb);
-    let mask = evex_wmask(pfx, vl / eb);
-    match op {
-      84 => evex_write(dst, mask, src1 & src2),
-      85 => evex_write(dst, mask, ~(src1) & src2),
-      86 => evex_write(dst, mask, src1 | src2),
-      87 => evex_write(dst, mask, src1 ^ src2),
-      _  => (),
-    }
+    let bop : PackedBinOp = match op {
+      84 => PB_And, 85 => PB_Andn, 86 => PB_Or, _ => PB_Xor,
+    };
+    evex_exec_binop(bop, evex_elem(pfx), pfx)
   },
 
   // 0F 78: VCVTTPS2UDQ (NP,W0) / VCVTTPD2UDQ (NP,W1) / VCVTTSS2USI (F3) / VCVTTSD2USI (F2)
@@ -1129,38 +1091,19 @@ function dispatch_evex_fp(op, pfx) = {
     }
   },
 
-  // 0F 6F: VMOVDQA32/VMOVDQA64/VMOVDQU32/VMOVDQU64 (EVEX load)
-  // 0F 51: VSQRTPS (NP) / VSQRTPD (66) — supports {er} at 512-bit
+  // 0F 51: VSQRTPS/PD/SS/SD — supports {er}
   81 => {
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, evex_fp_disp_n(mp, pfx));
+    let (dst, src) = fetch_modrm_evex(pfx, evex_fp_disp_n(mp, pfx));
     let (eff_ll, saved_mxcsr) = evex_begin_rc_xrm(pfx, src);
-    match mp {
-      // VSQRTPS xmm1/ymm1/zmm1, xmm2/ymm2/zmm2/m128/m256/m512
-      MP_NONE => {
-        let vl = ll_to_vl(eff_ll);
-        let mask = evex_wmask(pfx, vl / 32);
-        evex_write(dst, mask, packed_unop(PU_FSqrt, 32, evex_bcast_src(vl, src, pfx, 32)))
-      },
-      // VSQRTPD xmm1/ymm1/zmm1, xmm2/ymm2/zmm2/m128/m256/m512
-      MP_66 => {
-        let vl = ll_to_vl(eff_ll);
-        let mask = evex_wmask(pfx, vl / 64);
-        evex_write(dst, mask, packed_unop(PU_FSqrt, 64, evex_bcast_src(vl, src, pfx, 64)))
-      },
-      // VSQRTSS (scalar f32, EVEX) — supports {er}
-      MP_F3 => {
-        let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-        let src2_f32 : dword = decode_scalar_src(src);
-        evex_write_scalar(dst, src1[127..32] @ fp_sqrt(src2_f32), pfx, 32)
-      },
-      // VSQRTSD (scalar f64, EVEX) — supports {er}
-      MP_F2 => {
-        let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-        let src2_f64 : qword = decode_scalar_src(src);
-        evex_write_scalar(dst, src1[127..64] @ fp_sqrt(src2_f64), pfx, 64)
-      },
+    let 'eb = evex_elem(pfx);
+    if mp == MP_F3 | mp == MP_F2 then {
+      let a : xmmword = read_simd(pfx.evex_vvvvv);
+      let lo : bits('eb) = fp_sqrt(evex_scalar_src(eb, src, pfx));
+      evex_write_scalar(dst, a[127..'eb] @ lo, pfx, eb)
+    } else {
+      let vl = ll_to_vl(eff_ll);
+      let b = evex_masked_src(vl, src, pfx, eb);
+      evex_write(dst, evex_wmask(pfx, vl / eb), packed_unop(PU_FSqrt, eb, b))
     };
     evex_end_rc(saved_mxcsr)
   },
@@ -1170,7 +1113,7 @@ function dispatch_evex_fp(op, pfx) = {
     let modrm = fetch(1);
     let dst = evex_reg_idx(modrm, pfx);
     let src = modrm_xrm_evex(modrm, pfx, evex_fp_disp_n(mp, pfx));
-    evex_fp_binop(PB_FMin, dst, src, mp, pfx)
+    evex_fp_binop(PB_FMin, dst, src, mp, pfx, evex_sae_ll(pfx, src))
   },
 
   // 0F 5E: VDIVPS/PD/SS/SD (EVEX) — supports {er}
@@ -1179,7 +1122,7 @@ function dispatch_evex_fp(op, pfx) = {
     let dst = evex_reg_idx(modrm, pfx);
     let src = modrm_xrm_evex(modrm, pfx, evex_fp_disp_n(mp, pfx));
     let (eff_ll, saved_mxcsr) = evex_begin_rc_xrm(pfx, src);
-    evex_fp_binop_er(PB_FDiv, dst, src, mp, pfx, eff_ll);
+    evex_fp_binop(PB_FDiv, dst, src, mp, pfx, eff_ll);
     evex_end_rc(saved_mxcsr)
   },
 
@@ -1188,7 +1131,7 @@ function dispatch_evex_fp(op, pfx) = {
     let modrm = fetch(1);
     let dst = evex_reg_idx(modrm, pfx);
     let src = modrm_xrm_evex(modrm, pfx, evex_fp_disp_n(mp, pfx));
-    evex_fp_binop(PB_FMax, dst, src, mp, pfx)
+    evex_fp_binop(PB_FMax, dst, src, mp, pfx, evex_sae_ll(pfx, src))
   },
 
   // 0F 60: VPUNPCKLBW (66, EVEX) [BW]

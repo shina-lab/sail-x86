@@ -228,6 +228,15 @@ function evex_compress_wmask(pfx, n) = {
   }
 }
 
+// Only a memory operand needs a conditional read. Register operands
+// are always available and writeback already applies the writemask.
+val evex_scalar_src : forall 'eb, 'eb in {16, 32, 64}.
+  (implicit('eb), XRM, Prefixes) -> bits('eb)
+function evex_scalar_src(eb, src, pfx) = match src {
+  XRM_mem(m) => if evex_kmask64(pfx)[0] == bitone then read_mem(eb, m) else zeros(),
+  XRM_reg(xi) => ZMM[xi][('eb - 1)..0],
+}
+
 // Scalar writemask write: only the lowest 'eb bits are subject to masking,
 // upper XMM bits always come from result (src1).
 val evex_write_scalar : forall 'eb, 'eb in {16, 32, 64}.
