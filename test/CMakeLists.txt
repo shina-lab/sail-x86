@@ -180,6 +180,11 @@ add_test(
   NAME x87-test
   COMMAND ${SIM} ${CMAKE_CURRENT_BINARY_DIR}/x87-test
 )
+# The user-mode emulator exits with 128 + the fault vector (#MF = 16).
+add_test(
+  NAME x87-pending-exception
+  COMMAND sh -c "${SIM} ${CMAKE_CURRENT_BINARY_DIR}/x87-test mf; test $? -eq 144"
+)
 
 # Test: AVX-512 instructions
 add_test(

@@ -71,6 +71,7 @@ int main(int argc, char *argv[], char *envp[]) {
   model.zcur_cpl = 3;
   model.zSegCache.data[x86::SEG_CS].zseg_l = 1;
   model.zEFER = 0x0000000000000D01;  // SCE | LME | LMA | NXE
+  model.zCR0 |= 1ULL << 5;  // NE: deliver pending x87 exceptions as #MF
   model.zCR4 = model.zCR4 | (1ULL << 16);  // FSGSBASE
 
   ElfLoadResult elf = load_elf(model, elf_path);

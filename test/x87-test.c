@@ -395,6 +395,15 @@ __asm__(
 );
 
 static void do_tests(u64 *sp) {
+  // Run the fault case separately since it terminates the process.
+  if (sp[0] == 2) {
+    const char *arg = (const char *)sp[2];
+    if (arg[0] == 'm' && arg[1] == 'f' && !arg[2]) {
+      const u16 cw = 0x037E; // unmask invalid operation
+      __asm__ volatile("fldcw %0; fld1; fchs; fsqrt; fwait" : : "m"(cw) : "st");
+      syscall1(SYS_exit, 1); // FWAIT should have raised #MF
+    }
+  }
   print("# x87 FPU tests\n");
 
   test_fld_fst();
