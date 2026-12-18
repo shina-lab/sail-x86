@@ -265,11 +265,11 @@ function dispatch_evex_fp(op, pfx) = {
       // VMOVUPS/VMOVUPD
       MP_NONE => {
         let vl = evex_vl(pfx);
-        evex_write(dst, evex_wmask(pfx, vl / 32), evex_move_src(vl, src2, pfx, 32))
+        evex_write(dst, evex_wmask(pfx, vl / 32), evex_masked_src(vl, src2, pfx, 32))
       },
       MP_66 => {
         let vl = evex_vl(pfx);
-        evex_write(dst, evex_wmask(pfx, vl / 64), evex_move_src(vl, src2, pfx, 64))
+        evex_write(dst, evex_wmask(pfx, vl / 64), evex_masked_src(vl, src2, pfx, 64))
       },
       MP_F3 => evex_mov_scalar(dst, src2, pfx, 32),
       MP_F2 => evex_mov_scalar(dst, src2, pfx, 64),
@@ -537,7 +537,7 @@ function dispatch_evex_fp(op, pfx) = {
     let vl = evex_vl(pfx);
     match src2 { XRM_mem(m) => check_alignment(m, vl / 8), _ => () };
     let eb = evex_elem(pfx);
-    evex_write(dst, evex_wmask(pfx, vl / eb), evex_move_src(vl, src2, pfx, eb))
+    evex_write(dst, evex_wmask(pfx, vl / eb), evex_masked_src(vl, src2, pfx, eb))
   },
 
   // 0F 29: VMOVAPS/VMOVAPD (EVEX store)

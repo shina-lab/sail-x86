@@ -167,23 +167,23 @@ function dispatch_evex_int(op, pfx) = {
     match (mp, rm) { (MP_66, XRM_mem(m)) => check_alignment(m, vl / 8), _ => () };
     let eb : {8, 16, 32, 64} = if mp == MP_F2 then evex_elem_bw(pfx) else evex_elem(pfx);
     let wm = evex_wmask(pfx, vl / eb);
-    if op == 111 then evex_write(r, wm, evex_move_src(vl, rm, pfx, eb))
+    if op == 111 then evex_write(r, wm, evex_masked_src(vl, rm, pfx, eb))
     else evex_write_rm(rm, pfx, wm, read_simd(vl, r))
   },
 
   // 0F DB: VPANDD/Q (66) / 0F EB: VPORD/Q (66) / 0F EF: VPXORD/Q (66)
-  219 => { if mp != MP_66 then raise_UD(); evex_exec_binop_bcast(PB_And, evex_elem(pfx), pfx) },
-  235 => { if mp != MP_66 then raise_UD(); evex_exec_binop_bcast(PB_Or,  evex_elem(pfx), pfx) },
-  239 => { if mp != MP_66 then raise_UD(); evex_exec_binop_bcast(PB_Xor, evex_elem(pfx), pfx) },
+  219 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_And, evex_elem(pfx), pfx) },
+  235 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_Or,  evex_elem(pfx), pfx) },
+  239 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_Xor, evex_elem(pfx), pfx) },
 
   // 0F FE: VPADDD (EVEX, 66 prefix, W0)
-  254 => { if mp != MP_66 then raise_UD(); evex_exec_binop_bcast(PB_Add, 32, pfx) },
+  254 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_Add, 32, pfx) },
   // 0F FA: VPSUBD (EVEX, 66 prefix, W0)
-  250 => { if mp != MP_66 then raise_UD(); evex_exec_binop_bcast(PB_Sub, 32, pfx) },
+  250 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_Sub, 32, pfx) },
   // 0F D4: VPADDQ (EVEX, 66 prefix, W1)
-  212 => { if mp != MP_66 then raise_UD(); evex_exec_binop_bcast(PB_Add, 64, pfx) },
+  212 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_Add, 64, pfx) },
   // 0F FB: VPSUBQ (EVEX, 66 prefix, W1)
-  251 => { if mp != MP_66 then raise_UD(); evex_exec_binop_bcast(PB_Sub, 64, pfx) },
+  251 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_Sub, 64, pfx) },
 
   // 0F 6E: VMOVD (66, W=0) / VMOVQ (66, W=1) — load from GPR/mem to XMM.
   // VMOVQ is VMOVD outside 64-bit mode, disp8*N included (vex_gpr_size).
@@ -259,7 +259,7 @@ function dispatch_evex_int(op, pfx) = {
   252 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_Add, 8, pfx) },
 
   // 0F DF: VPANDND (66,W0) / VPANDNQ (66,W1)
-  223 => { if mp != MP_66 then raise_UD(); evex_exec_binop_bcast(PB_Andn, evex_elem(pfx), pfx) },
+  223 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_Andn, evex_elem(pfx), pfx) },
 
   // 0F FD: VPADDW (66, EVEX) [BW]
   253 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_Add, 16, pfx) },
@@ -294,7 +294,7 @@ function dispatch_evex_int(op, pfx) = {
   // 0F E3: VPAVGW (66, EVEX) [BW]
   227 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_Avg, 16, pfx) },
   // 0F F4: VPMULUDQ (66, EVEX, W1) [F] — supports m64bcst
-  244 => { if mp != MP_66 then raise_UD(); evex_exec_binop_bcast(PB_Pmuludq, 64, pfx) },
+  244 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_Pmuludq, 64, pfx) },
   // 0F F5: VPMADDWD (66, EVEX) [BW]
   245 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_Pmaddwd, 32, pfx) },
   // 0F F6: VPSADBW (66, EVEX) [BW] — no writemask

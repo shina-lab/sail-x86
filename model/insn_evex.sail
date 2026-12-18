@@ -140,11 +140,16 @@ function evex_kmask64(pfx) = {
   sign_extend(is_zero(to_bits(3, pfx.evex_aaa))) | read_kreg(pfx.evex_aaa)
 }
 
-// A masked move checks each selected memory element separately.  An
-// unmasked move checks the entire vector as one access.
-val evex_move_src : forall 'vl 'eb, 'vl in {128, 256, 512} & 'eb in {8, 16, 32, 64}.
+// For element-wise operations, each enabled destination element needs
+// the corresponding source element. A broadcast needs its one source
+// element if any mask bit within the vector length is set.
+val evex_masked_src : forall 'vl 'eb, 'vl in {128, 256, 512} & 'eb in {8, 16, 32, 64}.
   (implicit('vl), XRM, Prefixes, int('eb)) -> bits('vl)
-function evex_move_src(vl, src, pfx, eb) = match src {
+function evex_masked_src(vl, src, pfx, eb) = match src {
+  XRM_mem(m) if pfx.evex_b => {
+    let mask = evex_kmask64(pfx)[('vl / 'eb - 1)..0];
+    if unsigned(mask) == 0 then zeros() else broadcast(vl, read_mem(eb, m))
+  },
   XRM_mem(m) if pfx.evex_aaa != 0 => simd_masked_load(vl, m, read_kreg(pfx.evex_aaa), eb),
   _ => evex_src(vl, src),
 }
@@ -335,34 +340,15 @@ function evex_end_rc(saved) = __ldmxcsr(saved)
 
 // EVEX dispatch helpers — absorb common modrm + mask + write pattern
 
-// 3-operand EVEX binop with broadcast: dst = op(vvvvv, bcast_src) {mask}
-// eb must be 32 or 64 (broadcast is only for dword/qword elements).
-val evex_exec_binop_bcast : (PackedBinOp, {32, 64}, Prefixes) -> unit
-function evex_exec_binop_bcast(op, eb, pfx) = {
-  let modrm = fetch(1);
-  let dst = evex_reg_idx(modrm, pfx);
-  let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-  let vl = evex_vl(pfx);
-  // vl in {128,256,512}, eb in {32,64} → vl/eb in {2,4,8,16}
-  let nm : range(2, 16) = vl / eb;
-  assert(nm == 2 | nm == 4 | nm == 8 | nm == 16);
-  let a = read_simd(vl, pfx.evex_vvvvv);
-  let b = evex_bcast_src(vl, src, pfx, eb);
-  evex_write(dst, evex_wmask(pfx, nm), packed_binop(op, eb, a, b))
-}
-
-// 3-operand EVEX binop without broadcast (byte/word): dst = op(vvvvv, src) {mask}
-val evex_exec_binop : (PackedBinOp, {8, 16, 32, 64, 128}, Prefixes) -> unit
+// 3-operand EVEX binop: dst = op(vvvvv, src) {mask}. The form check
+// allows EVEX.b only for instructions that support broadcast.
+val evex_exec_binop : (PackedBinOp, {8, 16, 32, 64}, Prefixes) -> unit
 function evex_exec_binop(op, eb, pfx) = {
-  let modrm = fetch(1);
-  let dst = evex_reg_idx(modrm, pfx);
-  let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
+  let (dst, src) = fetch_modrm_evex(pfx, evex_full_disp_n(pfx));
   let vl = evex_vl(pfx);
-  let nm : range(1, 64) = vl / eb;
-  assert(nm == 1 | nm == 2 | nm == 4 | nm == 8 | nm == 16 | nm == 32 | nm == 64);
   let a = read_simd(vl, pfx.evex_vvvvv);
-  let b = evex_src(vl, src);
-  evex_write(dst, evex_wmask(pfx, nm), packed_binop(op, eb, a, b))
+  let b = evex_masked_src(vl, src, pfx, eb);
+  evex_write(dst, evex_wmask(pfx, vl / eb), packed_binop(op, eb, a, b))
 }
 
 // 2-operand EVEX unop with broadcast: dst = op(bcast_src) {mask}

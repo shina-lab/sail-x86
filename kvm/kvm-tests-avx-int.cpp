@@ -127,6 +127,22 @@ void add_avx_int_tests(std::vector<TestCase> &tests) {
       add_vok("VPSUBQ xmm,[rdi] misaligned", vex_bin(1, 0xFB, false), {1});
     }
 
+    // The first addend from memory fits at the end of the page, the
+    // second does not. A broadcast reads one element for any active lane.
+    {
+      Evex e; e.pp = 1; e.LL = 2; e.vvvv = 1;
+      e.opcode = 0xFC;
+      add_evex_page_tests(tests, cat, "VPADDB", e, GUEST_MEM_SIZE - 1, 1, 2);
+      e.opcode = 0xFD;
+      add_evex_page_tests(tests, cat, "VPADDW", e, GUEST_MEM_SIZE - 2, 1, 2);
+      e.opcode = 0xFE;
+      add_evex_page_tests(tests, cat, "VPADDD", e, GUEST_MEM_SIZE - 4, 1, 2);
+      e.b = true;
+      add_evex_page_tests(tests, cat, "VPADDD zmm {1toN}", e, GUEST_MEM_SIZE, 0x10000, 0x8000);
+      e.opcode = 0xD4; e.W = true; e.b = false;
+      add_evex_page_tests(tests, cat, "VPADDQ", e, GUEST_MEM_SIZE - 8, 1, 2);
+    }
+
     // VPSHUFB shuffles within each 128-bit lane, with one mask bit per byte.
     {
       ArchState s;

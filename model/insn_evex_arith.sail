@@ -195,7 +195,7 @@ function dispatch_evex_arith(op, pfx) = {
   // 0F38 39: VPMINSD (66,W0) / VPMINSQ (66,W1) [F] / VPMOVD2M (F3,W0) / VPMOVQ2M (F3,W1) [DQ]
   57 => {
     if mp == MP_66 then {
-      evex_exec_binop_bcast(PB_MinS, evex_elem(pfx), pfx)
+      evex_exec_binop(PB_MinS, evex_elem(pfx), pfx)
     } else if mp == MP_F3 then {
       // VPMOVD2M (W0) / VPMOVQ2M (W1): vector -> mask register
       let modrm = fetch(1);
@@ -211,7 +211,7 @@ function dispatch_evex_arith(op, pfx) = {
 
   // 0F38 3A: VPBROADCASTMW2D (F3,W0) [CD]
   // 0F38 3B: VPMINUD (66, W=0) / VPMINUQ (66, W=1)
-  59 => { if mp != MP_66 then raise_UD(); evex_exec_binop_bcast(PB_MinU, evex_elem(pfx), pfx) },
+  59 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_MinU, evex_elem(pfx), pfx) },
 
   // 0F38 2B: VPACKUSDW (66,W0) [BW] — supports m32bcst
   43 => {
@@ -227,11 +227,11 @@ function dispatch_evex_arith(op, pfx) = {
   // 0F38 3C: VPMAXSB (66) [BW]
   60 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_MaxS, 8, pfx) },
   // 0F38 3D: VPMAXSD (66,W0) / VPMAXSQ (66,W1) [F]
-  61 => { if mp != MP_66 then raise_UD(); evex_exec_binop_bcast(PB_MaxS, evex_elem(pfx), pfx) },
+  61 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_MaxS, evex_elem(pfx), pfx) },
   // 0F38 3E: VPMAXUW (66) [BW]
   62 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_MaxU, 16, pfx) },
   // 0F38 3F: VPMAXUD (66,W0) / VPMAXUQ (66,W1) [F]
-  63 => { if mp != MP_66 then raise_UD(); evex_exec_binop_bcast(PB_MaxU, evex_elem(pfx), pfx) },
+  63 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_MaxU, evex_elem(pfx), pfx) },
 
   // 0F38 7A: VPBROADCASTB from GPR (66, W=0)
   // r/m field selects a GPR (mod=11 always for this opcode)
@@ -244,7 +244,7 @@ function dispatch_evex_arith(op, pfx) = {
   // 0F38 28: VPMULDQ (66,W1) [F] / VPMOVM2B (F3,W0) / VPMOVM2W (F3,W1) [BW]
   40 => {
     if mp == MP_66 then {
-      evex_exec_binop_bcast(PB_Pmuldq, 64, pfx)
+      evex_exec_binop(PB_Pmuldq, 64, pfx)
     } else if mp == MP_F3 then {
       // VPMOVM2B (W0) / VPMOVM2W (W1): mask register -> vector
       let modrm = fetch(1);
@@ -259,7 +259,7 @@ function dispatch_evex_arith(op, pfx) = {
   },
 
   // 0F38 40: VPMULLD (66,W0) / VPMULLQ (66,W1) [F/DQ]
-  64 => { if mp != MP_66 then raise_UD(); evex_exec_binop_bcast(PB_MulLow, evex_elem(pfx), pfx) },
+  64 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_MulLow, evex_elem(pfx), pfx) },
 
   // 0F38 1C: VPABSB (66) [BW]
   28 => { if mp != MP_66 then raise_UD(); evex_exec_unop(PU_Abs, 8, pfx)
@@ -332,7 +332,7 @@ function dispatch_evex_arith(op, pfx) = {
   // 0F38 14: VPRORVD (66,W0) / VPRORVQ (66,W1) [F] / VPMOVUSQW (F3) [F]
   20 => {
     if mp == MP_66 then {
-      evex_exec_binop_bcast(PB_Ror, evex_elem(pfx), pfx)
+      evex_exec_binop(PB_Ror, evex_elem(pfx), pfx)
     } else if mp == MP_F3 then {
       let modrm = fetch(1);
       evex_exec_narrow_store(PN_SatU, 64, 16, modrm, pfx)
@@ -343,7 +343,7 @@ function dispatch_evex_arith(op, pfx) = {
   // 0F38 15: VPROLVD (66,W0) / VPROLVQ (66,W1) [F] / VPMOVUSQD (F3) [F]
   21 => {
     if mp == MP_66 then {
-      evex_exec_binop_bcast(PB_Rol, evex_elem(pfx), pfx)
+      evex_exec_binop(PB_Rol, evex_elem(pfx), pfx)
     } else if mp == MP_F3 then {
       let modrm = fetch(1);
       evex_exec_narrow_store(PN_SatU, 64, 32, modrm, pfx)
@@ -496,11 +496,11 @@ function dispatch_evex_arith(op, pfx) = {
   },
 
   // 0F38 45: VPSRLVD (66,W0) / VPSRLVQ (66,W1) [F]
-  69 => { if mp != MP_66 then raise_UD(); evex_exec_binop_bcast(PB_Srl, evex_elem(pfx), pfx) },
+  69 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_Srl, evex_elem(pfx), pfx) },
   // 0F38 46: VPSRAVD (66,W0) / VPSRAVQ (66,W1) [F]
-  70 => { if mp != MP_66 then raise_UD(); evex_exec_binop_bcast(PB_Sra, evex_elem(pfx), pfx) },
+  70 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_Sra, evex_elem(pfx), pfx) },
   // 0F38 47: VPSLLVD (66,W0) / VPSLLVQ (66,W1) [F]
-  71 => { if mp != MP_66 then raise_UD(); evex_exec_binop_bcast(PB_Sll, evex_elem(pfx), pfx) },
+  71 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_Sll, evex_elem(pfx), pfx) },
 
   // 0F38 35: VPMOVZXDQ (66) [F] / VPMOVQD (F3) [F]
   53 => {
