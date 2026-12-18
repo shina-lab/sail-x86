@@ -127,32 +127,17 @@ function dispatch_evex_arith(op, pfx) = {
   let mp = get_mandatory_prefix(pfx);
 
   match op {
-  // 0F38 26: VPTESTMB (66, W=0) / VPTESTMW (66, W=1) / VPTESTNMB (F3, W=0) / VPTESTNMW (F3, W=1)
-  38 => {
-    let modrm = fetch(1);
-    let dst_k : range(0, 7) = evex_kreg_dest(modrm);
-    let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
+  // 0F38 26/27: VPTESTM (66) and VPTESTNM (F3), byte through qword.
+  op if op == 38 | op == 39 => {
     if mp != MP_66 & mp != MP_F3 then raise_UD();
-    let neg_bit : bit = bool_to_bit(mp == MP_F3);
-    let eb = evex_elem_bw(pfx);
-    let vl = evex_vl(pfx);
-    let src1 = read_simd(vl, pfx.evex_vvvvv);
-    let src2 = evex_src(vl, src);
-    let k_mask : qword = avx_ptestm(eb, src1, src2, neg_bit) & evex_kmask64(pfx);
-    write_kreg(dst_k, k_mask)
-  },
-
-  // 0F38 27: VPTESTMD (66, W=0) / VPTESTMQ (66, W=1) / VPTESTNMD (F3, W=0) / VPTESTNMQ (F3, W=1)
-  39 => {
     let modrm = fetch(1);
-    let dst_k : range(0, 7) = evex_kreg_dest(modrm);
+    let dst_k = evex_kreg_dest(modrm);
     let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-    if mp != MP_66 & mp != MP_F3 then raise_UD();
-    let neg_bit : bit = bool_to_bit(mp == MP_F3);
-    let eb = evex_elem(pfx);
+    let eb : {8, 16, 32, 64} = if op == 38 then evex_elem_bw(pfx) else evex_elem(pfx);
     let vl = evex_vl(pfx);
-    let k_mask : qword = avx_ptestm(eb, read_simd(vl, pfx.evex_vvvvv), evex_bcast_src(src, pfx, eb), neg_bit) & evex_kmask64(pfx);
-    write_kreg(dst_k, k_mask)
+    let a = read_simd(vl, pfx.evex_vvvvv);
+    let b = evex_masked_src(vl, src, pfx, eb);
+    write_kreg(dst_k, avx_ptestm(eb, a, b, bool_to_bit(mp == MP_F3)) & evex_kmask64(pfx))
   },
 
   // 0F38 29: VPCMPEQQ (66,W1) [F] / VPMOVB2M (F3,W0) / VPMOVW2M (F3,W1) [BW]
@@ -166,14 +151,14 @@ function dispatch_evex_arith(op, pfx) = {
       let vl = evex_vl(pfx);
       write_kreg(dst_k, avx_vpmov2m(eb, read_simd(vl, xi)))
     } else if mp == MP_66 then {
-      evex_exec_cmp_mask_bcast(CMP_EQ, 64, pfx)
+      evex_exec_cmp_mask(CMP_EQ, 64, pfx)
     } else {
       raise_UD()
     }
   },
 
   // 0F38 37: VPCMPGTQ (66,W1) [F]
-  55 => { if mp != MP_66 then raise_UD(); evex_exec_cmp_mask_bcast(CMP_GT, 64, pfx) },
+  55 => { if mp != MP_66 then raise_UD(); evex_exec_cmp_mask(CMP_GT, 64, pfx) },
 
   // 0F38 38: VPMINSB (66) [BW] / VPMOVM2D (F3,W0) / VPMOVM2Q (F3,W1) [DQ]
   56 => {

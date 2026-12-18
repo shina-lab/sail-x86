@@ -734,30 +734,20 @@ function dispatch_evex_imm(op, pfx) = {
     }
   },
 
-  // 0F3A 1E: VPCMPUD (66, W=0) / VPCMPUQ (66, W=1) — unsigned dword/qword compare → kmask
-  30 => {
+  // 0F3A 1E/1F: VPCMP[U]D/Q, 3E/3F: VPCMP[U]B/W.
+  op if op == 30 | op == 31 | op == 62 | op == 63 => {
     if mp != MP_66 then raise_UD();
     let modrm = fetch(1);
-    let dst_k : range(0, 7) = evex_kreg_dest(modrm);
+    let dst_k = evex_kreg_dest(modrm);
     let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
     let imm = fetch(1);
     let pred : range(0, 7) = unsigned(imm[2..0]);
-    let eb = evex_elem(pfx);
+    let eb : {8, 16, 32, 64} = if op == 62 | op == 63 then evex_elem_bw(pfx) else evex_elem(pfx);
     let vl = evex_vl(pfx);
-    write_kreg(dst_k, avx_pcmp_u(eb, read_simd(vl, pfx.evex_vvvvv), evex_bcast_src(vl, src, pfx, eb), pred) & evex_kmask64(pfx))
-  },
-
-  // 0F3A 1F: VPCMPD (66, W=0) / VPCMPQ (66, W=1) — signed dword/qword compare → kmask
-  31 => {
-    if mp != MP_66 then raise_UD();
-    let modrm = fetch(1);
-    let dst_k : range(0, 7) = evex_kreg_dest(modrm);
-    let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-    let imm = fetch(1);
-    let pred : range(0, 7) = unsigned(imm[2..0]);
-    let eb = evex_elem(pfx);
-    let vl = evex_vl(pfx);
-    write_kreg(dst_k, avx_pcmp_s(eb, read_simd(vl, pfx.evex_vvvvv), evex_bcast_src(vl, src, pfx, eb), pred) & evex_kmask64(pfx))
+    let a = read_simd(vl, pfx.evex_vvvvv);
+    let b = evex_masked_src(vl, src, pfx, eb);
+    let k : qword = if op == 30 | op == 62 then avx_pcmp_u(eb, a, b, pred) else avx_pcmp_s(eb, a, b, pred);
+    write_kreg(dst_k, k & evex_kmask64(pfx))
   },
 
   // 0F3A 25: VPTERNLOGD (66, W=0) / VPTERNLOGQ (66, W=1)
@@ -1016,32 +1006,6 @@ function dispatch_evex_imm(op, pfx) = {
       },
       _ => raise_UD(),
     }
-  },
-
-  // 0F3A 3E: VPCMPUB (66, W=0) / VPCMPUW (66, W=1) — unsigned byte/word compare → kmask
-  62 => {
-    if mp != MP_66 then raise_UD();
-    let modrm = fetch(1);
-    let dst_k : range(0, 7) = evex_kreg_dest(modrm);
-    let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-    let imm = fetch(1);
-    let pred : range(0, 7) = unsigned(imm[2..0]);
-    let eb = evex_elem_bw(pfx);
-    let vl = evex_vl(pfx);
-    write_kreg(dst_k, avx_pcmp_u(eb, read_simd(vl, pfx.evex_vvvvv), evex_src(vl, src), pred) & evex_kmask64(pfx))
-  },
-
-  // 0F3A 3F: VPCMPB (66, W=0) / VPCMPW (66, W=1) — signed byte/word compare → kmask
-  63 => {
-    if mp != MP_66 then raise_UD();
-    let modrm = fetch(1);
-    let dst_k : range(0, 7) = evex_kreg_dest(modrm);
-    let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-    let imm = fetch(1);
-    let pred : range(0, 7) = unsigned(imm[2..0]);
-    let eb = evex_elem_bw(pfx);
-    let vl = evex_vl(pfx);
-    write_kreg(dst_k, avx_pcmp_s(eb, read_simd(vl, pfx.evex_vvvvv), evex_src(vl, src), pred) & evex_kmask64(pfx))
   },
 
   // 0F3A 08: VRNDSCALEPS (66, W=0) / VRNDSCALEPH (NP, W=0)

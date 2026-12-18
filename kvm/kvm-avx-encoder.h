@@ -349,12 +349,12 @@ static inline void add_evex_rm_tests(
 // on an unmapped page, so it must fault even if the first load succeeds.
 static inline void add_evex_page_tests(std::vector<TestCase> &tests,
     const std::string &cat, const std::string &name, Evex e, u64 addr,
-    u64 mask, u64 fault_mask) {
+    u64 mask, u64 fault_mask, int imm = -1) {
   e.aaa = 1;
   for (bool fault : {false, true}) {
     TestCase tc;
     tc.category = cat;
-    tc.code = e.encode_rm_mem();
+    tc.code = imm < 0 ? e.encode_rm_mem() : e.encode_rm_mem_imm(imm);
     tc.initial.rdi = addr;
     tc.initial.kregs[1] = fault ? fault_mask : mask;
     tc.name = std::format("{} [{:#x}] k1={:#x}{}", name, addr, tc.initial.kregs[1],

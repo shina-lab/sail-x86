@@ -3,6 +3,27 @@
 void add_avx_cmp_tests(std::vector<TestCase> &tests) {
   std::string cat = "AVX cmp";
 
+  // The same mask that filters the result in k0 controls the memory
+  // source. The last mapped element is followed by an unmapped one.
+  {
+    Evex e; e.LL = 2; e.vvvv = 1; e.pp = 1;
+    auto check = [&](const char *name, int mm, u8 opcode, bool W, int bytes, int imm = -1) {
+      e.mm = mm; e.opcode = opcode; e.W = W;
+      add_evex_page_tests(tests, cat, name, e, GUEST_MEM_SIZE - bytes, 1, 2, imm);
+    };
+    check("VPCMPEQB", 1, 0x74, false, 1);
+    check("VPCMPGTW", 1, 0x65, false, 2);
+    check("VPCMPEQD", 1, 0x76, false, 4);
+    check("VPCMPGTQ", 2, 0x37, true,  8);
+    check("VPCMPB",   3, 0x3F, false, 1, 1);
+    check("VPCMPUW",  3, 0x3E, true,  2, 2);
+    check("VPCMPD",   3, 0x1F, false, 4, 4);
+    check("VPCMPUQ",  3, 0x1E, true,  8, 6);
+    check("VPTESTMB", 2, 0x26, false, 1);
+    e.pp = 2;
+    check("VPTESTNMQ", 2, 0x27, true, 8);
+  }
+
   // Compare-to-mask instructions write to a k-register.
   // We read back via KMOVQ rax, k0 and compare RAX.
   // KMOVQ rax, k0: C4 E1 F8 93 C0 (VEX.L0.F2.0F.W1 93 /r, reg=rax, rm=k0)
