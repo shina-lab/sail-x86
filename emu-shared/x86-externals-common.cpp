@@ -409,55 +409,33 @@ u64 Model::z__f64_round(u64 a, u64 imm) {
 // FP comparison
 // =========================================================================
 
+// The host may have DAZ set even when the guest wants subnormals.
+// Compare the signed magnitudes of the encodings as integers. This
+// makes both zeros equal and leaves the host exception flags alone.
+// Sail checks the original operands for signaling NaNs and denormals.
+template <int ExpBits, int FracBits>
+static zFPCompareResult compare_fp(u64 a, u64 b) {
+  constexpr u64 sign = 1ULL << (ExpBits + FracBits);
+  constexpr u64 inf = sign - (1ULL << FracBits);
+  const i64 x = a & (sign - 1), y = b & (sign - 1);
+  if (x > inf || y > inf) return zFP_UNORDERED;
+  const i64 lhs = (a & sign) ? -x : x;
+  const i64 rhs = (b & sign) ? -y : y;
+  return lhs < rhs ? zFP_LT : lhs > rhs ? zFP_GT : zFP_EQ;
+}
+
 enum zFPCompareResult Model::z__f32_compare(u64 a, u64 b) {
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  float fa;
-  float fb;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  if (__builtin_isnan(fa) || __builtin_isnan(fb))
-    return zFP_UNORDERED;
-  if (fa < fb)
-    return zFP_LT;
-  if (fa > fb)
-    return zFP_GT;
-  return zFP_EQ;
+  return compare_fp<8, 23>(f32_daz_bits(a, mxcsr_state.mxcsr),
+                           f32_daz_bits(b, mxcsr_state.mxcsr));
 }
 
 enum zFPCompareResult Model::z__f64_compare(u64 a, u64 b) {
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  double fa;
-  double fb;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  if (__builtin_isnan(fa) || __builtin_isnan(fb))
-    return zFP_UNORDERED;
-  if (fa < fb)
-    return zFP_LT;
-  if (fa > fb)
-    return zFP_GT;
-  return zFP_EQ;
+  return compare_fp<11, 52>(f64_daz_bits(a, mxcsr_state.mxcsr),
+                            f64_daz_bits(b, mxcsr_state.mxcsr));
 }
 
 enum zFPCompareResult Model::z__f16_compare(u64 a, u64 b) {
-  // Convert FP16 to FP32 for comparison
-  _Float16 ha;
-  _Float16 hb;
-  uint16_t ua = (uint16_t)a;
-  uint16_t ub = (uint16_t)b;
-  memcpy(&ha, &ua, 2);
-  memcpy(&hb, &ub, 2);
-  float fa = (float)ha;
-  float fb = (float)hb;
-  if (__builtin_isnan(fa) || __builtin_isnan(fb))
-    return zFP_UNORDERED;
-  if (fa < fb)
-    return zFP_LT;
-  if (fa > fb)
-    return zFP_GT;
-  return zFP_EQ;
+  return compare_fp<5, 10>(a, b);
 }
 
 // =========================================================================

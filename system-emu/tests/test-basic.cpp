@@ -277,6 +277,35 @@ TEST(bf16_dot_product_status) {
   model.model_fini();
 }
 
+TEST(simd_compare_host_daz) {
+  x86::Model model;
+  init_model(model);
+  // The smallest positive subnormal is greater than zero unless the
+  // guest requests DAZ. Give the host the opposite setting in each run.
+  const u64 a[8] = {1}, b[8] = {};
+  x86::bytes_to_bits(&model.zZMM.data[0], reinterpret_cast<const u8 *>(a), sizeof(a), 512);
+  x86::bytes_to_bits(&model.zZMM.data[1], reinterpret_cast<const u8 *>(b), sizeof(b), 512);
+  const u8 ucomisd[] = {0x66, 0x0F, 0x2E, 0xC1};
+  for (int offset : {0, 1}) { // UCOMISD, UCOMISS
+    for (bool daz : {false, true}) {
+      model.z__ldmxcsr(daz ? 0x1FC0 : 0x1F80);
+      const u32 saved = _mm_getcsr();
+      const u32 host = daz ? 0x1F80 : 0x1FC0;
+      _mm_setcsr(host);
+      const int result = run_code(model, 0x100000, ucomisd + offset, sizeof(ucomisd) - offset, 1);
+      const u32 after = _mm_getcsr();
+      _mm_setcsr(saved);
+      ASSERT_EQ(result, RUN_OK);
+      ASSERT_EQ(after, host);
+      ASSERT_EQ(model.zZF, daz);
+      ASSERT_EQ(model.zCF, 0);
+      ASSERT_EQ(model.zPF, 0);
+      ASSERT_EQ(model.z__stmxcsr(UNIT), daz ? 0x1FC0 : 0x1F82);
+    }
+  }
+  model.model_fini();
+}
+
 TEST(simd_unmasked_exceptions) {
   x86::Model model;
   init_model(model);
@@ -3870,6 +3899,7 @@ int main() {
   run_test_reciprocal_status();
   run_test_fp16_reciprocal_status();
   run_test_bf16_dot_product_status();
+  run_test_simd_compare_host_daz();
   run_test_simd_unmasked_exceptions();
   run_test_fp16_conversion_status();
   run_test_fp16_arithmetic_status();

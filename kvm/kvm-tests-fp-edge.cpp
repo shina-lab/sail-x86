@@ -1828,6 +1828,18 @@ void add_fp_edge_tests(std::vector<TestCase> &tests) {
   // prevents the denormal in the same pair from raising DE. Separate lanes
   // can still raise IE and DE together.
   cat = "FP compare status";
+  for (bool daz : {false, true}) {
+    ArchState s;
+    if (daz) s.mxcsr |= 0x40;
+    s.xmm[0] = xmm_from_u64(1, 0);
+    s.xmm[1] = {};
+    const std::string mode = daz ? " DAZ" : " gradual";
+    add_xmm("ucomiss min subnormal vs zero" + mode, {0x0F, 0x2E, 0xC1}, s, 3);
+    add_xmm("ucomisd min subnormal vs zero" + mode, {0x66, 0x0F, 0x2E, 0xC1}, s, 3);
+    s.xmm[0] = xmm_from_u32(0x80000002, 0xFF800000, 0x80000000, 0x7F800001);
+    s.xmm[1] = xmm_from_u32(0x80000001, 0xFF7FFFFF, 0, 0x7F800000);
+    add_xmm("cmpltps negative and special values" + mode, {0x0F, 0xC2, 0xC1, 1}, s, 3);
+  }
   {
     ArchState s;
     s.mxcsr |= 4; // preexisting ZE
