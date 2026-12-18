@@ -422,6 +422,60 @@ TEST(la57_canonical_boundary) {
   }
 }
 
+TEST(relative_branch_at_canonical_boundary) {
+  // End each instruction one byte before the canonical boundary. A
+  // displacement of +1 reaches the first non-canonical byte, while
+  // fall-through is still valid. Map the stack for CALL's push.
+  struct Branch {
+    std::vector<u8> bytes;
+    u64 rcx;
+    bool taken;
+  };
+  const Branch cases[] = {
+      {{0xEB, 1}, 0, true},               // jmp rel8
+      {{0xE9, 1, 0, 0, 0}, 0, true},      // jmp rel32
+      {{0xE8, 1, 0, 0, 0}, 0, true},      // call rel32
+      {{0x74, 1}, 0, true},               // jz rel8
+      {{0x0F, 0x84, 1, 0, 0, 0}, 0, true}, // jz rel32
+      {{0x75, 1}, 0, false},              // jnz
+      {{0xE3, 1}, 0, true},               // jrcxz
+      {{0xE3, 1}, 1, false},
+      {{0xE2, 1}, 2, true},               // loop
+      {{0xE2, 1}, 1, false},
+  };
+  for (bool la57 : {false, true}) {
+    x86::Model model;
+    init_model(model);
+    const u64 boundary = 1ULL << (la57 ? 56 : 47);
+    model.zCR3 = 0x10000;
+    if (la57) {
+      model.zCR4 |= 1ULL << 12;
+      u64 alloc = setup_5level_4kb(model.phys_mem, model.zCR3, 0x20000, boundary - 4096, 0x100000, 3);
+      setup_5level_4kb(model.phys_mem, model.zCR3, alloc, 0x7F000, 0x7F000, 3);
+    } else {
+      u64 alloc = setup_4kb_pages(model.phys_mem, model.zCR3, 0x20000, boundary - 4096, 0x100000, 3);
+      setup_4kb_pages(model.phys_mem, model.zCR3, alloc, 0x7F000, 0x7F000, 3);
+    }
+    for (const auto &[bytes, rcx, taken] : cases) {
+      const u64 start = boundary - 1 - bytes.size();
+      model.phys_mem.write_bytes(0x100FFF - bytes.size(), bytes.data(), bytes.size());
+      model.zRIP = start;
+      model.zZF = 1;
+      model.zGPR.data[1] = rcx;
+      model.zstep(UNIT);
+      ASSERT_EQ(model.zfault_pending, taken);
+      if (taken) {
+        ASSERT_EQ(model.zfault_vector, 13);
+        ASSERT_EQ(model.zfault_error_code, 0);
+      }
+      ASSERT_EQ(model.zRIP, taken ? start : boundary - 1);
+      ASSERT_EQ(model.zGPR.data[1], !taken && bytes[0] == 0xE2 ? 0 : rcx);
+      ASSERT_EQ(model.zGPR.data[4], 0x80000);
+    }
+    model.model_fini();
+  }
+}
+
 TEST(la57_masked_store_at_boundary) {
   // Map the final canonical page.  The second selected dword faults,
   // leaving the first intact.  Masking off the second lets the store finish.
@@ -935,6 +989,7 @@ int main() {
   // 5-level paging (LA57) tests
   run_test_la57_identity_map_4kb();
   run_test_la57_canonical_boundary();
+  run_test_relative_branch_at_canonical_boundary();
   run_test_la57_masked_store_at_boundary();
   run_test_la57_non_identity_4kb();
   run_test_la57_1gb_huge_page();

@@ -220,9 +220,7 @@ function dispatch_group5(reg_field, dest, pfx) = {
     2 => {
       let os = opsize_forced64(pfx);
       let target : qword = zero_extend(v(os, dest));
-      let return_addr : qword = decode_pos;
-      push(return_addr[os - 1 .. 0]);
-      next_rip = Some(target)
+      call_near(os, target)
     },
 
     // CALL far indirect m16:16/m16:32/m16:64
@@ -241,7 +239,7 @@ function dispatch_group5(reg_field, dest, pfx) = {
 
     // JMP near indirect, at the operand size of a near branch
     // (opsize_forced64).
-    4 => next_rip = Some(zero_extend(v(opsize_forced64(pfx), dest))),
+    4 => branch_near(zero_extend(v(opsize_forced64(pfx), dest))),
 
     // JMP far indirect m16:16/m16:32/m16:64
     // Memory operand contains offset (16/32/64 bits) then selector (16 bits).

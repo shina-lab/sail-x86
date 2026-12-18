@@ -145,10 +145,7 @@ function fetch(n) = {
   // "Attempting to execute code ... at a non-canonical RIP" is #GP(0)
   // (APM Vol.2 §8.2.14, Table 8-6), where an AMD SYSRET can leave RIP.
   // The control transfers check their targets themselves.
-  if cur_mode == LongMode then {
-    let high : bits(17) = if CR4[12] == 0b1 then sign_extend(linear[63..56]) else linear[63..47];
-    if high != zeros() & high != ones() then throw(Fault(EXN_GP, 0x00000000))
-  };
+  if cur_mode == LongMode & ~(is_canonical_linear(linear)) then raise_GP0();
   // SDM Vol.3A sections 3.4 and 5.1.1: outside 64-bit mode the
   // segment-base addition produces a 32-bit linear address. Instruction
   // fetch needs the same truncation as segmented data accesses.
@@ -249,6 +246,33 @@ function opsize_forced64(pfx) =
 // cw", "JO rel16off 0F 80 cw" (APM Vol.3 CALL (Near), JMP (Near), Jcc).
 val opsize_rel : Prefixes -> {16, 32}
 function opsize_rel(pfx) = if opsize_forced64(pfx) == 16 then 16 else 32
+
+// Only taken branches check the target. step() commits next_rip only
+// if the instruction succeeds.
+val branch_near : qword -> unit
+function branch_near(target) = {
+  check_branch_target(target);
+  next_rip = Some(target)
+}
+
+val relative_target : ({16, 32, 64}, qword) -> qword
+function relative_target(os, disp) =
+  zero_extend((decode_pos + disp)[os - 1 .. 0])
+
+// A stack fault takes priority over a non-canonical target (APM Vol.3
+// CALL (Near)). On a target fault both CPUs keep the original RSP, but
+// only the Xeon left the return address in memory. On Zen 4 check the
+// stack write without storing in that case. step() restores RSP.
+val call_near : ({16, 32, 64}, qword) -> unit
+function call_near(os, target) = {
+  if vendor == Vendor_AMD & os == 64 & ~(is_canonical_linear(target)) then {
+    check_crossing_pages(stack_linear(v(64, RSP) - 8, 8), 8, PT_Write);
+    raise_GP0()
+  };
+  let return_addr = decode_pos;
+  push(return_addr[os - 1 .. 0]);
+  branch_near(target)
+}
 
 // =========================================================================
 // Register index helpers (extending 3-bit fields with REX bits)

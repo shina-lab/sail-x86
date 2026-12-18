@@ -894,6 +894,21 @@ void add_exception_tests(std::vector<TestCase> &tests) {
             {0x48, 0x8B, 0x07}, {.rdi = 0xFFFF7FFFFFFFFFFFULL}, 13);
   add_fault("mov [rdi],rax non-canonical 0x0001000000000000 → #GP(0)",
             {0x48, 0x89, 0x07}, {.rdi = 0x0001000000000000ULL}, 13);
+  // The #GP belongs to the branch. Its saved RSP must still point at
+  // the original stack, even if CALL wrote its return address.
+  for (u64 target : {0x0000800000000000ULL, 0xFFFF7FFFFFFFFFFFULL, 0x8000000000000000ULL}) {
+    auto branch = [&](const char *name, std::vector<u8> code) {
+      add_fault(std::format("{} non-canonical target {:#x} → #GP(0)", name, target),
+                std::move(code), {.rdx = target}, 13);
+    };
+    branch("jmp rdx", {0xFF, 0xE2});
+    branch("call rdx", {0xFF, 0xD2});
+    branch("push rdx; ret", {0x52, 0xC3});
+    branch("push rdx; ret 16", {0x52, 0xC2, 0x10, 0x00});
+  }
+  add_fault("call rdx with non-canonical target and unmapped stack",
+            {0xFF, 0xD2}, {.rdx = 0x0000800000000000ULL, .rsp = 0x301000}, 14);
+  tests.back().enable_paging = true;
   // Implicit stack operands use SS just as an explicit [rsp] does.
   for (u64 addr : {0x0000800000000000ULL, 0x00007FFFFFFFFFFCULL}) {
     auto stack_fault = [&](const char *name, std::vector<u8> code, u64 rsp) {
@@ -1109,6 +1124,8 @@ void add_exception_tests(std::vector<TestCase> &tests) {
     // Instruction fetch from an unmapped page
     pf.rbx = 0x400000;
     add_pf("pf ifetch jmp 0x400000", {0xFF, 0xE3}, pf);     // jmp rbx
+    add_pf("pf ifetch call 0x400000", {0xFF, 0xD3}, pf);
+    add_pf("pf ifetch push rbx; ret to 0x400000", {0x53, 0xC3}, pf);
 
     // CLFLUSH, CLFLUSHOPT and CLWB fault like a byte load (SDM Vol.2A):
     // a read #PF, though they change no data

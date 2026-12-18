@@ -37,8 +37,6 @@ function exec_out(port, os) = {
   }
 }
 
-// JMP near relative: RIP := decode_pos + sign-extended offset
-
 // POP — Pop a Value from the Stack
 val exec_pop_reg : (gpr_idx, {16, 32, 64}) -> unit
 function exec_pop_reg(dst, os) = {
@@ -57,16 +55,15 @@ enum LoopVariant = { LOOP_always, LOOP_e, LOOP_ne }
 // 0000FFFFH" (SDM Vol.2A LOOP/LOOPcc).
 val exec_loop : (byte, LoopVariant, address_size, {16, 32, 64}) -> unit
 function exec_loop(rel8, variant, asz, os) = {
-  v(RCX) = v(asz, RCX) - 1;
-  let count_nonzero : bool = v(asz, RCX) != zeros();
+  let count = v(asz, RCX) - 1;
+  let count_nonzero : bool = count != zeros();
   let take_branch : bool = match variant {
     LOOP_always => count_nonzero,
     LOOP_e      => if count_nonzero then ZF == 0b1 else false,
     LOOP_ne     => if count_nonzero then ZF == 0b0 else false,
   };
-  if take_branch then {
-    next_rip = Some(zero_extend((decode_pos + sign_extend(rel8))[(os - 1) .. 0]));
-  }
+  if take_branch then branch_near(relative_target(os, sign_extend(rel8)));
+  v(RCX) = count
 }
 
 // Map rows 00-3F to ALU operation. Each operation occupies 8 opcodes.
@@ -1313,7 +1310,7 @@ function decode_execute() = {
         let offset : qword = sign_extend(fetch(1));
         if eval_cc(cc) == 0b1 then {
           let os = opsize_forced64(pfx);
-          next_rip = Some(zero_extend((decode_pos + offset)[(os - 1) .. 0]));
+          branch_near(relative_target(os, offset))
         }
       },
 
@@ -1747,13 +1744,14 @@ function decode_execute() = {
       194 => {
         let imm = fetch(2);
         let os = opsize_forced64(pfx);
-        next_rip = Some(zero_extend(pop(os)));
+        // step() restores RSP if the popped target faults.
+        branch_near(zero_extend(pop(os)));
         v(64, RSP) = v(RSP) + zero_extend(imm)
       },
 
       // C3: RET near, at the operand size of a near branch
       // (opsize_forced64).
-      195 => next_rip = Some(zero_extend(pop(opsize_forced64(pfx)))),
+      195 => branch_near(zero_extend(pop(opsize_forced64(pfx)))),
 
       // C4: LES r, m16:16/32 (non-64-bit) or 3-byte VEX prefix
       // SDM Vol.2A §2.3.5: In non-64-bit mode, if the second byte has
@@ -2144,7 +2142,7 @@ function decode_execute() = {
         let count_reg = v(get_address_size(pfx), RCX);
         if count_reg == zeros() then {
           let os = opsize_forced64(pfx);
-          next_rip = Some(zero_extend((decode_pos + rel)[(os - 1) .. 0]))
+          branch_near(relative_target(os, rel))
         }
       },
 
@@ -2183,15 +2181,7 @@ function decode_execute() = {
         let rs = opsize_rel(pfx);
         let offset : qword = sign_extend(fetch(rs / 8));
         let os = opsize_forced64(pfx);
-        let return_addr = decode_pos;
-        match os {
-          16 => push(16, return_addr[15..0]),
-          32 => if cur_mode == LongMode
-                  then push(64, zero_extend(return_addr[31..0]))
-                  else push(32, return_addr[31..0]),
-          64 => push(64, return_addr),
-        };
-        next_rip = Some(zero_extend((return_addr + offset)[(os - 1) .. 0]))
+        call_near(os, relative_target(os, offset))
       },
 
       // E9: JMP rel16/rel32 (forced64)
@@ -2199,7 +2189,7 @@ function decode_execute() = {
         let os = opsize_forced64(pfx);
         let rs = opsize_rel(pfx);
         let offset : qword = sign_extend(fetch(rs / 8));
-        next_rip = Some(zero_extend((decode_pos + offset)[(os - 1) .. 0]))
+        branch_near(relative_target(os, offset))
       },
 
       // EA: JMP ptr16:16/ptr16:32 — Far jump, immediate
@@ -2226,7 +2216,7 @@ function decode_execute() = {
       235 => {
         let os = opsize_forced64(pfx);
         let rel : qword = sign_extend(fetch(1));
-        next_rip = Some(zero_extend((decode_pos + rel)[(os - 1) .. 0]))
+        branch_near(relative_target(os, rel))
       },
 
       // EC: IN AL, DX

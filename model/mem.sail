@@ -360,6 +360,12 @@ function check_canonical_range(seg, linear, access_size) = {
   }
 }
 
+// A non-canonical target faults on the transfer itself. A canonical
+// target that is unmapped faults on the subsequent instruction fetch.
+val check_branch_target : qword -> unit
+function check_branch_target(target) =
+  if cur_mode == LongMode & ~(is_canonical_linear(target)) then raise_GP0()
+
 // Translate a logical address and check the bytes of one data access.
 // For a masked operand, add the element offset after the RIP-relative
 // fixup so that it is included even when the base is relative to RIP.

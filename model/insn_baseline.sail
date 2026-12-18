@@ -1732,7 +1732,7 @@ function dispatch_2byte_gpr(op, pfx) = {
       let offset : qword = sign_extend(fetch(rs / 8));
       if eval_cc(cc) == 0b1 then {
         let os = opsize_forced64(pfx);
-        next_rip = Some(zero_extend((decode_pos + offset)[(os - 1) .. 0]));
+        branch_near(relative_target(os, offset))
       }
     },
 
