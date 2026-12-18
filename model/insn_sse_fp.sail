@@ -527,6 +527,8 @@ function dispatch_2byte_sse_fp(op, pfx) = {
       // CVTPS2PD (0F 5A, NP) reads xmm/m64, not xmm/m128
       let src_xmm : xmmword = if arith_op == 10 & mp == MP_NONE then
         zero_extend(decode_xmm_partial_src(64, src))
+      else if arith_op == 11 & mp == MP_F3 then
+        decode_xmm_src(src)  // F3 selects packed CVTTPS2DQ here
       else
         decode_sse_fp_src(src, mp);
       match arith_op {
@@ -567,12 +569,11 @@ function dispatch_2byte_sse_fp(op, pfx) = {
         },
         // 0F 5B: CVTDQ2PS/CVTPS2DQ/CVTTPS2DQ — all packed (F3 is NOT scalar)
         11 => {
-          let s : xmmword = if mp == MP_F3 then decode_xmm_src(src) else src_xmm;
           let _ = __take_fp_flags();
           match mp {
-            MP_NONE => ZMM[xreg][127..0] = packed_unop(PU_CvtDQ2PS, 32, s),
-            MP_66   => ZMM[xreg][127..0] = packed_unop(PU_CvtPS2DQ, 32, s),
-            MP_F3   => ZMM[xreg][127..0] = packed_unop(PU_CvtTPS2DQ, 32, s),
+            MP_NONE => ZMM[xreg][127..0] = packed_unop(PU_CvtDQ2PS, 32, src_xmm),
+            MP_66   => ZMM[xreg][127..0] = packed_unop(PU_CvtPS2DQ, 32, src_xmm),
+            MP_F3   => ZMM[xreg][127..0] = packed_unop(PU_CvtTPS2DQ, 32, src_xmm),
             _       => raise_UD(),
           };
           commit_sse_fp_flags()

@@ -309,6 +309,19 @@ void add_sse_tests(std::vector<TestCase> &tests) {
     // CVTTPS2DQ XMM1, XMM0: F3 0F 5B C8
     add_xmm("cvttps2dq xmm1,xmm0", {0xF3, 0x0F, 0x5B, 0xC8}, s, 0x2);
     add_misalign_fault("cvttps2dq xmm0,[rdi] misaligned", {0xF3, 0x0F, 0x5B, 0x07});
+    // CVTTPS2DQ always reads a packed source despite F3. Check
+    // alignment before even the first four bytes can fault.
+    for (bool aligned : {false, true}) {
+      TestCase tc;
+      tc.name = aligned ? "cvttps2dq unmapped #PF" : "cvttps2dq misaligned #GP before #PF";
+      tc.category = cat;
+      tc.code = {0xF3, 0x0F, 0x5B, 0x07};
+      tc.initial.rdi = GUEST_MEM_SIZE - (aligned ? 0 : 1);
+      tc.enable_paging = true;
+      tc.expect_fault = true;
+      tc.expected_vector = aligned ? 14 : 13;
+      tests.push_back(std::move(tc));
+    }
 
     // CVTDQ2PS XMM1, XMM0: 0F 5B C8 (with integer input)
     ArchState si = {};
