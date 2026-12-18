@@ -58,30 +58,6 @@ function avx_round_packed(eb, src, imm) = {
   r
 }
 
-// VDPPS 128-bit: dot product of packed singles
-val avx_dpps_128 : (xmmword, xmmword, byte) -> xmmword
-function avx_dpps_128(a, b, imm) = {
-  let temp0 : dword = fp_mul(a[31..0], b[31..0]) & sign_extend(imm[4]);
-  let temp1 : dword = fp_mul(a[63..32], b[63..32]) & sign_extend(imm[5]);
-  let temp2 : dword = fp_mul(a[95..64], b[95..64]) & sign_extend(imm[6]);
-  let temp3 : dword = fp_mul(a[127..96], b[127..96]) & sign_extend(imm[7]);
-  let sum : dword = fp_add(fp_add(temp0, temp1), fp_add(temp2, temp3));
-  let d0 : dword = sum & sign_extend(imm[0]);
-  let d1 : dword = sum & sign_extend(imm[1]);
-  let d2 : dword = sum & sign_extend(imm[2]);
-  let d3 : dword = sum & sign_extend(imm[3]);
-  d3 @ d2 @ d1 @ d0
-}
-
-// VDPPD 128-bit: dot product of packed doubles
-val avx_dppd_128 : (xmmword, xmmword, byte) -> xmmword
-function avx_dppd_128(a, b, imm) = {
-  let temp0 : qword = fp_mul(a[63..0], b[63..0]) & sign_extend(imm[4]);
-  let temp1 : qword = fp_mul(a[127..64], b[127..64]) & sign_extend(imm[5]);
-  let sum : qword = fp_add(temp0, temp1);
-  (sum & sign_extend(imm[1])) @ (sum & sign_extend(imm[0]))
-}
-
 // VPERMQ: permute 256-bit qwords based on imm8
 val avx_vpermq : (ymmword, byte) -> ymmword
 function avx_vpermq(src, imm) = {
@@ -120,8 +96,8 @@ enum VexLaneBinImmOp = { VLBI_Palignr, VLBI_Dpps, VLBI_Dppd, VLBI_BlendW, VLBI_P
 val vex_lane_bin_imm_elem : (VexLaneBinImmOp, xmmword, xmmword, byte) -> xmmword
 function vex_lane_bin_imm_elem(op, a, b, imm) = match op {
   VLBI_Palignr => avx_palignr_128(a, b, imm),
-  VLBI_Dpps    => avx_dpps_128(a, b, imm),
-  VLBI_Dppd    => avx_dppd_128(a, b, imm),
+  VLBI_Dpps    => dpps_lane(a, b, imm),
+  VLBI_Dppd    => dppd_lane(a, b, imm),
   VLBI_BlendW  => avx_blend_imm(16, a, b, imm),
   VLBI_Pclmulqdq => pclmulqdq_lane(a, b, imm),
 }
@@ -353,10 +329,13 @@ function dispatch_vex_0f3a(opcode, pfx) = {
     else write_kreg(k1, (src << shift) & mask)
   },
 
-  // 0F3A 40: VDPPS — per-lane dot product of singles
-  64 => vex_exec_lane_bin_imm(VLBI_Dpps, pfx),
-  // 0F3A 41: VDPPD — VEX.128 only
-  65 => { if pfx.vex_l then raise_UD(); vex_exec_lane_bin_imm(VLBI_Dppd, pfx) },
+  // 0F3A 40/41: VDPPS (128/256) and VDPPD (128 only)
+  op if op == 64 | op == 65 => {
+    if op == 65 & pfx.vex_l then raise_UD();
+    let _ = __take_fp_flags();
+    vex_exec_lane_bin_imm(if op == 64 then VLBI_Dpps else VLBI_Dppd, pfx);
+    commit_sse_fp_flags()
+  },
 
   // 0F3A 42: VMPSADBW — per-lane with different imm bits per lane
   66 => {

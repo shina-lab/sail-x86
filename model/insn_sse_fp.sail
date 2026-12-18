@@ -768,6 +768,37 @@ function dispatch_3byte_38_sse_fp(opcode, pfx) = {
   }
 }
 
+// DPPS and DPPD skip products whose high control bit is clear. The low
+// bits only mask the output, after exceptions have been accumulated.
+// A disabled multiply of +0 by +0 is exact for every rounding mode.
+val dot_product_term : forall 'n, 'n in {32, 64}. (bits('n), bits('n), bit) -> bits('n)
+function dot_product_term(a, b, enabled) = {
+  let mask : bits('n) = sign_extend(enabled);
+  fp_mul(a & mask, b & mask)
+}
+
+val dpps_lane : (xmmword, xmmword, byte) -> xmmword
+function dpps_lane(a, b, imm) = {
+  let temp0 : dword = dot_product_term(a[31..0], b[31..0], imm[4]);
+  let temp1 : dword = dot_product_term(a[63..32], b[63..32], imm[5]);
+  let temp2 : dword = dot_product_term(a[95..64], b[95..64], imm[6]);
+  let temp3 : dword = dot_product_term(a[127..96], b[127..96], imm[7]);
+  let sum : dword = fp_add(fp_add(temp0, temp1), fp_add(temp2, temp3));
+  let d0 : dword = sum & sign_extend(imm[0]);
+  let d1 : dword = sum & sign_extend(imm[1]);
+  let d2 : dword = sum & sign_extend(imm[2]);
+  let d3 : dword = sum & sign_extend(imm[3]);
+  d3 @ d2 @ d1 @ d0
+}
+
+val dppd_lane : (xmmword, xmmword, byte) -> xmmword
+function dppd_lane(a, b, imm) = {
+  let temp0 : qword = dot_product_term(a[63..0], b[63..0], imm[4]);
+  let temp1 : qword = dot_product_term(a[127..64], b[127..64], imm[5]);
+  let sum : qword = fp_add(temp0, temp1);
+  (sum & sign_extend(imm[1])) @ (sum & sign_extend(imm[0]))
+}
+
 // 0F 3A xx — SSE FP operations (ROUND*, BLEND*, DP*, EXTRACTPS, INSERTPS)
 val dispatch_3byte_3a_sse_fp : (byte, Prefixes) -> unit
 function dispatch_3byte_3a_sse_fp(opcode, pfx) = {
@@ -873,31 +904,12 @@ function dispatch_3byte_3a_sse_fp(opcode, pfx) = {
     },
 
     // SSE4.1 — dot product
-    64 => {
-      let src_xmm = decode_xmm_src(src);
+    op if op == 64 | op == 65 => {
       let a : xmmword = read_simd(xreg);
-      let temp0 : dword = fp_mul(a[31..0], src_xmm[31..0]) & sign_extend(imm[4]);
-      let temp1 : dword = fp_mul(a[63..32], src_xmm[63..32]) & sign_extend(imm[5]);
-      let temp2 : dword = fp_mul(a[95..64], src_xmm[95..64]) & sign_extend(imm[6]);
-      let temp3 : dword = fp_mul(a[127..96], src_xmm[127..96]) & sign_extend(imm[7]);
-      let sum01 : dword = fp_add(temp0, temp1);
-      let sum23 : dword = fp_add(temp2, temp3);
-      let sum : dword = fp_add(sum01, sum23);
-      ZMM[xreg][127..0] =
-        (sum & sign_extend(imm[3])) @
-        (sum & sign_extend(imm[2])) @
-        (sum & sign_extend(imm[1])) @
-        (sum & sign_extend(imm[0]))
-    },
-    65 => {
-      let src_xmm = decode_xmm_src(src);
-      let a : xmmword = read_simd(xreg);
-      let temp0 : qword = fp_mul(a[63..0], src_xmm[63..0]) & sign_extend(imm[4]);
-      let temp1 : qword = fp_mul(a[127..64], src_xmm[127..64]) & sign_extend(imm[5]);
-      let sum : qword = fp_add(temp0, temp1);
-      ZMM[xreg][127..0] =
-        (sum & sign_extend(imm[1])) @
-        (sum & sign_extend(imm[0]))
+      let b : xmmword = decode_xmm_src(src);
+      let _ = __take_fp_flags();
+      ZMM[xreg][127..0] = if op == 64 then dpps_lane(a, b, imm) else dppd_lane(a, b, imm);
+      commit_sse_fp_flags()
     },
 
     _ => raise_UD(),
