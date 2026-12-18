@@ -672,7 +672,11 @@ function validate_privilege_stack(sel, level) = {
 val write_legacy_frame : (SegDescCache, qword, vector(35, dword), range(1, 35), {16, 32}, cpl_t, dword) -> qword
 function write_legacy_frame(desc, sp, frame, count, width, level, err) = {
   let sas : {16, 32} = if desc.seg_db == 0b1 then 32 else 16;
-  let top = unsigned(sp[sas - 1 .. 0]);
+  // An empty stack can start at offset zero. Its first push wraps to
+  // the top of the stack address range, as on a VM86 monitor stack.
+  let offset = sp[sas - 1 .. 0];
+  // Subtract at stack width before widening so zero denotes 2^sas.
+  let top : range(1, 4294967296) = unsigned(offset - 1) + 1;
   let size = count * (width / 8);
   let bottom = top - size;
   let expand_down : bool = desc.seg_type[2] == 0b1;
@@ -736,7 +740,9 @@ function exec_legacy_call_gate(selector, gate_desc) = {
       let src : MemRef = struct { seg = SS, addr = old_sp + to_bits(64, i * (width / 8)) };
       frame[i + 2] = zero_extend(read_mem(width, src))
     };
-    frame[params + 2] = old_sp[31..0];
+    // The gate width controls the saved slot. SS.B only selects the
+    // address width used to fetch the parameters from the old stack.
+    frame[params + 2] = v(32, RSP);
     frame[params + 3] = zero_extend(read_segreg(SS))
   };
   let count : range(1, 35) = if inward then params + 4 else 2;
@@ -746,12 +752,10 @@ function exec_legacy_call_gate(selector, gate_desc) = {
   if inward then {
     let accessed_stack = access_segment_descriptor(stack_sel, stack_desc);
     write_segreg(SS, stack_sel);
-    SegCache[SS] = accessed_stack;
-    v(32, RSP) = new_sp[31..0]
-  } else {
-    let sas = stack_addr_size();
-    v(RSP) = new_sp[sas - 1 .. 0]
+    SegCache[SS] = accessed_stack
   };
+  let sas = stack_addr_size();
+  v(RSP) = new_sp[sas - 1 .. 0];
   cur_cpl = level;
   finish_far_transfer(accessed_target, target_sel, offset, width)
 }

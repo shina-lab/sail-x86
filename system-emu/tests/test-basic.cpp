@@ -1687,6 +1687,7 @@ TEST(legacy_call_gate_privilege_stacks) {
     x86::Model model;
     const unsigned level = tss32 ? 1 : 0;
     init_call_gate(model, tss32, gate32, 2, level);
+    model.zGPR.data[4] = 0x11220800;
     const unsigned slot = gate32 ? 4 : 2;
     for (unsigned i = 0; i < 2; ++i) {
       if (gate32) model.phys_mem.write32(0x30800 + i * slot, 0xabcd1234 + i);
@@ -1700,9 +1701,9 @@ TEST(legacy_call_gate_privilege_stacks) {
     ASSERT_EQ((u64)model.zSegReg.data[x86::SEG_SS], 0x20UL | level);
     ASSERT_EQ((u64)model.zSegCache.data[x86::SEG_SS].zseg_base, 0x40000UL);
     const u64 sp = 0x900 - 6 * slot;
-    ASSERT_EQ((u64)model.zGPR.data[4], sp);
+    ASSERT_EQ((u64)model.zGPR.data[4], 0x11220000 | sp);
     const u32 expected[] = {0x105, 0xb, gate32 ? 0xabcd1234U : 0x1234U,
-        gate32 ? 0xabcd1235U : 0x1235U, 0x800, 0x1b};
+        gate32 ? 0xabcd1235U : 0x1235U, gate32 ? 0x11220800U : 0x800U, 0x1b};
     for (unsigned i = 0; i < 6; ++i) {
       const u32 actual = gate32 ? model.phys_mem.read32(0x40000 + sp + i * slot)
                                : model.phys_mem.read16(0x40000 + sp + i * slot);

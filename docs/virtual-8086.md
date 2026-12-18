@@ -35,6 +35,8 @@ mode. INT3 and INTO continue through the protected-mode IDT.
 system model and a KVM virtual CPU. Each run starts with independent
 memory and a fresh VM. It compares general-purpose registers, EFLAGS,
 segment selectors, CR2, the saved interrupt frame and application memory.
+The same fixture covers protected-mode INT3 and CALL gates with both
+gate widths and both stack widths on either side of a privilege switch.
 The unused register background is tested with both zero and one bits.
 The tests also require the expected exit vector and error code, so an
 unexpected fault on both sides does not count as success.

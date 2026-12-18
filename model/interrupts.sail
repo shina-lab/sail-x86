@@ -342,12 +342,10 @@ function deliver_exception_inner_32(vec, err_code, kind) = {
     let accessed_stack = access_segment_descriptor(stack_sel, stack_desc);
     write_segreg(SS, stack_sel);
     // SDM Vol.3A 3.4.3/7.12.1: implicit SS loads replace its hidden cache.
-    SegCache[SS] = accessed_stack;
-    v(32, RSP) = new_sp[31..0]
-  } else {
-    let sas = stack_addr_size();
-    v(RSP) = new_sp[sas - 1 .. 0]
+    SegCache[SS] = accessed_stack
   };
+  let sas = stack_addr_size();
+  v(RSP) = new_sp[sas - 1 .. 0];
   cur_cpl = level;
   write_segreg(CS, (gate.gate_sel & 0xFFFC) | zero_extend(to_bits(2, level)));
   SegCache[CS] = accessed_target;

@@ -631,7 +631,7 @@ TEST(legacy_interrupt_segmented_stacks) {
     const unsigned count = inward ? 5 : 3;
     const u64 sp = (inward ? 0x900 : 0x800) - count * slot;
     const u64 base = inward ? 0x40000 : 0x30000;
-    ASSERT_EQ((u64)model.zGPR.data[4], inward ? sp : 0x11220000 | sp);
+    ASSERT_EQ((u64)model.zGPR.data[4], 0x11220000 | sp);
     ASSERT_EQ((u64)model.zSegCache.data[x86::SEG_SS].zseg_base, base);
     ASSERT_EQ(model.phys_mem.read16(base + sp), 0x102);
     ASSERT_EQ(model.phys_mem.read16(base + sp + slot), 0xb);

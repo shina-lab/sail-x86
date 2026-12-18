@@ -1,6 +1,6 @@
-// Run the same protected-mode monitor and virtual-8086 program on the Sail
-// system model and KVM. Both enter through IRETD, then stop in an IDT handler
-// at HLT. Compare the registers, saved exception frame and application memory.
+// Run the same monitor and virtual-8086 or protected-mode program on the
+// Sail system model and KVM. Both enter through IRETD, then halt in the
+// monitor. Compare registers, saved frames and application memory.
 // --model-only also runs without /dev/kvm, checking the expected exit vector.
 // --slice=K/N runs every Nth test from the Kth on.
 
@@ -54,9 +54,12 @@ struct Test {
   bool check_descriptor_accessed = false;
   // IA32_SYSENTER_CS, _ESP and _EIP (174H-176H), zero unless given.
   u32 sysenter_cs = 0, sysenter_esp = 0, sysenter_eip = 0;
-  // The run ends in an interrupt from virtual-8086 mode, whose frame holds
-  // VM; not where SYSENTER leaves virtual-8086 mode first.
+  // True if a virtual-8086 interrupt frame is expected on return.
   bool vm86_frame = true;
+  // Stack descriptor for an IRETD into protected mode (initial VM=0).
+  bool user_stack32 = false;
+
+  u16 gdt_limit() const { return (flags & VM_FLAG) ? 31 : 55; }
 };
 
 static constexpr u32 MSR_SYSENTER_CS = 0x174, MSR_SYSENTER_ESP = 0x175, MSR_SYSENTER_EIP = 0x176;
@@ -87,6 +90,13 @@ static Bytes image(const Test &t, u32 fill) {
   store<u64>(mem, GDT + 16, descriptor(t.kernel_stack_base, t.kernel_stack_limit,
                                       t.kernel_stack_access, t.kernel_stack_flags));
   store<u64>(mem, GDT + 24, descriptor(TSS, TSS_LIMIT, 0x8b, 0));
+  if (!(t.flags & VM_FLAG)) {
+    store<u64>(mem, GDT + 32, descriptor(VM_CODE, 0xffff, 0xfb, 0));
+    store<u64>(mem, GDT + 40, descriptor(VM_STACK, 0xffff, 0xf3, t.user_stack32 ? 4 : 0));
+    // A DPL 3 call gate to the same HLT as INT3.
+    u64 attr = (t.gate_type & 8) ? 0xec : 0xe4;
+    store<u64>(mem, GDT + 48, (HANDLERS + 3 * 16) | (8ULL << 16) | (attr << 40));
+  }
   store<u32>(mem, TSS + 4, t.kernel_sp);
   store<u16>(mem, TSS + 8, 0x10);
   store<u16>(mem, TSS + 102, IO_MAP);
@@ -110,8 +120,9 @@ static Bytes image(const Test &t, u32 fill) {
   }
   entry.insert(entry.end(), {0x58, 0xcf}); // pop eax; IRETD
   std::copy(entry.begin(), entry.end(), mem.begin() + ENTRY);
-  const u32 frame[] = {t.ip, t.cs, t.flags | (fill & ARITH), t.sp,
-                       VM_STACK >> 4, 0x4000, 0x5000, 0x6000, 0x7000};
+  bool vm86 = (t.flags & VM_FLAG) != 0;
+  const u32 frame[] = {t.ip, vm86 ? t.cs : 0x23U, t.flags | (fill & ARITH), t.sp,
+                       vm86 ? VM_STACK >> 4 : 0x2bU, 0x4000, 0x5000, 0x6000, 0x7000};
   memcpy(mem.data() + ENTRY_SP, frame, sizeof(frame));
   assert(u32(t.cs) * 16 + t.ip + t.code.size() + 1 <= MEM_SIZE);
   std::copy(t.code.begin(), t.code.end(), mem.begin() + u32(t.cs) * 16 + t.ip);
@@ -161,7 +172,7 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill) {
   m.zwrite_rflags(2);
   m.zRF = 0;
   m.zGDTR_base = GDT;
-  m.zGDTR_limit = 31;
+  m.zGDTR_limit = t.gdt_limit();
   m.zIDTR_base = IDT;
   m.zIDTR_limit = 2047;
   m.zTR = 24;
@@ -257,7 +268,7 @@ public:
     s.cr3 = PD;
     s.cr4 = t.cr4;
     s.apic_base = 0xfee00900;
-    s.gdt.base = GDT; s.gdt.limit = 31;
+    s.gdt.base = GDT; s.gdt.limit = t.gdt_limit();
     s.idt.base = IDT; s.idt.limit = 2047;
     s.cs = {.base=0, .limit=0xffffffff, .selector=8, .type=11,
             .present=1, .dpl=0, .db=1, .s=1, .l=0, .g=1};
@@ -595,6 +606,27 @@ static std::vector<Test> tests() {
     wrap.kernel_sp = 0;
     ts.push_back(wrap);
   }
+  // A gate's width controls the saved ESP slot. The destination SS.B
+  // controls whether the stack switch writes SP or ESP. Vary the old
+  // stack width too, setting a distinct ESP after entry in all cases.
+  for (bool call : {false, true}) for (bool gate32 : {false, true})
+    for (bool old32 : {false, true}) for (bool new32 : {false, true}) {
+      Test t{std::string("protected ") + (call ? "CALL" : "INT3") +
+             (gate32 ? " gate32" : " gate16") + (old32 ? " SS32" : " SS16") +
+             (new32 ? " to SS32" : " to SS16"),
+             {0x66, 0x89, 0xe1,                    // mov ecx, esp
+              0x66, 0xbc, 0x00, 0xff, 0xbc, 0x9a}}; // mov esp, 9abcff00h
+      if (call) t.code.insert(t.code.end(), {0x9a, 0, 0, 0x33, 0});
+      t.flags = 2;
+      t.vm86_frame = false;
+      t.gate_type = gate32 ? 0xe : 0x6;
+      t.user_stack32 = old32;
+      t.kernel_stack_flags = new32 ? 4 : 0;
+      t.kernel_stack_limit = 0xffff;
+      // Include SP=0, for which the frame starts just below 64 KiB.
+      t.kernel_sp = new32 ? KERNEL_SP : (old32 ? 0x56780000 : 0x5678a000);
+      ts.push_back(t);
+    }
   return ts;
 }
 
@@ -666,6 +698,9 @@ int main(int argc, char **argv) {
           for (int i = 0; i < 8; i++)
             if (m.gpr[i] != hw.gpr[i])
               fprintf(stderr, "  gpr[%d]=%x/%x\n", i, m.gpr[i], hw.gpr[i]);
+          for (int i = 0; i < 6; i++)
+            if (m.seg[i] != hw.seg[i])
+              fprintf(stderr, "  seg[%d]=%x/%x\n", i, m.seg[i], hw.seg[i]);
           for (int i = 0; i < 10; i++) {
             u32 a, b;
             memcpy(&a, m.mem.data() + monitor_stack_addr(t, m) + i * 4, 4);
