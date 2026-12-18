@@ -854,7 +854,7 @@ function evex_exec_fmaddsub16_packed(is_addsub, order, pfx) = {
   let vl = ll_to_vl(eff_ll);
   let d = read_simd(vl, dst);
   let v = read_simd(vl, pfx.evex_vvvvv);
-  let r = evex_bcast_src(vl, src, pfx, 16);
+  let r = evex_masked_src(vl, src, pfx, 16);
   let mask = evex_wmask(pfx, vl / 16);
   match order {
     FMA_132 => evex_write(dst, mask, if is_addsub then avx_fmaddsub(16, d, r, v) else avx_fmsubadd(16, d, r, v)),
@@ -872,11 +872,13 @@ function evex_exec_fma16_scalar(op, order, pfx) = {
   let src = modrm_xrm_evex(modrm, pfx, 2);
   let src1 : xmmword = read_simd(pfx.evex_vvvvv);
   let d : word = read_simd(128, dst)[15..0];
-  let r : word = decode_scalar_src(16, src);
-  let result : word = match order {
-    FMA_132 => packed_ternary_elem(op, d, r, src1[15..0]),
-    FMA_213 => packed_ternary_elem(op, src1[15..0], d, r),
-    FMA_231 => packed_ternary_elem(op, src1[15..0], r, d),
+  let result : word = {
+    let r : word = evex_scalar_src(16, src, pfx);
+    match order {
+      FMA_132 => packed_ternary_elem(op, d, r, src1[15..0]),
+      FMA_213 => packed_ternary_elem(op, src1[15..0], d, r),
+      FMA_231 => packed_ternary_elem(op, src1[15..0], r, d),
+    }
   };
   // Scalar FMA keeps DEST[127:16] (unlike the two-source scalar ops,
   // which take the upper bits from src1).
@@ -893,7 +895,7 @@ function evex_exec_fma16_packed(op, order, pfx) = {
   let vl = ll_to_vl(eff_ll);
   let d = read_simd(vl, dst);
   let v = read_simd(vl, pfx.evex_vvvvv);
-  let r = evex_bcast_src(vl, src, pfx, 16);
+  let r = evex_masked_src(vl, src, pfx, 16);
   let mask = evex_wmask(pfx, vl / 16);
   match order {
     FMA_132 => evex_write(dst, mask, packed_ternop(op, 16, d, r, v)),

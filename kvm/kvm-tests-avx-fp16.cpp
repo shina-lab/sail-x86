@@ -468,6 +468,7 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     for (auto &o : ops) {
       Evex e; e.mm = 6; e.pp = 1; e.W = false; e.opcode = o.op;
       e.reg = 0; e.vvvv = 1; e.rm = 2;
+      add_evex_page_tests(tests, cat, o.name, e, GUEST_MEM_SIZE - 2, 1, 2);
       add_evex_rr_tests(tests, cat, o.name, e, s, 0x7, 0xAAAA);
     }
     Evex e; e.mm = 6; e.pp = 1; e.W = false; e.opcode = 0xA8;
@@ -486,8 +487,11 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     memcpy(&s.xmm[0].q[0], &h, 2);
     Evex e; e.mm = 6; e.pp = 1; e.W = false; e.reg = 0; e.vvvv = 1; e.rm = 2;
     e.opcode = 0xA9; add_scalar(tests, cat, "VFMADD213SH", e, s, 0x7);
+    add_evex_page_tests(tests, cat, "VFMADD213SH", e, GUEST_MEM_SIZE, 2, 1);
     e.opcode = 0xAD; add_scalar(tests, cat, "VFNMADD213SH", e, s, 0x7);
+    add_evex_page_tests(tests, cat, "VFNMADD213SH", e, GUEST_MEM_SIZE, 2, 1);
     e.opcode = 0xBB; add_scalar(tests, cat, "VFMSUB231SH", e, s, 0x7);
+    add_evex_page_tests(tests, cat, "VFMSUB231SH", e, GUEST_MEM_SIZE, 2, 1);
   }
   // @@END
 
@@ -919,6 +923,7 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     for (auto &o : ops) {
       Evex e; e.mm = 6; e.pp = 1; e.W = false; e.opcode = o.op;
       e.reg = 0; e.vvvv = 1; e.rm = 2;
+      add_evex_page_tests(tests, cat, o.name, e, GUEST_MEM_SIZE - 2, 1, 2);
       add_evex_rr_tests(tests, cat, o.name, e, s, 0x7, 0xAAAA);
       add_evex_rm_tests(tests, cat, o.name, e, s, 0x3, mem);
     }
@@ -943,6 +948,7 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     for (auto &o : ops) {
       Evex e; e.mm = 6; e.pp = 1; e.W = false; e.reg = 0; e.vvvv = 1; e.rm = 2;
       e.opcode = o.op;
+      add_evex_page_tests(tests, cat, o.name, e, GUEST_MEM_SIZE, 2, 1);
       add_scalar(tests, cat, o.name, e, s, 0x7);
     }
     // Memory source for one 132 form and one 231 form (m16 at [rdi]).
