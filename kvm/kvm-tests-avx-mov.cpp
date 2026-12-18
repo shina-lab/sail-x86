@@ -137,6 +137,9 @@ void add_avx_mov_tests(std::vector<TestCase> &tests) {
       Evex e; e.mm = 1; e.pp = m.pp; e.W = m.W; e.opcode = 0x6F;
       e.reg = 0; e.vvvv = 0; e.rm = 1;
       add_evex_rr_tests(tests, cat, m.name, e, s, 0x2, m.kmask);
+      // 7F reverses the ModR/M fields. Both encodings must mask the same elements.
+      e.opcode = 0x7F; e.reg = 1; e.rm = 0;
+      add_evex_rr_tests(tests, cat, (std::string(m.name) + " 7F").c_str(), e, s, 0x2, m.kmask);
     }
     // VEX VMOVDQA load: VEX.66.0F 6F — aligned
     add_vfault("VMOVDQA xmm,[rdi] misaligned", vex_ld(1, 0x6F, false));

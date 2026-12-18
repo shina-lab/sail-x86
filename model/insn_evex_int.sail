@@ -157,43 +157,18 @@ function dispatch_evex_int(op, pfx) = {
   let mp = get_mandatory_prefix(pfx);
 
   match op {
-  // 0F 6F: VMOVDQA32/64 (66), VMOVDQU32/64 (F3), VMOVDQU8/16 (F2)
-  111 => {
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-    let mp = get_mandatory_prefix(pfx);
+  // 0F 6F/7F: VMOVDQA32/64 (66), VMOVDQU32/64 (F3), VMOVDQU8/16 (F2)
+  op if op == 111 | op == 127 => {
+    let (r, rm) = fetch_modrm_evex(pfx, evex_full_disp_n(pfx));
     let vl = evex_vl(pfx);
     // SDM MOVDQA,VMOVDQA32/64: a memory operand must be aligned on a 16
     // (EVEX.128)/32 (EVEX.256)/64 (EVEX.512) byte boundary or #GP is
     // generated; the F3/F2 forms are VMOVDQU* and have no such rule.
-    match (mp, src) { (MP_66, XRM_mem(m)) => check_alignment(m, vl / 8), _ => () };
+    match (mp, rm) { (MP_66, XRM_mem(m)) => check_alignment(m, vl / 8), _ => () };
     let eb : {8, 16, 32, 64} = if mp == MP_F2 then evex_elem_bw(pfx) else evex_elem(pfx);
-    evex_write(dst, evex_wmask(pfx, vl / eb), evex_move_src(vl, src, pfx, eb))
-  },
-
-  // 0F 7F: VMOVDQA32/VMOVDQA64/VMOVDQU32/VMOVDQU64 (EVEX store)
-  127 => {
-    let modrm = fetch(1);
-    let src = evex_reg_idx(modrm, pfx);
-    let dest = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-    match dest {
-      XRM_reg(xi) => {
-        let eb = evex_elem(pfx);
-        let vl = evex_vl(pfx);
-        let nm : range(2, 16) = vl / eb; assert(nm == 2 | nm == 4 | nm == 8 | nm == 16);
-        evex_write(xi, evex_wmask(pfx, nm), read_simd(vl, src))
-      },
-      XRM_mem(m) => {
-        let elem_size : {1, 2, 4, 8} =
-          if pfx.has_repne then (if pfx.rex_w then 2 else 1)
-          else (if pfx.rex_w then 8 else 4);
-        let nbytes : {16, 32, 64} = match pfx.evex_ll { 0 => 16, 1 => 32, 2 => 64 , 3 => { raise_UD(); 16 } };
-        // SDM MOVDQA,VMOVDQA32/64 (66 prefix): #GP unless aligned to the operand size
-        if get_mandatory_prefix(pfx) == MP_66 then check_alignment(m, nbytes);
-        evex_masked_mem_store(m, ZMM[src], pfx.evex_aaa, nbytes, elem_size)
-      },
-    }
+    let wm = evex_wmask(pfx, vl / eb);
+    if op == 111 then evex_write(r, wm, evex_move_src(vl, rm, pfx, eb))
+    else evex_write_rm(rm, pfx, wm, read_simd(vl, r))
   },
 
   // 0F DB: VPANDD/Q (66) / 0F EB: VPORD/Q (66) / 0F EF: VPXORD/Q (66)
