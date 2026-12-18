@@ -878,6 +878,7 @@ function exec_retf(pfx, maybe_imm) = {
   if protected_return & return_rpl < cur_cpl then {
     throw Fault(EXN_GP, selector_error_code(new_cs))
   };
+  check_branch_target(new_rip);
 
   // In real mode, far return simply pops IP and CS — no privilege checks,
   // no SS/RSP pop (SDM Vol.2B RET, "Real-address mode or virtual-8086 mode").
@@ -1997,6 +1998,7 @@ function decode_execute() = {
           let new_rflags = pop(os);
           let new_rsp    = pop(os);
           let new_ss     = pop(os);
+          check_branch_target(new_rip);
           next_rip = Some(new_rip);
 
           // Load CS selector and descriptor cache from GDT.

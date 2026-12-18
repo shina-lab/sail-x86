@@ -298,6 +298,14 @@ void add_encoding_tests(std::vector<TestCase> &tests) {
     const std::vector<u8> far_ptr = {0x03, 0x00, 0x01, 0x00, 0x08, 0x00, 0x00, 0x00, 0x08, 0x00};
     add("jmp far [rdi] with REX.W", {0x48, 0xFF, 0x2F, 0xF4}, {.rdi = DATA_ADDR}, far_ptr);
     add("call far [rdi] with REX.W", {0x48, 0xFF, 0x1F, 0xF4}, {.rdi = DATA_ADDR}, far_ptr);
+    // Setting bit 48 makes the m16:64 offset non-canonical. The m16:32
+    // pointer still names the HLT, with selector 08h in either layout.
+    auto high_ptr = far_ptr;
+    high_ptr[6] = 1;
+    add("jmp far [rdi] with non-canonical m16:64 offset", {0x48, 0xFF, 0x2F, 0xF4},
+        {.rdi = DATA_ADDR}, high_ptr);
+    add("call far [rdi] with non-canonical m16:64 offset", {0x48, 0xFF, 0x1F, 0xF4},
+        {.rdi = DATA_ADDR}, high_ptr);
   }
 
   // =====================================================================

@@ -570,6 +570,9 @@ function validate_far_jmp_cs(selector) = {
 // Shared by exec_far_jmp and exec_far_call.
 val finish_far_transfer : (SegDescCache, word, qword, {16, 32, 64}) -> unit
 function finish_far_transfer(desc, selector, offset, os) = {
+  // On a far CALL with an m16:64 pointer, the return frame can be
+  // written even though the target faults. step() restores RSP.
+  check_branch_target(offset);
   let desc = access_segment_descriptor(selector, desc);
   let adj_sel : word = (selector & 0xFFFC) | zero_extend(to_bits(2, cur_cpl));
   write_segreg(CS, adj_sel);

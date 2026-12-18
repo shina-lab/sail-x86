@@ -921,6 +921,12 @@ void add_exception_tests(std::vector<TestCase> &tests) {
     stack_fault("ret", {0xC3}, addr);
     stack_fault("call rel32", {0xE8, 0, 0, 0, 0}, addr + 8);
   }
+  add_fault("retfq to non-canonical RIP", {0x6A, 0x08, 0x52, 0x48, 0xCB},
+            {.rdx = 0x0000800000000000ULL}, 13);
+  // Push SS, RSP, RFLAGS, CS, RIP for a return to the current segment.
+  add_fault("iretq to non-canonical RIP",
+            {0x6A, 0x10, 0x54, 0x9C, 0x6A, 0x08, 0x52, 0x48, 0xCF},
+            {.rdx = 0x0000800000000000ULL}, 13);
   add_fault("mov rax,[rbp] non-canonical (SS default) → #SS(0)",
             {0x48, 0x8B, 0x45, 0x00}, {.rbp = 0x0000800000000000ULL}, 12);
   add_fault("mov rax,fs:[rdi] non-canonical → #GP(0)",
