@@ -512,6 +512,19 @@ struct UndefinedState {
 // §3.4.5).  R8-R15 are preserved across the mode switch.
 void clear_undefined(ArchState &s, const UndefinedState &u, bool compat_mode);
 
+// For normal RCP and RSQRT results the SDM bounds the hardware error
+// relative to the true value. The model rounds at most twice (sqrt,
+// then division), each with relative error at most u in binary32.
+// ArchState::compare uses the hardware result as its denominator.
+constexpr double reciprocal_tolerance(double hardware_error) {
+  constexpr double u = 0x1p-24;
+  constexpr double model_error = 2 * u / (1 - u);
+  return (hardware_error + model_error) / (1 - hardware_error);
+}
+
+static constexpr double SSE_RCP_TOL = reciprocal_tolerance(1.5 * 0x1p-12);
+static constexpr double RCP14_TOL = reciprocal_tolerance(0x1p-14);
+
 struct TestCase {
   std::string name;
   std::string category;
@@ -528,7 +541,7 @@ struct TestCase {
   u64 xcr0_override = 0;          // if nonzero, override XCR0 for this test
   u64 cr4_override = 0;           // if nonzero, override CR4 for this test
   double approx_rel_tol = 0;      // tolerance for computed results of reciprocal/rsqrt instructions
-  int approx_elem_bits = 0;       // element size for approximate comparison (32 or 64)
+  int approx_elem_bits = 0;       // element size for approximate comparison (16, 32 or 64)
   bool compat_mode = false;       // execute test code in 32-bit compatibility mode
   bool enable_paging = false;     // give the Sail model the guest's identity
                                   // paging (the KVM guest always pages); for

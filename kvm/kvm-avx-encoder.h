@@ -287,8 +287,7 @@ static inline void add_evex_rr_approx_tests(
     Evex base,
     ArchState init,
     u32 xmm_inputs,
-    int elem_bits,  // 32 or 64
-    double rel_tol = 6.2e-5  // 2^-14 ≈ 6.1e-5, use slightly larger
+    int elem_bits  // 32 or 64
 ) {
   init = with_vector_inputs(init, xmm_inputs);
   const char *vl_name[] = {"xmm", "ymm", "zmm"};
@@ -297,7 +296,7 @@ static inline void add_evex_rr_approx_tests(
     std::string suffix = std::string(vl_name[ll]) + " (VL" + std::to_string(vl_bits[ll]) + ")";
     base.LL = ll; base.aaa = 0; base.z = false;
     TestCase tc = {std::string(mnemonic) + " " + suffix, cat, base.encode_rr(), init, FL_ALL, ~0U, false};
-    tc.approx_rel_tol = rel_tol;
+    tc.approx_rel_tol = RCP14_TOL;
     tc.approx_elem_bits = elem_bits;
     tc.approx_result_bits = vl_bits[ll];
     tc.approx_reg = base.reg;

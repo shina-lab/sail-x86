@@ -764,7 +764,7 @@ void add_sse_tests(std::vector<TestCase> &tests) {
     tc.code = {0xF3, 0x0F, 0x52, 0x07};
     tc.initial = {.rdi = DATA_ADDR + 1};
     tc.flags_mask = FL_ALL; tc.xmm_mask = 0x1; tc.init_data = align_data;
-    tc.approx_rel_tol = 1.6e-3; tc.approx_elem_bits = 32;
+    tc.approx_rel_tol = SSE_RCP_TOL; tc.approx_elem_bits = 32;
     tc.approx_result_bits = 32;
     tests.push_back(std::move(tc));
   }
@@ -775,7 +775,7 @@ void add_sse_tests(std::vector<TestCase> &tests) {
     tc.code = {0xF3, 0x0F, 0x53, 0x07};
     tc.initial = {.rdi = DATA_ADDR + 1};
     tc.flags_mask = FL_ALL; tc.xmm_mask = 0x1; tc.init_data = align_data;
-    tc.approx_rel_tol = 1.6e-3; tc.approx_elem_bits = 32;
+    tc.approx_rel_tol = SSE_RCP_TOL; tc.approx_elem_bits = 32;
     tc.approx_result_bits = 32;
     tests.push_back(std::move(tc));
   }

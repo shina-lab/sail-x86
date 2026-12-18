@@ -659,7 +659,7 @@ void add_avx_vex_only_tests(std::vector<TestCase> &tests) {
     v.opcode = 0x53; v.L = false;
     {
       TestCase tc = {"VRCPPS xmm", cat, v.encode_rr(), s, FL_ALL, 0x3, false};
-      tc.approx_rel_tol = 1.6e-3;  // RCPPS has ~1.5*2^-12 precision
+      tc.approx_rel_tol = SSE_RCP_TOL;
       tc.approx_elem_bits = 32;
       tc.approx_result_bits = 128;
       tests.push_back(std::move(tc));
@@ -667,7 +667,7 @@ void add_avx_vex_only_tests(std::vector<TestCase> &tests) {
     v.opcode = 0x52; v.L = false;
     {
       TestCase tc = {"VRSQRTPS xmm", cat, v.encode_rr(), s, FL_ALL, 0x3, false};
-      tc.approx_rel_tol = 1.6e-3;
+      tc.approx_rel_tol = SSE_RCP_TOL;
       tc.approx_elem_bits = 32;
       tc.approx_result_bits = 128;
       tests.push_back(std::move(tc));
@@ -678,7 +678,7 @@ void add_avx_vex_only_tests(std::vector<TestCase> &tests) {
     v.opcode = 0x53;
     {
       TestCase tc = {"VRCPSS xmm", cat, v.encode_rr(), s, FL_ALL, 0x3, false};
-      tc.approx_rel_tol = 1.6e-3;
+      tc.approx_rel_tol = SSE_RCP_TOL;
       tc.approx_elem_bits = 32;
       tc.approx_result_bits = 32;
       tests.push_back(std::move(tc));
@@ -686,7 +686,7 @@ void add_avx_vex_only_tests(std::vector<TestCase> &tests) {
     v.opcode = 0x52;
     {
       TestCase tc = {"VRSQRTSS xmm", cat, v.encode_rr(), s, FL_ALL, 0x3, false};
-      tc.approx_rel_tol = 1.6e-3;
+      tc.approx_rel_tol = SSE_RCP_TOL;
       tc.approx_elem_bits = 32;
       tc.approx_result_bits = 32;
       tests.push_back(std::move(tc));

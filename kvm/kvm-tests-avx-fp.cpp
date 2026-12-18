@@ -242,7 +242,7 @@ void add_avx_fp_tests(std::vector<TestCase> &tests) {
       tc.initial = {.rdi = DATA_ADDR + 1};
       if (result_bits == 32) tc.initial.xmm[1] = xmm_from_u64(0, 0);
       tc.xmm_mask = 0x1; tc.init_data = adata;
-      tc.approx_rel_tol = 1.6e-3; tc.approx_elem_bits = 32;
+      tc.approx_rel_tol = SSE_RCP_TOL; tc.approx_elem_bits = 32;
       tc.approx_result_bits = result_bits;
       tests.push_back(std::move(tc));
     };

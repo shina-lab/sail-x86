@@ -163,12 +163,19 @@ int main() {
   original.xmm[0] = xmm_from_f32(1, 2, 3, 4);
   changed = original;
   changed.xmm[0] = xmm_from_f32(1.0001f, 2, 3, 4);
-  auto approximate = [&](const ArchState &other) {
-    return original.compare(other, FL_ALL, 1e-3, 32, 32, 0);
+  auto approximate = [&](const ArchState &other, double tol = SSE_RCP_TOL) {
+    return original.compare(other, FL_ALL, tol, 32, 32, 0);
   };
   expect(approximate(changed), "approximate result within tolerance");
   changed.xmm[0].q[0] ^= 1ULL << 32;
   expect(!approximate(changed), "copied scalar lane must match exactly");
+  // Both of these errors fit the old tolerances (0.0016 and 0.000062).
+  changed.xmm[0] = xmm_from_f32(1.0f + 0x1p-11f, 2, 3, 4);
+  expect(!approximate(changed), "RCP error exceeds the SSE bound");
+  changed.xmm[0] = xmm_from_f32(1.0f + 0x1p-14f + 0x1p-20f, 2, 3, 4);
+  expect(!approximate(changed, RCP14_TOL), "VRCP14 error exceeds the EVEX bound");
+  changed.xmm[0] = xmm_from_f32(1.0f + 0x1p-15f, 2, 3, 4);
+  expect(approximate(changed, RCP14_TOL), "VRCP14 error within bound");
   changed = original;
   changed.xmm[0].q[7] = 1;
   expect(!approximate(changed), "upper bits outside approximate result");

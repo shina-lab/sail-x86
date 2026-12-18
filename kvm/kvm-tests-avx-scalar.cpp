@@ -284,7 +284,7 @@ void add_avx_scalar_tests(std::vector<TestCase> &tests) {
       auto push = [&](const std::string &n, ArchState st) {
         TestCase tc = {n, cat, e.encode_rr(), st, FL_ALL, 0x7, false};
         if (!exact && (!e.aaa || (st.kregs[e.aaa] & 1))) {
-          tc.approx_rel_tol = 6.2e-5;
+          tc.approx_rel_tol = RCP14_TOL;
           tc.approx_elem_bits = tc.approx_result_bits = e.W ? 64 : 32;
         }
         tests.push_back(std::move(tc));
@@ -317,7 +317,7 @@ void add_avx_scalar_tests(std::vector<TestCase> &tests) {
           std::vector<u8> mem(64, 0xCC); memcpy(mem.data(), &b, 4);
           TestCase tc = {std::format("{} xmm0,xmm1,[rdi]", op == 0x4D ? "VRCP14SS" : "VRSQRT14SS"),
                          cat, e.encode_rm_mem(), s, FL_ALL, 0x7, false};
-          tc.init_data = mem; tc.approx_rel_tol = 6.2e-5; tc.approx_elem_bits = 32;
+          tc.init_data = mem; tc.approx_rel_tol = RCP14_TOL; tc.approx_elem_bits = 32;
           tc.approx_result_bits = 32; tc.approx_reg = 0;
           tests.push_back(std::move(tc)); }
         e.W = true;
@@ -325,7 +325,7 @@ void add_avx_scalar_tests(std::vector<TestCase> &tests) {
           std::vector<u8> mem(64, 0xCC); memcpy(mem.data(), &bd, 8);
           TestCase tc = {std::format("{} xmm0,xmm1,[rdi]", op == 0x4D ? "VRCP14SD" : "VRSQRT14SD"),
                          cat, e.encode_rm_mem(), s, FL_ALL, 0x7, false};
-          tc.init_data = mem; tc.approx_rel_tol = 6.2e-5; tc.approx_elem_bits = 64;
+          tc.init_data = mem; tc.approx_rel_tol = RCP14_TOL; tc.approx_elem_bits = 64;
           tc.approx_result_bits = 64; tc.approx_reg = 0;
           tests.push_back(std::move(tc)); }
       }
