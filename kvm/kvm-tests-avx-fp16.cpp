@@ -1094,6 +1094,23 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
         tests.push_back(std::move(tm));
       }
     }
+    // Half-precision reciprocals ignore DAZ and FTZ. Check exact signed
+    // powers of two, overflow and invalid inputs with exceptions unmasked.
+    {
+      ArchState s;
+      s.mxcsr = 0x8048;
+      Evex e{.mm = 6, .pp = 1, .rm = 1};
+      auto check = [&](const char *name, u8 opcode) {
+        e.opcode = opcode;
+        tests.push_back({name, cat, e.encode_rr(), s});
+      };
+      s.xmm[1] = xmm_from_u64(0xF800780082000200, 0x8000000081000100);
+      check("VRCPPH subnormals", 0x4C);
+      check("VRCPSH subnormal", 0x4D);
+      s.xmm[1] = xmm_from_u64(0x8001000181000100, 0x80000000FC007C00);
+      check("VRSQRTPH subnormals", 0x4E);
+      check("VRSQRTSH subnormal", 0x4F);
+    }
     // Exact cases: reciprocal of zero and infinity, reciprocal square root
     // of zero and of a negative (QNaN indefinite).
     {

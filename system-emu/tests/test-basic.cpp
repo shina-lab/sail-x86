@@ -237,6 +237,29 @@ TEST(reciprocal_status) {
   model.model_fini();
 }
 
+TEST(fp16_reciprocal_status) {
+  x86::Model model;
+  init_model(model);
+  model.z__ldmxcsr(0x8048);
+  model.z__put_fp_flags(2);
+  const u32 saved = _mm_getcsr();
+  _mm_setcsr(0x3F90);
+  const u64 overflow = model.z__f16_rcp(0x0100);
+  const u64 inf = model.z__f16_rcp(0);
+  const u64 invalid = model.z__f16_rsqrt(0x8001);
+  const u64 finite = model.z__f16_rsqrt(0x0100);
+  const u32 after = _mm_getcsr();
+  _mm_setcsr(saved);
+  ASSERT_EQ(after, 0x3F90);
+  ASSERT_EQ(overflow, 0x7C00);
+  ASSERT_EQ(inf, 0x7C00);
+  ASSERT_EQ(invalid, 0xFE00);
+  ASSERT_EQ(finite, 0x5C00);
+  ASSERT_EQ(model.z__stmxcsr(UNIT), 0x8048);
+  ASSERT_EQ(model.z__take_fp_flags(UNIT), 2);
+  model.model_fini();
+}
+
 TEST(simd_unmasked_exceptions) {
   x86::Model model;
   init_model(model);
@@ -3828,6 +3851,7 @@ int main() {
   run_test_mov_eax_imm32_hlt();
   run_test_sse_exception_status();
   run_test_reciprocal_status();
+  run_test_fp16_reciprocal_status();
   run_test_simd_unmasked_exceptions();
   run_test_fp16_conversion_status();
   run_test_fp16_arithmetic_status();

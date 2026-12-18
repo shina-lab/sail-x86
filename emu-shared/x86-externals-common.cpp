@@ -1936,19 +1936,17 @@ u64 Model::z__f16_getexp(u64 x) {
 }
 
 u64 Model::z__f16_rcp(u64 a) {
-  _Float16 ha; u16 ua = (u16)a; memcpy(&ha, &ua, 2);
-  float fa = (float)ha;
-  float fr = 1.0f / fa;
-  _Float16 hr = (_Float16)fr;
-  u16 r; memcpy(&r, &hr, 2); return r;
+  return approximate(mxcsr_state, 0, [&] {
+    return z__f16_div(0x3C00, a);
+  });
 }
 
 u64 Model::z__f16_rsqrt(u64 a) {
-  _Float16 ha; u16 ua = (u16)a; memcpy(&ha, &ua, 2);
-  float fa = (float)ha;
-  float fr = 1.0f / sqrtf(fa);
-  _Float16 hr = (_Float16)fr;
-  u16 r; memcpy(&r, &hr, 2); return r;
+  // Keep the intermediate square root at full single precision.
+  return approximate(mxcsr_state, 0, [&] {
+    const u64 root = z__f32_sqrt(z__f16_to_f32(a));
+    return z__f32_to_f16(z__f32_div(0x3F800000, root));
+  });
 }
 
 u64 Model::z__f16_rndscale(u64 a, u64 imm) {
