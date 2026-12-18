@@ -108,17 +108,13 @@ function step() = {
     }
   };
 
-  // Instruction breakpoint (SDM Vol.3B §20.3.1.1): the highest-priority
-  // debug exception, a fault before the instruction.  The check is skipped
-  // when RF is set (IRET restoring a handler's frame) and for the
-  // instruction after MOV SS/POP SS: "Any instruction breakpoint on the
-  // next instruction is suppressed (as if EFLAGS.RF were 1)" (SDM Vol.3A
-  // §7.8.3, p.7-8); the processor "does not allow external interrupts or
-  // debug exceptions to occur until the instruction immediately following
-  // the MOV SS or POP SS instruction completes execution" (APM Vol.2
-  // §8.1.4, p.245).  RF is then cleared, so it protects exactly one
-  // instruction.
-  if RF == 0b0 & ss_shadow != 1 then {
+  // An instruction breakpoint faults before execution unless RF is set
+  // (SDM Vol.3B §20.3.1.1). Intel also suppresses the breakpoint in the
+  // MOV SS/POP SS shadow as if RF were set (SDM Vol.3A §7.8.3). APM Vol.2
+  // §8.1.4 describes a delay for debug exceptions, but Zen 4 takes this
+  // fault at the instruction after MOV SS even in native execution.
+  // Keep the shadow for single-step and data traps on both vendors.
+  if RF == 0b0 & (ss_shadow != 1 | vendor == Vendor_AMD) then {
     let lin = RIP + get_seg_base(CS);
     let hits = insn_breakpoint_matches(lin, true);
     if hits != 0x0 then {

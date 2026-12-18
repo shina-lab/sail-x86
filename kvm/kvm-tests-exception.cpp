@@ -277,17 +277,18 @@ void add_exception_tests(std::vector<TestCase> &tests) {
             {0x90, 0x66, 0x90, 0xF4}, bp_state(0, CODE_ADDR + 1, 0x1), 1);
   add_no_fault("insn bp on the opcode byte after a prefix (no match)",
                {0x90, 0x66, 0x90, 0xF4}, bp_state(0, CODE_ADDR + 2, 0x1));
-  // The instruction after MOV SS is exempt: "Any instruction breakpoint
-  // on the next instruction is suppressed (as if EFLAGS.RF were 1)" (SDM
-  // Vol.3A §7.8.3); the processor "does not allow external interrupts or
-  // debug exceptions to occur until the instruction immediately following
-  // the MOV SS or POP SS instruction completes execution" (APM Vol.2
-  // §8.1.4).  An AMD host takes the breakpoint.  The
-  // instruction after that is not exempt.
+  // Intel suppresses the instruction breakpoint after MOV SS (SDM
+  // Vol.3A §7.8.3). Zen 4 takes it even natively despite APM Vol.2
+  // §8.1.4. Both take the breakpoint one instruction later.
   {
     ArchState s = bp_state(0, CODE_ADDR + 2, 0x1); s.rax = 0x10;
-    add_no_fault("insn bp on the instruction after mov ss (suppressed)",
-                 {0x8E, 0xD0, 0x90, 0xF4}, s);
+    const char *name = "insn bp on the instruction after mov ss";
+    u32 a, b, c, d;
+    __get_cpuid(0, &a, &b, &c, &d);
+    if (b == signature_AMD_ebx)
+      add_fault(name, {0x8E, 0xD0, 0x90, 0xF4}, s, 1);
+    else
+      add_no_fault(name, {0x8E, 0xD0, 0x90, 0xF4}, s);
     s.dr[0] = CODE_ADDR + 3;
     add_fault("insn bp two instructions after mov ss",
               {0x8E, 0xD0, 0x90, 0xF4}, s, 1);
