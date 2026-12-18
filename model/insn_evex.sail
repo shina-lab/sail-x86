@@ -263,19 +263,6 @@ function evex_bcast_src(vl, xm, pfx, eb) = match xm {
   XRM_reg(xi) => ZMM[xi][(vl - 1)..0],
 }
 
-
-// FP16 widening conversions read VL/2 or VL/4 bits of a vector, or one
-// half-precision element with m16bcst.
-val evex_part_src : forall 'n 'eb, 'n in {32, 64, 128, 256} & 'eb in {16, 32}.
-  (implicit('n), XRM, Prefixes, int('eb)) -> bits('n)
-function evex_part_src(n, xm, pfx, eb) = match xm {
-  XRM_reg(xi) => ZMM[xi][('n - 1) .. 0],
-  XRM_mem(m)  => if pfx.evex_b then {
-                   let b : zmmword = broadcast(read_mem(eb, m) : bits('eb));
-                   b[('n - 1) .. 0]
-                 } else read_mem(m),
-}
-
 // Helper for VPMOVSX/VPMOVZX widening load instructions (66 prefix).
 // Reads narrow source, sign/zero-extends to wider elements, writes with mask.
 val evex_exec_widen_load : forall 'src 'dst,

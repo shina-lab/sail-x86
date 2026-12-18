@@ -292,6 +292,14 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
   }
   // @@END
 
+  // Both scalar conversions involving a double use MAP5 opcode 5A.
+  {
+    Evex e; e.mm = 5; e.opcode = 0x5A; e.vvvv = 1; e.pp = 2;
+    add_evex_page_tests(tests, cat, "VCVTSH2SD", e, GUEST_MEM_SIZE, 2, 1);
+    e.pp = 3; e.W = true;
+    add_evex_page_tests(tests, cat, "VCVTSD2SH", e, GUEST_MEM_SIZE, 2, 1);
+  }
+
   // @@BLOCK conv_pass
   // Conversions from FP16 to wider formats: VCVTPH2PSX (66.MAP6.W0 13),
   // VCVTPH2PD (NP.MAP5.W0 5A), VCVTPH2DQ (66.MAP5.W0 5B), VCVTTPH2DQ
@@ -312,6 +320,7 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     for (auto &c : from_ph) {
       Evex e; e.mm = c.mm; e.pp = c.pp; e.W = false; e.opcode = c.op;
       e.reg = 0; e.vvvv = 0; e.rm = 1;
+      add_evex_page_tests(tests, cat, c.name, e, GUEST_MEM_SIZE - 2, 1, 2);
       add_evex_rr_tests(tests, cat, c.name, e, s, 0x2, 0xAAAA);
     }
   }
@@ -327,8 +336,10 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     memcpy(s.xmm[1].q, w, 64);
     Evex e; e.mm = 5; e.pp = 2; e.W = false; e.opcode = 0x7D;
     e.reg = 0; e.vvvv = 0; e.rm = 1;
+    add_evex_page_tests(tests, cat, "VCVTW2PH", e, GUEST_MEM_SIZE - 2, 1, 2);
     add_evex_rr_tests(tests, cat, "VCVTW2PH", e, s, 0x2, 0xAAAA);
     e.pp = 3;
+    add_evex_page_tests(tests, cat, "VCVTUW2PH", e, GUEST_MEM_SIZE - 2, 1, 2);
     add_evex_rr_tests(tests, cat, "VCVTUW2PH", e, s, 0x2, 0xAAAA);
   }
   // VCVTSS2SH NP.MAP5.W0 1D: dst = src1[127:16] : f16(src2 float).
@@ -338,6 +349,7 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     memcpy(&s.xmm[2].q[0], &f, 4);
     Evex e; e.mm = 5; e.pp = 0; e.W = false; e.opcode = 0x1D;
     e.reg = 0; e.vvvv = 1; e.rm = 2;
+    add_evex_page_tests(tests, cat, "VCVTSS2SH", e, GUEST_MEM_SIZE, 2, 1);
     add_scalar(tests, cat, "VCVTSS2SH", e, s, 0x6);
   }
   // @@END
@@ -363,6 +375,7 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     for (auto &c : to_int) {
       Evex e; e.mm = 5; e.pp = c.pp; e.W = false; e.opcode = c.op;
       e.reg = 0; e.vvvv = 0; e.rm = 1;
+      add_evex_page_tests(tests, cat, c.name, e, GUEST_MEM_SIZE - 2, 1, 2);
       add_evex_rr_tests(tests, cat, c.name, e, s, 0x2, 0xAAAA);
     }
     // Non-negative inputs for the unsigned conversions, so that no lane is
@@ -392,6 +405,7 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     sentinel(s.xmm[0]);
     Evex e; e.mm = 5; e.pp = 1; e.W = false; e.opcode = 0x1D;
     e.reg = 0; e.vvvv = 0; e.rm = 1;
+    add_evex_page_tests(tests, cat, "VCVTPS2PHX", e, GUEST_MEM_SIZE - 4, 1, 2);
     add_evex_rr_tests(tests, cat, "VCVTPS2PHX", e, s, 0x2, 0xAAAA);
   }
   {
@@ -403,6 +417,7 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     sentinel(s.xmm[0]);
     Evex e; e.mm = 5; e.pp = 1; e.W = true; e.opcode = 0x5A;
     e.reg = 0; e.vvvv = 0; e.rm = 1;
+    add_evex_page_tests(tests, cat, "VCVTPD2PH", e, GUEST_MEM_SIZE - 8, 1, 2);
     add_evex_rr_tests(tests, cat, "VCVTPD2PH", e, s, 0x2, 0xAAAA);
   }
   {
@@ -414,7 +429,10 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     sentinel(s.xmm[0]);
     Evex e; e.mm = 5; e.pp = 0; e.W = false; e.opcode = 0x5B;
     e.reg = 0; e.vvvv = 0; e.rm = 1;
+    add_evex_page_tests(tests, cat, "VCVTDQ2PH", e, GUEST_MEM_SIZE - 4, 1, 2);
     add_evex_rr_tests(tests, cat, "VCVTDQ2PH", e, s, 0x2, 0xAAAA);
+    e.W = true;
+    add_evex_page_tests(tests, cat, "VCVTQQ2PH", e, GUEST_MEM_SIZE - 8, 1, 2);
   }
   // @@END
 
@@ -425,6 +443,7 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     ArchState s = make_sh_state(3.0f, -2.75f);
     Evex e; e.mm = 6; e.pp = 0; e.W = false; e.opcode = 0x13;
     e.reg = 0; e.vvvv = 1; e.rm = 2;
+    add_evex_page_tests(tests, cat, "VCVTSH2SS", e, GUEST_MEM_SIZE, 2, 1);
     add_scalar(tests, cat, "VCVTSH2SS", e, s, 0x6);
   }
   // @@END
@@ -822,6 +841,7 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     for (auto &c : to_int) {
       Evex e; e.mm = 5; e.pp = c.pp; e.W = false; e.opcode = c.op;
       e.reg = 0; e.vvvv = 0; e.rm = 1;
+      add_evex_page_tests(tests, cat, c.name, e, GUEST_MEM_SIZE - 2, 1, 2);
       add_evex_rr_tests(tests, cat, c.name, e, s, 0x2, 0xAAAA);
       add_evex_rm_tests(tests, cat, c.name, e, s, 0x0, zmm_bytes(s.xmm[1]));
       if (c.er) {
@@ -851,6 +871,7 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     sentinel(s.xmm[0]);
     Evex e; e.mm = 5; e.pp = 3; e.W = false; e.opcode = 0x7A;
     e.reg = 0; e.vvvv = 0; e.rm = 1;
+    add_evex_page_tests(tests, cat, "VCVTUDQ2PH", e, GUEST_MEM_SIZE - 4, 1, 2);
     add_evex_rr_tests(tests, cat, "VCVTUDQ2PH", e, s, 0x2, 0xAAAA);
     add_evex_rm_tests(tests, cat, "VCVTUDQ2PH", e, s, 0x0, zmm_bytes(s.xmm[1]));
     e.b = true; e.LL = 1;
@@ -867,6 +888,7 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     sentinel(s.xmm[0]);
     Evex e; e.mm = 5; e.pp = 3; e.W = true; e.opcode = 0x7A;
     e.reg = 0; e.vvvv = 0; e.rm = 1;
+    add_evex_page_tests(tests, cat, "VCVTUQQ2PH", e, GUEST_MEM_SIZE - 8, 1, 2);
     add_evex_rr_tests(tests, cat, "VCVTUQQ2PH", e, s, 0x2, 0xAAAA);
     add_evex_rm_tests(tests, cat, "VCVTUQQ2PH", e, s, 0x0, zmm_bytes(s.xmm[1]));
     e.b = true; e.LL = 1;
