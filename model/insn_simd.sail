@@ -611,18 +611,23 @@ function simd_masked_load(vl, m, mask, eb) = {
   result
 }
 
+// Check all selected elements before changing memory.  A fault on a
+// later element must leave earlier ones unwritten.
 val simd_masked_store : (MemRef, zmmword, qword, int, int) -> unit
 function simd_masked_store(m, data, mask, nbytes, elem_bytes) = {
   assert(elem_bytes > 0);
-  var off : int = 0;
-  var k : qword = mask;
-  while off < nbytes do {
-    if k[0] == bitone then {
-      let addr = seg_linear_at(m, off, elem_bytes);
-      write_mem(8 * elem_bytes, addr, get_slice_int(8 * elem_bytes, unsigned(data), off * 8))
-    };
-    off = off + elem_bytes;
-    k = k >> 1
+  foreach (pass from 0 to 1) {
+    var off : int = 0;
+    var k : qword = mask;
+    while off < nbytes do {
+      if k[0] == bitone then {
+        let addr = seg_linear_at(m, off, elem_bytes);
+        if pass == 0 then check_crossing_pages(addr, elem_bytes, PT_Write)
+        else write_mem(8 * elem_bytes, addr, get_slice_int(8 * elem_bytes, unsigned(data), off * 8))
+      };
+      off = off + elem_bytes;
+      k = k >> 1
+    }
   }
 }
 

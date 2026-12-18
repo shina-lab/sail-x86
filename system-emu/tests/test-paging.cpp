@@ -400,6 +400,35 @@ TEST(la57_identity_map_4kb) {
   model.model_fini();
 }
 
+TEST(la57_masked_store_at_boundary) {
+  // Map the final canonical page.  The second selected dword faults,
+  // leaving the first intact.  Masking off the second lets the store finish.
+  x86::Model model;
+  init_model(model);
+  model.zCR4 |= (1ULL << 12) | (1ULL << 18); // LA57, OSXSAVE
+  model.zXCR0 = 0xE7;
+  model.zCR3 = 0x10000;
+  constexpr u64 boundary = 1ULL << 56;
+  u64 alloc = setup_5level_4kb(model.phys_mem, model.zCR3, 0x20000, 0x100000, 0x100000, 3);
+  setup_5level_4kb(model.phys_mem, model.zCR3, alloc, boundary - 4096, 0x200000, 3);
+  model.phys_mem.write32(0x200FFC, 0x12345678);
+  model.zGPR.data[3] = boundary - 4;
+  const u8 data[64] = {};
+  x86::bytes_to_bits(&model.zZMM.data[0], data, sizeof(data), 512);
+  model.zKREG.data[1] = 3;
+  const u8 code[] = {0x62, 0xF1, 0x7E, 0x49, 0x7F, 0x03}; // vmovdqu32 [rbx]{k1},zmm0
+  ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code), 1), RUN_FAULTED);
+  ASSERT_EQ(model.zfault_vector, 13);
+  ASSERT_EQ(model.zfault_error_code, 0);
+  ASSERT_EQ(model.phys_mem.read32(0x200FFC), 0x12345678U);
+
+  model.zKREG.data[1] = 1;
+  model.zstep(UNIT);
+  ASSERT_EQ(model.zfault_pending, false);
+  ASSERT_EQ(model.phys_mem.read32(0x200FFC), 0U);
+  model.model_fini();
+}
+
 TEST(la57_non_identity_4kb) {
   // 5-level paging: map vaddr 0x400000 to paddr 0x200000
   x86::Model model;
@@ -883,6 +912,7 @@ int main() {
 
   // 5-level paging (LA57) tests
   run_test_la57_identity_map_4kb();
+  run_test_la57_masked_store_at_boundary();
   run_test_la57_non_identity_4kb();
   run_test_la57_1gb_huge_page();
   run_test_la57_accessed_dirty();
