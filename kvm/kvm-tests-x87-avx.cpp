@@ -1913,6 +1913,12 @@ void add_x87_avx_tests(std::vector<TestCase> &tests) {
               s, FL_ALL, f64b(0.0), 0);
       add_mem("x87 invalid square root", join({FLD_A, {0xD9, 0xFA}, FNSTSW_AX}),
               s, FL_ALL, f64b(-1.0), 0);
+      add_mem("x87 FLDPI with round down", {0xD9, 0x2F, 0xD9, 0xEB},
+              s, FL_ALL, i16b(0x077F), 0);
+      add_mem("x87 FXTRACT of zero", {0xD9, 0xEE, 0xD9, 0xF4, 0xDF, 0xE0},
+              s, FL_ALL, {}, 0);
+      add_mem("x87 FBSTP invalid", join({FLD_A, {0xDF, 0x77, 0x10}, FNSTSW_AX}),
+              s, FL_ALL, f64b(1.0e19), 26);
       for (double v : {0x1p200, 0x1p-200})
         add_mem(v > 1 ? "x87 narrowing overflow" : "x87 narrowing underflow",
                 join({FLD_A, {0xD9, 0x5F, 0x10}, FNSTSW_AX}),

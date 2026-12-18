@@ -586,54 +586,47 @@ void Model::z__f80_one(lbits *rop, unit) {
   f80_to_lbits(rop, 1.0L);
 }
 
-void Model::z__f80_log2_10(lbits *rop, unit) {
-  f80_to_lbits(rop, 3.32192809488736234787031942948939017749L);
-}
+// The x87 constants are rounded using FCW.RC, independently of PC.
+#define X87_CONST(op)                                                         \
+  u8 r[10];                                                                   \
+  X87_OP(op, "fstpt %[result]\n\t", r);                                       \
+  bytes_to_bits(rop, r, 10, 80)
 
-void Model::z__f80_log2_e(lbits *rop, unit) {
-  f80_to_lbits(rop, 1.44269504088896340735992468100189213743L);
-}
+void Model::z__f80_log2_10(lbits *rop, unit) { X87_CONST("fldl2t"); }
+void Model::z__f80_log2_e(lbits *rop, unit) { X87_CONST("fldl2e"); }
+void Model::z__f80_pi(lbits *rop, unit) { X87_CONST("fldpi"); }
+void Model::z__f80_log10_2(lbits *rop, unit) { X87_CONST("fldlg2"); }
+void Model::z__f80_ln_2(lbits *rop, unit) { X87_CONST("fldln2"); }
 
-void Model::z__f80_pi(lbits *rop, unit) {
-  f80_to_lbits(rop, 3.14159265358979323846264338327950288420L);
-}
+#undef X87_CONST
 
-void Model::z__f80_log10_2(lbits *rop, unit) {
-  f80_to_lbits(rop, 0.30102999566398119521373889472449302677L);
-}
+// libm and x87 differ in range reduction near 2^63. Use x87 to obtain
+// both the actual result and its exception flags. Sail handles inputs
+// outside the trigonometric instructions' range before calling us.
+void Model::z__f80_sin(lbits *rop, lbits a) { X87_UNARY("fsin"); }
+void Model::z__f80_cos(lbits *rop, lbits a) { X87_UNARY("fcos"); }
+void Model::z__f80_2xm1(lbits *rop, lbits a) { X87_UNARY("f2xm1"); }
+void Model::z__f80_scale(lbits *rop, lbits a, lbits b) { X87_BINARY("fscale"); }
 
-void Model::z__f80_ln_2(lbits *rop, unit) {
-  f80_to_lbits(rop, 0.69314718055994530941723212145817656808L);
-}
+// FPATAN, FYL2X and FYL2XP1 take y in ST(1) and x in ST(0).
+void Model::z__f80_atan2(lbits *rop, lbits b, lbits a) { X87_BINARY("fpatan"); }
+void Model::z__f80_yl2x(lbits *rop, lbits b, lbits a) { X87_BINARY("fyl2x"); }
+void Model::z__f80_yl2xp1(lbits *rop, lbits b, lbits a) { X87_BINARY("fyl2xp1"); }
 
+// FPTAN and FXTRACT push a second result above the old ST(0). Sample
+// the status before popping that result to get at the first one.
+#define X87_LOWER(op)                                                         \
+  u8 x[10], r[10];                                                            \
+  bits_to_bytes(a, x, 10);                                                    \
+  X87_OP("fldt %[x]\n\t" op, "fstp %%st(0)\n\tfstpt %[result]\n\t", r,       \
+         [x] "m"(x));                                                         \
+  bytes_to_bits(rop, r, 10, 80)
 
-// x87 transcendentals
-void Model::z__f80_sin(lbits *rop, lbits a) {
-  f80_to_lbits(rop, sinl(lbits_to_f80(a)));
-}
+void Model::z__f80_tan(lbits *rop, lbits a) { X87_LOWER("fptan"); }
+void Model::z__f80_extract_exponent(lbits *rop, lbits a) { X87_LOWER("fxtract"); }
+void Model::z__f80_extract_significand(lbits *rop, lbits a) { X87_UNARY("fxtract"); }
 
-void Model::z__f80_cos(lbits *rop, lbits a) {
-  f80_to_lbits(rop, cosl(lbits_to_f80(a)));
-}
-
-void Model::z__f80_tan(lbits *rop, lbits a) {
-  f80_to_lbits(rop, tanl(lbits_to_f80(a)));
-}
-
-void Model::z__f80_atan2(lbits *rop, lbits a, lbits b) {
-  f80_to_lbits(rop, atan2l(lbits_to_f80(a), lbits_to_f80(b)));
-}
-
-void Model::z__f80_2xm1(lbits *rop, lbits a) {
-  f80_to_lbits(rop, exp2l(lbits_to_f80(a)) - 1.0L);
-}
-
-void Model::z__f80_scale(lbits *rop, lbits a, lbits b) {
-  // FSCALE: ST(0) * 2^trunc(ST(1))
-  long double base = lbits_to_f80(a);
-  long double exp_val = lbits_to_f80(b);
-  f80_to_lbits(rop, ldexpl(base, (int)truncl(exp_val)));
-}
+#undef X87_LOWER
 
 // FPREM and FPREM1, exactly as their Operation (SDM Vol.2A):
 //
@@ -804,49 +797,23 @@ void Model::z__f80_prem1(lbits *rop, lbits a, lbits b) { f80_prem(rop, a, b, tru
 
 void Model::z__f80_round(lbits *rop, lbits a) { X87_UNARY("frndint"); }
 
-#undef X87_BINARY
-#undef X87_UNARY
-#undef X87_OP
-
-void Model::z__f80_yl2x(lbits *rop, lbits y, lbits x) {
-  f80_to_lbits(rop, lbits_to_f80(y) * log2l(lbits_to_f80(x)));
-}
-
-void Model::z__f80_yl2xp1(lbits *rop, lbits y, lbits x) {
-  f80_to_lbits(rop, lbits_to_f80(y) * log2l(lbits_to_f80(x) + 1.0L));
-}
-
 void Model::z__f80_from_bcd(lbits *rop, lbits a) {
-  // Convert 80-bit BCD (18 digits + sign) to long double
-  u8 bytes[10];
-  bits_to_bytes(a, bytes, 10);
-  long double result = 0;
-  for (int i = 8; i >= 0; i--) {
-    int hi = (bytes[i] >> 4) & 0xF;
-    int lo = bytes[i] & 0xF;
-    result = result * 100.0L + hi * 10 + lo;
-  }
-  if (bytes[9] & 0x80)
-    result = -result;
-  f80_to_lbits(rop, result);
+  u8 x[10], r[10];
+  bits_to_bytes(a, x, 10);
+  X87_OP("fbld %[x]", "fstpt %[result]\n\t", r, [x] "m"(x));
+  bytes_to_bits(rop, r, 10, 80);
 }
 
 void Model::z__f80_to_bcd(lbits *rop, lbits a) {
-  long double val = lbits_to_f80(a);
-  u8 bytes[10] = {};
-  bool neg = val < 0;
-  if (neg)
-    val = -val;
-  u64 ival = (u64)llrintl(val);
-  for (int i = 0; i < 9; i++) {
-    int lo = ival % 10; ival /= 10;
-    int hi = ival % 10; ival /= 10;
-    bytes[i] = (hi << 4) | lo;
-  }
-  if (neg)
-    bytes[9] = 0x80;
-  bytes_to_bits(rop, bytes, 10, 80);
+  u8 x[10], r[10];
+  bits_to_bytes(a, x, 10);
+  X87_OP("fldt %[x]\n\tfbstp %[result]", "", r, [x] "m"(x));
+  bytes_to_bits(rop, r, 10, 80);
 }
+
+#undef X87_BINARY
+#undef X87_UNARY
+#undef X87_OP
 
 enum zFPClass Model::z__f80_classify(lbits a) {
   long double val = lbits_to_f80(a);
@@ -859,21 +826,6 @@ enum zFPClass Model::z__f80_classify(lbits a) {
     case FP_NORMAL: return zFP_Normal;
     default: return zFP_Unsupported;
   }
-}
-
-void Model::z__f80_extract_exponent(lbits *rop, lbits a) {
-  long double val = lbits_to_f80(a);
-  int exp;
-  frexpl(val, &exp);
-  f80_to_lbits(rop, (long double)(exp - 1));
-}
-
-void Model::z__f80_extract_significand(lbits *rop, lbits a) {
-  long double val = lbits_to_f80(a);
-  int exp;
-  long double sig = frexpl(val, &exp);
-  // Return significand with exponent 0 (biased 3FFF in x87)
-  f80_to_lbits(rop, sig * 2.0L);  // frexpl returns [0.5, 1.0), we want [1.0, 2.0)
 }
 
 // =========================================================================
