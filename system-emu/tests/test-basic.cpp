@@ -494,6 +494,46 @@ TEST(cr0_decode_fault_priority) {
   model.model_fini();
 }
 
+TEST(prefixed_clac) {
+  x86::Model model;
+  init_model(model);
+  model.zCR0 &= ~(1ULL << 31);  // allow the CPL 3 instruction fetch
+  for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD})
+    for (bool smap : {false, true})
+      for (int cpl : {0, 3})
+        for (u8 prefix : {0xF2, 0xF3}) {
+          model.zvendor = vendor;
+          model.zhas_smap = smap;
+          model.zcur_cpl = cpl;
+          model.zAC_flag = 1;
+          const u8 code[] = {prefix, 0x0F, 0x01, 0xCA};
+          bool clac = vendor == x86::zVendor_AMD && smap && cpl == 0;
+          ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code), 1), clac ? RUN_OK : RUN_FAULTED);
+          if (!clac) ASSERT_EQ(model.zfault_vector, 6);
+          ASSERT_EQ(model.zAC_flag, clac ? 0 : 1);
+        }
+  model.model_fini();
+}
+
+TEST(sysret_compatibility_mode) {
+  for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
+    x86::Model model;
+    init_model(model);
+    model.zvendor = vendor;
+    model.zCR0 &= ~(1ULL << 31);  // allow the CPL 3 instruction fetch
+    model.zGPR.data[1] = 0x123400100002ULL; // RCX, ECX points at the second SYSRET
+    model.zGPR.data[11] = 0x202;
+    const u8 code[] = {0x0F, 0x07, 0x0F, 0x07};
+    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code), 2), RUN_FAULTED);
+    ASSERT_EQ(model.zcur_mode, x86::zCompatibilityMode);
+    ASSERT_EQ(model.zcur_cpl, 3);
+    ASSERT_EQ(model.zRIP, 0x100002);
+    ASSERT_EQ(model.zGPR.data[1], 0x123400100002ULL);
+    ASSERT_EQ(model.zfault_vector, vendor == x86::zVendor_AMD ? 13 : 6);
+    model.model_fini();
+  }
+}
+
 TEST(mov_cr0_read_write) {
   x86::Model model;
   init_model(model);
@@ -3577,6 +3617,8 @@ int main() {
   printf("\nPrivileged instruction tests:\n");
   run_test_mov_cr0_read_write();
   run_test_cr0_decode_fault_priority();
+  run_test_prefixed_clac();
+  run_test_sysret_compatibility_mode();
   run_test_invalid_system_register_encodings();
   run_test_mov_cr3_write();
   run_test_lgdt_sgdt();
