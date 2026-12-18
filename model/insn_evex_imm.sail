@@ -753,52 +753,14 @@ function dispatch_evex_imm(op, pfx) = {
   // 0F3A 25: VPTERNLOGD (66, W=0) / VPTERNLOGQ (66, W=1)
   37 => {
     if mp != MP_66 then raise_UD();
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-
+    let (dst, src) = fetch_modrm_evex(pfx, evex_full_disp_n(pfx));
     let imm = fetch(1);
-    match (pfx.rex_w, pfx.evex_ll) {
-      // VPTERNLOGQ (m64bcst, W=1)
-      (true, 0) => {
-        let a : xmmword = read_simd(dst);
-        let b : xmmword = read_simd(pfx.evex_vvvvv);
-        let c = evex_bcast_src(128, src, pfx, 64);
-        evex_write(dst, evex_wmask(pfx, 2), vpternlog(a, b, c, imm))
-      },
-      (true, 1) => {
-        let a = read_simd(256, dst);
-        let b = read_simd(256, pfx.evex_vvvvv);
-        let c = evex_bcast_src(256, src, pfx, 64);
-        evex_write(dst, evex_wmask(pfx, 4), vpternlog(a, b, c, imm))
-      },
-      (true, 2) => {
-        let a = ZMM[dst];
-        let b = ZMM[pfx.evex_vvvvv];
-        let c = evex_bcast_src(512, src, pfx, 64);
-        evex_write(dst, evex_wmask(pfx, 8), vpternlog(a, b, c, imm))
-      },
-      // VPTERNLOGD (m32bcst, W=0)
-      (false, 0) => {
-        let a : xmmword = read_simd(dst);
-        let b : xmmword = read_simd(pfx.evex_vvvvv);
-        let c = evex_bcast_src(128, src, pfx, 32);
-        evex_write(dst, evex_wmask(pfx, 4), vpternlog(a, b, c, imm))
-      },
-      (false, 1) => {
-        let a = read_simd(256, dst);
-        let b = read_simd(256, pfx.evex_vvvvv);
-        let c = evex_bcast_src(256, src, pfx, 32);
-        evex_write(dst, evex_wmask(pfx, 8), vpternlog(a, b, c, imm))
-      },
-      (false, 2) => {
-        let a = ZMM[dst];
-        let b = ZMM[pfx.evex_vvvvv];
-        let c = evex_bcast_src(512, src, pfx, 32);
-        evex_write(dst, evex_wmask(pfx, 16), vpternlog(a, b, c, imm))
-      },
-      _ => raise_UD(),
-    }
+    let vl = evex_vl(pfx);
+    let eb = evex_elem(pfx);
+    let a = read_simd(vl, dst);
+    let b = read_simd(vl, pfx.evex_vvvvv);
+    let c = evex_masked_src(vl, src, pfx, eb);
+    evex_write(dst, evex_wmask(pfx, vl / eb), vpternlog(a, b, c, imm))
   },
 
   // 0F3A 20: VPINSRB (66) — insert byte from GPR/mem into XMM

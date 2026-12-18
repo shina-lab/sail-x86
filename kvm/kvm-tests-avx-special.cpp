@@ -36,6 +36,8 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
       tests.push_back({std::string("VPTERNLOGD ") + vl[ll] + " OR {k1}{z}",
                        cat, concat(set_kmask(0xAAAA), e.encode_rr_imm(0xFE)), s, FL_ALL, 0x7, false});
     }
+    e.z = false;
+    add_evex_page_tests(tests, cat, "VPTERNLOGD", e, GUEST_MEM_SIZE - 4, 1, 2, 0x96);
   }
   {
     ArchState s = {};
@@ -51,6 +53,7 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
       tests.push_back({std::string("VPTERNLOGQ ") + vl[ll] + " XOR3",
                        cat, e.encode_rr_imm(0x96), s, FL_ALL, 0x7, false});
     }
+    add_evex_page_tests(tests, cat, "VPTERNLOGQ", e, GUEST_MEM_SIZE - 8, 1, 2, 0x96);
   }
 
   // =====================================================================
@@ -76,6 +79,9 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
       Evex e; e.mm = 2; e.pp = 1; e.W = false; e.opcode = v.opcode;
       e.reg = 0; e.vvvv = 1; e.rm = 2;
       add_evex_rr_tests(tests, cat, v.name, e, s, 0x7, 0xAAAA);
+      // Both byte and word dot products consume a dword per result.
+      e.LL = 2;
+      add_evex_page_tests(tests, cat, v.name, e, GUEST_MEM_SIZE - 4, 1, 2);
     }
   }
 

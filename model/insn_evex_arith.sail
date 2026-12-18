@@ -576,24 +576,13 @@ function dispatch_evex_arith(op, pfx) = {
 
   // 0F38 52: VPDPWSSD (66) [VNNI] / VDPBF16PS (F3) [BF16]
   82 => {
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-
-    match mp {
-      MP_66 => {
-        let vl = evex_vl(pfx);
-        evex_write(dst, evex_wmask(pfx, vl / 32), packed_ternop(PT_DPWssd, 32, read_simd(vl, dst), read_simd(vl, pfx.evex_vvvvv), evex_bcast_src(src, pfx, 32)))
-      },
-      MP_F3 => {
-        // VDPBF16PS: BF16 dot product accumulating to FP32 (W=0)
-        if pfx.rex_w then raise_UD();
-        let vl = evex_vl(pfx);
-        let mask = evex_wmask(pfx, vl / 32);
-        evex_write(dst, mask, avx_vdpbf16ps(read_simd(vl, dst), read_simd(vl, pfx.evex_vvvvv), evex_masked_src(vl, src, pfx, 32)))
-      },
-      _ => raise_UD(),
-    }
+    if mp == MP_66 then evex_exec_ternop_bcast(PT_DPWssd, 32, pfx)
+    else if mp == MP_F3 & ~(pfx.rex_w) then {
+      let (dst, src) = fetch_modrm_evex(pfx, evex_full_disp_n(pfx));
+      let vl = evex_vl(pfx);
+      let c = evex_masked_src(vl, src, pfx, 32);
+      evex_write(dst, evex_wmask(pfx, vl / 32), avx_vdpbf16ps(read_simd(vl, dst), read_simd(vl, pfx.evex_vvvvv), c))
+    } else raise_UD()
   },
 
   // 0F38 53: VPDPWSSDS (66) [VNNI]
