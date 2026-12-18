@@ -411,6 +411,16 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
   // EVEX.66.0F.W1 C2 /r ib (VCMPPD)
   // =====================================================================
   {
+    Evex e; e.opcode = 0xC2; e.vvvv = 1;
+    add_evex_page_tests(tests, cat, "VCMPPS", e, GUEST_MEM_SIZE - 4, 1, 2, 0);
+    e.pp = 1; e.W = true;
+    add_evex_page_tests(tests, cat, "VCMPPD", e, GUEST_MEM_SIZE - 8, 1, 2, 0);
+    e.pp = 2; e.W = false;
+    add_evex_page_tests(tests, cat, "VCMPSS", e, GUEST_MEM_SIZE, 2, 1, 0);
+    e.pp = 3; e.W = true;
+    add_evex_page_tests(tests, cat, "VCMPSD", e, GUEST_MEM_SIZE, 2, 1, 0);
+  }
+  {
     static const std::vector<u8> kmovq_k0_rax = {0xC4, 0xE1, 0xFB, 0x93, 0xC0};
 
     ArchState s = {};

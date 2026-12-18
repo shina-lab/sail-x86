@@ -1134,48 +1134,26 @@ function dispatch_evex_fp(op, pfx) = {
     evex_fp_binop(PB_FMax, dst, src, mp, pfx, evex_sae_ll(pfx, src))
   },
 
-  // 0F 60: VPUNPCKLBW (66, EVEX) [BW]
   // 0F C2: VCMPPS (NP,W0) / VCMPPD (66,W1) / VCMPSS (F3) / VCMPSD (F2) → kmask
   // k1{k2}: a result bit whose k2 bit is clear is zero (SDM CMPPS, CMPSS).
   194 => {
     let modrm = fetch(1);
     let dst_k : range(0, 7) = evex_kreg_dest(modrm);
     let src = modrm_xrm_evex(modrm, pfx, evex_fp_disp_n(mp, pfx));
-    let is_mem : bool = match src { XRM_mem(_) => true, _ => false };
-    let src1_idx = pfx.evex_vvvvv;
-    match mp {
-      // VCMPPS → k
-      MP_NONE => {
-        let imm = fetch(1);
-        let pred : range(0, 31) = unsigned(imm[4..0]);
-        let vl = ll_to_vl(evex_sae_ll(pfx, src));
-        write_kreg(dst_k, avx_vcmpps_kmask(read_simd(vl, src1_idx), evex_bcast_src(src, pfx, 32), pred) & evex_kmask64(pfx))
-      },
-      // VCMPPD → k
-      MP_66 => {
-        let imm = fetch(1);
-        let pred : range(0, 31) = unsigned(imm[4..0]);
-        let vl = ll_to_vl(evex_sae_ll(pfx, src));
-        write_kreg(dst_k, avx_vcmppd_kmask(read_simd(vl, src1_idx), evex_bcast_src(src, pfx, 64), pred) & evex_kmask64(pfx))
-      },
-      // VCMPSS → k (scalar, bit 0 only)
-      MP_F3 => {
-        let rm2 = src;
-        let imm = fetch(1);
-        let pred : range(0, 31) = unsigned(imm[4..0]);
-        let src1_f32 = read_simd(128, src1_idx)[31..0];
-        let src2_f32 : dword = decode_scalar_src(rm2);
-        write_kreg(dst_k, zero_extend(cmp_pred5(src1_f32, src2_f32, pred)) & evex_kmask64(pfx))
-      },
-      // VCMPSD → k (scalar, bit 0 only)
-      MP_F2 => {
-        let rm2 = src;
-        let imm = fetch(1);
-        let pred : range(0, 31) = unsigned(imm[4..0]);
-        let src1_f64 = read_simd(128, src1_idx)[63..0];
-        let src2_f64 : qword = decode_scalar_src(rm2);
-        write_kreg(dst_k, zero_extend(cmp_pred5(src1_f64, src2_f64, pred)) & evex_kmask64(pfx))
-      },
+    let imm = fetch(1);
+    let pred : range(0, 31) = unsigned(imm[4..0]);
+    let 'eb = evex_elem(pfx);
+    let k = evex_kmask64(pfx);
+    if mp == MP_F3 | mp == MP_F2 then {
+      let a = read_simd(128, pfx.evex_vvvvv)[('eb - 1)..0];
+      let bit0 : bit = cmp_pred5(a, evex_scalar_src(eb, src, pfx), pred) & k[0];
+      write_kreg(dst_k, zero_extend(bit0))
+    } else {
+      let vl = ll_to_vl(evex_sae_ll(pfx, src));
+      let a = read_simd(vl, pfx.evex_vvvvv);
+      let b = evex_masked_src(vl, src, pfx, eb);
+      let result : qword = if eb == 32 then avx_vcmpps_kmask(a, b, pred) else avx_vcmppd_kmask(a, b, pred);
+      write_kreg(dst_k, result & k)
     }
   },
 
