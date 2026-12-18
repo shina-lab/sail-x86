@@ -683,6 +683,31 @@ TEST(mov_cr0_read_write) {
   model.model_fini();
 }
 
+TEST(mov_cr_operand_size) {
+  // CR2 accepts all bit patterns, so its full value reveals an
+  // unintended 16-bit or 64-bit transfer even without a fault.
+  for (auto mode : {x86::zRealMode, x86::zProtectedMode, x86::zCompatibilityMode, x86::zLongMode}) {
+    x86::Model model;
+    init_model(model);
+    model.zcur_mode = mode;
+    auto &cs = model.zSegCache.data[x86::SEG_CS];
+    cs.zseg_l = mode == x86::zLongMode;
+    cs.zseg_db = mode == x86::zProtectedMode || mode == x86::zCompatibilityMode;
+    cs.zseg_limit = 0xFFFF;
+    if (mode == x86::zRealMode || mode == x86::zProtectedMode) {
+      model.zCR0 = mode == x86::zRealMode ? 0x30 : 0x31;
+      model.zCR4 = model.zEFER = 0;
+    }
+    const u8 code[] = {0x0F, 0x22, 0xD0, 0x0F, 0x20, 0xD3}; // mov cr2,rax; mov rbx,cr2
+    const u64 value = 0x12345678ABCDEF01;
+    model.zGPR.data[0] = value;
+    ASSERT_EQ(run_code(model, 0x5000, code, sizeof(code), 2), RUN_OK);
+    ASSERT_EQ(model.zCR2, mode == x86::zLongMode ? value : u32(value));
+    ASSERT_EQ(u32(model.zGPR.data[3]), u32(value));
+    model.model_fini();
+  }
+}
+
 TEST(mov_cr3_write) {
   x86::Model model;
   init_model(model);
@@ -3751,6 +3776,7 @@ int main() {
 
   printf("\nPrivileged instruction tests:\n");
   run_test_mov_cr0_read_write();
+  run_test_mov_cr_operand_size();
   run_test_cr0_decode_fault_priority();
   run_test_general_detect_fault();
   run_test_int1_trap();

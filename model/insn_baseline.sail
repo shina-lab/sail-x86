@@ -874,6 +874,17 @@ function exec_sysexit(pfx) = {
   }
 }
 
+// MOV CR and MOV DR use 32-bit operands outside 64-bit mode, even
+// with a 16-bit default or a 66h prefix (SDM Vol.2B). The high half
+// of a GPR is unspecified there and must not reach the CR/DR checks.
+val read_system_gpr : gpr_idx -> qword
+function read_system_gpr(idx) =
+  if cur_mode == LongMode then v(idx) else zero_extend(v(32, idx))
+
+val write_system_gpr : (gpr_idx, qword) -> unit
+function write_system_gpr(idx, value) =
+  if cur_mode == LongMode then v(idx) = value else v(32, idx) = value[31..0]
+
 // MOV CR and MOV DR ignore ModRM.mod. Decode the register number
 // before checking CPL: a reserved number raises #UD even at CPL 3.
 val decode_mov_cr : Prefixes -> (range(0, 15), gpr_idx)
@@ -1455,7 +1466,7 @@ function dispatch_2byte_gpr(op, pfx) = {
           _ => raise_UD(),
         },
       };
-      v(rm_idx) = cr_val;
+      write_system_gpr(rm_idx, cr_val);
       finish_system_register_move()
     },
 
@@ -1463,7 +1474,7 @@ function dispatch_2byte_gpr(op, pfx) = {
     // REX.R extends reg field to access CR8
     34 => {
       let (cr_idx, rm_idx) = decode_mov_cr(pfx);
-      let cr_val : qword = v(rm_idx);
+      let cr_val = read_system_gpr(rm_idx);
       vmx_exit_if_cr_write(cr_idx, cr_val);
       match cr_idx {
         0 => {
@@ -1535,8 +1546,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         6 => DR6,
         7 => DR7,
       };
-      if cur_mode == LongMode then v(rm_idx) = dr_val
-      else v(32, rm_idx) = dr_val[31..0];
+      write_system_gpr(rm_idx, dr_val);
       finish_system_register_move()
     },
 
@@ -1548,7 +1558,7 @@ function dispatch_2byte_gpr(op, pfx) = {
     // condition fields, bit 10 reads as 1 and the other reserved bits as 0.
     35 => {
       let (dr_idx, rm_idx) = decode_mov_dr(pfx);
-      let dr_val : qword = if cur_mode == LongMode then v(rm_idx) else zero_extend(v(32, rm_idx));
+      let dr_val = read_system_gpr(rm_idx);
       let status_reg : bool = dr_idx >= 4;
       if status_reg & dr_val[63..32] != zeros() then raise_GP0();
       match dr_idx {

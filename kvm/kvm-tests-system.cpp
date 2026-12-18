@@ -79,6 +79,24 @@ void add_system_tests(std::vector<TestCase> &tests) {
     const std::vector<u8> mov_cr2_rax = {0x0F, 0x22, 0xD0}, mov_rbx_cr2 = {0x0F, 0x20, 0xD3};
     const std::vector<u8> mov_cr8_rax = {0x44, 0x0F, 0x22, 0xC0}, mov_rbx_cr8 = {0x44, 0x0F, 0x20, 0xC3};
 
+    // Bit 40 would cause #GP for CR0 and CR4 in 64-bit mode. In
+    // compatibility mode the source is EAX, even with a 66h prefix.
+    // Read the value back to check that all 32 bits were transferred.
+    for (bool prefix : {false, true}) {
+      for (int cr : {0, 4}) {
+        u8 reg = cr << 3;
+        std::vector<u8> code;
+        if (prefix) code.push_back(0x66);
+        code.insert(code.end(), {0x0F, 0x22, u8(0xC0 | reg)});
+        if (prefix) code.push_back(0x66);
+        code.insert(code.end(), {0x0F, 0x20, u8(0xC3 | reg)});
+        u64 value = cr == 0 ? CR0_GUEST : CR4_GUEST;
+        add_paged(std::format("compat mov cr{},eax with bit 40 set{}", cr, prefix ? " (66h)" : ""),
+                  code, {.rax = value | (1ULL << 40)}, mov_cr_flags);
+        tests.back().compat_mode = true;
+      }
+    }
+
     write_read("mov cr0,rax (unchanged); mov rbx,cr0", CR0_GUEST, mov_cr0_rax, mov_rbx_cr0);
     write_read("mov cr0,rax sets TS; mov rbx,cr0", CR0_GUEST | 0x8, mov_cr0_rax, mov_rbx_cr0);
     write_read("mov cr0,rax sets NE, WP, AM; mov rbx,cr0",
