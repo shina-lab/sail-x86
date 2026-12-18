@@ -311,18 +311,17 @@ public:
 static std::vector<Test> tests() {
   std::vector<Test> ts;
   ts.push_back({"nop", {0x90}});
-  // ESP after an interrupt from virtual-8086 mode to a 16-bit monitor
-  // stack: ESP0, all 32 bits, in both manuals ("SS := NewSS; ESP :=
-  // NewESP", SDM Vol.2A INT n 3-476; "RSP = temp_RSP", APM Vol.3 INT
-  // p.199), the pushes moving SP alone.  The test hosts keep the
-  // interrupted ESP's bits 31:16 instead.  The cases
-  // of 16-bit monitor stacks give ESP0 those bits, so that they compare
-  // the rest; "16-bit monitor stack: ESP[31:16] from ESP0" gives it others.
-  auto esp0_high_as_esp = [](Test &t) { t.kernel_sp |= t.sp & 0xffff0000; };
-  Test high{"16-bit monitor stack: ESP[31:16] from ESP0", {0x90}};
+  // Distinguish the interrupted ESP from the TSS's ESP0. Both AMD and
+  // Intel preserve ESP[31:16] when the monitor stack has SS.B clear.
+  Test high{"16-bit monitor stack preserves ESP[31:16]", {0x90}};
   high.kernel_stack_limit = 0xffff;
   high.kernel_stack_flags = 0;
   high.kernel_sp = 0x5678a000;
+  ts.push_back(high);
+  // Change ESP after IRETD, then take #GP(0) with an error-code slot.
+  high.name = "16-bit monitor stack after MOV ESP and HLT";
+  high.code = {0x66, 0xbc, 0x00, 0xfe, 0xbc, 0x9a, 0xf4};
+  high.vector = 13;
   ts.push_back(high);
   for (bool wide : {false, true}) {
     Test t{"descriptor accessed on monitor entry wide=" + std::to_string(wide), {0x90}};
@@ -332,7 +331,6 @@ static std::vector<Test> tests() {
     t.kernel_stack_limit = wide ? 0xfffff : 0xffff;
     t.patches.push_back({GDT + 13, {0x9a}});
     t.check_descriptor_accessed = true;
-    if (!wide) esp0_high_as_esp(t);
     ts.push_back(t);
   }
 
@@ -587,7 +585,6 @@ static std::vector<Test> tests() {
     down.kernel_stack_limit = 0x9000;
     down.kernel_stack_access = 0x97;
     down.kernel_stack_flags = db ? 4 : 0;
-    if (!db) esp0_high_as_esp(down);
     ts.push_back(down);
   }
   for (bool down : {false, true}) {
@@ -596,7 +593,6 @@ static std::vector<Test> tests() {
     wrap.kernel_stack_access = down ? 0x97 : 0x93;
     wrap.kernel_stack_flags = 0;
     wrap.kernel_sp = 0;
-    esp0_high_as_esp(wrap);
     ts.push_back(wrap);
   }
   return ts;
@@ -625,10 +621,15 @@ int main(int argc, char **argv) {
       bool ok = m.ip == HANDLERS + t.vector * 16 + 1;
       bool error = t.vector == 12 || t.vector == 13 || t.vector == 14;
       if ((t.gate_type & 8) && t.vm86_frame) {
+        const u8 *frame = m.mem.data() + monitor_stack_addr(t, m) + (error ? 4 : 0);
         u32 saved_flags;
-        memcpy(&saved_flags, m.mem.data() + monitor_stack_addr(t, m) +
-               (error ? 12 : 8), 4);
+        memcpy(&saved_flags, frame + 8, 4);
         ok &= (saved_flags & VM_FLAG) != 0;
+        if (!(t.kernel_stack_flags & 4)) {
+          u32 saved_esp;
+          memcpy(&saved_esp, frame + 12, 4);
+          ok &= (m.gpr[4] >> 16) == (saved_esp >> 16);
+        }
       }
       if (error) {
         u32 saved = 0;

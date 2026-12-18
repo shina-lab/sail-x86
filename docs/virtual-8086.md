@@ -8,7 +8,10 @@ default operand, address and stack sizes. The 66H and 67H prefixes select
 the monitor; virtual-8086 accesses have user privilege (CPL 3).
 
 Exceptions and interrupts through 16/32-bit interrupt or trap gates enter
-a protected-mode ring-0 handler on the TSS's SS0:ESP0 stack. The frame
+a protected-mode ring-0 handler on the TSS's SS0:ESP0 stack. With a 16-bit
+monitor stack (SS.B clear), only SP is loaded and ESP[31:16] retains its
+interrupted value on both tested hosts. The gate width sets the size of
+each saved slot independently of the stack address size. The frame
 includes GS, FS, DS and ES as well as SS, ESP, EFLAGS, CS and EIP, with an
 error code where appropriate. IRETD restores this frame. Hardware task
 switches and task gates remain outside the model's existing support.
@@ -38,7 +41,7 @@ unexpected fault on both sides does not count as success.
 
 ```
 cmake --build build -j128 --target kvm_vm86
-ctest --test-dir build -R '^(system_vm86|kvm_vm86)$' --output-on-failure
+ctest --test-dir build -R '^(system|kvm)_vm86_' --output-on-failure
 ```
 
 `system_vm86` runs the expected-result checks without KVM; `kvm_vm86`
