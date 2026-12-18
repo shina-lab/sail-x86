@@ -978,10 +978,9 @@ function dispatch_evex_imm(op, pfx) = {
         let modrm = fetch(1);
         let dst = evex_reg_idx(modrm, pfx);
         let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-    
         let imm = fetch(1);
         let vl = ll_to_vl(evex_sae_ll(pfx, src));  // {sae}
-        evex_write(dst, evex_wmask(pfx, vl / 32), avx_vrndscale(32, evex_bcast_src(vl, src, pfx, 32), imm))
+        evex_write(dst, evex_wmask(pfx, vl / 32), avx_vrndscale(32, evex_masked_src(vl, src, pfx, 32), imm))
       },
       MP_NONE => {
         // VRNDSCALEPH: packed FP16 round
@@ -1006,7 +1005,7 @@ function dispatch_evex_imm(op, pfx) = {
 
     let imm = fetch(1);
     let vl = ll_to_vl(evex_sae_ll(pfx, src));  // {sae}
-    evex_write(dst, evex_wmask(pfx, vl / 64), avx_vrndscale(64, evex_bcast_src(vl, src, pfx, 64), imm))
+    evex_write(dst, evex_wmask(pfx, vl / 64), avx_vrndscale(64, evex_masked_src(vl, src, pfx, 64), imm))
   },
 
   // 0F3A 0A: VRNDSCALESS (66, W=0) / VRNDSCALESH (NP, W=0)
@@ -1019,8 +1018,7 @@ function dispatch_evex_imm(op, pfx) = {
         let src = modrm_xrm_evex(modrm, pfx, 4);
         let imm = fetch(1);
         let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-        let src2 = evex_scalar_xsrc(src, 32);
-        let r = fp_rndscale(src2[31..0], imm);
+        let r : bits(32) = fp_rndscale(evex_scalar_src(32, src, pfx), imm);
         evex_write_scalar(dst, src1[127..32] @ r, pfx, 32)
       },
       MP_NONE => {
@@ -1045,8 +1043,7 @@ function dispatch_evex_imm(op, pfx) = {
     let src = modrm_xrm_evex(modrm, pfx, 8);
     let imm = fetch(1);
     let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-    let src2 = evex_scalar_xsrc(src, 64);
-    let r = fp_rndscale(src2[63..0], imm);
+    let r : bits(64) = fp_rndscale(evex_scalar_src(64, src, pfx), imm);
     evex_write_scalar(dst, src1[127..64] @ r, pfx, 64)
   },
 
@@ -1074,19 +1071,12 @@ function dispatch_evex_imm(op, pfx) = {
         let modrm = fetch(1);
         let dst = evex_reg_idx(modrm, pfx);
         let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-    
         let imm = fetch(1);
-        match (pfx.vex_w, evex_sae_ll(pfx, src)) {  // {sae}
-          // VGETMANTPD xmm1/ymm1/zmm1, xmm2/ymm2/zmm2/m128/m256/m512, imm8
-          (true, 0) => evex_write(dst, evex_wmask(pfx, 2), avx_vgetmant(64,evex_bcast_src(128, src, pfx, 64), imm)),
-          (true, 1)  => evex_write(dst, evex_wmask(pfx, 4), avx_vgetmant(64,evex_bcast_src(256, src, pfx, 64), imm)),
-          (true, 2)  => evex_write(dst, evex_wmask(pfx, 8), avx_vgetmant(64,evex_bcast_src(512, src, pfx, 64), imm)),
-          // VGETMANTPS xmm1/ymm1/zmm1, xmm2/ymm2/zmm2/m128/m256/m512, imm8
-          (false, 0) => evex_write(dst, evex_wmask(pfx, 4), avx_vgetmant(32,evex_bcast_src(128, src, pfx, 32), imm)),
-          (false, 1) => evex_write(dst, evex_wmask(pfx, 8), avx_vgetmant(32,evex_bcast_src(256, src, pfx, 32), imm)),
-          (false, 2) => evex_write(dst, evex_wmask(pfx, 16), avx_vgetmant(32,evex_bcast_src(512, src, pfx, 32), imm)),
-          _ => raise_UD(),
-        }
+        let vl = ll_to_vl(evex_sae_ll(pfx, src));
+        let eb = evex_elem(pfx);
+        let a = evex_masked_src(vl, src, pfx, eb);
+        evex_write(dst, evex_wmask(pfx, vl / eb),
+                   avx_vgetmant(eb, a, imm))
       },
       MP_NONE => {
         // VGETMANTPH: packed FP16 extract mantissa
@@ -1112,10 +1102,9 @@ function dispatch_evex_imm(op, pfx) = {
         let src = modrm_xrm_evex(modrm, pfx, if pfx.vex_w then 8 else 4);
         let imm = fetch(1);
         let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-        let src2 = evex_scalar_xsrc(src, evex_elem(pfx));
-        if pfx.vex_w
-        then evex_write_scalar(dst, src1[127..64] @ fp_getmant(src2[63..0], imm), pfx, 64)
-        else evex_write_scalar(dst, src1[127..32] @ fp_getmant(src2[31..0], imm), pfx, 32)
+        let 'eb = evex_elem(pfx);
+        let lo : bits('eb) = fp_getmant(evex_scalar_src(eb, src, pfx), imm);
+        evex_write_scalar(dst, src1[127..'eb] @ lo, pfx, eb)
       },
       MP_NONE => {
         // VGETMANTSH: scalar FP16 extract mantissa
@@ -1184,15 +1173,11 @@ function dispatch_evex_imm(op, pfx) = {
     let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
 
     let imm = fetch(1);
-    match (pfx.vex_w, evex_sae_ll(pfx, src)) {  // {sae}
-      (true, 0) => evex_write(dst, evex_wmask(pfx, 2), avx_vrange(64,read_simd(pfx.evex_vvvvv), evex_bcast_src(128, src, pfx, 64), imm)),
-      (true, 1)  => evex_write(dst, evex_wmask(pfx, 4), avx_vrange(64,read_simd(256, pfx.evex_vvvvv), evex_bcast_src(256, src, pfx, 64), imm)),
-      (true, 2)  => evex_write(dst, evex_wmask(pfx, 8), avx_vrange(64,ZMM[pfx.evex_vvvvv], evex_bcast_src(512, src, pfx, 64), imm)),
-      (false, 0) => evex_write(dst, evex_wmask(pfx, 4), avx_vrange(32,read_simd(pfx.evex_vvvvv), evex_bcast_src(128, src, pfx, 32), imm)),
-      (false, 1) => evex_write(dst, evex_wmask(pfx, 8), avx_vrange(32,read_simd(256, pfx.evex_vvvvv), evex_bcast_src(256, src, pfx, 32), imm)),
-      (false, 2) => evex_write(dst, evex_wmask(pfx, 16), avx_vrange(32,ZMM[pfx.evex_vvvvv], evex_bcast_src(512, src, pfx, 32), imm)),
-      _ => raise_UD(),
-    }
+    let vl = ll_to_vl(evex_sae_ll(pfx, src));
+    let eb = evex_elem(pfx);
+    let a = evex_masked_src(vl, src, pfx, eb);
+    evex_write(dst, evex_wmask(pfx, vl / eb),
+               avx_vrange(eb, read_simd(vl, pfx.evex_vvvvv), a, imm))
   },
 
   // 0F3A 51: VRANGESS (66, W=0) / VRANGESD (66, W=1) — range restriction scalar [DQ]
@@ -1203,15 +1188,9 @@ function dispatch_evex_imm(op, pfx) = {
     let src = modrm_xrm_evex(modrm, pfx, if pfx.vex_w then 8 else 4);
     let imm = fetch(1);
     let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-    if pfx.vex_w then {
-      let src2 : qword = decode_scalar_src(64, src);
-      let r = avx_range_elem(src1[63..0], src2, imm);
-      evex_write_scalar(dst, src1[127..64] @ r, pfx, 64)
-    } else {
-      let src2 : dword = decode_scalar_src(32, src);
-      let r = avx_range_elem(src1[31..0], src2, imm);
-      evex_write_scalar(dst, src1[127..32] @ r, pfx, 32)
-    }
+    let 'eb = evex_elem(pfx);
+    let lo : bits('eb) = avx_range_elem(src1[('eb - 1)..0], evex_scalar_src(eb, src, pfx), imm);
+    evex_write_scalar(dst, src1[127..'eb] @ lo, pfx, eb)
   },
 
   // 0F3A 54: VFIXUPIMMPS (66, W=0) / VFIXUPIMMPD (66, W=1) — fixup packed
@@ -1222,17 +1201,11 @@ function dispatch_evex_imm(op, pfx) = {
     let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
 
     let imm = fetch(1);
-    match (pfx.vex_w, evex_sae_ll(pfx, src)) {  // {sae}
-      // VFIXUPIMMPD xmm1/ymm1/zmm1, xmm2/ymm2/zmm2, xmm3/ymm3/zmm3/m128/m256/m512, imm8
-      (true, 0) => evex_write(dst, evex_wmask(pfx, 2), avx_vfixupimm(64,read_simd(dst), read_simd(pfx.evex_vvvvv), evex_bcast_src(128, src, pfx, 64), imm)),
-      (true, 1)  => evex_write(dst, evex_wmask(pfx, 4), avx_vfixupimm(64,read_simd(256, dst), read_simd(256, pfx.evex_vvvvv), evex_bcast_src(256, src, pfx, 64), imm)),
-      (true, 2)  => evex_write(dst, evex_wmask(pfx, 8), avx_vfixupimm(64,ZMM[dst], ZMM[pfx.evex_vvvvv], evex_bcast_src(512, src, pfx, 64), imm)),
-      // VFIXUPIMMPS xmm1/ymm1/zmm1, xmm2/ymm2/zmm2, xmm3/ymm3/zmm3/m128/m256/m512, imm8
-      (false, 0) => evex_write(dst, evex_wmask(pfx, 4), avx_vfixupimm(32,read_simd(dst), read_simd(pfx.evex_vvvvv), evex_bcast_src(128, src, pfx, 32), imm)),
-      (false, 1) => evex_write(dst, evex_wmask(pfx, 8), avx_vfixupimm(32,read_simd(256, dst), read_simd(256, pfx.evex_vvvvv), evex_bcast_src(256, src, pfx, 32), imm)),
-      (false, 2) => evex_write(dst, evex_wmask(pfx, 16), avx_vfixupimm(32,ZMM[dst], ZMM[pfx.evex_vvvvv], evex_bcast_src(512, src, pfx, 32), imm)),
-      _ => raise_UD(),
-    }
+    let vl = ll_to_vl(evex_sae_ll(pfx, src));
+    let eb = evex_elem(pfx);
+    let a = evex_masked_src(vl, src, pfx, eb);
+    evex_write(dst, evex_wmask(pfx, vl / eb),
+               avx_vfixupimm(eb, read_simd(vl, dst), read_simd(vl, pfx.evex_vvvvv), a, imm))
   },
 
   // 0F3A 55: VFIXUPIMMSS (66, W=0) / VFIXUPIMMSD (66, W=1) — fixup scalar
@@ -1243,13 +1216,10 @@ function dispatch_evex_imm(op, pfx) = {
     let src = modrm_xrm_evex(modrm, pfx, if pfx.vex_w then 8 else 4);
     let imm = fetch(1);
     let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-    let src2 = evex_scalar_xsrc(src, evex_elem(pfx));
-    let dst_xmm : xmmword = read_simd(dst);
-    // VFIXUPIMMSD xmm1, xmm2, xmm3/m64, imm8
-    // VFIXUPIMMSS xmm1, xmm2, xmm3/m32, imm8
-    if pfx.vex_w
-    then evex_write_scalar(dst, src1[127..64] @ fp_fixupimm(dst_xmm[63..0], src1[63..0], src2[63..0], imm), pfx, 64)
-    else evex_write_scalar(dst, src1[127..32] @ fp_fixupimm(dst_xmm[31..0], src1[31..0], src2[31..0], imm), pfx, 32)
+    let 'eb = evex_elem(pfx);
+    let lo : bits('eb) =
+      fp_fixupimm(read_simd(128, dst)[('eb - 1)..0], src1[('eb - 1)..0], evex_scalar_src(eb, src, pfx), imm);
+    evex_write_scalar(dst, src1[127..'eb] @ lo, pfx, eb)
   },
 
   // 0F3A 56: VREDUCEPS (66, W=0) / VREDUCEPD (66, W=1) / VREDUCEPH (NP, W=0)
@@ -1259,19 +1229,12 @@ function dispatch_evex_imm(op, pfx) = {
         let modrm = fetch(1);
         let dst = evex_reg_idx(modrm, pfx);
         let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-    
         let imm = fetch(1);
-        match (pfx.vex_w, evex_sae_ll(pfx, src)) {  // {sae}
-          // VREDUCEPD xmm1/ymm1/zmm1, xmm2/ymm2/zmm2/m128/m256/m512, imm8
-          (true, 0) => evex_write(dst, evex_wmask(pfx, 2), avx_vreduce(64,evex_bcast_src(128, src, pfx, 64), imm)),
-          (true, 1)  => evex_write(dst, evex_wmask(pfx, 4), avx_vreduce(64,evex_bcast_src(256, src, pfx, 64), imm)),
-          (true, 2)  => evex_write(dst, evex_wmask(pfx, 8), avx_vreduce(64,evex_bcast_src(512, src, pfx, 64), imm)),
-          // VREDUCEPS xmm1/ymm1/zmm1, xmm2/ymm2/zmm2/m128/m256/m512, imm8
-          (false, 0) => evex_write(dst, evex_wmask(pfx, 4), avx_vreduce(32,evex_bcast_src(128, src, pfx, 32), imm)),
-          (false, 1) => evex_write(dst, evex_wmask(pfx, 8), avx_vreduce(32,evex_bcast_src(256, src, pfx, 32), imm)),
-          (false, 2) => evex_write(dst, evex_wmask(pfx, 16), avx_vreduce(32,evex_bcast_src(512, src, pfx, 32), imm)),
-          _ => raise_UD(),
-        }
+        let vl = ll_to_vl(evex_sae_ll(pfx, src));
+        let eb = evex_elem(pfx);
+        let a = evex_masked_src(vl, src, pfx, eb);
+        evex_write(dst, evex_wmask(pfx, vl / eb),
+                   avx_vreduce(eb, a, imm))
       },
       MP_NONE => {
         // VREDUCEPH: packed FP16 reduce
@@ -1297,10 +1260,9 @@ function dispatch_evex_imm(op, pfx) = {
         let src = modrm_xrm_evex(modrm, pfx, if pfx.vex_w then 8 else 4);
         let imm = fetch(1);
         let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-        let src2 = evex_scalar_xsrc(src, evex_elem(pfx));
-        if pfx.vex_w
-        then evex_write_scalar(dst, src1[127..64] @ fp_reduce(src2[63..0], imm), pfx, 64)
-        else evex_write_scalar(dst, src1[127..32] @ fp_reduce(src2[31..0], imm), pfx, 32)
+        let 'eb = evex_elem(pfx);
+        let lo : bits('eb) = fp_reduce(evex_scalar_src(eb, src, pfx), imm);
+        evex_write_scalar(dst, src1[127..'eb] @ lo, pfx, eb)
       },
       MP_NONE => {
         // VREDUCESH: scalar FP16 reduce
@@ -1327,7 +1289,7 @@ function dispatch_evex_imm(op, pfx) = {
         let imm = fetch(1);
         let eb = evex_elem(pfx);
         let vl = evex_vl(pfx);
-        write_kreg(dst_k, packed_fpclass(eb, evex_bcast_src(vl, src, pfx, eb), imm) & evex_kmask64(pfx))
+        write_kreg(dst_k, packed_fpclass(eb, evex_masked_src(vl, src, pfx, eb), imm) & evex_kmask64(pfx))
       },
       MP_NONE => {
         // VFPCLASSPH: classify packed FP16 → kmask
@@ -1351,12 +1313,9 @@ function dispatch_evex_imm(op, pfx) = {
         let dst_k : range(0, 7) = evex_kreg_dest(modrm);
         let src = modrm_xrm_evex(modrm, pfx, if pfx.vex_w then 8 else 4);
         let imm = fetch(1);
-        let src = evex_scalar_xsrc(src, evex_elem(pfx));
-        let result : bit = if pfx.vex_w then fpclass_elem(src[63..0], imm)
-                            else fpclass_elem(src[31..0], imm);
-        let k_val : qword = zero_extend(result);
-        let k_mask : qword = k_val & evex_kmask64(pfx);
-        write_kreg(dst_k, k_mask)
+        let result : bit =
+          fpclass_elem(evex_scalar_src(evex_elem(pfx), src, pfx), imm) & evex_kmask64(pfx)[0];
+        write_kreg(dst_k, zero_extend(result))
       },
       MP_NONE => {
         // VFPCLASSSH: classify scalar FP16 → kmask

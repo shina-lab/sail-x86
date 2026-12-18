@@ -33,6 +33,19 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
     scalar("VGETEXP",  0x43, 1);
     scalar("VRCP14",   0x4D, 1);
     scalar("VRSQRT14", 0x4F, 1);
+    e.mm = 3;
+    packed("VRNDSCALE", W ? 0x09 : 0x08, 0, 0);
+    scalar("VRNDSCALE", W ? 0x0B : 0x0A, 1, 0);
+    packed("VGETMANT",  0x26, 0, 0);
+    scalar("VGETMANT",  0x27, 1, 0);
+    packed("VRANGE",    0x50, 1, 0);
+    scalar("VRANGE",    0x51, 1, 0);
+    packed("VFIXUPIMM", 0x54, 1, 0);
+    scalar("VFIXUPIMM", 0x55, 1, 0);
+    packed("VREDUCE",   0x56, 0, 0);
+    scalar("VREDUCE",   0x57, 1, 0);
+    packed("VFPCLASS",  0x66, 0, 2);
+    scalar("VFPCLASS",  0x67, 0, 2);
   }
 
   // =====================================================================
