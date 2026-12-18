@@ -132,15 +132,19 @@ function ftw_abridged_to_full(ab) = {
 // if there is no pending #MF" (Vol.2 §11.5.10 p.361, Vol.4 XSAVE p.1774).
 // With FSW.ES = 0 the fields are therefore undefined, but for those of an
 // XSAVE with RstrFpErrPtrs (fx is FXSAVE).
+val xsave_pointer : forall 'n, 'n in {11, 16, 64}. (bits('n), bool) -> bits('n)
+function xsave_pointer(value, fx) = {
+  let absent : bits('n) = if ~(fx) & has_rstr_fp_err_ptrs then zeros() else undefined;
+  blend(absent, value, x87_sw[7])
+}
+
 val xsave_x87 : (qword, bool, bool) -> unit
 function xsave_x87(base, w, fx) = {
-  let pointers : bool = x87_sw[7] == bitone;
-  let zeroed : bool = ~(pointers) & ~(fx) & has_rstr_fp_err_ptrs;
-  let fop : bits(11) = if pointers then x87_fop else if zeroed then zeros() else undefined;
-  let fip : qword = if pointers then x87_fip else if zeroed then zeros() else undefined;
-  let fdp : qword = if pointers then x87_fdp else if zeroed then zeros() else undefined;
-  let fcs : word = if pointers then x87_saved_selector(x87_fcs) else if zeroed then zeros() else undefined;
-  let fds : word = if pointers then x87_saved_selector(x87_fds) else if zeroed then zeros() else undefined;
+  let fop = xsave_pointer(x87_fop, fx);
+  let fip = xsave_pointer(x87_fip, fx);
+  let fdp = xsave_pointer(x87_fdp, fx);
+  let fcs = xsave_pointer(x87_saved_selector(x87_fcs), fx);
+  let fds = xsave_pointer(x87_saved_selector(x87_fds), fx);
   let mode16 = cur_mode != LongMode & get_cs_db() == bitzero;
   let fip32 : dword = if mode16 then (undefined : word) @ fip[15..0] else fip[31..0];
   let fdp32 : dword = if mode16 then (undefined : word) @ fdp[15..0] else fdp[31..0];
