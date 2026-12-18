@@ -19,9 +19,9 @@
 // at the register numbers 8 above the encoded ones, so that reading either
 // shows.
 //
-// Each case expects what the manuals give for it, on every host: that it
-// completes, or #UD. EITHER requires agreement on which of these occurs
-// where the manuals leave the outcome open:
+// The rules above follow Intel. Zen 4 ignores EVEX.V'̄ in compatibility
+// mode, even when vvvv names nothing. EITHER requires agreement where
+// the manuals leave the outcome open:
 //   - the SDM contradicts itself: VPINSRQ is "#UD" in non-64-bit mode on
 //     its page, but "VEX.W/EVEX.W in non-64 bit is ignored" in its table
 //     notes;
@@ -34,8 +34,6 @@
 //   - the top bit of a VEX.vvvv that names a register, which the SDM
 //     ignores (§2.3.5.6) and of which the APM says "Values 0000h to 0111h
 //     are not valid in 32-bit modes" (Vol.3 Table 1-21).
-// Where the SDM defines an outcome and the APM has no rule (EVEX.V'̄ and
-// P[14] where EVEX.vvvv names a register), the case expects the SDM's.
 void add_compat_avx_tests(std::vector<TestCase> &tests) {
   std::string cat;
   enum Outcome { DONE, UD, EITHER };
@@ -294,6 +292,8 @@ void add_compat_avx_tests(std::vector<TestCase> &tests) {
   {
     ArchState s = g;
     s.kregs[1] = 0xFFFFFFFFFFFFFFF5ULL;
+    // Zen 4 ignores V' for register sources, unused fields and VSIB.
+    const Outcome v_prime = amd_host() ? DONE : UD;
     // VPXORD xmm0, xmm1, xmm2 (62 F1 75 08 EF C2) with EVEX.V'̄ = 0, which
     // Table 2-41 makes #UD outside 64-bit mode ("EVEX.V' | Encodes
     // ZMM/YMM/XMM | None (valid) | If 0"; the APM has no rule for it), with
@@ -302,22 +302,22 @@ void add_compat_avx_tests(std::vector<TestCase> &tests) {
     // (Table 2-34, "REG | modrm.reg"; APM Vol.4 §3.2.4, "EVEX.R' == 0 | All
     // other instructions | - | Ign").
     add("vpxord xmm0,xmm1,xmm2 EVEX.V'̄=0", {0x62, 0xF1, 0x75, 0x00, 0xEF, 0xC2}, s, FL_ALL, {},
-        UD);
+        v_prime);
     add("vpxord zmm0,zmm1,zmm2 EVEX.V'̄=0", {0x62, 0xF1, 0x75, 0x40, 0xEF, 0xC2}, s, FL_ALL, {},
-        UD);
+        v_prime);
     add("vpxord xmm0,xmm1,xmm2 EVEX.V'̄=0 vvvv bit 3", {0x62, 0xF1, 0x35, 0x00, 0xEF, 0xC2}, s,
-        FL_ALL, {}, UD);
+        FL_ALL, {}, v_prime);
     add("vpxord xmm0,xmm1,xmm2 vvvv bit 3", {0x62, 0xF1, 0x35, 0x08, 0xEF, 0xC2}, s);
     add("vpxord xmm0,xmm1,xmm2 EVEX.R'̄=0", {0x62, 0xE1, 0x75, 0x08, 0xEF, 0xC2}, s);
     add("vpxord xmm0,xmm1,[edi] EVEX.B̄=0", {0x62, 0xD1, 0x75, 0x08, 0xEF, 0x07}, s, FL_ALL, data);
     // An unused EVEX.vvvv (VMOVDQA32 xmm0, xmm1: 62 F1 7D 08 6F C1) must be
-    // 1111b with V'̄ = 1 in either mode; its top bit is not exempt (Table
+    // 1111b with V'̄ = 1 on Intel. Its top bit is not exempt (Table
     // 2-41: "Otherwise | If != 1111b | If != 1111b", "Otherwise | If 0 | If
     // 0"; APM Vol.4 §3.2.4: "EVEX.vvvv != 1111b | Single source operand
     // instructions | #UD | #UD", "EVEX.V' != 1 | ... | #UD | #UD").
     add("vmovdqa32 xmm0,xmm1", {0x62, 0xF1, 0x7D, 0x08, 0x6F, 0xC1}, s);
     add("vmovdqa32 xmm0,xmm1 EVEX.V'̄=0", {0x62, 0xF1, 0x7D, 0x00, 0x6F, 0xC1}, s, FL_ALL, {},
-        UD);
+        v_prime);
     add("vmovdqa32 xmm0,xmm1 vvvv=0111b", {0x62, 0xF1, 0x3D, 0x08, 0x6F, 0xC1}, s, FL_ALL, {},
         UD);
     // EVEX.R'̄ = 0 for an opmask destination (VPCMPEQD k1, xmm1, xmm2) and a
@@ -438,7 +438,7 @@ void add_compat_avx_tests(std::vector<TestCase> &tests) {
       std::vector<u8> code = e.encode_vsib(2, 4);
       add("vpgatherdd zmm0{k1},[edi+zmm2*4]", code, v, FL_ALL, data);
       code[3] &= ~0x08;
-      add("vpgatherdd zmm0{k1},[edi+zmm2*4] EVEX.V'̄=0", code, v, FL_ALL, data, UD);
+      add("vpgatherdd zmm0{k1},[edi+zmm2*4] EVEX.V'̄=0", code, v, FL_ALL, data, v_prime);
       code = e.encode_vsib(2, 4);
       code.insert(code.begin(), 0x67);
       add("vpgatherdd zmm0{k1},[di+zmm2*4] (67h)", code, v, FL_ALL, data, UD);

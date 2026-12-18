@@ -1136,7 +1136,7 @@ function evex_check_form(mmm, opcode, pfx) = {
   // 1 | Single source operand instructions | #UD | #UD", whose VSIB
   // exemption, note 3, is in the 64-bit column only; Vol.4 §3.2.4) and has
   // no rule for V' or P[14] where vvvv names a register outside 64-bit
-  // mode, so the model applies the SDM's to both vendors.
+  // mode. For AMD, decode_evex_with_p0 has already dropped V' there.
   let legacy : bool = cur_mode != LongMode;
   match f.vvvv {
     V_REG  => if legacy & pfx.evex_vvvvv >= 16 then raise_UD(),

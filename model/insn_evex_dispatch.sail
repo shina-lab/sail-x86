@@ -29,8 +29,9 @@ function decode_evex_with_p0(p0) = {
   // Non-64-bit modes cannot address registers 8-31 (SDM Vol.2 §2.7.11,
   // Tables 2-40/2-41): EVEX.R̄/X̄ are 11b by the BOUND disambiguation, and
   // EVEX.B̄ and EVEX.R'̄ are ignored.  What the top bit of EVEX.v̄v̄v̄v̄
-  // (P[14]) and EVEX.V'̄ mean there depends on whether vvvv names a
-  // register, which evex_check_form decides.
+  // (P[14]) means depends on whether vvvv names a register. Zen 4
+  // ignores EVEX.V'̄ outside 64-bit mode, including in the VSIB case.
+  // Intel checks the encoded bit in evex_check_form.
   let legacy : bool = cur_mode != LongMode;
 
   let mmm : range(0, 7) = unsigned(p0[2..0]);
@@ -45,7 +46,8 @@ function decode_evex_with_p0(p0) = {
     // P1: W, vvvv (inverted), pp
     rex_w  = p1[7] == 0b1,
     vex_w  = p1[7] == 0b1,
-    evex_vvvvv = unsigned(~(p2[3] @ p1[6..3])),
+    evex_vvvvv = if legacy & vendor == Vendor_AMD then unsigned(~(p1[6..3]))
+                 else unsigned(~(p2[3] @ p1[6..3])),
     // pp → mandatory prefix flags
     has_opsize = p1[1..0] == 0b01,
     has_rep    = p1[1..0] == 0b10,
