@@ -96,13 +96,40 @@ function x87_operand(i) =
     x87_indefinite
   } else x87_read_st(i)
 
+// An unmasked invalid operation, denormal operand or divide by zero
+// prevents a register result. FLD still pushes a normalized denormal.
+// A store also stops on unmasked overflow or underflow. The masked
+// result's rounding flags do not apply when the store is suppressed.
+val x87_check_result : bits(5) -> unit
+function x87_check_result(inhibit) = {
+  let enabled = inhibit & ~(x87_cw[4..0]);
+  if ~(x87_stack_faulted) & enabled != 0b00000 then {
+    let flags = __peek_x87_flags()[4..0];
+    if (flags & enabled) != 0b00000 then {
+      x87_sw[4..0] = x87_sw[4..0] | flags;
+      x87_sw[9] = 0b0;
+      x87_update_es();
+      throw X87Unmasked()
+    }
+  }
+}
+
+val x87_store_result : forall 'n, 'n in {16,32,64,80}. bits('n) -> bits('n)
+function x87_store_result(result) = {
+  x87_check_result(0b11111);
+  result
+}
+
 // Push a loaded value onto the stack, whose ST(7) must be empty.
 val x87_load : fp80 -> unit
 function x87_load(v) =
   if ~(x87_is_empty(7)) then {
     x87_stack_fault(0b1);
     x87_push(x87_indefinite)
-  } else x87_push(v)
+  } else {
+    x87_check_result(0b00001);
+    x87_push(v)
+  }
 
 // FPTAN, FSINCOS and FXTRACT replace ST(0) and push a second result, for
 // which ST(7) must be empty.  After a masked stack fault, of either kind,
@@ -132,8 +159,10 @@ function x87_compare_eflags(sti) = {
 // Write a computed result to ST(i): the indefinite after a masked stack
 // fault, whatever NaN the operation made of the operands.
 val x87_write_result : (int, fp80) -> unit
-function x87_write_result(i, r) =
+function x87_write_result(i, r) = {
+  x87_check_result(0b00111);
   x87_write_st(i, if x87_stack_faulted then x87_indefinite else r)
+}
 
 // FCMOVcc selects either ST(i) or the old ST(0). Both tested CPUs check
 // both operand tags even for a false condition. A masked underflow always
@@ -278,8 +307,8 @@ function dispatch_x87_d9(modrm, operand, pfx) = {
       match reg {
         0 => x87_load(__f80_from_f32(v(m))),
         1 => raise_UD(),
-        2 => v(m) = __f80_to_f32(x87_operand(0)),
-        3 => { v(m) = __f80_to_f32(x87_operand(0)); let _ = x87_pop() },
+        2 => v(m) = x87_store_result(__f80_to_f32(x87_operand(0))),
+        3 => { v(m) = x87_store_result(__f80_to_f32(x87_operand(0))); let _ = x87_pop() },
         // FLDENV and FNSTENV use the 14-byte environment for a 16-bit
         // operand size, the 28-byte one otherwise (SDM Vol.1 §8.1.10;
         // in 64-bit mode REX.W selects the latter over 66h).
@@ -372,8 +401,8 @@ function dispatch_x87_d9(modrm, operand, pfx) = {
             // FYL2X — ST(1) * log2(ST(0)), pop
             241 => {
               let result = __f80_yl2x(x87_operand(1), x87_operand(0));
-              let _ = x87_pop();
-              x87_write_result(0, result)
+              x87_write_result(1, result);
+              let _ = x87_pop()
             },
             // FPTAN normally pushes 1.0. A NaN result, including the
             // indefinite, is placed in both result registers.
@@ -389,8 +418,8 @@ function dispatch_x87_d9(modrm, operand, pfx) = {
             // FPATAN — atan2(ST(1), ST(0)), pop
             243 => {
               let result = __f80_atan2(x87_operand(1), x87_operand(0));
-              let _ = x87_pop();
-              x87_write_result(0, result)
+              x87_write_result(1, result);
+              let _ = x87_pop()
             },
             // FXTRACT — split into exponent + significand
             244 => {
@@ -411,8 +440,8 @@ function dispatch_x87_d9(modrm, operand, pfx) = {
             // FYL2XP1 — ST(1) * log2(ST(0) + 1), pop
             249 => {
               let result = __f80_yl2xp1(x87_operand(1), x87_operand(0));
-              let _ = x87_pop();
-              x87_write_result(0, result)
+              x87_write_result(1, result);
+              let _ = x87_pop()
             },
             // FSQRT
             250 => x87_write_result(0, fp_sqrt(x87_operand(0))),
@@ -503,9 +532,9 @@ function dispatch_x87_db(modrm, operand, _) = {
     RM_mem(m) => {
       match reg {
         0 => x87_load(__f80_from_int32(v(m))),
-        1 => { v(m) = __f80_to_int32_trunc(x87_operand(0)); let _ = x87_pop() },
-        2 => v(m) = __f80_to_int32(x87_operand(0)),
-        3 => { v(m) = __f80_to_int32(x87_operand(0)); let _ = x87_pop() },
+        1 => { v(m) = x87_store_result(__f80_to_int32_trunc(x87_operand(0))); let _ = x87_pop() },
+        2 => v(m) = x87_store_result(__f80_to_int32(x87_operand(0))),
+        3 => { v(m) = x87_store_result(__f80_to_int32(x87_operand(0))); let _ = x87_pop() },
         4 => raise_UD(),
         5 => x87_load(read_mem(m)),
         6 => raise_UD(),
@@ -597,9 +626,9 @@ function dispatch_x87_dd(modrm, operand, pfx) = {
     RM_mem(m) => {
       match reg {
         0 => x87_load(__f80_from_f64(v(m))),
-        1 => { v(m) = __f80_to_int64_trunc(x87_operand(0)); let _ = x87_pop() },
-        2 => v(m) = __f80_to_f64(x87_operand(0)),
-        3 => { v(m) = __f80_to_f64(x87_operand(0)); let _ = x87_pop() },
+        1 => { v(m) = x87_store_result(__f80_to_int64_trunc(x87_operand(0))); let _ = x87_pop() },
+        2 => v(m) = x87_store_result(__f80_to_f64(x87_operand(0))),
+        3 => { v(m) = x87_store_result(__f80_to_f64(x87_operand(0))); let _ = x87_pop() },
         // FRSTOR and FNSAVE: the environment (14 bytes for a 16-bit
         // operand size, 28 otherwise), then the registers.
         4 => if opsize(pfx) == 16 then {
@@ -669,13 +698,13 @@ function dispatch_x87_de(modrm, src, _) = {
       match reg {
         0 => {
           let result = fp_add(x87_operand(sti), x87_operand(0));
-          let _ = x87_pop();
-          x87_write_result(sti - 1, result)
+          x87_write_result(sti, result);
+          let _ = x87_pop()
         },
         1 => {
           let result = fp_mul(x87_operand(sti), x87_operand(0));
-          let _ = x87_pop();
-          x87_write_result(sti - 1, result)
+          x87_write_result(sti, result);
+          let _ = x87_pop()
         },
         2 => raise_UD(),
         // DE D9: FCOMPP — compare ST(0) with ST(1), pop twice; the other
@@ -692,26 +721,26 @@ function dispatch_x87_de(modrm, src, _) = {
         // FSUBRP — ST(i) = ST(0) - ST(i), pop
         4 => {
           let result = fp_sub(x87_operand(0), x87_operand(sti));
-          let _ = x87_pop();
-          x87_write_result(sti - 1, result)
+          x87_write_result(sti, result);
+          let _ = x87_pop()
         },
         // FSUBP — ST(i) = ST(i) - ST(0), pop
         5 => {
           let result = fp_sub(x87_operand(sti), x87_operand(0));
-          let _ = x87_pop();
-          x87_write_result(sti - 1, result)
+          x87_write_result(sti, result);
+          let _ = x87_pop()
         },
         // FDIVRP — ST(i) = ST(0) / ST(i), pop
         6 => {
           let result = fp_div(x87_operand(0), x87_operand(sti));
-          let _ = x87_pop();
-          x87_write_result(sti - 1, result)
+          x87_write_result(sti, result);
+          let _ = x87_pop()
         },
         // FDIVP — ST(i) = ST(i) / ST(0), pop
         7 => {
           let result = fp_div(x87_operand(sti), x87_operand(0));
-          let _ = x87_pop();
-          x87_write_result(sti - 1, result)
+          x87_write_result(sti, result);
+          let _ = x87_pop()
         },
       }
     },
@@ -730,19 +759,19 @@ function dispatch_x87_df(modrm, operand, _) = {
     RM_mem(m) => {
       match reg {
         0 => x87_load(__f80_from_int16(v(m))),
-        1 => { v(m) = __f80_to_int16_trunc(x87_operand(0)); let _ = x87_pop() },
-        2 => v(m) = __f80_to_int16(x87_operand(0)),
-        3 => { v(m) = __f80_to_int16(x87_operand(0)); let _ = x87_pop() },
+        1 => { v(m) = x87_store_result(__f80_to_int16_trunc(x87_operand(0))); let _ = x87_pop() },
+        2 => v(m) = x87_store_result(__f80_to_int16(x87_operand(0))),
+        3 => { v(m) = x87_store_result(__f80_to_int16(x87_operand(0))); let _ = x87_pop() },
         4 => x87_load(__f80_from_bcd(read_mem(m))),
         5 => x87_load(__f80_from_int64(v(m))),
         // FBSTP: a masked underflow stores the BCD indefinite.
         6 => {
           let src = x87_operand(0);
           let x = if x87_stack_faulted then x87_indefinite else __f80_to_bcd(src);
-          write_mem(m, x);
+          write_mem(m, x87_store_result(x));
           let _ = x87_pop()
         },
-        7 => { v(m) = __f80_to_int64(x87_operand(0)); let _ = x87_pop() },
+        7 => { v(m) = x87_store_result(__f80_to_int64(x87_operand(0))); let _ = x87_pop() },
       }
     },
     RM_reg(_) => {
@@ -921,7 +950,7 @@ function dispatch_x87(encoded_opcode, pfx) = {
   if x87_undefined(opcode, modrm) then raise_UD();
   // A fault leaves the status word as it was: the stack-fault flags an
   // operand read may have set before a store faults are undone.  An
-  // unmasked stack fault ends the instruction with its flags set and no
+  // unmasked operand fault ends the instruction with its flags set and no
   // register changed.
   // An earlier faulting store may have evaluated its conversion.
   let _ = __take_x87_flags();

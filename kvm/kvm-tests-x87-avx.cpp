@@ -1900,6 +1900,29 @@ void add_x87_avx_tests(std::vector<TestCase> &tests) {
 
     cat = "x87 numerical status";
     {
+      // An unmasked operand exception leaves the destination and TOP
+      // alone. The non-waiting status read observes the pending exception.
+      const std::vector<u8> set_cw = {0xD9, 0x6F, 0x08};  // FLDCW [rdi+8]
+      auto unmasked = [&](const char *name, std::vector<u8> data, u16 cw,
+                          std::vector<u8> code) {
+        add_mem(name, join({set_cw, code, FNSTSW_AX}), s, FL_ALL,
+                join({pad(data, 8), i16b(cw)}), 20);
+      };
+      unmasked("x87 unmasked invalid sqrt", f64b(-1.0), 0x037E,
+               join({FLD_A, {0xD9, 0xFA}}));
+      unmasked("x87 unmasked divide by zero", f64b(0.0), 0x037B,
+               join({FLD1, FLD_A, {0xDE, 0xF9}}));
+      unmasked("x87 unmasked invalid FISTP", f64b(1e19), 0x037E,
+               join({FLD_A, {0xDB, 0x5F, 0x10}}));
+      unmasked("x87 unmasked overflow FSTP", f64b(0x1p200), 0x0377,
+               join({FLD_A, {0xD9, 0x5F, 0x10}}));
+      unmasked("x87 unmasked precision FISTP", f64b(1.5), 0x035F,
+               join({FLD_A, {0xDB, 0x5F, 0x10}}));
+      unmasked("x87 unmasked denormal FLD", i32b(1), 0x037D,
+               {0xD9, 0x07});
+      unmasked("x87 unmasked invalid FLD", i32b(0x7F800001), 0x037E,
+               {0xD9, 0x07});
+
       // Consume the status in the guest too. An exact store following a
       // rounded one clears C1 while leaving PE set.
       add_mem("x87 rounded FIST followed by exact FST", join({

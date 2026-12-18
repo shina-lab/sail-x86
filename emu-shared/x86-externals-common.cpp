@@ -508,6 +508,10 @@ u64 Model::z__f64_to_uint64_trunc(u64 a) { return fp_to_integer<double, u64>(mxc
     pending_x87_status |= status & 0x023F;                                     \
   } while (0)
 
+u64 Model::z__peek_x87_flags(unit) {
+  return pending_x87_status;
+}
+
 u64 Model::z__take_x87_flags(unit) {
   u16 flags = pending_x87_status;
   pending_x87_status = 0;
