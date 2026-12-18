@@ -1,11 +1,8 @@
 #pragma once
 
 #include "../emu-shared/integers.h"
+#include "../emu-shared/x86-mxcsr.h"
 #include <cmath>
-
-struct MXCSRState {
-  u32 mxcsr = 0x1F80;
-};
 
 class X86PlatformBase {
 public:

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../emu-shared/integers.h"
+#include "../emu-shared/x86-mxcsr.h"
 #include "devices.h"
 #include "apic.h"
 #include "pm.h"
@@ -10,10 +11,6 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
-
-struct MXCSRState {
-  u32 mxcsr = 0x1F80;
-};
 
 // Physical memory manager for system-level emulation.
 // Flat array backing guest physical address space.
