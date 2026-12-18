@@ -121,16 +121,6 @@ function evex_scalar_xsrc(xm, eb) = match xm {
   XRM_mem(m)  => zero_extend(read_mem(eb, m) : bits('eb)),
 }
 
-// Widening loads use one mask bit per narrow source element. The
-// smallest source is two bytes for VPMOVSXBQ or VPMOVZXBQ into XMM.
-val evex_widen_src : forall 'n 'eb, 'n in {16, 32, 64, 128, 256} & 'eb in {8, 16, 32} & 'eb <= 'n.
-  (implicit('n), XRM, Prefixes, int('eb)) -> bits('n)
-function evex_widen_src(n, xm, pfx, eb) = match xm {
-  XRM_reg(xi) => ZMM[xi][n - 1 .. 0],
-  XRM_mem(m) if pfx.evex_aaa != 0 => simd_masked_load(n, m, read_kreg(pfx.evex_aaa), eb),
-  XRM_mem(m) => read_mem(n, m),
-}
-
 // Get the effective 64-bit opmask: aaa=0 → all-ones (no masking), else kreg(aaa).
 // Branchless: OR with all-ones mask when aaa==0, which subsumes any kreg value.
 val evex_kmask64 : Prefixes -> qword
@@ -140,8 +130,10 @@ function evex_kmask64(pfx) = {
 
 // For element-wise operations, each enabled destination element needs
 // the corresponding source element. A broadcast needs its one source
-// element if any mask bit within the vector length is set.
-val evex_masked_src : forall 'vl 'eb, 'vl in {128, 256, 512} & 'eb in {8, 16, 32, 64}.
+// element if any mask bit within the source width is set. For widening
+// conversions the source is narrower than the destination, down to
+// two bytes for VPMOVSXBQ or VPMOVZXBQ into XMM.
+val evex_masked_src : forall 'vl 'eb, 'vl in {16, 32, 64, 128, 256, 512} & 'eb in {8, 16, 32, 64} & 'eb <= 'vl.
   (implicit('vl), XRM, Prefixes, int('eb)) -> bits('vl)
 function evex_masked_src(vl, src, pfx, eb) = match src {
   XRM_mem(m) if pfx.evex_b => {
@@ -149,7 +141,8 @@ function evex_masked_src(vl, src, pfx, eb) = match src {
     if unsigned(mask) == 0 then zeros() else broadcast(vl, read_mem(eb, m))
   },
   XRM_mem(m) if pfx.evex_aaa != 0 => simd_masked_load(vl, m, read_kreg(pfx.evex_aaa), eb),
-  _ => evex_src(vl, src),
+  XRM_mem(m) => read_mem(vl, m),
+  XRM_reg(xi) => ZMM[xi][vl - 1 .. 0],
 }
 
 // The aligned EVEX moves (VMOVAPS/PD, VMOVDQA32/64) check the alignment of
@@ -271,11 +264,8 @@ function evex_bcast_src(vl, xm, pfx, eb) = match xm {
 }
 
 
-// The source of a widening conversion, which reads part of a vector:
-// the low 'n bits of a register, 'n bits of memory, or with EVEX.b one
-// 'eb-bit element of memory repeated over 'n bits.  For the Half tuple
-// (see evex_half_disp_n) 'n is VL/2 and 'eb 32; the FP16 conversions to
-// 32- and 64-bit elements read VL/2 and VL/4 bits with m16bcst.
+// FP16 widening conversions read VL/2 or VL/4 bits of a vector, or one
+// half-precision element with m16bcst.
 val evex_part_src : forall 'n 'eb, 'n in {32, 64, 128, 256} & 'eb in {16, 32}.
   (implicit('n), XRM, Prefixes, int('eb)) -> bits('n)
 function evex_part_src(n, xm, pfx, eb) = match xm {
@@ -295,7 +285,7 @@ function evex_exec_widen_load(op, src_eb, dst_eb, modrm, pfx) = {
   let dst = evex_reg_idx(modrm, pfx);
   let vl = evex_vl(pfx);
   let n = vl / (dst_eb / src_eb);
-  let src = evex_widen_src(n, modrm_xrm_evex(modrm, pfx, n / 8), pfx, src_eb);
+  let src = evex_masked_src(n, modrm_xrm_evex(modrm, pfx, n / 8), pfx, src_eb);
   evex_write(dst, evex_wmask(pfx, vl / dst_eb), packed_widen_unop(vl, op, src_eb, dst_eb, src))
 }
 

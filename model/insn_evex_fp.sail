@@ -184,6 +184,44 @@ function packed_narrow_64_32(op, n, src) = {
   r
 }
 
+// Packed conversions have one mask bit per input and output pair.
+// Only widening conversions take a Half tuple. Both width-changing
+// forms produce VL/64 results, so narrowing clears the upper VL/2 bits
+// even under a merging mask.
+union EvexConversion = {
+  CvtSame : PackedUnaryOp,
+  CvtWiden : Widen32to64,
+  CvtNarrow : Narrow64to32,
+}
+
+val evex_convert : (EvexConversion, byte, Prefixes) -> unit
+function evex_convert(op, modrm, pfx) = {
+  let dst = evex_reg_idx(modrm, pfx);
+  let disp_n : range(4, 64) = match op {
+    CvtWiden(_) => evex_half_disp_n(pfx),
+    _ => evex_full_disp_n(pfx),
+  };
+  let src = modrm_xrm_evex(modrm, pfx, disp_n);
+  let (eff_ll, saved_mxcsr) = evex_begin_rc_xrm(pfx, src);
+  let vl = ll_to_vl(eff_ll);
+  match op {
+    CvtSame(uop) => {
+      let eb = evex_elem(pfx);
+      let a = evex_masked_src(vl, src, pfx, eb);
+      evex_write(dst, evex_wmask(pfx, vl / eb), packed_unop(uop, eb, a))
+    },
+    CvtWiden(wop) => {
+      let a = evex_masked_src(vl / 2, src, pfx, 32);
+      evex_write(dst, evex_wmask(pfx, vl / 64), packed_widen_32_64(wop, vl / 64, a))
+    },
+    CvtNarrow(nop) => {
+      let a = evex_masked_src(vl, src, pfx, 64);
+      evex_write(dst, evex_wmask(pfx, vl / 64), packed_narrow_64_32(nop, vl / 64, a))
+    },
+  };
+  evex_end_rc(saved_mxcsr)
+}
+
 // VSHUFPS: shuffle f32 per 128-bit lane
 // Low 2 elements from src1 lane (imm8[1:0], imm8[3:2])
 // High 2 elements from src2 lane (imm8[5:4], imm8[7:6])
@@ -713,33 +751,8 @@ function dispatch_evex_fp(op, pfx) = {
     let modrm = fetch(1);
     let dst = evex_reg_idx(modrm, pfx);
     match mp {
-      // VCVTPS2PD: f32→f64, source is half-width (Half tuple: m64/m128/m256
-      // or m32bcst) — supports {sae}
-      MP_NONE => {
-        let src2 = modrm_xrm_evex(modrm, pfx, evex_half_disp_n(pfx));
-        let (eff_ll, saved_mxcsr) = evex_begin_rc_xrm(pfx, src2);
-        match eff_ll {
-          0 => evex_write(dst, evex_wmask(pfx, 2), packed_widen_32_64(W3264_F2F, 2, evex_part_src(src2, pfx, 32))),
-          1 => evex_write(dst, evex_wmask(pfx, 4), packed_widen_32_64(W3264_F2F, 4, evex_part_src(src2, pfx, 32))),
-          2 => evex_write(dst, evex_wmask(pfx, 8), packed_widen_32_64(W3264_F2F, 8, evex_part_src(src2, pfx, 32))),
-          3 => raise_UD(),
-        };
-        evex_end_rc(saved_mxcsr)
-      },
-      // VCVTPD2PS: f64→f32, result is half-width (Full tuple, m64bcst) —
-      // supports {er}.  The writemask covers the VL/64 results, and
-      // DEST[MAXVL-1:VL/2] is zeroed (SDM VCVTPD2PS, EVEX operation).
-      MP_66 => {
-        let src2 = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-        let (eff_ll, saved_mxcsr) = evex_begin_rc_xrm(pfx, src2);
-        match eff_ll {
-          0 => evex_write(dst, evex_wmask(pfx, 2), packed_narrow_64_32(N6432_F2F, 2, evex_bcast_src(128, src2, pfx, 64))),
-          1 => evex_write(dst, evex_wmask(pfx, 4), packed_narrow_64_32(N6432_F2F, 4, evex_bcast_src(256, src2, pfx, 64))),
-          2 => evex_write(dst, evex_wmask(pfx, 8), packed_narrow_64_32(N6432_F2F, 8, evex_bcast_src(512, src2, pfx, 64))),
-          3 => raise_UD(),
-        };
-        evex_end_rc(saved_mxcsr)
-      },
+      MP_NONE => evex_convert(CvtWiden(W3264_F2F), modrm, pfx),
+      MP_66 => evex_convert(CvtNarrow(N6432_F2F), modrm, pfx),
       // VCVTSS2SD: scalar f32→f64 — supports {sae}
       MP_F3 => {
         let src = modrm_xrm_evex(modrm, pfx, 4);
@@ -765,41 +778,12 @@ function dispatch_evex_fp(op, pfx) = {
   // VCVTDQ2PS, VCVTQQ2PS, VCVTPS2DQ support {er} at 512-bit
   91 => {
     let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-    let (eff_ll, saved_mxcsr) = evex_begin_rc_xrm(pfx, src);
     match mp {
-      MP_NONE => {
-        match (pfx.rex_w, eff_ll) {
-          // VCVTQQ2PS: i64→f32 (narrowing, result half-width: VL/64
-          // results under the writemask, DEST[MAXVL-1:VL/2] zeroed)
-          (true, 0) => evex_write(dst, evex_wmask(pfx, 2), packed_narrow_64_32(N6432_I2F,2,evex_bcast_src(128, src, pfx, 64))),
-          (true, 1) => evex_write(dst, evex_wmask(pfx, 4), packed_narrow_64_32(N6432_I2F,4,evex_bcast_src(256, src, pfx, 64))),
-          (true, 2) => evex_write(dst, evex_wmask(pfx, 8), packed_narrow_64_32(N6432_I2F,8,evex_bcast_src(512, src, pfx, 64))),
-          // VCVTDQ2PS: i32→f32
-          (false, _) => {
-            let vl = ll_to_vl(eff_ll);
-            let mask = evex_wmask(pfx, vl / 32);
-            evex_write(dst, mask, packed_unop(PU_CvtDQ2PS, 32, evex_bcast_src(vl, src, pfx, 32)))
-          },
-          _ => raise_UD(),
-        }
-      },
-      // VCVTPS2DQ xmm1/ymm1/zmm1, xmm2/ymm2/zmm2/m128/m256/m512
-      MP_66 => {
-        let vl = ll_to_vl(eff_ll);
-        let mask = evex_wmask(pfx, vl / 32);
-        evex_write(dst, mask, packed_unop(PU_CvtPS2DQ, 32, evex_bcast_src(vl, src, pfx, 32)))
-      },
-      // VCVTTPS2DQ (truncation — no {er} but no harm from the wrapper)
-      MP_F3 => {
-        let vl = ll_to_vl(eff_ll);
-        let mask = evex_wmask(pfx, vl / 32);
-        evex_write(dst, mask, packed_unop(PU_CvtTPS2DQ, 32, evex_bcast_src(vl, src, pfx, 32)))
-      },
+      MP_NONE => evex_convert(if pfx.rex_w then CvtNarrow(N6432_I2F) else CvtSame(PU_CvtDQ2PS), modrm, pfx),
+      MP_66 => evex_convert(CvtSame(PU_CvtPS2DQ), modrm, pfx),
+      MP_F3 => evex_convert(CvtSame(PU_CvtTPS2DQ), modrm, pfx),
       _ => raise_UD(),
-    };
-    evex_end_rc(saved_mxcsr)
+    }
   },
 
   // 0F 5C: VSUBPS/PD/SS/SD (EVEX) — supports {er}
@@ -827,37 +811,9 @@ function dispatch_evex_fp(op, pfx) = {
   120 => {
     let modrm = fetch(1);
     match mp {
-      // NP,W0=VCVTTPS2UDQ, NP,W1=VCVTTPD2UDQ
-      MP_NONE => {
-        let dst = evex_reg_idx(modrm, pfx);
-        let src2 = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-        let (eff_ll, saved_mxcsr) = evex_begin_rc_xrm(pfx, src2);
-        match (pfx.rex_w, eff_ll) {
-          // VCVTTPD2UDQ: f64→u32 trunc (narrowing; VL/64 results under
-          // the writemask, DEST[MAXVL-1:VL/2] zeroed)
-          (true, 0) => {
-            let src = evex_bcast_src(128, src2, pfx, 64);
-            evex_write(dst, evex_wmask(pfx, 2), packed_narrow_64_32(N6432_FT2U,2,src))
-          },
-          (true, 1) => {
-            let src = evex_bcast_src(256, src2, pfx, 64);
-            evex_write(dst, evex_wmask(pfx, 4), packed_narrow_64_32(N6432_FT2U,4,src))
-          },
-          (true, 2) => {
-            let src = evex_bcast_src(512, src2, pfx, 64);
-            evex_write(dst, evex_wmask(pfx, 8), packed_narrow_64_32(N6432_FT2U,8,src))
-          },
-          // VCVTTPS2UDQ: f32→u32 trunc
-          (false, _) => {
-            let vl = ll_to_vl(eff_ll);
-            let mask = evex_wmask(pfx, vl / 32);
-            evex_write(dst, mask, packed_unop(PU_CvtTPS2UDQ, 32, evex_bcast_src(vl, src2, pfx, 32)))
-          },
-          _ => raise_UD(),
-        };
-        evex_end_rc(saved_mxcsr)
-      },
-      // VCVTTSS2USI: scalar f32→unsigned GPR trunc — supports {sae}
+      MP_NONE => evex_convert(if pfx.rex_w then CvtNarrow(N6432_FT2U) else CvtSame(PU_CvtTPS2UDQ), modrm, pfx),
+      MP_66 => evex_convert(if pfx.rex_w then CvtSame(PU_CvtTPD2UQQ) else CvtWiden(W3264_FT2U), modrm, pfx),
+      // VCVTTSS2USI
       MP_F3 => {
         let rm2 = modrm_xrm_evex(modrm, pfx, 4);
         let (_, saved_mxcsr) = evex_begin_rc_xrm(pfx, rm2);
@@ -877,26 +833,6 @@ function dispatch_evex_fp(op, pfx) = {
         else v(dst_gpr) = zero_extend(32, __f64_to_uint32_trunc(src_f64));
         evex_end_rc(saved_mxcsr)
       },
-      // VCVTTPS2UQQ (W0, Half tuple) / VCVTTPD2UQQ (W1, Full) — supports {sae}
-      MP_66 => {
-        let dst = evex_reg_idx(modrm, pfx);
-        let src = modrm_xrm_evex(modrm, pfx, if pfx.rex_w then evex_full_disp_n(pfx) else evex_half_disp_n(pfx));
-        let (eff_ll, saved_mxcsr) = evex_begin_rc_xrm(pfx, src);
-        match (pfx.rex_w, eff_ll) {
-          // VCVTTPD2UQQ: f64→u64 trunc
-          (true, _) => {
-            let vl = ll_to_vl(eff_ll);
-            let mask = evex_wmask(pfx, vl / 64);
-            evex_write(dst, mask, packed_unop(PU_CvtTPD2UQQ, 64, evex_bcast_src(vl, src, pfx, 64)))
-          },
-          // VCVTTPS2UQQ: f32→u64 trunc (widening)
-          (false, 0) => evex_write(dst, evex_wmask(pfx, 2), packed_widen_32_64(W3264_FT2U,2,evex_part_src(src, pfx, 32))),
-          (false, 1) => evex_write(dst, evex_wmask(pfx, 4), packed_widen_32_64(W3264_FT2U,4,evex_part_src(src, pfx, 32))),
-          (false, 2) => evex_write(dst, evex_wmask(pfx, 8), packed_widen_32_64(W3264_FT2U,8,evex_part_src(src, pfx, 32))),
-          _ => raise_UD(),
-        };
-        evex_end_rc(saved_mxcsr)
-      },
     }
   },
 
@@ -906,27 +842,9 @@ function dispatch_evex_fp(op, pfx) = {
   121 => {
     let modrm = fetch(1);
     match mp {
-      // NP,W0=VCVTPS2UDQ, NP,W1=VCVTPD2UDQ — supports {er}
-      MP_NONE => {
-        let dst = evex_reg_idx(modrm, pfx);
-        let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-        let (eff_ll, saved_mxcsr) = evex_begin_rc_xrm(pfx, src);
-        match (pfx.rex_w, eff_ll) {
-          // VCVTPD2UDQ: f64→u32 round (narrowing, as VCVTTPD2UDQ)
-          (true, 0) => evex_write(dst, evex_wmask(pfx, 2), packed_narrow_64_32(N6432_F2U,2,evex_bcast_src(128, src, pfx, 64))),
-          (true, 1) => evex_write(dst, evex_wmask(pfx, 4), packed_narrow_64_32(N6432_F2U,4,evex_bcast_src(256, src, pfx, 64))),
-          (true, 2) => evex_write(dst, evex_wmask(pfx, 8), packed_narrow_64_32(N6432_F2U,8,evex_bcast_src(512, src, pfx, 64))),
-          // VCVTPS2UDQ: f32→u32 round
-          (false, _) => {
-            let vl = ll_to_vl(eff_ll);
-            let mask = evex_wmask(pfx, vl / 32);
-            evex_write(dst, mask, packed_unop(PU_CvtPS2UDQ, 32, evex_bcast_src(vl, src, pfx, 32)))
-          },
-          _ => raise_UD(),
-        };
-        evex_end_rc(saved_mxcsr)
-      },
-      // VCVTSS2USI: scalar f32→unsigned GPR round — supports {er}
+      MP_NONE => evex_convert(if pfx.rex_w then CvtNarrow(N6432_F2U) else CvtSame(PU_CvtPS2UDQ), modrm, pfx),
+      MP_66 => evex_convert(if pfx.rex_w then CvtSame(PU_CvtPD2UQQ) else CvtWiden(W3264_F2U), modrm, pfx),
+      // VCVTSS2USI
       MP_F3 => {
         let rm2 = modrm_xrm_evex(modrm, pfx, 4);
         let (_, saved_mxcsr) = evex_begin_rc_xrm(pfx, rm2);
@@ -946,26 +864,6 @@ function dispatch_evex_fp(op, pfx) = {
         else v(dst_gpr) = zero_extend(32, __f64_to_uint32(src_f64));
         evex_end_rc(saved_mxcsr)
       },
-      // VCVTPS2UQQ (W0, Half tuple) / VCVTPD2UQQ (W1, Full) — supports {er}
-      MP_66 => {
-        let dst = evex_reg_idx(modrm, pfx);
-        let src = modrm_xrm_evex(modrm, pfx, if pfx.rex_w then evex_full_disp_n(pfx) else evex_half_disp_n(pfx));
-        let (eff_ll, saved_mxcsr) = evex_begin_rc_xrm(pfx, src);
-        match (pfx.rex_w, eff_ll) {
-          // VCVTPD2UQQ: f64→u64 round
-          (true, _) => {
-            let vl = ll_to_vl(eff_ll);
-            let mask = evex_wmask(pfx, vl / 64);
-            evex_write(dst, mask, packed_unop(PU_CvtPD2UQQ, 64, evex_bcast_src(vl, src, pfx, 64)))
-          },
-          // VCVTPS2UQQ: f32→u64 round (widening)
-          (false, 0) => evex_write(dst, evex_wmask(pfx, 2), packed_widen_32_64(W3264_F2U,2,evex_part_src(src, pfx, 32))),
-          (false, 1) => evex_write(dst, evex_wmask(pfx, 4), packed_widen_32_64(W3264_F2U,4,evex_part_src(src, pfx, 32))),
-          (false, 2) => evex_write(dst, evex_wmask(pfx, 8), packed_widen_32_64(W3264_F2U,8,evex_part_src(src, pfx, 32))),
-          _ => raise_UD(),
-        };
-        evex_end_rc(saved_mxcsr)
-      },
     }
   },
 
@@ -974,64 +872,12 @@ function dispatch_evex_fp(op, pfx) = {
   // 66: {sae}, F2: {er}, F3/W1 (VCVTUQQ2PD): {er}
   122 => {
     let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    // The W0 forms with 66 and F3 widen from 32-bit elements: Half tuple.
-    let half : bool = (mp == MP_66 | mp == MP_F3) & ~(pfx.rex_w);
-    let src = modrm_xrm_evex(modrm, pfx, if half then evex_half_disp_n(pfx) else evex_full_disp_n(pfx));
-    let (eff_ll, saved_mxcsr) = evex_begin_rc_xrm(pfx, src);
     match mp {
-      // VCVTTPS2QQ (W0) / VCVTTPD2QQ (W1) — supports {sae}
-      MP_66 => {
-        match (pfx.rex_w, eff_ll) {
-          // VCVTTPD2QQ: f64→i64 trunc
-          (true, _) => {
-            let vl = ll_to_vl(eff_ll);
-            let mask = evex_wmask(pfx, vl / 64);
-            evex_write(dst, mask, packed_unop(PU_CvtTPD2QQ, 64, evex_bcast_src(vl, src, pfx, 64)))
-          },
-          // VCVTTPS2QQ: f32→i64 trunc (widening)
-          (false, 0) => evex_write(dst, evex_wmask(pfx, 2), packed_widen_32_64(W3264_FT2I,2,evex_part_src(src, pfx, 32))),
-          (false, 1) => evex_write(dst, evex_wmask(pfx, 4), packed_widen_32_64(W3264_FT2I,4,evex_part_src(src, pfx, 32))),
-          (false, 2) => evex_write(dst, evex_wmask(pfx, 8), packed_widen_32_64(W3264_FT2I,8,evex_part_src(src, pfx, 32))),
-          _ => raise_UD(),
-        }
-      },
-      // VCVTUDQ2PS (W0) / VCVTUQQ2PS (W1) — supports {er}
-      MP_F2 => {
-        match (pfx.rex_w, eff_ll) {
-          // VCVTUQQ2PS: u64→f32 (narrowing; VL/64 results under the
-          // writemask, DEST[MAXVL-1:VL/2] zeroed)
-          (true, 0) => evex_write(dst, evex_wmask(pfx, 2), packed_narrow_64_32(N6432_U2F,2,evex_bcast_src(128, src, pfx, 64))),
-          (true, 1) => evex_write(dst, evex_wmask(pfx, 4), packed_narrow_64_32(N6432_U2F,4,evex_bcast_src(256, src, pfx, 64))),
-          (true, 2) => evex_write(dst, evex_wmask(pfx, 8), packed_narrow_64_32(N6432_U2F,8,evex_bcast_src(512, src, pfx, 64))),
-          // VCVTUDQ2PS: u32→f32
-          (false, _) => {
-            let vl = ll_to_vl(eff_ll);
-            let mask = evex_wmask(pfx, vl / 32);
-            evex_write(dst, mask, packed_unop(PU_CvtUDQ2PS, 32, evex_bcast_src(vl, src, pfx, 32)))
-          },
-          _ => raise_UD(),
-        }
-      },
-      // VCVTUDQ2PD (W0) / VCVTUQQ2PD (W1) — W1 supports {er}
-      MP_F3 => {
-        match (pfx.rex_w, eff_ll) {
-          // VCVTUQQ2PD: u64→f64
-          (true, _) => {
-            let vl = ll_to_vl(eff_ll);
-            let mask = evex_wmask(pfx, vl / 64);
-            evex_write(dst, mask, packed_unop(PU_CvtUQQ2PD, 64, evex_bcast_src(vl, src, pfx, 64)))
-          },
-          // VCVTUDQ2PD: u32→f64 (widening, exact — no rounding needed)
-          (false, 0) => evex_write(dst, evex_wmask(pfx, 2), packed_widen_32_64(W3264_U2F,2,evex_part_src(src, pfx, 32))),
-          (false, 1) => evex_write(dst, evex_wmask(pfx, 4), packed_widen_32_64(W3264_U2F,4,evex_part_src(src, pfx, 32))),
-          (false, 2) => evex_write(dst, evex_wmask(pfx, 8), packed_widen_32_64(W3264_U2F,8,evex_part_src(src, pfx, 32))),
-          _ => raise_UD(),
-        }
-      },
+      MP_66 => evex_convert(if pfx.rex_w then CvtSame(PU_CvtTPD2QQ) else CvtWiden(W3264_FT2I), modrm, pfx),
+      MP_F2 => evex_convert(if pfx.rex_w then CvtNarrow(N6432_U2F) else CvtSame(PU_CvtUDQ2PS), modrm, pfx),
+      MP_F3 => evex_convert(if pfx.rex_w then CvtSame(PU_CvtUQQ2PD) else CvtWiden(W3264_U2F), modrm, pfx),
       _ => raise_UD(),
-    };
-    evex_end_rc(saved_mxcsr)
+    }
   },
 
   // 0F 7B: VCVTPS2QQ (66,W0) / VCVTPD2QQ (66,W1) / VCVTUSI2SS (F3) / VCVTUSI2SD (F2)
@@ -1039,26 +885,7 @@ function dispatch_evex_fp(op, pfx) = {
   123 => {
     let modrm = fetch(1);
     match mp {
-      // VCVTPS2QQ (W0, Half tuple) / VCVTPD2QQ (W1, Full) — supports {er}
-      MP_66 => {
-        let dst = evex_reg_idx(modrm, pfx);
-        let src = modrm_xrm_evex(modrm, pfx, if pfx.rex_w then evex_full_disp_n(pfx) else evex_half_disp_n(pfx));
-        let (eff_ll, saved_mxcsr) = evex_begin_rc_xrm(pfx, src);
-        match (pfx.rex_w, eff_ll) {
-          // VCVTPD2QQ: f64→i64 round
-          (true, _) => {
-            let vl = ll_to_vl(eff_ll);
-            let mask = evex_wmask(pfx, vl / 64);
-            evex_write(dst, mask, packed_unop(PU_CvtPD2QQ, 64, evex_bcast_src(vl, src, pfx, 64)))
-          },
-          // VCVTPS2QQ: f32→i64 round (widening)
-          (false, 0) => evex_write(dst, evex_wmask(pfx, 2), packed_widen_32_64(W3264_F2I,2,evex_part_src(src, pfx, 32))),
-          (false, 1) => evex_write(dst, evex_wmask(pfx, 4), packed_widen_32_64(W3264_F2I,4,evex_part_src(src, pfx, 32))),
-          (false, 2) => evex_write(dst, evex_wmask(pfx, 8), packed_widen_32_64(W3264_F2I,8,evex_part_src(src, pfx, 32))),
-          _ => raise_UD(),
-        };
-        evex_end_rc(saved_mxcsr)
-      },
+      MP_66 => evex_convert(if pfx.rex_w then CvtSame(PU_CvtPD2QQ) else CvtWiden(W3264_F2I), modrm, pfx),
       // VCVTUSI2SS: scalar u32/u64→f32 — supports {er}
       MP_F3 => {
         let dst_xmm = evex_reg_idx(modrm, pfx);
@@ -1179,54 +1006,16 @@ function dispatch_evex_fp(op, pfx) = {
     }
   },
 
-  // 0F D6: VMOVQ store (66,W1) — store low qword of XMM to XMM/m64
   // 0F E6: VCVTDQ2PD (F3,W0) / VCVTPD2DQ (F2,W1) / VCVTTPD2DQ (66,W1) / VCVTQQ2PD (F3,W1)
   // F3/W1 (VCVTQQ2PD): {er}, F2 (VCVTPD2DQ): {er}, 66 (VCVTTPD2DQ): {sae}
   230 => {
     let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    // VCVTDQ2PD (F3, W0) widens from 32-bit elements: Half tuple.
-    let half : bool = mp == MP_F3 & ~(pfx.rex_w);
-    let src = modrm_xrm_evex(modrm, pfx, if half then evex_half_disp_n(pfx) else evex_full_disp_n(pfx));
-    let (eff_ll, saved_mxcsr) = evex_begin_rc_xrm(pfx, src);
     match mp {
-      MP_F3 => {
-        match (pfx.rex_w, eff_ll) {
-          // VCVTQQ2PD: i64→f64 — supports {er}
-          (true, _) => {
-            let vl = ll_to_vl(eff_ll);
-            let mask = evex_wmask(pfx, vl / 64);
-            evex_write(dst, mask, packed_unop(PU_CvtQQ2PD, 64, evex_bcast_src(vl, src, pfx, 64)))
-          },
-          // VCVTDQ2PD: i32→f64 (widening, exact — no rounding needed)
-          (false, 0) => evex_write(dst, evex_wmask(pfx, 2), packed_widen_32_64(W3264_I2F,2, evex_part_src(src, pfx, 32))),
-          (false, 1) => evex_write(dst, evex_wmask(pfx, 4), packed_widen_32_64(W3264_I2F,4, evex_part_src(src, pfx, 32))),
-          (false, 2) => evex_write(dst, evex_wmask(pfx, 8), packed_widen_32_64(W3264_I2F,8, evex_part_src(src, pfx, 32))),
-          _ => raise_UD(),
-        }
-      },
-      // VCVTPD2DQ: f64→i32 (round, narrowing: VL/64 results under the
-      // writemask, DEST[MAXVL-1:VL/2] zeroed) — supports {er}
-      MP_F2 => {
-        match eff_ll {
-          0 => evex_write(dst, evex_wmask(pfx, 2), packed_narrow_64_32(N6432_F2I,2, evex_bcast_src(128, src, pfx, 64))),
-          1 => evex_write(dst, evex_wmask(pfx, 4), packed_narrow_64_32(N6432_F2I,4, evex_bcast_src(256, src, pfx, 64))),
-          2 => evex_write(dst, evex_wmask(pfx, 8), packed_narrow_64_32(N6432_F2I,8, evex_bcast_src(512, src, pfx, 64))),
-          3 => raise_UD(),
-        }
-      },
-      // VCVTTPD2DQ: f64→i32 (truncate, narrowing) — supports {sae}
-      MP_66 => {
-        match eff_ll {
-          0 => evex_write(dst, evex_wmask(pfx, 2), packed_narrow_64_32(N6432_FT2I,2, evex_bcast_src(128, src, pfx, 64))),
-          1 => evex_write(dst, evex_wmask(pfx, 4), packed_narrow_64_32(N6432_FT2I,4, evex_bcast_src(256, src, pfx, 64))),
-          2 => evex_write(dst, evex_wmask(pfx, 8), packed_narrow_64_32(N6432_FT2I,8, evex_bcast_src(512, src, pfx, 64))),
-          3 => raise_UD(),
-        }
-      },
+      MP_F3 => evex_convert(if pfx.rex_w then CvtSame(PU_CvtQQ2PD) else CvtWiden(W3264_I2F), modrm, pfx),
+      MP_F2 => evex_convert(CvtNarrow(N6432_F2I), modrm, pfx),
+      MP_66 => evex_convert(CvtNarrow(N6432_FT2I), modrm, pfx),
       _ => raise_UD(),
-    };
-    evex_end_rc(saved_mxcsr)
+    }
   },
 
   _ => raise_UD(),

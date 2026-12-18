@@ -7,7 +7,7 @@
 // Broadcast: replicate an element to fill a vector.
 // =========================================================================
 
-val broadcast : forall 'vl 'eb, 'vl in {128, 256, 512} & 'eb in {8, 16, 32, 64}.
+val broadcast : forall 'vl 'eb, 'vl in {16, 32, 64, 128, 256, 512} & 'eb in {8, 16, 32, 64} & 'eb <= 'vl.
   (implicit('vl), bits('eb)) -> bits('vl)
 function broadcast(vl, v) = {
   var r : bits('vl) = zeros();

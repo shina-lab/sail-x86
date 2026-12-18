@@ -3,12 +3,55 @@
 void add_avx_conv_tests(std::vector<TestCase> &tests) {
   std::string cat = "AVX conv";
 
+  // Leave one input element mapped even when the result changes width.
+  {
+    Evex e; e.LL = 2;
+    auto check = [&](const char *name, u8 opcode, int pp, bool W) {
+      e.opcode = opcode; e.pp = pp; e.W = W;
+      add_evex_page_tests(tests, cat, name, e, GUEST_MEM_SIZE - (W ? 8 : 4), 1, 2);
+    };
+    check("VCVTPS2PD",   0x5A, 0, false);
+    check("VCVTPD2PS",   0x5A, 1, true);
+    check("VCVTDQ2PS",   0x5B, 0, false);
+    check("VCVTQQ2PS",   0x5B, 0, true);
+    check("VCVTPS2DQ",   0x5B, 1, false);
+    check("VCVTTPS2DQ",  0x5B, 2, false);
+    check("VCVTTPS2UDQ", 0x78, 0, false);
+    check("VCVTTPD2UDQ", 0x78, 0, true);
+    check("VCVTTPS2UQQ", 0x78, 1, false);
+    check("VCVTTPD2UQQ", 0x78, 1, true);
+    check("VCVTPS2UDQ",  0x79, 0, false);
+    check("VCVTPD2UDQ",  0x79, 0, true);
+    check("VCVTPS2UQQ",  0x79, 1, false);
+    check("VCVTPD2UQQ",  0x79, 1, true);
+    check("VCVTTPS2QQ",  0x7A, 1, false);
+    check("VCVTTPD2QQ",  0x7A, 1, true);
+    check("VCVTUDQ2PD",  0x7A, 2, false);
+    check("VCVTUQQ2PD",  0x7A, 2, true);
+    check("VCVTUDQ2PS",  0x7A, 3, false);
+    check("VCVTUQQ2PS",  0x7A, 3, true);
+    check("VCVTPS2QQ",   0x7B, 1, false);
+    check("VCVTPD2QQ",   0x7B, 1, true);
+    check("VCVTTPD2DQ",  0xE6, 1, true);
+    check("VCVTDQ2PD",   0xE6, 2, false);
+    check("VCVTQQ2PD",   0xE6, 2, true);
+    check("VCVTPD2DQ",   0xE6, 3, true);
+  }
+
   // Only bit zero can enable a scalar conversion.
   {
     Evex e; e.opcode = 0x5A; e.vvvv = 1; e.pp = 2;
     add_evex_page_tests(tests, cat, "VCVTSS2SD", e, GUEST_MEM_SIZE, 2, 1);
     e.pp = 3; e.W = true;
     add_evex_page_tests(tests, cat, "VCVTSD2SS", e, GUEST_MEM_SIZE, 2, 1);
+  }
+
+  // In the 128-bit form only bits 0 and 1 can request the broadcast.
+  {
+    Evex e; e.opcode = 0x5A; e.b = true;
+    add_evex_page_tests(tests, cat, "VCVTPS2PD m32bcst", e, GUEST_MEM_SIZE, 4, 2);
+    e.pp = 1; e.W = true;
+    add_evex_page_tests(tests, cat, "VCVTPD2PS m64bcst", e, GUEST_MEM_SIZE, 4, 2);
   }
 
   // VCVTPH2PS reads one half per selected single.
