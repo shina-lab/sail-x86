@@ -97,20 +97,27 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
     }
   }
 
-  // FCOMI and FUCOMI update integer flags. Start with every x87
-  // condition code set and observe the status directly with FNSTSW.
+  // Compare the EFLAGS and status word forms with C1 set. Both
+  // processors report unordered on an unmasked invalid operand even
+  // when the exception suppresses the pop (SDM Vol.2A, Tables 3-23,
+  // 3-24 and 3-43 say the comparison flags are not set in this case).
   {
     const struct { const char *name; u8 op, modrm; } ops[] = {
       {"fcomi", 0xDB, 0xF1}, {"fcomip", 0xDF, 0xF1},
       {"fucomi", 0xDB, 0xE9}, {"fucomip", 0xDF, 0xE9},
+      {"fcom", 0xD8, 0xD1}, {"fcomp", 0xD8, 0xD9}, {"fcompp", 0xDE, 0xD9},
+      {"fucom", 0xDD, 0xE1}, {"fucomp", 0xDD, 0xE9}, {"fucompp", 0xDA, 0xE9},
     };
     const F80 inputs[] = {seven, {INT_BIT + 1, 0x7FFF}, {0xC000000000000001ull, 0x7FFF}, {1, 0}};
     for (auto [name, op, modrm] : ops) {
       for (u16 cw : {0x037F, 0x037C}) {
         for (F80 b : inputs) {
-          auto what = std::format("{} cw={:#x} ST1={:04x}{:016x}", name, cw, b.se, b.m);
-          tests.push_back(x87_case("x87 compare flags", what,
-                                   x87_image(cw, 0x4700, {five, b}), {op, modrm}));
+          for (u16 cc : {0x0200, 0x4700}) {
+            auto what = std::format("{} cw={:#x} cc={:#x} ST1={:04x}{:016x}",
+                                    name, cw, cc, b.se, b.m);
+            tests.push_back(x87_case("x87 compare flags", what,
+                                     x87_image(cw, cc, {five, b}), {op, modrm}));
+          }
         }
       }
     }
