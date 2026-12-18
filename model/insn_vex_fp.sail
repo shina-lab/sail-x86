@@ -447,6 +447,7 @@ function dispatch_vex_0f_fp(op, pfx) = {
     // Read at full vector length; scalar ops only access low bits
     let src1 : ymmword = read_simd(256, pfx.vex_vvvv);
     let src2 : ymmword = decode_vex_src(256, src);
+    let _ = __take_fp_flags();
     match col {
       // VSQRTPS/VSQRTPD/VSQRTSS/VSQRTSD
       1 => match mp {
@@ -555,7 +556,8 @@ function dispatch_vex_0f_fp(op, pfx) = {
         MP_F2   => write_simd(128, dst, src1[127..64] @ fp_max(src1[63..0], src2[63..0])),
       },
       _ => raise_UD(),
-    }
+    };
+    commit_sse_fp_flags()
   },
 
   // 0F C2: VCMPPS/VCMPPD/VCMPSS/VCMPSD imm8
