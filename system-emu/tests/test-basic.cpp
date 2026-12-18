@@ -547,6 +547,29 @@ TEST(cli_sti) {
   model.model_fini();
 }
 
+TEST(serialize_feature_and_prefixes) {
+  x86::Model model;
+  init_model(model);
+  const u8 cpuid[] = {0x0F, 0xA2};
+  const u8 serialize[] = {0x0F, 0x01, 0xE8};
+  for (bool enabled : {true, false}) {
+    if (!enabled) model.zenable_features_v4(UNIT);
+    model.zGPR.data[0] = 7;
+    model.zGPR.data[1] = 0;
+    ASSERT_EQ(run_code(model, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+    ASSERT_EQ((model.zGPR.data[2] >> 14) & 1, enabled);
+    ASSERT_EQ(run_code(model, 0x100000, serialize, sizeof(serialize), 1),
+              enabled ? RUN_OK : RUN_FAULTED);
+    if (!enabled) ASSERT_EQ(model.zfault_vector, 6);
+    for (u8 prefix : {0x66, 0xF2, 0xF3}) {
+      const u8 code[] = {prefix, 0x0F, 0x01, 0xE8};
+      ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code), 1), RUN_FAULTED);
+      ASSERT_EQ(model.zfault_vector, 6);
+    }
+  }
+  model.model_fini();
+}
+
 TEST(wbinvd) {
   x86::Model model;
   init_model(model);
@@ -3346,6 +3369,7 @@ int main() {
   run_test_swapgs();
   run_test_cli_sti();
   run_test_wbinvd();
+  run_test_serialize_feature_and_prefixes();
   run_test_clts();
 
   printf("\nString I/O tests:\n");

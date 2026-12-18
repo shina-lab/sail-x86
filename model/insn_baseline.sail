@@ -181,6 +181,7 @@ function cpuid(leaf, subleaf) = {
         if has_enqcmd     then ecx = ecx | 0x20000000;  // bit 29 (ENQCMD)
         var edx : dword = 0x00000000;
         if has_avx512_vp2intersect then edx = edx | 0x00000100; // bit 8 (AVX512_VP2INTERSECT)
+        if has_serialize  then edx = edx | 0x00004000;  // bit 14 (SERIALIZE)
         if has_avx512_fp16 then edx = edx | 0x00800000; // bit 23 (AVX512_FP16)
         if has_amx_bf16   then edx = edx | 0x00400000;  // bit 22 (AMX-BF16)
         if has_amx_tile   then edx = edx | 0x01000000;  // bit 24 (AMX-TILE)
@@ -1144,8 +1145,12 @@ function dispatch_2byte_gpr(op, pfx) = {
           AC_flag = 0b1
         },
 
-        // 0F 01 E8: SERIALIZE — NOP in sequential interpreter
-        232 => (),
+        // NP 0F 01 E8: SERIALIZE has no further effect in a sequential
+        // interpreter. F2 and F3 select XSUSLDTRK and SETSSBSY, neither
+        // of which the model implements.
+        232 => {
+          if ~(has_serialize) | pfx.has_opsize | pfx.has_repne | pfx.has_rep then raise_UD()
+        },
 
         // 0F 01 EE: RDPKRU — Read Protection Key Rights (ECX must be 0)
         // Returns PKRU in EAX, 0 in EDX.  We don't implement PKU, so

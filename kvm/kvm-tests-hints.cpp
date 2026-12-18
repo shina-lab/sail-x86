@@ -115,13 +115,17 @@ void add_hint_tests(std::vector<TestCase> &tests) {
 
   // =====================================================================
   // SERIALIZE — NP 0F 01 E8: no effect on registers, flags or memory.
-  // #UD where CPUID.7.0:EDX[14] = 0, so it is constructed only on a host
-  // whose guest has it (that #UD is not modeled yet).
+  // #UD with 66 or LOCK, or where CPUID.7.0:EDX[14] = 0.
   // =====================================================================
+  cat = "SERIALIZE";
   if (host_has(feature::SERIALIZE)) {
-    cat = "SERIALIZE";
     add("serialize", {0x0F, 0x01, 0xE8});
     add("serialize; serialize", {0x0F, 0x01, 0xE8, 0x0F, 0x01, 0xE8});
-    add_ud("lock serialize #UD", {0xF0, 0x0F, 0x01, 0xE8});
+    add("67 64 serialize", {0x67, 0x64, 0x0F, 0x01, 0xE8});
+  } else {
+    add_ud("serialize without CPUID support #UD", {0x0F, 0x01, 0xE8});
   }
+  add_ud("lock serialize #UD", {0xF0, 0x0F, 0x01, 0xE8});
+  add_ud("66 serialize #UD", {0x66, 0x0F, 0x01, 0xE8});
+  add_ud("67 64 66 serialize #UD", {0x67, 0x64, 0x66, 0x0F, 0x01, 0xE8});
 }

@@ -798,6 +798,7 @@ register has_amx_int8  : bool  // CPUID.07H:EDX[25] — TDPBSSD/TDPBSUD/TDPBUSD/
 register has_amx_bf16  : bool  // CPUID.07H:EDX[22] — TDPBF16PS
 register has_prefetchw : bool  // CPUID.80000001H:ECX[8] — PREFETCHW (0F 0D /1; a NOP either way)
 register has_cldemote  : bool  // CPUID.07H:ECX[25] — CLDEMOTE (0F 1C /0; a NOP either way)
+register has_serialize : bool  // CPUID.07H:EDX[14] — SERIALIZE (0F 01 E8)
 register has_waitpkg   : bool  // CPUID.07H:ECX[5] — TPAUSE, UMONITOR, UMWAIT and IA32_UMWAIT_CONTROL
 // SMAP (CPUID.07H:EBX[20]): CLAC and STAC are #UD without it (SDM Vol.2A
 // CLAC, Vol.2B STAC; APM Vol.3 CLAC, STAC).  The model has the
@@ -1010,6 +1011,7 @@ function enable_features_v1() = {
   has_amx_bf16 = false;
   has_prefetchw = false;
   has_cldemote = false;
+  has_serialize = false;
   has_ptwrite = false;
   has_sse4a = false;
   has_misalignsse = false;
@@ -1118,6 +1120,7 @@ function enable_features_all() = {
   has_amx_int8 = true;
   has_amx_bf16 = true;
   has_cldemote = true;
+  has_serialize = true;
   has_waitpkg = true;
   has_enqcmd = true
 }
