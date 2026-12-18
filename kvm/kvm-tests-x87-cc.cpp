@@ -81,6 +81,45 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
   const F80 five = {0xA000000000000000ull, 0x4001};
   const F80 seven = {0xE000000000000000ull, 0x4001};
 
+  // Comparisons against an empty register report unordered even when
+  // the unmasked stack fault prevents the pop. Read the status into AX.
+  {
+    const std::string cat = "x87 stack fault";
+    const struct { const char *name; u8 op, modrm; } ops[] = {
+      {"fcom", 0xD8, 0xD1}, {"fcomp", 0xD8, 0xD9}, {"fcompp", 0xDE, 0xD9},
+      {"fucom", 0xDD, 0xE1}, {"fucomp", 0xDD, 0xE9}, {"fucompp", 0xDA, 0xE9},
+      {"ftst", 0xD9, 0xE4}, {"fcom m32", 0xD8, 0x17}, {"fcomp m64", 0xDC, 0x1F},
+      {"ficom m16", 0xDE, 0x17}, {"ficomp m32", 0xDA, 0x1F},
+    };
+    for (u16 cw : {0x037F, 0x037E}) {
+      for (auto [name, op, modrm] : ops) {
+        for (int empty : {0, 1}) {
+          if (empty == 1 && (modrm < 0xC0 || op == 0xD9)) continue;
+          std::vector<std::optional<F80>> st = {five, seven};
+          st[empty] = std::nullopt;
+          tests.push_back(x87_case(cat, std::format("{} empty={} cw={:#x}", name, empty, cw),
+                                   x87_image(cw, 0x0200, st), {op, modrm}));
+        }
+      }
+    }
+  }
+
+  // A push can have both an empty source and an occupied push slot.
+  for (u16 cw : {0x037F, 0x037E}) {
+    for (bool empty : {false, true}) {
+      const struct { const char *name; u8 modrm; int src; } ops[] = {
+        {"fld st1", 0xC1, 1}, {"fptan", 0xF2, 0}, {"fxtract", 0xF4, 0}, {"fsincos", 0xFB, 0},
+      };
+      for (auto [name, modrm, src] : ops) {
+        std::vector<std::optional<F80>> st(8, five);
+        if (empty) st[src] = std::nullopt;
+        tests.push_back(x87_case("x87 stack fault",
+                                 std::format("{} full slot empty={} cw={:#x}", name, empty, cw),
+                                 x87_image(cw, 0, st), {0xD9, modrm}));
+      }
+    }
+  }
+
   // A status read must expose the same flags to a second reader. Also
   // check the implicit wait in FSTSW and the conditions left by FLD.
   {

@@ -107,13 +107,21 @@ function x87_stack_fault(c1) = {
   }
 }
 
-// ST(i) as a source operand.
-val x87_operand : int -> fp80
-function x87_operand(i) =
+// Like FCOMI below, comparisons report unordered even if the unmasked
+// stack fault stops the instruction before it can pop the stack.
+val x87_source : (int, bool) -> fp80
+function x87_source(i, compare_sw) =
   if x87_is_empty(i) then {
+    if compare_sw then x87_sw = x87_sw | 0x4500; // C3, C2, C0
     x87_stack_fault(0b0);
     x87_indefinite
   } else x87_read_st(i)
+
+val x87_operand : int -> fp80
+function x87_operand(i) = x87_source(i, false)
+
+val x87_compare_operand : int -> fp80
+function x87_compare_operand(i) = x87_source(i, true)
 
 // An unmasked invalid operation, denormal operand or divide by zero
 // prevents a register result. FLD still pushes a normalized denormal.
@@ -139,26 +147,26 @@ function x87_store_result(result) = {
   result
 }
 
-// Push a loaded value onto the stack, whose ST(7) must be empty.
-val x87_load : fp80 -> unit
-function x87_load(v) =
-  if ~(x87_is_empty(7)) then {
-    x87_stack_fault(0b1);
-    x87_push(x87_indefinite)
-  } else {
-    x87_check_result(0b00001);
-    x87_push(v)
-  }
-
 // FPTAN, FSINCOS and FXTRACT replace ST(0) and push a second result, for
 // which ST(7) must be empty.  After a masked stack fault, of either kind,
 // both results are the indefinite.  The manuals give the masked response
 // as the indefinite returned "to the destination operand" (SDM Vol.1
 // §8.5.1.1) or as one value (APM Vol.1 Table 6-21) and do not say which
 // of two results gets it; writing both is the model's choice.
-val x87_check_second_result : unit -> unit
-function x87_check_second_result() =
-  if ~(x87_is_empty(7)) then x87_stack_fault(0b1)
+//
+// FLD ST(i), FPTAN, FSINCOS and FXTRACT read a register before
+// pushing a result. An empty source takes precedence over an occupied
+// push slot. Keep C1 clear after a masked underflow in that case.
+val x87_check_push : unit -> unit
+function x87_check_push() =
+  if ~(x87_stack_faulted | x87_is_empty(7)) then x87_stack_fault(0b1)
+
+val x87_load : fp80 -> unit
+function x87_load(v) = {
+  x87_check_push();
+  x87_check_result(0b00001);
+  x87_push(if x87_stack_faulted then x87_indefinite else v)
+}
 
 // FCOMI and FUCOMI, including the popping forms, report unordered on
 // a stack underflow. Both tested processors set the integer flags even
@@ -231,7 +239,7 @@ val x87_trig_source : bool -> option(fp80)
 function x87_trig_source(pushes) = {
   x87_sw[10] = 0b0;
   let x = x87_operand(0);
-  if pushes then x87_check_second_result();
+  if pushes then x87_check_push();
   let exp = unsigned(x[78..64]);
   if x87_stack_faulted then {
     Some(x87_indefinite)
@@ -284,7 +292,7 @@ function dispatch_x87_d8(modrm, src, _) = {
   match src {
     RM_mem(m) => {
       let src : fp80 = __f80_from_f32(v(m));
-      let st0 : fp80 = x87_operand(0);
+      let st0 : fp80 = x87_source(0, reg == 2 | reg == 3);
       match reg {
         0 => x87_write_result(0, fp_add(st0, src)),
         1 => x87_write_result(0, fp_mul(st0, src)),
@@ -300,9 +308,9 @@ function dispatch_x87_d8(modrm, src, _) = {
       match reg {
         0 => x87_write_result(0, fp_add(x87_operand(0), x87_operand(sti))),
         1 => x87_write_result(0, fp_mul(x87_operand(0), x87_operand(sti))),
-        2 => x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(sti)), false),
+        2 => x87_set_sw_cc(fp_compare(x87_compare_operand(0), x87_compare_operand(sti)), false),
         3 => {
-          x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(sti)), false);
+          x87_set_sw_cc(fp_compare(x87_compare_operand(0), x87_compare_operand(sti)), false);
           let _ = x87_pop()
         },
         4 => x87_write_result(0, fp_sub(x87_operand(0), x87_operand(sti))),
@@ -378,7 +386,7 @@ function dispatch_x87_d9(modrm, operand, pfx) = {
             // FABS
             225 => x87_write_result(0, __f80_abs(x87_operand(0))),
             // FTST
-            228 => x87_set_sw_cc(fp_compare(x87_operand(0), __f80_zero()), false),
+            228 => x87_set_sw_cc(fp_compare(x87_compare_operand(0), __f80_zero()), false),
             // FXAM — examine ST(0), set C3/C2/C0 for class, C1 for sign.
             // Empty is the register's tag, not a property of its contents;
             // C1 is the sign bit whether the register is empty or full.
@@ -444,7 +452,7 @@ function dispatch_x87_d9(modrm, operand, pfx) = {
             // FXTRACT — split into exponent + significand
             244 => {
               let val80 = x87_operand(0);
-              x87_check_second_result();
+              x87_check_push();
               x87_write_result(0, __f80_extract_exponent(val80));
               x87_push(if x87_stack_faulted then x87_indefinite
                        else __f80_extract_significand(val80))
@@ -507,7 +515,7 @@ function dispatch_x87_da(modrm, src, _) = {
   match src {
     RM_mem(m) => {
       let src : fp80 = __f80_from_int32(v(m));
-      let st0 : fp80 = x87_operand(0);
+      let st0 : fp80 = x87_source(0, reg == 2 | reg == 3);
       match reg {
         0 => x87_write_result(0, fp_add(st0, src)),
         1 => x87_write_result(0, fp_mul(st0, src)),
@@ -528,7 +536,7 @@ function dispatch_x87_da(modrm, src, _) = {
         // FUCOMPP
         5 => {
           if sti == 1 then {
-            x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(1)), true);
+            x87_set_sw_cc(fp_compare(x87_compare_operand(0), x87_compare_operand(1)), true);
             let _ = x87_pop();
             let _ = x87_pop()
           } else {
@@ -607,7 +615,7 @@ function dispatch_x87_dc(modrm, src, _) = {
   match src {
     RM_mem(m) => {
       let src : fp80 = __f80_from_f64(v(m));
-      let st0 : fp80 = x87_operand(0);
+      let st0 : fp80 = x87_source(0, reg == 2 | reg == 3);
       match reg {
         0 => x87_write_result(0, fp_add(st0, src)),
         1 => x87_write_result(0, fp_mul(st0, src)),
@@ -678,9 +686,9 @@ function dispatch_x87_dd(modrm, operand, pfx) = {
         1 => raise_UD(),
         2 => x87_write_st(sti, x87_operand(0)),
         3 => { x87_write_st(sti, x87_operand(0)); let _ = x87_pop() },
-        4 => x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(sti)), true),
+        4 => x87_set_sw_cc(fp_compare(x87_compare_operand(0), x87_compare_operand(sti)), true),
         5 => {
-          x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(sti)), true);
+          x87_set_sw_cc(fp_compare(x87_compare_operand(0), x87_compare_operand(sti)), true);
           let _ = x87_pop()
         },
         6 => raise_UD(),
@@ -701,7 +709,7 @@ function dispatch_x87_de(modrm, src, _) = {
   match src {
     RM_mem(m) => {
       let src : fp80 = __f80_from_int16(v(m));
-      let st0 : fp80 = x87_operand(0);
+      let st0 : fp80 = x87_source(0, reg == 2 | reg == 3);
       match reg {
         0 => x87_write_result(0, fp_add(st0, src)),
         1 => x87_write_result(0, fp_mul(st0, src)),
@@ -732,7 +740,7 @@ function dispatch_x87_de(modrm, src, _) = {
         // DE D8+i encodings are reserved
         3 => {
           if modrm_val == 217 then {
-            x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(1)), false);
+            x87_set_sw_cc(fp_compare(x87_compare_operand(0), x87_compare_operand(1)), false);
             let _ = x87_pop();
             let _ = x87_pop()
           } else {
