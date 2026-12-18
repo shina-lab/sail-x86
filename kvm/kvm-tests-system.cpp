@@ -400,8 +400,9 @@ void add_system_tests(std::vector<TestCase> &tests) {
       // different vectors: "#UD The SYSRET instruction is not recognized in
       // compatibility mode" (SDM Vol.2B SYSRET 4-710); the APM's #GP(0) for
       // CPL ≠ 0 (p.493).
-      sys("sysret then sysret at compatibility-mode CPL 3 (#GP)", layout({0x0F, 0x07}, {0x0F, 0x07}),
-          s, to_cpl3, 13);
+      const bool amd = amd_host();
+      sys(std::format("sysret then sysret at compatibility-mode CPL 3 ({})", amd ? "#GP" : "#UD"),
+          layout({0x0F, 0x07}, {0x0F, 0x07}), s, to_cpl3, amd ? 13 : 6);
     }
 
     // SYSCALL from CPL 3 after a SYSRET there: R11 := the RFLAGS SYSRET

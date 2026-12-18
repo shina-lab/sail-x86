@@ -642,11 +642,9 @@ function cache_line_access(m) = {
 // SYSRET in 64-bit mode only ("not recognized" elsewhere, #UD) and SYSENTER
 // and SYSEXIT in every protected mode; the APM defines SYSCALL and SYSRET
 // in every mode and SYSENTER and SYSEXIT outside long mode only (#UD in
-// it).  The model executes each instruction wherever a manual defines it,
-// as that manual gives it, and where both define it but give different
-// values, the value is undefined: either manual's, `if (undefined : bool)
-// then <the APM's> else <the SDM's>`, of which the emulator, whose
-// undefined values are false and zeros, takes the SDM's.
+// it). SYSRET recognition follows the vendor. The other instructions
+// execute wherever a manual defines them. Where both define an instruction
+// but give different values, the emulator takes the SDM value by default.
 // =========================================================================
 
 // The flat segments the fast system calls load into the CS and SS
@@ -731,13 +729,12 @@ function exec_syscall() = {
 // SYSRET pp.493-495) has #UD for SCE = 0, then "IF ((!PROTECTED_MODE) ||
 // (CPL != 0)) EXCEPTION [#GP(0)]", and executes SYSRET_64BIT_MODE in
 // 64-bit mode and SYSRET_NON_64BIT_MODE in legacy protected and
-// compatibility mode.  Where the SDM's #UD meets the APM's #GP(0), in real
-// and virtual-8086 mode and at CPL > 0 outside 64-bit mode, the vectors
-// differ; the model raises the APM's, as the manual that defines SYSRET
-// there.
+// compatibility mode. Intel checks the mode before the privilege level,
+// so SYSRET in compatibility mode at CPL 3 gives #UD on Intel and
+// #GP(0) on AMD.
 val exec_sysret : Prefixes -> unit
 function exec_sysret(pfx) = {
-  if EFER[0] != 0b1 then raise_UD();
+  if EFER[0] != 0b1 | (vendor == Vendor_Intel & cur_mode != LongMode) then raise_UD();
   if cur_mode == RealMode | cur_mode == Virtual8086Mode | cur_cpl != 0 then raise_GP0();
   let star : qword = __rdmsr(0xC0000081);
   let sysret_cs : word = star[63..48];
