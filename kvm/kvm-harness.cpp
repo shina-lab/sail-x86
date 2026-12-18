@@ -391,24 +391,23 @@ static void write_idt(u8 *base, u64 idt_addr, u64 handler_addr, u64 fault_info_a
     memcpy(base + stub_addr, stub, 16);
   }
 
-  // Common handler: pop vector + error code, store at fault_info_addr, HLT
+  // Preserve RAX on IST1 so that all the test's GPRs survive delivery.
   auto abs32 = [](u64 addr) {
     return std::vector<u8>{(u8)addr, (u8)(addr >> 8), (u8)(addr >> 16), (u8)(addr >> 24)};
   };
-  std::vector<u8> common = {0x58};                               // pop rax (vector)
+  std::vector<u8> common = {0x50};                               // push rax
   auto emit = [&](std::initializer_list<u8> bytes, u64 addr = ~0ULL) {
     common.insert(common.end(), bytes);
     if (addr != ~0ULL) { auto a = abs32(addr); common.insert(common.end(), a.begin(), a.end()); }
   };
-  emit({0x48, 0x89, 0x04, 0x25}, fault_info_addr);              // mov [fi], rax
-  emit({0x58});                                                 // pop rax (error code)
-  emit({0x48, 0x89, 0x04, 0x25}, fault_info_addr + 8);          // mov [fi+8], rax
-  emit({0x48, 0x8B, 0x04, 0x24});                               // mov rax, [rsp]  (pushed RIP)
-  emit({0x48, 0x89, 0x04, 0x25}, fault_info_addr + 16);         // mov [fi+16], rax
-  emit({0x48, 0x8B, 0x44, 0x24, 0x10});                         // mov rax, [rsp+16]  (pushed RFLAGS)
-  emit({0x48, 0x89, 0x04, 0x25}, fault_info_addr + 24);         // mov [fi+24], rax
-  emit({0x48, 0x8B, 0x44, 0x24, 0x18});                         // mov rax, [rsp+24]  (pushed RSP)
-  emit({0x48, 0x89, 0x04, 0x25}, fault_info_addr + 32);         // mov [fi+32], rax
+  // The vector and error code precede the frame (RIP, CS, RFLAGS, RSP, SS).
+  u64 dst = fault_info_addr;
+  for (u8 offset : {8, 16, 24, 40, 48}) {
+    emit({0x48, 0x8B, 0x44, 0x24, offset});                    // mov rax, [rsp+offset]
+    emit({0x48, 0x89, 0x04, 0x25}, dst);                       // mov [dst], rax
+    dst += 8;
+  }
+  emit({0x58});                                                 // pop rax
   emit({0xF4});                                                 // hlt
   memcpy(base + common_handler, common.data(), common.size());
 
@@ -539,31 +538,6 @@ static bool compare_page(const char *label, const u8 *kvm, const u8 *sail) {
     fprintf(stderr, "\n");
   }
   return false;
-}
-
-// The vector and opmask registers after a run that faults, which the
-// handlers do not touch.  A fault restores "the machine state to the
-// state prior to the beginning of execution of the faulting instruction"
-// (SDM Vol.3A §7.5, p.7-5), except what an instruction's description lets
-// it leave behind, such as the elements a gather completed below the
-// faulting one and the mask bits of those a scatter completed.
-static bool compare_vector_state(const ArchState &kvm, const ArchState &sail) {
-  bool ok = true;
-  for (int i = 0; i < 32; i++) {
-    if (kvm.xmm[i] == sail.xmm[i]) continue;
-    fprintf(stderr, "  MISMATCH ZMM%d: kvm=", i);
-    for (int q = 7; q >= 0; q--) fprintf(stderr, "%016lx", kvm.xmm[i].q[q]);
-    fprintf(stderr, "\n                 sail=");
-    for (int q = 7; q >= 0; q--) fprintf(stderr, "%016lx", sail.xmm[i].q[q]);
-    fprintf(stderr, "\n");
-    ok = false;
-  }
-  for (int i = 0; i < 8; i++) {
-    if (kvm.kregs[i] == sail.kregs[i]) continue;
-    fprintf(stderr, "  MISMATCH K%d: kvm=%016lx sail=%016lx\n", i, kvm.kregs[i], sail.kregs[i]);
-    ok = false;
-  }
-  return ok;
 }
 
 // ---- KVM VM ----
@@ -986,10 +960,6 @@ struct KvmVm {
       struct kvm_sregs sregs;
       ioctl(vcpu_fd, KVM_GET_SREGS, &sregs);
       fi.cr2 = sregs.cr2;
-      struct kvm_debugregs dbg = {};
-      ioctl(vcpu_fd, KVM_GET_DEBUGREGS, &dbg);
-      fi.dr6 = dbg.dr6;
-      fi.dr7 = dbg.dr7;
       memcpy(&fi.rflags_image, guest_mem + FAULT_INFO_ADDR + 24, 8);
       memcpy(&fi.saved_rsp, guest_mem + FAULT_INFO_ADDR + 32, 8);
       return true;
@@ -1462,16 +1432,52 @@ ArchState run_sail(const TestCase &tc, MemPages *pages_out, FaultInfo *fault_out
     return {};
   }
 
-  // The vector and opmask registers, which a run that faults compares as
-  // well (compare_vector_state).
-  auto read_vector_state = [&](ArchState &s) {
+  // Capture the same registers on completion and both fault paths.
+  auto read_state = [&]() {
+    ArchState state = {
+      .rax = model.zGPR.data[0],
+      .rbx = model.zGPR.data[3],
+      .rcx = model.zGPR.data[1],
+      .rdx = model.zGPR.data[2],
+      .rsi = model.zGPR.data[6],
+      .rdi = model.zGPR.data[7],
+      .rbp = model.zGPR.data[5],
+      .rsp = model.zGPR.data[4],
+      .r8  = model.zGPR.data[8],
+      .r9  = model.zGPR.data[9],
+      .r10 = model.zGPR.data[10],
+      .r11 = model.zGPR.data[11],
+      .r12 = model.zGPR.data[12],
+      .r13 = model.zGPR.data[13],
+      .r14 = model.zGPR.data[14],
+      .r15 = model.zGPR.data[15],
+      .rip = model.zRIP,
+      .rflags = model.zread_rflags(UNIT),
+    };
+
+    state.mxcsr = model.mxcsr_state.mxcsr;
     for (int i = 0; i < 32; i++) {
       u8 bytes[64];
       zmm_to_bytes(model.zZMM.data[i], bytes);
-      memcpy(&s.xmm[i].q[0], bytes, 64);
+      memcpy(&state.xmm[i].q[0], bytes, 64);
     }
     for (int i = 0; i < 8; i++)
-      s.kregs[i] = model.zKREG.data[i];
+      state.kregs[i] = model.zKREG.data[i];
+    state.dr6 = model.zDR6;
+    state.dr7 = model.zDR7;
+    // x87 in FXSAVE's terms: ST(i) is physical register (TOP + i) mod 8, and
+    // a register is valid unless its two-bit tag is 11b (empty).
+    state.fcw = model.zx87_cw;
+    state.fsw = model.zx87_sw;
+    state.ftw = 0;
+    for (int i = 0; i < 8; i++)
+      if (((model.zx87_tw >> (2 * i)) & 3) != 3) state.ftw |= 1 << i;
+    for (int i = 0; i < 8; i++) {
+      u8 bytes[64];
+      zmm_to_bytes(model.zx87_ST.data[(((state.fsw >> 11) & 7) + i) & 7], bytes);
+      memcpy(state.st[i].data(), bytes, 10);
+    }
+    return state;
   };
 
   for (int i = 0; i < 1000; i++) {
@@ -1488,29 +1494,13 @@ ArchState run_sail(const TestCase &tc, MemPages *pages_out, FaultInfo *fault_out
         fault_out->faulting_rip = model.zRIP;
         fault_out->saved_rsp = model.zGPR.data[4];
         fault_out->cr2 = model.zCR2;
-        fault_out->dr6 = model.zDR6;
-        fault_out->dr7 = model.zDR7;
-        // The RFLAGS the model would have pushed: its flags at the fault,
-        // with RF as deliver_exception establishes it for the image.
-        u64 img = 0x2;
-        img |= (u64)model.zCF << 0;
-        img |= (u64)model.zPF << 2;
-        img |= (u64)model.zAF << 4;
-        img |= (u64)model.zZF << 6;
-        img |= (u64)model.zSF << 7;
-        img |= (u64)model.zTF << 8;
-        img |= (u64)model.zIF_flag << 9;
-        img |= (u64)model.zDF << 10;
-        img |= (u64)model.zOF << 11;
-        img |= (u64)model.zRF << 16;
-        fault_out->rflags_image = img;
+        fault_out->rflags_image = model.zread_rflags(UNIT);
         fault_out->xfd_err = model.zIA32_XFD_ERR;
         // A tile load or store that faults on a row keeps the rows done
         // and records the row in TILECFG.start_row.
         if (amx_out) *amx_out = sail_amx_state(model);
         save_pages();
-        ArchState state;
-        read_vector_state(state);
+        ArchState state = read_state();
         model.model_fini();
         return state;
       }
@@ -1545,60 +1535,22 @@ done:
       fault_out->faulting_rip = rip_val;
       memcpy(&fault_out->saved_rsp, (void *)(FAULT_INFO_ADDR + 32), 8);
       fault_out->cr2 = model.zCR2;
-      fault_out->dr6 = model.zDR6;
-      fault_out->dr7 = model.zDR7;
       fault_out->rflags_image = rflags_val;
+      fault_out->xfd_err = model.zIA32_XFD_ERR;
+      if (amx_out) *amx_out = sail_amx_state(model);
     } else {
       *err += std::format("Sail: unexpected fault #{} (error {:#x}) at RIP={:#x}\n",
                           (i64)vec_val, err_val, rip_val);
     }
     save_pages();
-    ArchState state;
-    read_vector_state(state);
+    ArchState state = read_state();
     model.model_fini();
     return state;
   }
 
-  u64 rflags = model.zread_rflags(UNIT);
   save_pages();
 
-  ArchState state = {
-    .rax = model.zGPR.data[0],
-    .rbx = model.zGPR.data[3],
-    .rcx = model.zGPR.data[1],
-    .rdx = model.zGPR.data[2],
-    .rsi = model.zGPR.data[6],
-    .rdi = model.zGPR.data[7],
-    .rbp = model.zGPR.data[5],
-    .rsp = model.zGPR.data[4],
-    .r8  = model.zGPR.data[8],
-    .r9  = model.zGPR.data[9],
-    .r10 = model.zGPR.data[10],
-    .r11 = model.zGPR.data[11],
-    .r12 = model.zGPR.data[12],
-    .r13 = model.zGPR.data[13],
-    .r14 = model.zGPR.data[14],
-    .r15 = model.zGPR.data[15],
-    .rip = model.zRIP,
-    .rflags = rflags,
-  };
-
-  state.mxcsr = model.mxcsr_state.mxcsr;
-  read_vector_state(state);
-  state.dr6 = model.zDR6;
-  state.dr7 = model.zDR7;
-  // x87 in FXSAVE's terms: ST(i) is physical register (TOP + i) mod 8, and
-  // a register is valid unless its two-bit tag is 11b (empty).
-  state.fcw = model.zx87_cw;
-  state.fsw = model.zx87_sw;
-  state.ftw = 0;
-  for (int i = 0; i < 8; i++)
-    if (((model.zx87_tw >> (2 * i)) & 3) != 3) state.ftw |= 1 << i;
-  for (int i = 0; i < 8; i++) {
-    u8 bytes[64];
-    zmm_to_bytes(model.zx87_ST.data[(((state.fsw >> 11) & 7) + i) & 7], bytes);
-    memcpy(state.st[i].data(), bytes, 10);
-  }
+  ArchState state = read_state();
   if (amx_out) *amx_out = sail_amx_state(model);
 
   model.model_fini();
@@ -1924,10 +1876,8 @@ static int write_ctest_file(const char *path) {
   return 0;
 }
 
-
-
-// Compares the exceptions the two sides took.
-static bool compare_faults(const TestCase &tc, KvmVm &vm, const FaultInfo &kvm_fault,
+// Compare the fault-specific state outside the saved register image.
+static bool compare_faults(KvmVm &vm, const FaultInfo &kvm_fault,
                            const FaultInfo &sail_fault) {
   bool ok = true;
   // IA32_XFD_ERR, which an XFD #NM loads (SDM Vol.1 §13.14).
@@ -1939,35 +1889,9 @@ static bool compare_faults(const TestCase &tc, KvmVm &vm, const FaultInfo &kvm_f
       ok = false;
     }
   }
-  if ((kvm_fault.error_code ^ sail_fault.error_code) & ~tc.error_code_undefined) {
+  if (kvm_fault.error_code != sail_fault.error_code) {
     fprintf(stderr, "  MISMATCH error_code: kvm=0x%lx sail=0x%lx\n",
             kvm_fault.error_code, sail_fault.error_code);
-    ok = false;
-  }
-  if (kvm_fault.faulting_rip != sail_fault.faulting_rip) {
-    fprintf(stderr, "  MISMATCH RIP: kvm=0x%lx sail=0x%lx\n",
-            kvm_fault.faulting_rip, sail_fault.faulting_rip);
-    ok = false;
-  }
-  if (kvm_fault.saved_rsp != sail_fault.saved_rsp) {
-    fprintf(stderr, "  MISMATCH saved RSP: kvm=0x%lx sail=0x%lx\n",
-            kvm_fault.saved_rsp, sail_fault.saved_rsp);
-    ok = false;
-  }
-  if ((kvm_fault.dr6 ^ sail_fault.dr6) & DR6_CMP_MASK & ~tc.undefined.dr6) {
-    fprintf(stderr, "  MISMATCH DR6: kvm=0x%lx sail=0x%lx\n",
-            kvm_fault.dr6, sail_fault.dr6);
-    ok = false;
-  }
-  if ((kvm_fault.rflags_image ^ sail_fault.rflags_image) & RFLAGS_IMAGE_MASK
-      & ~tc.rflags_image_ignore) {
-    fprintf(stderr, "  MISMATCH pushed RFLAGS: kvm=0x%lx sail=0x%lx\n",
-            kvm_fault.rflags_image, sail_fault.rflags_image);
-    ok = false;
-  }
-  if (kvm_fault.dr7 != sail_fault.dr7) {
-    fprintf(stderr, "  MISMATCH DR7: kvm=0x%lx sail=0x%lx\n",
-            kvm_fault.dr7, sail_fault.dr7);
     ok = false;
   }
   if (kvm_fault.cr2 != sail_fault.cr2) {
@@ -2093,9 +2017,7 @@ static const TestCase &without_absent_state(const TestCase &tc, TestCase &copy) 
   return copy;
 }
 
-// Runs one case on both sides and compares the outcome: the exception for
-// a run that faults, the architectural state for one that completes, and
-// in either case the memory the run may have written. A case whose
+// Compare the outcome, register state, memory and I/O. A case whose
 // initial state KVM rejects is skipped before either side executes.
 static CaseResult run_case(KvmVm &vm, const TestCase &orig) {
   TestCase copy;
@@ -2141,37 +2063,33 @@ static CaseResult run_case(KvmVm &vm, const TestCase &orig) {
     return CaseResult::Fail;
   }
 
-  bool ok;
-  if (kvm_fault.faulted) {
-    // The tile state a faulting tile load or store leaves behind.
-    ok = compare_faults(tc, vm, kvm_fault, sail_fault);
-    if (amx && !vm.read_amx().compare(sail_amx)) ok = false;
-    clear_undefined(kvm_state, tc.undefined, tc.compat_mode);
-    clear_undefined(sail_state, tc.undefined, tc.compat_mode);
-    if (!compare_vector_state(kvm_state, sail_state)) ok = false;
-    // The handlers push their frame on their own stack (IST1), so the
-    // test's pages hold only what its instructions wrote.
-    if (!compare_page("data", kvm_mem.data, sail_mem.data)) ok = false;
-    if (!compare_page("stack", kvm_mem.stack, sail_mem.stack)) ok = false;
-    if (!ok)
-      fprintf(stderr, "FAIL: %s (kvm: #%d err=0x%lx rip=0x%lx, sail: #%d err=0x%lx rip=0x%lx)\n",
-              tc.name.c_str(),
-              kvm_fault.vector, kvm_fault.error_code, kvm_fault.faulting_rip,
-              sail_fault.vector, sail_fault.error_code, sail_fault.faulting_rip);
-    return ok ? CaseResult::Pass : CaseResult::Fail;
-  }
-
   clear_undefined(kvm_state, tc.undefined, tc.compat_mode);
   clear_undefined(sail_state, tc.undefined, tc.compat_mode);
-  ok = kvm_state.compare(sail_state, tc.flags_mask, tc.approx_rel_tol,
-                         tc.approx_elem_bits, tc.approx_result_bits, tc.approx_reg);
+  bool ok = true;
+  if (kvm_fault.faulted) {
+    kvm_fault.restore_frame(kvm_state);
+    sail_fault.restore_frame(sail_state);
+    ok = compare_faults(vm, kvm_fault, sail_fault);
+  }
+  // On a fault even the destination of an approximate instruction must
+  // match exactly. The handlers use IST1 and leave the test's pages alone.
+  if (!kvm_state.compare(sail_state, tc.flags_mask,
+                         kvm_fault.faulted ? 0 : tc.approx_rel_tol,
+                         tc.approx_elem_bits, tc.approx_result_bits, tc.approx_reg))
+    ok = false;
   if (amx && !vm.read_amx().compare(sail_amx)) ok = false;
   if (!compare_page("data", kvm_mem.data, sail_mem.data)) ok = false;
   if (!compare_page("stack", kvm_mem.stack, sail_mem.stack)) ok = false;
   const std::vector<u64> &sail_io = x86::x86_externals_port_io();
   bool io_ok = vm.io_log == sail_io;
   if (!ok || !io_ok) {
-    fprintf(stderr, "FAIL: %s\n", tc.name.c_str());
+    if (kvm_fault.faulted)
+      fprintf(stderr, "FAIL: %s (kvm: #%d err=0x%lx rip=0x%lx, sail: #%d err=0x%lx rip=0x%lx)\n",
+              tc.name.c_str(),
+              kvm_fault.vector, kvm_fault.error_code, kvm_fault.faulting_rip,
+              sail_fault.vector, sail_fault.error_code, sail_fault.faulting_rip);
+    else
+      fprintf(stderr, "FAIL: %s\n", tc.name.c_str());
     kvm_state.print("KVM");
     sail_state.print("Sail");
     if (!io_ok) {

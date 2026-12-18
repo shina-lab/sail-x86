@@ -386,8 +386,8 @@ struct ArchState {
         ok = false;
       }
     }
-    // Debug registers: DR6 under its status bits (B0-B3, BD, BS, BT; the
-    // same mask as DR6_CMP_MASK below), DR7 in full.
+    // Compare B0-B3, BD, BS and BT. DR6.BLD and RTM are vendor- and
+    // hypervisor-dependent constants. Compare DR7 in full.
     if ((dr6 ^ other.dr6) & 0xE00Full) {
       fprintf(stderr, "  MISMATCH DR6: kvm=%016lx sail=%016lx\n", dr6, other.dr6);
       ok = false;
@@ -483,19 +483,16 @@ struct FaultInfo {
   u64 faulting_rip = 0;  // RIP the CPU pushed: the instruction for a fault, the next one for a trap
   u64 saved_rsp = 0;     // RSP before the switch to the handler stack
   u64 cr2 = 0;  // CR2 after the fault (meaningful for #PF; 0 otherwise)
-  u64 dr6 = 0;  // DR6 after the fault (meaningful for #DB; compared under DR6_CMP_MASK)
-  u64 dr7 = 0;  // DR7 after the fault (general detect clears GD)
-  u64 rflags_image = 0;  // RFLAGS as pushed for the handler (compared under RFLAGS_IMAGE_MASK)
+  u64 rflags_image = 0;  // RFLAGS as pushed for the handler
   u64 xfd_err = 0;  // IA32_XFD_ERR after the fault (loaded by an XFD #NM; compared on hosts with AMX)
+
+  // Replace the handler's control state with the interrupted program's.
+  void restore_frame(ArchState &state) const {
+    state.rip = faulting_rip;
+    state.rsp = saved_rsp;
+    state.rflags = rflags_image;
+  }
 };
-
-// DR6 bits compared between KVM and the model: B0-B3, BD, BS, BT.  Bit 11
-// (BLD) and bit 16 (RTM) are vendor- and hypervisor-dependent constants.
-static constexpr u64 DR6_CMP_MASK = 0xE00F;
-
-// Pushed-RFLAGS bits compared: CF PF AF ZF SF TF IF DF OF and RF (bit 16),
-// whose value in the image encodes the fault/trap distinction.
-static constexpr u64 RFLAGS_IMAGE_MASK = 0x10FD5;
 
 // Bits of the final register state that the manuals leave undefined for a
 // case: the register counterpart of TestCase::data_undefined.  They are
@@ -536,9 +533,6 @@ struct TestCase {
   bool enable_paging = false;     // give the Sail model the guest's identity
                                   // paging (the KVM guest always pages); for
                                   // tests that probe translation and #PF
-  u64 rflags_image_ignore = 0;    // pushed-RFLAGS bits not compared for this
-                                  // test (a hypervisor artifact, with the
-                                  // reason at the test)
   int approx_result_bits = 0;    // low computed bits; remaining bits must match exactly
   unsigned approx_reg = 0;       // only this destination register gets a tolerance
   std::vector<std::pair<u32, u64>> msrs;  // MSRs loaded on both sides before the run
@@ -551,8 +545,6 @@ struct TestCase {
   // Bits of the data page that the instruction sequence leaves undefined,
   // as (offset, bits of that byte): the memory counterpart of flags_mask.
   std::vector<std::pair<u16, u8>> data_undefined;
-  // Bits of the exception's error code that the manuals leave open.
-  u64 error_code_undefined = 0;
   UndefinedState undefined;
 
   // Case expectations can only narrow the set of matching outcomes.

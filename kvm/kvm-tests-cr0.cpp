@@ -68,7 +68,6 @@ void add_cr0_tests(std::vector<TestCase> &tests) {
     tc.initial = init;
     tc.init_data = std::move(data);
     tc.flags_mask = flags;
-    tc.rflags_image_ignore = FL_ARITH & ~flags;
     tc.enable_paging = true;
     if (vec != NONE) {
       tc.expect_fault = true;
@@ -88,7 +87,6 @@ void add_cr0_tests(std::vector<TestCase> &tests) {
   // Vol.2A ANDN), "AF U PF U" (APM Vol.3 ANDN).
   auto af_pf_undefined = [&] {
     tests.back().flags_mask &= ~(FL_AF | FL_PF);
-    tests.back().rflags_image_ignore |= FL_AF | FL_PF;
   };
 
   const ArchState mem = {.rdi = DATA_ADDR};

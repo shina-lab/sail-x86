@@ -669,7 +669,6 @@ TestCase derive(const TestCase &tc) {
   v.expected_vector = -1;
   v.may_fault = true;
   v.enable_paging = true;
-  v.rflags_image_ignore |= FL_ARITH & ~tc.flags_mask;
   return v;
 }
 
@@ -1104,7 +1103,6 @@ TestCase replace_insn(const Base &b, size_t at, const Insn &in) {
     pieces.push_back({{}, i == at ? in : b.insns[i], {}});
   v.code = assemble(pieces);
   v.flags_mask &= ~undefined_flags(in);
-  v.rflags_image_ignore |= undefined_flags(in);
   // (x87 instructions have no element types: there a prefix selects the
   // format of an environment image, whose control word the case chose.)
   if (in.map != 0 && (fp_arithmetic(orig) || fp_arithmetic(in)) &&

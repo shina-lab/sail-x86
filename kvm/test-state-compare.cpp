@@ -30,6 +30,20 @@ int main() {
     expect(!tc.outcomes_match(nm, ud), "fault expected but vectors differ");
   }
 
+  {
+    ArchState expected = {.rax = 42, .rsp = 0x2000, .rip = 0x1000, .rflags = 0x10002};
+    FaultInfo fault{.faulted = true, .vector = 13, .faulting_rip = expected.rip,
+                    .saved_rsp = expected.rsp, .rflags_image = expected.rflags};
+    ArchState state = {.rax = 42};
+    fault.restore_frame(state);
+    expect(expected.compare(state), "compare the saved frame, not the handler");
+    for (auto reg : {&ArchState::rip, &ArchState::rsp, &ArchState::rax, &ArchState::rflags}) {
+      auto changed = state;
+      changed.*reg ^= 0x10000;
+      expect(!expected.compare(changed, FL_NONE), "saved state after a fault");
+    }
+  }
+
   for (u64 fill : {u64(0), ~u64(0)}) {
     initial_register_fill = fill;
     ArchState background;

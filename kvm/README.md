@@ -59,16 +59,16 @@ KVM and Sail must both complete or take the same exception. The harness
 also checks the expected outcome when a test specifies one. Any mismatch
 fails the case and gives the run a nonzero exit status.
 
-After completion, the harness compares the general-purpose registers, RIP,
+On both paths the harness compares the general-purpose registers, RIP,
 RFLAGS, all 32 ZMM registers, the opmask registers, DR6 status bits, DR7,
 MXCSR, x87 state, port I/O and the entire data and stack pages. The MXCSR
 and x87 status comparisons include all exception flags. The x87 comparison
 also checks the control word except its reserved bits, the tags and the
 contents of nonempty registers.
 
-After a fault it compares the vector, error code, saved RIP and RSP, CR2,
-DR6 status bits, DR7, pushed RFLAGS, vector and opmask registers and the
-same two pages. Exception handlers use a separate stack (IST1).
+After a fault the harness uses the saved RIP, RSP and RFLAGS and also
+compares the vector, error code and CR2. Exception handlers preserve RAX
+on their own stack (IST1) and leave the test's pages alone.
 
 Tests can declare undefined arithmetic flags (`flags_mask`), register bits
 (`undefined`) and stored bits (`data_undefined`). A numerical tolerance for

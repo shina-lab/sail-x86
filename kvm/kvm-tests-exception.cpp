@@ -224,7 +224,7 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   add_fault("single-step ud2 (fault, no #DB)", {0x0F, 0x0B}, {.rflags = initial_flags() | 0x100}, 6);
   add_step("single-step mov dr7", {0x0F, 0x23, 0xF8, 0x90, 0xF4},
            {.rax = 0x400, .rflags = initial_flags() | 0x100}, 1);
-  tests.back().rflags_image_ignore = mov_dr_undefined_flags;
+  tests.back().flags_mask &= ~mov_dr_undefined_flags;
   // Probes whose outcome the SDM leaves to the reader; the host decides.
   add_step("single-step sti; nop (STI shadow and the trap)",
            {0xFB, 0x90, 0xF4}, {.rflags = initial_flags() | 0x100}, -1);
@@ -401,7 +401,6 @@ void add_exception_tests(std::vector<TestCase> &tests) {
     add_fault("data bp on the last iteration of rep stosb (trap after it)", {0xF3, 0xAA, 0x90, 0xF4}, s, -1);
     ArchState t = {.rax = 0, .rcx = 3, .rdi = DATA_ADDR, .rflags = initial_flags() | 0x100};
     add_step("single-step of rep stosb (trap after the first iteration)", {0xF3, 0xAA, 0x90, 0xF4}, t, -1);
-    tests.back().rflags_image_ignore = 0x10000;  // RF
   }
 
   // General detect (DR7.GD, §20.3.1.3): any MOV DR raises #DB before the
@@ -409,7 +408,7 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   // the handler (DR7 is compared).  The SDM's rule (§20.3.1.1) puts RF = 1
   // in the pushed image of this fault, but under KVM every MOV DR is a VM
   // exit that leaves the guest's RF at 0 (Vol.3C §30.3.3) and the #DB is
-  // then injected, so both hosts show RF = 0 here; the bit is not compared.
+  // then injected, so a difference in RF here can reflect KVM delivery.
   {
     auto add_gd = [&](const std::string &name, std::vector<u8> code, ArchState init) {
       TestCase tc;
@@ -420,7 +419,6 @@ void add_exception_tests(std::vector<TestCase> &tests) {
       tc.flags_mask = FL_ALL;
       tc.expect_fault = true;
       tc.expected_vector = 1;
-      tc.rflags_image_ignore = 0x10000;  // RF
       tests.push_back(std::move(tc));
     };
     ArchState s = {}; s.dr7 = 0x2400;
@@ -1103,9 +1101,8 @@ void add_exception_tests(std::vector<TestCase> &tests) {
     // A read-modify-write destination faults on its read.  W/R is 1 "if the
     // access causing the page-fault exception was a write" (SDM Vol.3A §5.7
     // p.5-39; the APM's R/W bit likewise, Vol.2 §8.4.2 p.264); whether that
-    // read is a write neither manual says, so W/R is not compared.
+    // read counts as a write can be checked against the host.
     add_pf("pf add [0x300000],rax (read-modify-write)", {0x48, 0x01, 0x03}, store);
-    tests.back().error_code_undefined = 0x2;
 
     // First unmapped byte
     pf.rbx = 0x200000;
