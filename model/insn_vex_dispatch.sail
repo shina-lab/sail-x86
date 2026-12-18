@@ -85,8 +85,8 @@ function dispatch_vex_0f38(opcode, pfx) = {
 // runs.  The APM calls the encodings its rows leave out "illegally
 // encoded instructions" that "may cause a #UD" ("Undefined combinations
 // of the opcode, VEX.map_select, and VEX.pp", "Undefined cases of a value
-// of VEX.W", "Undefined cases of values of VEX.L", Vol.4 §3.2.5); the
-// model raises #UD for them on both vendors.
+// of VEX.W", "Undefined cases of values of VEX.L", Vol.4 §3.2.5).
+// The 0F3A map accounts for vendor differences in the W field.
 //
 // A set of forms is a mask over the 16 combinations of VEX.L, VEX.W,
 // V (VEX.vvvv != 1111b) and M (a memory r/m): bit 8 L + 4 W + 2 V + M.
@@ -484,8 +484,9 @@ function vex_forms_0f3a(op, mp) = match (op, mp) {
   // /r ib" are their only VEX rows in the SDM, "C4 RXB.03 1.1111.1.01 00
   // /r ib" and "... 01 /r ib" in the APM, where W0 is an "Undefined case
   // of a value of VEX.W" that "may cause a #UD" (Vol.4 §3.2.5).
-  (0x00, MP_66)    => vex_form(VEX_L1, VEX_W1, VEX_V1111, VEX_RM), // VPERMQ
-  (0x01, MP_66)    => vex_form(VEX_L1, VEX_W1, VEX_V1111, VEX_RM), // VPERMPD
+  // Zen 4 executes the W0 encodings as VPERMQ and VPERMPD too.
+  (op, MP_66) if op == 0x00 | op == 0x01 =>
+    vex_form(VEX_L1, if vendor == Vendor_AMD then VEX_WIG else VEX_W1, VEX_V1111, VEX_RM),
   (0x02, MP_66)    => vex_form(VEX_L0 | VEX_L1, VEX_W0, VEX_VVVV, VEX_RM), // VPBLENDD
   (0x04, MP_66)    => vex_form(VEX_L0 | VEX_L1, VEX_W0, VEX_V1111, VEX_RM), // VPERMILPS
   (0x05, MP_66)    => vex_form(VEX_L0 | VEX_L1, VEX_W0, VEX_V1111, VEX_RM), // VPERMILPD

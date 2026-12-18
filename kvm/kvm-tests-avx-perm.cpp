@@ -98,6 +98,19 @@ void add_avx_perm_tests(std::vector<TestCase> &tests) {
       add_vok("VPERMD ymm,[rdi] misaligned", v.encode_rm_mem(), {1}); }
   }
 
+  // VEX.256.66.0F3A.W0 00/01. Distinct qwords make the actual
+  // permutation observable on hosts that accept W0.
+  for (u8 op : {0x00, 0x01}) {
+    ArchState s = {};
+    for (int i = 0; i < 4; i++) s.xmm[1].q[i] = 0x100000003ULL * (i + 1);
+    tests.push_back({op ? "VPERMPD ymm0,ymm1,1Bh VEX.W0" : "VPERMQ ymm0,ymm1,1Bh VEX.W0",
+                     cat, {0xC4, 0xE3, 0x7D, op, 0xC1, 0x1B}, s, FL_ALL});
+    if (!amd_host()) {
+      tests.back().expect_fault = true;
+      tests.back().expected_vector = 6;
+    }
+  }
+
   // VPERMQ: VL256/512 only
   {
     ArchState s = {};
