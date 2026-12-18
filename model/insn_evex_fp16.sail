@@ -221,6 +221,25 @@ function packed_fpclass(eb, src, imm) = {
 // Complex FP16 multiply/accumulate helpers
 // =========================================================================
 
+// Complex FP16 arithmetic acts as if all exceptions were masked, but
+// updates the sticky flags unless SAE is in effect (SDM Vol.2, VFMADDCPH
+// and VFMULCPH). Apply the masks after reading any memory operand.
+val fp16_complex_begin : unit -> dword
+function fp16_complex_begin() = {
+  let control = __stmxcsr();
+  __ldmxcsr(control | 0x00001F80);
+  control
+}
+
+val fp16_complex_end : (option(dword), dword, bit) -> unit
+function fp16_complex_end(saved, control, active) = {
+  let flags = evex_lane_flags(active);
+  match saved {
+    Some(mxcsr) => __ldmxcsr(mxcsr),
+    None() => __ldmxcsr(control | zero_extend(flags)),
+  }
+}
+
 // Complex multiply-accumulate one pair: dest += src1 * src2 (or conjugate of src2)
 // conj=true: conjugate (VFCMADDCPH), conj=false: normal (VFMADDCPH)
 val cfmaddcph_pair : (word, word, word, word, word, word, bool) -> (word, word)
@@ -1077,9 +1096,11 @@ function dispatch_evex_map6(opcode, pfx) = {
       let b = evex_masked_src(vl, src, pfx, 32);
       let conj = mp == MP_F2;
       let active = evex_kmask64(pfx);
+      let control = fp16_complex_begin();
       let r = if op == 86 then cfmaddcph(a, b, read_simd(vl, dst), conj, active)
               else cfmulcph(a, b, conj, active);
-      evex_write_fp(saved, dst, evex_wmask(pfx, vl / 32), r)
+      fp16_complex_end(saved, control, bitone);
+      evex_write(dst, evex_wmask(pfx, vl / 32), r)
     },
 
     // MAP6 57/D7: VFMADDCSH / VFMULCSH and their conjugates.
@@ -1091,13 +1112,15 @@ function dispatch_evex_map6(opcode, pfx) = {
       let lo : dword = {
         let b : dword = evex_scalar_src(32, src, pfx);
         let conj = mp == MP_F2;
+        let control = fp16_complex_begin();
         let (re, im) : (word, word) = if op == 87 then {
           let acc : xmmword = read_simd(dst);
           cfmaddcph_pair(a[15..0], a[31..16], b[15..0], b[31..16], acc[15..0], acc[31..16], conj)
         } else cfmulcph_pair(a[15..0], a[31..16], b[15..0], b[31..16], conj);
+        fp16_complex_end(saved, control, evex_kmask64(pfx)[0]);
         im @ re
       };
-      evex_write_scalar_fp(saved, dst, a[127..32] @ lo, pfx, 32)
+      evex_write_scalar(dst, a[127..32] @ lo, pfx, 32)
     },
 
     _ => raise_UD(),

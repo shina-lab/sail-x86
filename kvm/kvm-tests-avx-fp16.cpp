@@ -94,6 +94,29 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
   std::string cat = "AVX-512 FP16";
 
   // @@BLOCK fp16_exceptions
+  // The complex operations update MXCSR status even with all exceptions
+  // unmasked. Embedded rounding implies SAE and suppresses those updates.
+  {
+    ArchState s;
+    s.mxcsr = 0x0004; // retain an earlier divide-by-zero flag
+    s.xmm[1].set<u32>(0, 0x3C007C00); // +inf + 1i
+    s.xmm[2].set<u32>(0, 0x3C000000); //    0 + 1i
+    s.xmm[1].set<u32>(1, 0x7BFF7BFF);
+    s.xmm[2].set<u32>(1, 0x40004000);
+    for (u8 op : {0x56, 0x57, 0xD6, 0xD7}) {
+      for (int pp : {2, 3}) {
+        for (bool sae : {false, true}) {
+          for (u64 mask : {0, 1, 2, 3}) {
+            s.kregs[1] = mask;
+            Evex e{.mm = 6, .pp = pp, .aaa = 1, .b = sae, .vvvv = 1, .rm = 2, .opcode = op};
+            auto name = std::format("complex FP16 op={:#x} pp={} SAE={} mask={}", op, pp, sae, mask);
+            tests.push_back({name, cat, e.encode_rr(), s});
+          }
+        }
+      }
+    }
+  }
+
   // Select 1/2 alone, 0/0 and 1/0, or tiny operands and results.
   // The FP16 subnormals must survive both DAZ and FTZ.
   {
