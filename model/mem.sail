@@ -334,6 +334,14 @@ function check_seg_limit(seg, offset, access_size) = {
 // Then passes the linear address through paging (translate_addr).
 // =========================================================================
 
+// A linear address is canonical when bits 63:N repeat bit N-1, with N = 48
+// under 4-level paging and 57 under 5-level paging (SDM Vol.1 §3.3.7.1,
+// Vol.3A §4.5).
+val is_canonical_linear : qword -> bool
+function is_canonical_linear(addr) =
+  if CR4[12] == 0b1 then addr[63..56] == zeros() | addr[63..56] == ones()
+  else addr[63..47] == zeros() | addr[63..47] == ones()
+
 // Translate a logical address and check the bytes of one data access.
 // For a masked operand, add the element offset after the RIP-relative
 // fixup so that it is included even when the base is relative to RIP.
@@ -356,12 +364,10 @@ function seg_linear_at(m, byte_offset, access_size) = {
   check_seg_limit(m.seg, offset, access_size);
   let linear : qword = offset + get_seg_base(m.seg);
   if cur_mode == LongMode then {
-    // A data access through a non-canonical linear address is #GP(0),
-    // or #SS(0) when the SS segment is used (SDM Vol.1 §3.3.7.1; the
-    // "64-Bit Mode Exceptions" of every memory instruction).  Canonical:
-    // bits 63:47 all equal, or 63:56 with 5-level paging (CR4.LA57).
-    let high : bits(17) = if CR4[12] == 0b1 then sign_extend(linear[63..56]) else linear[63..47];
-    if high != zeros() & high != ones() then {
+    // Every byte must be canonical before paging (SDM Vol.1 §3.3.7.1).
+    // Check both ends.  Alignment checks pass zero and need only the base.
+    if ~(is_canonical_linear(linear)) |
+       (access_size > 1 & ~(is_canonical_linear(linear + (access_size - 1)))) then {
       if m.seg == SS then raise_SS0() else raise_GP0()
     };
     linear

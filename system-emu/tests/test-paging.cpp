@@ -400,6 +400,28 @@ TEST(la57_identity_map_4kb) {
   model.model_fini();
 }
 
+TEST(la57_canonical_boundary) {
+  // Under LA57, a load crossing bit 47 is still canonical.  At the
+  // 57-bit boundary only the load ending exactly below it reaches paging.
+  constexpr u64 boundary = 1ULL << 56;
+  for (u64 addr : {(1ULL << 47) - 4, boundary - 8ULL, boundary - 4ULL}) {
+    x86::Model model;
+    init_model(model);
+    model.zCR4 |= 1ULL << 12;
+    model.zCR3 = 0x10000;
+    setup_5level_4kb(model.phys_mem, model.zCR3, 0x20000, 0x100000, 0x100000, 3);
+    model.zGPR.data[3] = addr;
+    model.zCR2 = 0x1234;
+    const u8 code[] = {0x48, 0x8B, 0x03}; // mov rax,[rbx]
+    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code), 1), RUN_FAULTED);
+    bool crosses = addr == boundary - 4;
+    ASSERT_EQ(model.zfault_vector, crosses ? 13 : 14);
+    ASSERT_EQ(model.zfault_error_code, 0);
+    ASSERT_EQ(model.zCR2, crosses ? 0x1234 : addr);
+    model.model_fini();
+  }
+}
+
 TEST(la57_masked_store_at_boundary) {
   // Map the final canonical page.  The second selected dword faults,
   // leaving the first intact.  Masking off the second lets the store finish.
@@ -912,6 +934,7 @@ int main() {
 
   // 5-level paging (LA57) tests
   run_test_la57_identity_map_4kb();
+  run_test_la57_canonical_boundary();
   run_test_la57_masked_store_at_boundary();
   run_test_la57_non_identity_4kb();
   run_test_la57_1gb_huge_page();

@@ -596,7 +596,9 @@ function packed_permute2(eb, t1, t2, idx) = {
   r
 }
 
-// Masked memory transfers access only the selected elements.
+// Masked memory transfers.  Each selected element is a separate access:
+// an element spanning the canonical boundary faults before paging, while
+// an element masked off beyond the boundary causes no fault at all.
 val simd_masked_load : forall 'vl 'eb, 'vl in {128, 256, 512} & 'eb in {8, 16, 32, 64}.
   (implicit('vl), MemRef, qword, int('eb)) -> bits('vl)
 function simd_masked_load(vl, m, mask, eb) = {

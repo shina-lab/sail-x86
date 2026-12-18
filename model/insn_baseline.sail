@@ -17,14 +17,6 @@ function general_detect_check() = {
   }
 }
 
-// A linear address is canonical when bits 63:N repeat bit N-1, with N = 48
-// under 4-level paging and 57 under 5-level paging (SDM Vol.1 §3.3.7.1,
-// Vol.3A §4.5).  SYSRET and SYSEXIT raise #GP(0) for a non-canonical target.
-val is_canonical_linear : qword -> bool
-function is_canonical_linear(addr) =
-  if CR4[12] == 0b1 then addr[63..56] == zeros() | addr[63..56] == ones()
-  else addr[63..47] == zeros() | addr[63..47] == ones()
-
 // LOCK is valid only on the lockable instructions and only where the
 // destination is in memory (SDM Vol.2B LOCK): with a register operand,
 // or on CMP (which does not write), it raises #UD.

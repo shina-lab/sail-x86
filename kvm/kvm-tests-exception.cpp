@@ -939,7 +939,9 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   if (host_has(feature::CLWB))
     add_fault("clwb [rdi] non-canonical → #GP(0)", {0x66, 0x0F, 0xAE, 0x37},
               {.rdi = 0x0000800000000000ULL}, 13);
-  // The last page of the canonical low half is unmapped.
+  // The last page of the canonical low half is unmapped.  An access
+  // ending at its last byte takes #PF, but even one byte beyond it
+  // makes the whole access fault with #GP(0) or #SS(0) before paging.
   {
     constexpr u64 boundary = 0x0000800000000000ULL;
     auto at_boundary = [&](const std::string &name, std::vector<u8> code, ArchState init, int vec) {
@@ -948,9 +950,47 @@ void add_exception_tests(std::vector<TestCase> &tests) {
     };
     at_boundary("mov rax,[rdi] canonical 0x00007FFFFFFFFFF8 → #PF",
                 {0x48, 0x8B, 0x07}, {.rdi = boundary - 8}, 14);
+    at_boundary("mov rax,[rbx] crosses canonical boundary → #GP(0)",
+                {0x48, 0x8B, 0x03}, {.rbx = boundary - 4}, 13);
+    at_boundary("mov [rbx],rax crosses canonical boundary by one byte → #GP(0)",
+                {0x48, 0x89, 0x03}, {.rax = 1, .rbx = boundary - 7}, 13);
+    at_boundary("mov rax,[rbp] crosses canonical boundary (SS default) → #SS(0)",
+                {0x48, 0x8B, 0x45, 0x00}, {.rbp = boundary - 4}, 12);
+    at_boundary("add [rbx],rax crosses canonical boundary → #GP(0)",
+                {0x48, 0x01, 0x03}, {.rax = 1, .rbx = boundary - 4}, 13);
+    at_boundary("movdqu xmm0,[rbx] crosses canonical boundary → #GP(0)",
+                {0xF3, 0x0F, 0x6F, 0x03}, {.rbx = boundary - 8}, 13);
+    // An alignment check at the start of the high half must not check
+    // the non-canonical byte just below it.
+    at_boundary("movaps xmm0,[rbx] first canonical high address → #PF",
+                {0x0F, 0x28, 0x03}, {.rbx = 0xFFFF800000000000ULL}, 14);
 
-    // Selecting only the second dword skips the unmapped first dword
-    // and starts at a non-canonical address.
+    // Only the selected dword is accessed.  It fits at boundary - 4
+    // and straddles the boundary at boundary - 2.
+    for (int bytes : {4, 2}) {
+      const int vec = bytes == 4 ? 14 : 13;
+      const std::string suffix = std::format(" at canonical boundary -{} → #{}", bytes,
+                                             bytes == 4 ? "PF" : "GP(0)");
+      if (host_has(feature::AVX)) {
+        ArchState v = {.rbx = boundary - bytes};
+        v.xmm[1] = xmm_from_u32(0x80000000, 0, 0, 0);
+        if (host_has(feature::AVX2))
+          at_boundary("vpmaskmovd xmm0,xmm1,[rbx]" + suffix, {0xC4, 0xE2, 0x71, 0x8C, 0x03}, v, vec);
+        v.xmm[0] = {};
+        at_boundary("vmaskmovps [rbx],xmm1,xmm0" + suffix, {0xC4, 0xE2, 0x71, 0x2E, 0x03}, v, vec);
+      }
+      ArchState s = {.rbx = boundary - bytes};
+      s.kregs[1] = 1;
+      s.xmm[0] = {};
+      at_boundary("vmovdqu32 zmm0{k1},[rbx]" + suffix, {0x62, 0xF1, 0x7E, 0x49, 0x6F, 0x03}, s, vec);
+      at_boundary("vmovdqu32 [rbx]{k1},zmm0" + suffix, {0x62, 0xF1, 0x7E, 0x49, 0x7F, 0x03}, s, vec);
+      // A high source lane still writes the first dword of the destination.
+      s.kregs[1] = 0x8000;
+      at_boundary("vpcompressd [rbx]{k1},zmm0" + suffix, {0x62, 0xF2, 0x7D, 0x49, 0x8B, 0x03}, s, vec);
+    }
+
+    // With the same base, selecting only the second dword skips the
+    // unmapped first dword and starts at a non-canonical address.
     ArchState second = {.rbx = boundary - 4};
     second.kregs[1] = 2;
     second.xmm[0] = {};
