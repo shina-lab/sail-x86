@@ -135,26 +135,20 @@ val x87_write_result : (int, fp80) -> unit
 function x87_write_result(i, r) =
   x87_write_st(i, if x87_stack_faulted then x87_indefinite else r)
 
-// FCMOVcc: "IF condition TRUE THEN ST(0) := ST(i); FI;" (SDM Vol.2A
-// FCMOVcc, Operation, p.3-322).  "The source operand is always in the
-// ST(i) register and the destination operand is always ST(0)" (ibid.),
-// and a stack underflow is a reference to "an empty x87 FPU register as a
-// source operand" (Vol.1 §8.5.1.1, p.8-26), so the SDM writes an empty
-// ST(0) like any other destination.  The APM's "referencing an empty stack
-// register" (Vol.1 §6.2.2.7, p.291) does not say whether a destination
-// counts, so an empty ST(0) is an underflow or not, undefined; the
-// emulator takes the SDM's reading.  Neither manual says whether an empty
-// ST(i) is an underflow when the condition is false: the Operation reads
-// ST(i) only when it is true, but the underflow is defined on the source
-// operand, which the instruction names either way.  That is undefined as
-// well; the emulator checks ST(i).  A masked underflow returns the
-// indefinite "to the destination operand" (§8.5.1.1, p.8-27), ST(0).
+// FCMOVcc selects either ST(i) or the old ST(0). Both tested CPUs check
+// both operand tags even for a false condition. A masked underflow always
+// writes the indefinite to ST(0) (SDM Vol.1 §8.5.1.1).
 val x87_fcmov : (int, bit) -> unit
 function x87_fcmov(sti, cond) = {
-  if x87_is_empty(0) & (undefined : bool) then x87_stack_fault(0b0);
-  let v : fp80 = if cond == bitone | ~(undefined : bool) then x87_operand(sti)
-                 else x87_read_st(sti);
-  if cond == bitone | x87_stack_faulted then x87_write_result(0, v)
+  if x87_is_empty(0) | x87_is_empty(sti) then {
+    x87_stack_fault(0b0);
+    x87_write_st(0, x87_indefinite)
+  } else {
+    // Keep the destination's original tag on an untaken move.
+    let tw = x87_tw;
+    x87_write_st(0, blend(x87_read_st(0), x87_read_st(sti), cond));
+    x87_tw = blend(tw, x87_tw, cond)
+  }
 }
 
 // =========================================================================

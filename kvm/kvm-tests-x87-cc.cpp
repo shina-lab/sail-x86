@@ -310,24 +310,19 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
       }
     }
 
-    // FCMOVcc: "IF condition TRUE THEN ST(0) := ST(i); FI;"; "The source
-    // operand is always in the ST(i) register and the destination operand
-    // is always ST(0)" (SDM Vol.2A FCMOVcc, p.3-322), and a stack
-    // underflow references "an empty x87 FPU register as a source operand"
-    // (Vol.1 §8.5.1.1).  So the SDM defines an empty ST(0) as no
-    // underflow: taken, it gets ST(i); not taken, it stays empty.  The APM
-    // leaves it open: its underflow, "referencing an empty stack register"
-    // (Vol.1 §6.2.2.7, p.291), may or may not include the destination.  So
-    // the exception flags, C1 and ST(0) are open, as in the model.  An
-    // empty ST(i) is an underflow when the move is taken: the indefinite
-    // (masked) or nothing (unmasked).  Not taken, the Operation does not
-    // reference ST(i), and neither manual says whether its tag is checked:
-    // open as well.  C0, C2 and C3 are undefined; C1 is "Set to 0 if stack
-    // underflow occurred" and otherwise left.  fcmovb st(0),st(1), taken
-    // with CF = 1.
+    // FCMOVcc checks both operand tags even if the condition is false.
+    // Check the selected result with valid inputs, then empty each input
+    // in turn. A masked stack fault writes the indefinite to ST(0).
     for (u16 cw : {0x037F, 0x037E}) {
       const char *how = cw == 0x037F ? "masked" : "unmasked";
       for (bool taken : {false, true}) {
+        if (cw == 0x037F) {
+          TestCase tc = x87_case(
+              cat, std::format("fcmovb st(0),st(1), both valid, CF = {}", int(taken)),
+              x87_image(cw, 0x4700, {seven, five}), {0xDA, 0xC1});
+          tc.initial.rflags = initial_flags(FL_CF, taken ? FL_CF : 0);
+          tests.push_back(std::move(tc));
+        }
         for (int empty : {0, 1}) {
           std::vector<std::optional<F80>> st = {seven, five};
           st[empty] = std::nullopt;
