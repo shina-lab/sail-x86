@@ -6,19 +6,11 @@
 // Each case loads an explicit x87 state with FRSTOR (TOP = 3, the
 // condition codes all clear or C3, C2, C1 and C0 all set, so that a code
 // the instruction leaves is told from one it sets or clears), executes the
-// instruction, and reads the status word with FNSTSW AX.  AX is then
-// masked to what the manuals define there: the condition codes they leave
-// undefined or do not give go, and so do the exception flags of
-// floating-point arithmetic, which the externs compute without reporting
-// them (the trigonometric instructions raise none for a source out of
-// range, so there they stay).  The harness compares TOP, the tags and the
-// registers that are left valid; a result that the externs compute other
-// than the hardware does (sin(2^63 - ulp): the hardware reduces with its
-// own approximation of pi), or that the manuals leave open, is freed after
-// FNSTSW, so that only its tag is.
+// instruction, and reads the status word with FNSTSW AX. Keep both the
+// guest-visible status and all live results for comparison. For example,
+// range reduction near 2^63 can differ between implementations.
 
 #include "kvm-harness.h"
-#include <bit>
 #include <optional>
 
 namespace {
@@ -46,15 +38,6 @@ u16 tag_of(F80 v) {
   return 0;
 }
 
-bool finite_nonzero(F80 v) { return (v.se & 0x7FFF) != 0x7FFF && v.m != 0; }
-
-// The biased exponent of a finite nonzero value as normalized: a denormal
-// or pseudo-denormal counts its biased exponent as 1 (SDM Vol.1 §8.2.2).
-int exponent_of(F80 v) {
-  int exp = v.se & 0x7FFF;
-  return exp == 0 ? 1 - std::countl_zero(v.m) : exp;
-}
-
 // The 108-byte FRSTOR image (32-bit protected-mode layout, SDM Vol.1
 // Figure 8-9) with TOP = 3 and st[i] in ST(i); an empty optional is an
 // empty register.
@@ -75,32 +58,22 @@ std::vector<u8> x87_image(u16 cw, u16 cc, const std::vector<std::optional<F80>> 
   return image;
 }
 
-// frstor [rdi+0x100]; insn; fnstsw ax; and eax, ~unmodeled & 0xFFFF; after
+// frstor [rdi+0x100], instruction sequence, fnstsw ax
 // An insn that ends having read the status word into AX itself sets
 // read_sw = false: FNSTSW leaves the condition codes undefined.
 TestCase x87_case(const std::string &category, const std::string &name, std::vector<u8> image,
-                  const std::vector<u8> &insn, u16 unmodeled, const std::vector<u8> &after,
-                  bool read_sw = true) {
-  u32 keep = 0xFFFFu & ~u32(unmodeled);
+                  const std::vector<u8> &insn, bool read_sw = true) {
   TestCase tc;
   tc.name = name;
   tc.category = category;
   tc.code = {0xDD, 0xA7, 0x00, 0x01, 0x00, 0x00};
   tc.code.insert(tc.code.end(), insn.begin(), insn.end());
   if (read_sw) tc.code.insert(tc.code.end(), {0xDF, 0xE0});
-  tc.code.insert(tc.code.end(), {0x25, u8(keep), u8(keep >> 8), 0, 0});
-  tc.code.insert(tc.code.end(), after.begin(), after.end());
   tc.initial.rdi = DATA_ADDR;
-  tc.flags_mask = FL_NO_AF;  // AND leaves AF undefined
   tc.init_data = std::vector<u8>(0x100, 0);
   tc.init_data.insert(tc.init_data.end(), image.begin(), image.end());
   return tc;
 }
-
-// The status word's exception flags, ES and B, and its condition codes.
-constexpr u16 SW_EXCEPTIONS = 0x003F;
-constexpr u16 C0 = 0x0100, C1 = 0x0200, C2 = 0x0400, C3 = 0x4000;
-const std::vector<u8> FFREE_ST0 = {0xDD, 0xC0}, FFREE_ST1 = {0xDD, 0xC1};
 
 }  // namespace
 
@@ -117,50 +90,36 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
   // "Undefined if C2 = 1").  An infinity is not out of range but invalid,
   // with "clear condition code flag C2 to 0" (Vol.1 Table 8-10; APM Vol.1
   // Table 6-21).  For a NaN or an unsupported format, which is #IA or
-  // propagated, the manuals give no C2, and it is not compared.
+  // propagated, the manuals give no C2.
   {
     const std::string cat = "x87 trig range";
     struct Op { const char *name; u8 modrm; bool pushes; };
     const Op ops[] = {{"fsin", 0xFE, false}, {"fcos", 0xFF, false},
                       {"fsincos", 0xFB, true}, {"fptan", 0xF2, true}};
-    // exact: the result is exact (sin, tan 0 = 0, cos 0 = 1); inexact and
-    // the special values are freed, and C1 (roundup) and the exception
-    // flags are not compared there.
-    enum Kind { EXACT, INEXACT, OUT_OF_RANGE, INFINITE, NOT_A_NUMBER };
-    struct Src { const char *name; F80 v; Kind kind; };
+    struct Src { const char *name; F80 v; };
     const Src srcs[] = {
-      {"+0", {0, 0x0000}, EXACT},
-      {"-0", {0, 0x8000}, EXACT},
-      {"2^63 - ulp", {~0ull, 0x403D}, INEXACT},
-      {"-(2^63 - ulp)", {~0ull, 0xC03D}, INEXACT},
-      {"2^63", {INT_BIT, 0x403E}, OUT_OF_RANGE},
-      {"-2^63", {INT_BIT, 0xC03E}, OUT_OF_RANGE},
-      {"2^63 + ulp", {INT_BIT | 1, 0x403E}, OUT_OF_RANGE},
-      {"2^64", {INT_BIT, 0x403F}, OUT_OF_RANGE},
-      {"-2^64", {INT_BIT, 0xC03F}, OUT_OF_RANGE},
-      {"1e300", {0xBE2DE0F1B0B0E5EAull, 0x43E3}, OUT_OF_RANGE},
-      {"largest finite", {~0ull, 0x7FFE}, OUT_OF_RANGE},
-      {"-largest finite", {~0ull, 0xFFFE}, OUT_OF_RANGE},
-      {"+inf", {INT_BIT, 0x7FFF}, INFINITE},
-      {"-inf", {INT_BIT, 0xFFFF}, INFINITE},
-      {"QNaN", {0xC000000000000001ull, 0x7FFF}, NOT_A_NUMBER},
-      {"unnormal, exponent 403EH", {1, 0x403E}, NOT_A_NUMBER},
+      {"+0", {0, 0x0000}},
+      {"-0", {0, 0x8000}},
+      {"2^63 - ulp", {~0ull, 0x403D}},
+      {"-(2^63 - ulp)", {~0ull, 0xC03D}},
+      {"2^63", {INT_BIT, 0x403E}},
+      {"-2^63", {INT_BIT, 0xC03E}},
+      {"2^63 + ulp", {INT_BIT | 1, 0x403E}},
+      {"2^64", {INT_BIT, 0x403F}},
+      {"-2^64", {INT_BIT, 0xC03F}},
+      {"1e300", {0xBE2DE0F1B0B0E5EAull, 0x43E3}},
+      {"largest finite", {~0ull, 0x7FFE}},
+      {"-largest finite", {~0ull, 0xFFFE}},
+      {"+inf", {INT_BIT, 0x7FFF}},
+      {"-inf", {INT_BIT, 0xFFFF}},
+      {"QNaN", {0xC000000000000001ull, 0x7FFF}},
+      {"unnormal, exponent 403EH", {1, 0x403E}},
     };
     for (const Op &op : ops) {
       for (const Src &src : srcs) {
         for (u16 cc : {0x0000, 0x4700}) {
-          u16 unmodeled = C0 | C3;
-          std::vector<u8> after;
-          if (src.kind == OUT_OF_RANGE) unmodeled |= C1;
-          if (src.kind == NOT_A_NUMBER) unmodeled |= C2;
-          if (src.kind == INEXACT || src.kind == INFINITE || src.kind == NOT_A_NUMBER) {
-            unmodeled |= C1 | SW_EXCEPTIONS;
-            after = FFREE_ST0;
-            if (op.pushes) after.insert(after.end(), FFREE_ST1.begin(), FFREE_ST1.end());
-          }
           tests.push_back(x87_case(cat, std::format("{} {} (SW={:04x})", op.name, src.name, cc),
-                                   x87_image(0x037F, cc, {src.v, five}), {0xD9, op.modrm},
-                                   unmodeled, after));
+                                   x87_image(0x037F, cc, {src.v, five}), {0xD9, op.modrm}));
         }
       }
     }
@@ -172,31 +131,24 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
     // with the invalid operation masked or not.  An in-range source with
     // ST(7) full is a stack overflow, and an empty ST(0) a stack underflow
     // for all four.  Masked, the result is the indefinite; FSINCOS and
-    // FPTAN have two, and the manuals do not say which gets it, so both
-    // are freed after FNSTSW.  Unmasked, nothing but the status word
-    // changes.  C1 is the fault's (Vol.1 §8.5.1.1); C0 and C3 are
+    // FPTAN have two, and the manuals do not say which gets it. Unmasked,
+    // only the status changes. C1 is the fault's (Vol.1 §8.5.1.1). C0 and C3 are
     // undefined, and C2 after a stack fault the manuals do not give.
     const F80 big = {INT_BIT, 0x403E}, zero = {0, 0x0000};
     for (const Op &op : ops) {
       for (u16 cw : {0x037F, 0x037E}) {
         bool masked = cw == 0x037F;
         const char *how = masked ? "masked" : "unmasked";
-        std::vector<u8> after;
-        if (masked && op.pushes) {
-          after = FFREE_ST0;
-          after.insert(after.end(), FFREE_ST1.begin(), FFREE_ST1.end());
-        }
         if (op.pushes) {
           tests.push_back(x87_case(cat, std::format("{} 2^63, ST(7) full (out of range, {})", op.name, how),
                                    x87_image(cw, 0x4700, {big, five, {}, {}, {}, {}, {}, seven}),
-                                   {0xD9, op.modrm}, C0 | C1 | C3, {}));
+                                   {0xD9, op.modrm}));
           tests.push_back(x87_case(cat, std::format("{} +0, ST(7) full ({} overflow)", op.name, how),
                                    x87_image(cw, 0x4700, {zero, five, {}, {}, {}, {}, {}, seven}),
-                                   {0xD9, op.modrm}, C0 | C2 | C3, after));
+                                   {0xD9, op.modrm}));
         }
         tests.push_back(x87_case(cat, std::format("{} ST(0) empty ({} underflow)", op.name, how),
-                                 x87_image(cw, 0x4700, {std::nullopt, five}), {0xD9, op.modrm},
-                                 C0 | C2 | C3, after));
+                                 x87_image(cw, 0x4700, {std::nullopt, five}), {0xD9, op.modrm}));
       }
     }
   }
@@ -206,12 +158,9 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
   // partial remainder, which the instruction reduces by 32 to 63 in the
   // exponent and which software reduces further by executing it again
   // (SDM Vol.2A FPREM and FPREM1, Description and Operation).  The results
-  // are exact, so ST(0) is compared, and so are the exception flags but
-  // where an operand is a denormal or NaN, or invalid.  ST(1) = b.
+  // are exact for complete reductions. ST(1) = b.
   //
-  // In two places one manual defines the outcome and the other leaves it
-  // open, so it is open on every host: the case frees the result after
-  // FNSTSW and does not compare the condition codes left open.
+  // The manuals differ on two cases. Compare the host's actual results.
   // - A partial step (D >= 64).  The APM defines it: "N = 32 + (ExpDiff
   //   mod 32)", "SW.C2 = 1", "{SW.C0, SW.C3, SW.C1} = 0" (Vol.5 FPREM
   //   and FPREM1, Action, p.282 and p.284), which the externs compute.
@@ -229,24 +178,11 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
   //   quotient rounds to 1), ST(0) and C1 are open.
   {
     const std::string cat = "x87 fprem";
-    struct Op { const char *name; u8 modrm; bool nearest; };
-    const Op ops[] = {{"fprem", 0xF8, false}, {"fprem1", 0xF5, true}};
-    auto add = [&](const Op &op, const std::string &what, F80 a, F80 b, u16 cc,
-                   u16 unmodeled = 0, u16 cw = 0x037F) {
-      std::vector<u8> after;
-      if (finite_nonzero(a) && finite_nonzero(b)) {
-        int d = exponent_of(a) - exponent_of(b);
-        if (d >= 64) {  // a partial step, by an open N
-          unmodeled |= C0 | C1 | C3;
-          after = FFREE_ST0;
-        }
-        if (op.nearest && d == -1 && a.m > b.m) {  // |Q| rounds to 1
-          unmodeled |= C1;
-          after = FFREE_ST0;
-        }
-      }
+    struct Op { const char *name; u8 modrm; };
+    const Op ops[] = {{"fprem", 0xF8}, {"fprem1", 0xF5}};
+    auto add = [&](const Op &op, const std::string &what, F80 a, F80 b, u16 cc) {
       tests.push_back(x87_case(cat, std::format("{} {} (SW={:04x})", op.name, what, cc),
-                               x87_image(cw, cc, {a, b}), {0xD9, op.modrm}, unmodeled, after));
+                               x87_image(0x037F, cc, {a, b}), {0xD9, op.modrm}));
     };
     for (const Op &op : ops) {
       for (u16 cc : {0x0000, 0x4700}) {
@@ -275,22 +211,21 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
         // Denormal operands, and a pseudo-denormal dividend, which the
         // result normalizes (exponent 1).  #D and #U are not modeled.
         const F80 tiny3 = {3, 0}, tiny2 = {2, 0}, pseudo = {INT_BIT | 1, 0};
-        add(op, "denormal 3 / denormal 2", tiny3, tiny2, cc, SW_EXCEPTIONS);
-        add(op, "1 / denormal (partial)", f80(1.0), tiny2, cc, SW_EXCEPTIONS);
-        add(op, "pseudo-denormal / 1", pseudo, f80(1.0), cc, SW_EXCEPTIONS);
-        add(op, "denormal / 3", tiny3, f80(3.0), cc, SW_EXCEPTIONS);
+        add(op, "denormal 3 / denormal 2", tiny3, tiny2, cc);
+        add(op, "1 / denormal (partial)", f80(1.0), tiny2, cc);
+        add(op, "pseudo-denormal / 1", pseudo, f80(1.0), cc);
+        add(op, "denormal / 3", tiny3, f80(3.0), cc);
         // No quotient, and no condition codes in the manuals but "clear
         // condition code flag C2 to 0" for a zero divisor or an infinite
         // dividend (SDM Vol.1 Table 8-10, APM Vol.1 Table 6-21); the model
         // clears C2 and C1 and leaves C0 and C3.  #IA is not modeled for
         // these.
-        add(op, "1 / 0", f80(1.0), f80(0.0), cc, SW_EXCEPTIONS | C0 | C1 | C3);
-        add(op, "+inf / 1", {INT_BIT, 0x7FFF}, f80(1.0), cc, SW_EXCEPTIONS | C0 | C1 | C3);
-        const u16 no_cc = SW_EXCEPTIONS | C0 | C1 | C2 | C3;
-        add(op, "QNaN / 1", {0xC000000000000005ull, 0x7FFF}, f80(1.0), cc, no_cc);
-        add(op, "1 / -SNaN", f80(1.0), {0x8000000000000003ull, 0xFFFF}, cc, no_cc);
+        add(op, "1 / 0", f80(1.0), f80(0.0), cc);
+        add(op, "+inf / 1", {INT_BIT, 0x7FFF}, f80(1.0), cc);
+        add(op, "QNaN / 1", {0xC000000000000005ull, 0x7FFF}, f80(1.0), cc);
+        add(op, "1 / -SNaN", f80(1.0), {0x8000000000000003ull, 0xFFFF}, cc);
         add(op, "QNaN / QNaN (larger significand)", {0xC000000000000005ull, 0x7FFF},
-            {0xC000000000000009ull, 0xFFFF}, cc, no_cc);
+            {0xC000000000000009ull, 0xFFFF}, cc);
         // Stack underflow: the indefinite (masked); nothing but the status
         // word (unmasked); C1 = 0 either way ("Set to 0 if stack underflow
         // occurred", SDM FPREM, FPU Flags Affected).  The manuals give no
@@ -298,8 +233,7 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
         for (u16 cw : {0x037F, 0x037E})
           tests.push_back(x87_case(cat, std::format("{} ST(1) empty ({}, SW={:04x})", op.name,
                                                     cw == 0x037F ? "masked" : "unmasked", cc),
-                                   x87_image(cw, cc, {f80(7.0)}), {0xD9, op.modrm},
-                                   C0 | C2 | C3, {}));
+                                   x87_image(cw, cc, {f80(7.0)}), {0xD9, op.modrm}));
       }
       // Repeated until the reduction is complete, counting the executions
       // in ECX: xor ecx, ecx; 1: fprem; inc ecx; fnstsw ax; test ah, 4;
@@ -308,7 +242,7 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
       // not depend on N, and the final quotient bits locate "the original
       // angle in the correct one of eight sectors" (SDM FPREM and FPREM1,
       // Description), so they are compared.  The count depends on N, which
-      // the APM defines and the SDM leaves open (above), and ECX is not.
+      // the APM defines and the SDM leaves open (above).
       for (int d : {64, 100, 1000, 5000}) {
         std::vector<u8> loop = {0x31, 0xC9, 0xD9, op.modrm, 0xFF, 0xC1,
                                 0xDF, 0xE0, 0xF6, 0xC4, 0x04, 0x75, 0xF5};
@@ -316,8 +250,8 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
                                x87_image(0x037F, 0x4700,
                                          {F80{0xC90FDAA22168C234ull, u16(0x3FFF + d)},
                                           F80{0xADF85458A2B5A3EBull, 0x3FFF}}),
-                               loop, 0, {}, false);
-        tc.undefined.gpr[1] = ~0ull;  // RCX
+                               loop, false);
+        tc.flags_mask = FL_NO_AF;  // TEST AH, 4 leaves AF undefined.
         tests.push_back(std::move(tc));
       }
     }
@@ -330,8 +264,6 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
   // the TOP are not changed." (APM Vol.1 Table 6-22, p.337).
   {
     const std::string cat = "x87 stack fault";
-    constexpr u16 IE = 0x0001, SF = 0x0040, ES = 0x0080, B = 0x8000;
-    const std::vector<u8> FNCLEX = {0xDB, 0xE2};
 
     // FCOMI, FCOMIP, FUCOMI and FUCOMIP write ZF, PF and CF, and "set the
     // OF, SF, and AF flags to zero ... (regardless of whether an
@@ -339,8 +271,8 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
     // p.3-327).  Masked, an empty register compares unordered (111);
     // unmasked, ZF, PF and CF keep their values, from all arithmetic flags
     // clear or all set.  C1 is 0, C0, C2 and C3 are not affected, and
-    // FCOMIP and FUCOMIP pop only when masked.  lahf; mov bl, ah; seto bh
-    // copy the flags to BX ahead of the AND that masks AX.
+    // FCOMIP and FUCOMIP pop only when masked. LAHF, MOV BL, AH and
+    // SETO BH also capture the flags in BX.
     struct Cmp { const char *name; u8 op, modrm; };
     const Cmp cmps[] = {{"fcomi", 0xDB, 0xF1}, {"fcomip", 0xDF, 0xF1},
                         {"fucomi", 0xDB, 0xE9}, {"fucomip", 0xDF, 0xE9}};
@@ -355,8 +287,7 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
                 std::format("{} st(0),st(1) ({} underflow, flags {}), ST({}) empty", c.name,
                             cw == 0x037F ? "masked" : "unmasked", flags_set ? "set" : "clear",
                             empty),
-                x87_image(cw, 0x4700, st), {c.op, c.modrm, 0x9F, 0x88, 0xE3, 0x0F, 0x90, 0xC7},
-                0, {});
+                x87_image(cw, 0x4700, st), {c.op, c.modrm, 0x9F, 0x88, 0xE3, 0x0F, 0x90, 0xC7});
             tc.initial.rflags = initial_flags(FL_ARITH, flags_set ? FL_ARITH : 0);
             tests.push_back(std::move(tc));
           }
@@ -379,21 +310,16 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
     // open as well.  C0, C2 and C3 are undefined; C1 is "Set to 0 if stack
     // underflow occurred" and otherwise left.  fcmovb st(0),st(1), taken
     // with CF = 1.
-    const u16 open_fault = IE | SF | ES | B | C1;
-    std::vector<u8> drop_st0 = FNCLEX;
-    drop_st0.insert(drop_st0.end(), FFREE_ST0.begin(), FFREE_ST0.end());
     for (u16 cw : {0x037F, 0x037E}) {
       const char *how = cw == 0x037F ? "masked" : "unmasked";
       for (bool taken : {false, true}) {
         for (int empty : {0, 1}) {
           std::vector<std::optional<F80>> st = {seven, five};
           st[empty] = std::nullopt;
-          bool open = empty == 0 || !taken;
           TestCase tc = x87_case(
               cat,
               std::format("fcmovb st(0),st(1), ST({}) empty, CF = {} ({})", empty, int(taken), how),
-              x87_image(cw, 0x4700, st), {0xDA, 0xC1}, C0 | C2 | C3 | (open ? open_fault : 0),
-              open ? drop_st0 : std::vector<u8>{});
+              x87_image(cw, 0x4700, st), {0xDA, 0xC1});
           tc.initial.rflags = initial_flags(FL_CF, taken ? FL_CF : 0);
           tests.push_back(std::move(tc));
         }
@@ -403,9 +329,8 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
     // FXCH: "Load empty registers with the QNaN floating-point indefinite
     // value, then perform the exchange" (SDM Vol.1 Table 8-10, p.8-27;
     // APM Vol.1 Table 6-21, p.335) when masked.  FXTRACT, like FSINCOS and
-    // FPTAN above, has two results, which a masked stack fault leaves to
-    // the model's choice: both are freed after FNSTSW.  Unmasked, neither
-    // changes a register or TOP.  C0, C2 and C3 are undefined.
+    // FPTAN above, has two results. Check both on a masked stack fault.
+    // Unmasked, neither changes a register or TOP. C0, C2 and C3 are undefined.
     for (u16 cw : {0x037F, 0x037E}) {
       bool masked = cw == 0x037F;
       const char *how = masked ? "masked" : "unmasked";
@@ -413,19 +338,13 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
         std::vector<std::optional<F80>> st = {five, seven};
         st[empty] = std::nullopt;
         tests.push_back(x87_case(cat, std::format("fxch st(1), ST({}) empty ({} underflow)", empty, how),
-                                 x87_image(cw, 0x4700, st), {0xD9, 0xC9}, C0 | C2 | C3, {}));
-      }
-      std::vector<u8> after;
-      if (masked) {
-        after = FFREE_ST0;
-        after.insert(after.end(), FFREE_ST1.begin(), FFREE_ST1.end());
+                                 x87_image(cw, 0x4700, st), {0xD9, 0xC9}));
       }
       tests.push_back(x87_case(cat, std::format("fxtract ST(0) empty ({} underflow)", how),
-                               x87_image(cw, 0x4700, {std::nullopt, five}), {0xD9, 0xF4},
-                               C0 | C2 | C3, after));
+                               x87_image(cw, 0x4700, {std::nullopt, five}), {0xD9, 0xF4}));
       tests.push_back(x87_case(cat, std::format("fxtract 5, ST(7) full ({} overflow)", how),
                                x87_image(cw, 0x4700, {five, seven, {}, {}, {}, {}, {}, seven}),
-                               {0xD9, 0xF4}, C0 | C2 | C3, after));
+                               {0xD9, 0xF4}));
     }
   }
 }
