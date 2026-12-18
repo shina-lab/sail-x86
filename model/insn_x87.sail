@@ -25,17 +25,19 @@ function x87_finish_cc(opcode, modrm) = {
   // 0 after the loads, the stores, the arithmetic and the comparisons, FXCH,
   // FCHS, FABS, FINCSTP and FDECSTP, which clear it or set it only for a
   // result rounded up (applied by dispatch_x87 below, SDM Vol.2A,
-  // each "FPU Flags Affected").  The control instructions, FCMOVcc and FNOP
+  // each "FPU Flags Affected"). The control instructions, FCMOVcc and FNOP
   // leave it, FXAM and FPREM/FPREM1 set it to a sign or quotient bit.
+  // Despite the SDM's "C1 Set to 0", both tested CPUs preserve C1 for
+  // FCOMI and FUCOMI (with or without a pop) unless an operand is empty.
   // FFREE and FFREEP clear C1. Compatibility encodings are normalized
   // before reaching this code.
   let keeps_c1 : bool = match unsigned(opcode) {
     217 => if mem then reg >= 4
            else reg == 2 | modrm == 0xE5 | modrm == 0xF5 | modrm == 0xF8,
     218 => ~(mem) & reg <= 3,
-    219 => ~(mem) & reg <= 4,
+    219 => ~(mem) & reg <= 6,          // FCMOVcc, control, FUCOMI, FCOMI
     221 => mem & reg >= 4,            // FRSTOR, FNSAVE, FNSTSW
-    223 => ~(mem) & modrm == 0xE0,    // FNSTSW AX
+    223 => ~(mem) & (modrm == 0xE0 | reg == 5 | reg == 6), // FNSTSW AX, FUCOMIP, FCOMIP
     _ => false,
   };
   if ~(x87_stack_faulted | keeps_c1) then x87_sw[9] = 0b0
@@ -52,7 +54,6 @@ function x87_compare_status(quiet, unordered) = {
   if ~(x87_stack_faulted) then {
     x87_sw[1..0] = x87_sw[1..0] | flags;
     if (flags & ~(x87_cw[1..0])) != 0b00 then {
-      x87_sw[9] = 0b0;
       x87_update_es();
       throw X87Unmasked()
     }
@@ -63,6 +64,7 @@ function x87_compare_status(quiet, unordered) = {
 val x87_set_sw_cc : (FPCompareResult, bool) -> unit
 function x87_set_sw_cc(cmp, quiet) = {
   var sw : word = x87_sw;
+  sw[9] = 0b0; // C1 clears even when an unmasked exception prevents the pop.
   sw[9] = 0b0; // C1 is cleared by comparisons
   match cmp {
     FP_GT        => { sw[14] = 0b0; sw[10] = 0b0; sw[8] = 0b0; },

@@ -81,6 +81,25 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
   const F80 five = {0xA000000000000000ull, 0x4001};
   const F80 seven = {0xE000000000000000ull, 0x4001};
 
+  // FCOMI and FUCOMI update integer flags. Start with every x87
+  // condition code set and observe the status directly with FNSTSW.
+  {
+    const struct { const char *name; u8 op, modrm; } ops[] = {
+      {"fcomi", 0xDB, 0xF1}, {"fcomip", 0xDF, 0xF1},
+      {"fucomi", 0xDB, 0xE9}, {"fucomip", 0xDF, 0xE9},
+    };
+    const F80 inputs[] = {seven, {INT_BIT + 1, 0x7FFF}, {0xC000000000000001ull, 0x7FFF}, {1, 0}};
+    for (auto [name, op, modrm] : ops) {
+      for (u16 cw : {0x037F, 0x037C}) {
+        for (F80 b : inputs) {
+          auto what = std::format("{} cw={:#x} ST1={:04x}{:016x}", name, cw, b.se, b.m);
+          tests.push_back(x87_case("x87 compare flags", what,
+                                   x87_image(cw, 0x4700, {five, b}), {op, modrm}));
+        }
+      }
+    }
+  }
+
   // Widening an m32fp/m64fp arithmetic operand is part of the
   // operation. A separate FLD would quiet SNaNs and raise DE too soon.
   {
