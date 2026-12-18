@@ -923,19 +923,17 @@ void add_fp_edge_tests(std::vector<TestCase> &tests) {
       add_xmm("mulps 0*inf", {0x0F, 0x59, 0xC1}, s, 0x3);
     }
 
-    // ROUNDPS with imm8 bit 2 = 0 → use MXCSR rounding
+    // ROUNDPS selects MXCSR.RC with imm8[2] set and imm8[1:0] otherwise.
     for (int rc = 0; rc < 4; rc++) {
       u32 mxcsr = 0x1F80 | (rc << 13);
       ArchState s;
       s.mxcsr = mxcsr;
       s.xmm[0] = xmm_from_f32(1.5f, 2.5f, -1.5f, -2.5f);
       const char *rc_names[] = {"RN", "RD", "RU", "RZ"};
-      std::string n = std::format("roundps mxcsr RC={}", rc_names[rc]);
-      // ROUNDPS xmm0, xmm0, 0x04: 66 0F 3A 08 C0 04
-      // imm8=0x04: bit 2=1 means use imm8 RC, bit 1:0=00 means RN
-      // Actually for MXCSR test, imm8 bit 2=0: 66 0F 3A 08 C0 00
-      // Wait: imm8[2]=0 means use MXCSR RC. imm8[1:0] ignored when bit2=0.
-      add_xmm(n, {0x66, 0x0F, 0x3A, 0x08, 0xC0, 0x00}, s, 0x1);
+      add_xmm(std::format("roundps mxcsr RC={}", rc_names[rc]),
+              {0x66, 0x0F, 0x3A, 0x08, 0xC0, 0x04}, s, 0x1);
+      add_xmm(std::format("roundps immediate RN with mxcsr RC={}", rc_names[rc]),
+              {0x66, 0x0F, 0x3A, 0x08, 0xC0, 0x00}, s, 0x1);
     }
 
     // CVTDQ2PS: int→float (exact for small values, rounding for large)
