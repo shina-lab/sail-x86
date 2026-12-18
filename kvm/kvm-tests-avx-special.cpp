@@ -149,6 +149,29 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
     add_evex_rr_tests(tests, cat, "VDPBF16PS", e, s, 0x7, 0xAAAA);
     e.LL = 2;
     add_evex_page_tests(tests, cat, "VDPBF16PS", e, GUEST_MEM_SIZE - 4, 1, 2);
+
+    // Each half uses a fused multiply-add with DAZ, FTZ and round to
+    // nearest, even when MXCSR selects truncation and unmasks faults.
+    // The low pair is accumulated last and has first choice of NaN.
+    s.mxcsr = 0x6008;
+    auto lane = [&](int i, u32 acc, u32 a, u32 b) {
+      s.xmm[0].set<u32>(i, acc);
+      s.xmm[1].set<u32>(i, a);
+      s.xmm[2].set<u32>(i, b);
+    };
+    lane(0, 0, 0x00800080, 0x3F003F00);          // both products tiny
+    lane(1, 0xFF000000, 0x7F000000, 0x40000000); // high overflow cancels
+    lane(2, 0xFF000000, 0x00007F00, 0x00004000); // low overflow cancels
+    lane(3, 0x4B800000, 0x3F80CB80, 0x3F803F80); // 2^24 + 1 - 2^24
+    lane(4, 0, 0x00800080, 0x3F003F80);
+    lane(5, 0, 0x80800080, 0x3F003F80);
+    lane(6, 0x00000001, 0x00018001, 0x7F7F7F7F);
+    lane(7, 0x80000000, 0x80008000, 0x3F803F80);
+    lane(8, 0x7FC00055, 0x7FC10000, 0x7FC20000);
+    lane(9, 0x7FC00055, 0x7FC17FC3, 0x7FC27FC4);
+    lane(10, 0x7FC00055, 0x7FC10000, 0x7FC27FC4);
+    lane(11, 0x7FC00055, 0x7FC17F83, 0x7FC27FC4);
+    add_evex_rr_tests(tests, cat, "VDPBF16PS rounding and NaNs", e, s, 0x7, 0xAAAA);
   }
   {
     ArchState s = {};
