@@ -81,6 +81,22 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
   const F80 five = {0xA000000000000000ull, 0x4001};
   const F80 seven = {0xE000000000000000ull, 0x4001};
 
+  // Compare a tiny dividend modulo a finite value and infinity.
+  // With an infinite divisor the input is already the remainder.
+  for (u8 modrm : {0xF8, 0xF5}) {
+    for (u16 cw : {0x037F, 0x036F, 0x036D}) {
+      for (u16 exp : {0x3FFF, 0x7FFE, 0x7FFF, 0xFFFF}) {
+        for (u64 m : {u64(1), INT_BIT - 1, INT_BIT + 1}) {
+          auto name = std::format("fprem{} CW={:04x} dividend={:016x} divisor={:04x}",
+                                  modrm == 0xF5 ? "1" : "", cw, m, exp);
+          tests.push_back(x87_case("x87 fprem", name,
+                                   x87_image(cw, 0x4700, {F80{m, 0}, F80{INT_BIT, exp}}),
+                                   {0xD9, modrm}));
+        }
+      }
+    }
+  }
+
   // FCOMI and FUCOMI update integer flags. Start with every x87
   // condition code set and observe the status directly with FNSTSW.
   {

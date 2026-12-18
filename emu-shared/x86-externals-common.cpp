@@ -781,7 +781,8 @@ void Model::z__f80_extract_significand(lbits *rop, lbits a) { X87_UNARY("fxtract
 // all zero for a NaN result, which has no quotient. Bits 84 and 85
 // report IE and DE. Invalid operations and NaN propagation take priority
 // over the denormal-operand exception.
-static void f80_prem(lbits *rop, lbits a, lbits b, bool nearest, u16 cw, u16 &status) {
+static void f80_prem(lbits *rop, lbits a, lbits b, bool nearest,
+                     u16 cw, zVendor vendor, u16 &status) {
   u8 bytes[11] = {};
   u64 ma, mb;
   u16 sea, seb;
@@ -897,7 +898,9 @@ static void f80_prem(lbits *rop, lbits a, lbits b, bool nearest, u16 cw, u16 &st
     // Even an exact tiny remainder signals unmasked underflow. Keep
     // the normalized significand and adjust its exponent (SDM Vol.1
     // section 8.5.5). Sail handles operand exceptions before using it.
-    if (e < 1 && !(cw & 0x10)) {
+    // With an infinite divisor Intel returns a subnormal dividend
+    // unchanged. AMD still signals underflow and adjusts the exponent.
+    if (e < 1 && !(cw & 0x10) && (eb != 0x7FFF || vendor == zVendor_AMD)) {
       status |= 0x10;
       e += 24576;
     }
@@ -914,11 +917,11 @@ static void f80_prem(lbits *rop, lbits a, lbits b, bool nearest, u16 cw, u16 &st
 }
 
 void Model::z__f80_prem(lbits *rop, lbits a, lbits b) {
-  f80_prem(rop, a, b, false, zx87_cw, pending_x87_status);
+  f80_prem(rop, a, b, false, zx87_cw, zvendor, pending_x87_status);
 }
 
 void Model::z__f80_prem1(lbits *rop, lbits a, lbits b) {
-  f80_prem(rop, a, b, true, zx87_cw, pending_x87_status);
+  f80_prem(rop, a, b, true, zx87_cw, zvendor, pending_x87_status);
 }
 
 void Model::z__f80_round(lbits *rop, lbits a) { X87_UNARY("frndint"); }
