@@ -894,6 +894,18 @@ void add_exception_tests(std::vector<TestCase> &tests) {
             {0x48, 0x8B, 0x07}, {.rdi = 0xFFFF7FFFFFFFFFFFULL}, 13);
   add_fault("mov [rdi],rax non-canonical 0x0001000000000000 → #GP(0)",
             {0x48, 0x89, 0x07}, {.rdi = 0x0001000000000000ULL}, 13);
+  // Implicit stack operands use SS just as an explicit [rsp] does.
+  for (u64 addr : {0x0000800000000000ULL, 0x00007FFFFFFFFFFCULL}) {
+    auto stack_fault = [&](const char *name, std::vector<u8> code, u64 rsp) {
+      add_fault(std::format("{} non-canonical stack at {:#x}", name, addr),
+                std::move(code), {.rsp = rsp}, 12);
+      tests.back().enable_paging = true;
+    };
+    stack_fault("push rax", {0x50}, addr + 8);
+    stack_fault("pop rax", {0x58}, addr);
+    stack_fault("ret", {0xC3}, addr);
+    stack_fault("call rel32", {0xE8, 0, 0, 0, 0}, addr + 8);
+  }
   add_fault("mov rax,[rbp] non-canonical (SS default) → #SS(0)",
             {0x48, 0x8B, 0x45, 0x00}, {.rbp = 0x0000800000000000ULL}, 12);
   add_fault("mov rax,fs:[rdi] non-canonical → #GP(0)",

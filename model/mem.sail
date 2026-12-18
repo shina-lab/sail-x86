@@ -157,6 +157,18 @@ function stack_addr_size() =
   else if SegCache[SS].seg_db == 0b1 then 32
   else 16
 
+// Stack addresses never use the pending RIP-relative ModRM displacement.
+// Apply the same canonical range check as for an explicit SS operand.
+val check_seg_limit : (segreg_idx, qword, int) -> unit
+val check_canonical_range : (segreg_idx, qword, int) -> unit
+val stack_linear : (qword, int) -> qword
+function stack_linear(offset, size) = {
+  if cur_mode == Virtual8086Mode then check_seg_limit(SS, offset, size);
+  let linear = get_seg_base(SS) + offset;
+  if cur_mode == LongMode then check_canonical_range(SS, linear, size);
+  linear
+}
+
 // Stack push helper: decrement SP by the value's byte width, write
 // the value at the new SP, then commit the SP update — all as a
 // single logical operation.  Because SP is written only after the
@@ -166,12 +178,10 @@ function stack_addr_size() =
 // Without wrapping, SP=2 minus 4 would produce linear address SS.base-2,
 // which is below the segment — wrong.  It should wrap to SS.base+0xFFFE.
 val push : forall 'n, 8 <= 'n & 'n <= 512. (implicit('n), bits('n)) -> unit
-val check_seg_limit : (segreg_idx, qword, int) -> unit
 function push(n, v) = {
   let sas = stack_addr_size();
   let new_sp = v(sas, RSP) - n / 8;
-  if cur_mode == Virtual8086Mode then check_seg_limit(SS, zero_extend(new_sp), n / 8);
-  write_mem(get_seg_base(SS) + zero_extend(new_sp), v);
+  write_mem(stack_linear(zero_extend(new_sp), n / 8), v);
   v(RSP) = new_sp
 }
 
@@ -181,8 +191,7 @@ val pop : forall 'n, 8 <= 'n & 'n <= 512. (implicit('n)) -> bits('n)
 function pop(n) = {
   let sas = stack_addr_size();
   let sp = v(sas, RSP);
-  if cur_mode == Virtual8086Mode then check_seg_limit(SS, zero_extend(sp), n / 8);
-  let x : bits('n) = read_mem(get_seg_base(SS) + zero_extend(sp));
+  let x : bits('n) = read_mem(stack_linear(zero_extend(sp), n / 8));
   v(RSP) = sp + n / 8;
   x
 }
@@ -342,6 +351,15 @@ function is_canonical_linear(addr) =
   if CR4[12] == 0b1 then addr[63..56] == zeros() | addr[63..56] == ones()
   else addr[63..47] == zeros() | addr[63..47] == ones()
 
+// Every byte must be canonical before paging (SDM Vol.1 §3.3.7.1).
+// Check both ends. Alignment checks pass zero and need only the base.
+function check_canonical_range(seg, linear, access_size) = {
+  if ~(is_canonical_linear(linear)) |
+     (access_size > 1 & ~(is_canonical_linear(linear + (access_size - 1)))) then {
+    if seg == SS then raise_SS0() else raise_GP0()
+  }
+}
+
 // Translate a logical address and check the bytes of one data access.
 // For a masked operand, add the element offset after the RIP-relative
 // fixup so that it is included even when the base is relative to RIP.
@@ -364,12 +382,7 @@ function seg_linear_at(m, byte_offset, access_size) = {
   check_seg_limit(m.seg, offset, access_size);
   let linear : qword = offset + get_seg_base(m.seg);
   if cur_mode == LongMode then {
-    // Every byte must be canonical before paging (SDM Vol.1 §3.3.7.1).
-    // Check both ends.  Alignment checks pass zero and need only the base.
-    if ~(is_canonical_linear(linear)) |
-       (access_size > 1 & ~(is_canonical_linear(linear + (access_size - 1)))) then {
-      if m.seg == SS then raise_SS0() else raise_GP0()
-    };
+    check_canonical_range(m.seg, linear, access_size);
     linear
   } else {
     zero_extend(linear[31..0])
