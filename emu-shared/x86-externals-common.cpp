@@ -555,26 +555,34 @@ u64 Model::z__f64_to_uint64_trunc(u64 a) { return fp_to_integer<double, u64>(mxc
 // =========================================================================
 
 // Execute on a clean x87 stack with the guest's precision and rounding
-// controls. Mask all host exceptions. Save the operation's status before
-// any auxiliary FSTP, which would overwrite C1, and restore the host's
-// entire x87 environment including any live stack registers. Keep the
-// sequence in a single asm block to prevent compiler-generated operations
-// from contributing flags or moving across the control-word change.
-#define X87_OP(op, finish, dst, ...)                                          \
+// controls. Register arithmetic also needs the guest's DM, OM and UM.
+// An unmasked denormal operand stops the calculation before rounding.
+// Unmasked overflow and underflow return a rounded significand with an
+// adjusted exponent (SDM Vol.1, sections 8.5.4 and 8.5.5). Memory stores
+// need a definite temporary even if Sail will suppress the write.
+//
+// Keep the entire sequence in one asm block. The non-waiting FNSTSW
+// and FNCLEX must follow the operation immediately, before any waiting
+// instruction can deliver a pending exception or overwrite C1.
+#define X87_EVAL(masks, op, finish, dst, ...)                                  \
   do {                                                                         \
     u8 saved[108];                                                             \
-    u16 control = 0x007F | (zx87_cw & 0x0F00);                                 \
+    u16 control = (0x007F & ~(masks)) | (zx87_cw & (0x0F00 | (masks)));        \
     u16 status;                                                                \
     asm volatile("fnsave %[saved]\n\t"                                         \
                  "fldcw %[cw]\n\t"                                             \
                  op "\n\t"                                                     \
                  "fnstsw %[sw]\n\t"                                            \
+                 "fnclex\n\t"                                                  \
                  finish                                                        \
                  "frstor %[saved]"                                             \
                  : [saved] "=&m"(saved), [result] "=m"(dst), [sw] "=m"(status) \
                  : [cw] "m"(control) __VA_OPT__(,) __VA_ARGS__);               \
     pending_x87_status |= status & 0x023F;                                     \
   } while (0)
+
+#define X87_OP(...) X87_EVAL(0, __VA_ARGS__)
+#define X87_ARITH(...) X87_EVAL(0x001A, __VA_ARGS__)
 
 u64 Model::z__peek_x87_flags(unit) {
   return pending_x87_status;
@@ -591,7 +599,7 @@ u64 Model::z__take_x87_flags(unit) {
 #define X87_UNARY(op)                                                         \
   u8 x[10], r[10];                                                            \
   bits_to_bytes(a, x, 10);                                                    \
-  X87_OP("fldt %[x]\n\t" op, "fstpt %[result]\n\t", r, [x] "m"(x));         \
+  X87_ARITH("fldt %[x]\n\t" op, "fstpt %[result]\n\t", r, [x] "m"(x));         \
   bytes_to_bits(rop, r, 10, 80)
 
 // ST(0) = a, ST(1) = b.
@@ -599,7 +607,7 @@ u64 Model::z__take_x87_flags(unit) {
   u8 x[10], y[10], r[10];                                                     \
   bits_to_bytes(a, x, 10);                                                    \
   bits_to_bytes(b, y, 10);                                                    \
-  X87_OP("fldt %[y]\n\tfldt %[x]\n\t" op, "fstpt %[result]\n\t", r,          \
+  X87_ARITH("fldt %[y]\n\tfldt %[x]\n\t" op, "fstpt %[result]\n\t", r,         \
          [x] "m"(x), [y] "m"(y));                                             \
   bytes_to_bits(rop, r, 10, 80)
 
@@ -707,7 +715,7 @@ void Model::z__f80_cos(lbits *rop, lbits a) { X87_UNARY("fcos"); }
 void Model::z__f80_sincos(lbits *rop, lbits a) {
   u8 x[10], r[20];
   bits_to_bytes(a, x, 10);
-  X87_OP("fldt %[x]\n\tfsincos", "fstpt (%[r])\n\tfstpt 10(%[r])\n\t", r,
+  X87_ARITH("fldt %[x]\n\tfsincos", "fstpt (%[r])\n\tfstpt 10(%[r])\n\t", r,
          [x] "m"(x), [r] "r"(r));
   bytes_to_bits(rop, r, 20, 160);
 }
@@ -725,7 +733,7 @@ void Model::z__f80_yl2xp1(lbits *rop, lbits b, lbits a) { X87_BINARY("fyl2xp1");
 #define X87_LOWER(op)                                                         \
   u8 x[10], r[10];                                                            \
   bits_to_bytes(a, x, 10);                                                    \
-  X87_OP("fldt %[x]\n\t" op, "fstp %%st(0)\n\tfstpt %[result]\n\t", r,       \
+  X87_ARITH("fldt %[x]\n\t" op, "fstp %%st(0)\n\tfstpt %[result]\n\t", r,      \
          [x] "m"(x));                                                         \
   bytes_to_bits(rop, r, 10, 80)
 
@@ -921,6 +929,8 @@ void Model::z__f80_to_bcd(lbits *rop, lbits a) {
 #undef X87_BINARY
 #undef X87_UNARY
 #undef X87_OP
+#undef X87_ARITH
+#undef X87_EVAL
 
 enum zFPClass Model::z__f80_classify(lbits a) {
   long double val = lbits_to_f80(a);

@@ -81,6 +81,33 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
   const F80 five = {0xA000000000000000ull, 0x4001};
   const F80 seven = {0xE000000000000000ull, 0x4001};
 
+  // An unmasked overflow or underflow returns a rounded register
+  // result with an adjusted exponent. Include exact tiny products,
+  // inexact quotients, pop forms and operations with two results.
+  {
+    const F80 large = {INT_BIT, 0x7FFE};
+    const F80 small = {INT_BIT, 1};
+    const F80 tiny = {1, 0};
+    for (u16 pc : {0x007F, 0x027F, 0x037F}) {
+      for (u16 mask : {0, 0x18, 0x1A}) {
+        u16 cw = pc & ~mask;
+        auto add = [&](const char *name, F80 a, F80 b, u8 op, u8 modrm) {
+          tests.push_back(x87_case("x87 register range", std::format("{} cw={:#x}", name, cw),
+                                   x87_image(cw, 0, {a, b}), {op, modrm}));
+        };
+        add("fmul overflow", large, f80(2), 0xD8, 0xC9);
+        add("faddp overflow", large, large, 0xDE, 0xC1);
+        add("fdiv overflow", large, f80(0.375L), 0xD8, 0xF1);
+        add("fmul underflow", small, f80(0.5L), 0xD8, 0xC9);
+        add("fdiv underflow", small, seven, 0xD8, 0xF1);
+        add("fscale underflow", small, f80(-1), 0xD9, 0xFD);
+        add("fsincos tiny", tiny, seven, 0xD9, 0xFB);
+        add("fptan tiny", tiny, seven, 0xD9, 0xF2);
+        add("fdiv denormal divisor", large, tiny, 0xD8, 0xF1);
+      }
+    }
+  }
+
   // Comparisons against an empty register report unordered even when
   // the unmasked stack fault prevents the pop. Read the status into AX.
   {
