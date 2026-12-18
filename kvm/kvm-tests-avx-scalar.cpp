@@ -159,6 +159,16 @@ void add_avx_scalar_tests(std::vector<TestCase> &tests) {
     // VMOVSD
     e.pp = 3; e.W = true; e.opcode = 0x10;
     add_scalar("VMOVSD", e, s);
+
+    // Only k1[0] enables a scalar load. The upper bits are always cleared.
+    e.vvvv = 0;
+    for (bool zero : {false, true}) {
+      e.z = zero;
+      e.pp = 2; e.W = false;
+      add_evex_page_tests(tests, cat, zero ? "VMOVSS {z}" : "VMOVSS", e, GUEST_MEM_SIZE, 2, 1);
+      e.pp = 3; e.W = true;
+      add_evex_page_tests(tests, cat, zero ? "VMOVSD {z}" : "VMOVSD", e, GUEST_MEM_SIZE, 2, 1);
+    }
   }
 
   // ---- Scalar immediate-operand instructions ----

@@ -229,6 +229,7 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     Evex e; e.mm = 5; e.pp = 2; e.W = false; e.LL = 0;
     // VMOVSH xmm0, [rdi]: low half from memory, rest zero.
     e.opcode = 0x10; e.reg = 0; e.vvvv = 0; e.rm = 7;
+    add_evex_page_tests(tests, cat, "VMOVSH", e, GUEST_MEM_SIZE, 2, 1);
     {
       TestCase tc = {"VMOVSH xmm, [mem]", cat, e.encode_rm_mem(), s, FL_ALL, 0x7, false};
       tc.init_data = mem;

@@ -236,6 +236,18 @@ function evex_write_scalar(dst, result, pfx, eb) = {
   write_simd(128, dst, result[127..'eb] @ lo)
 }
 
+// VMOVSH/SS/SD clear the upper bits on a memory load even when k[0]
+// suppresses the read. The register form takes those bits from src1.
+val evex_mov_scalar : forall 'eb, 'eb in {16, 32, 64}.
+  (simd_idx, XRM, Prefixes, int('eb)) -> unit
+function evex_mov_scalar(dst, src, pfx, eb) = {
+  let result : xmmword = match src {
+    XRM_mem(m) => if evex_kmask64(pfx)[0] == bitone then zero_extend(read_mem(eb, m)) else zeros(),
+    XRM_reg(xi) => read_simd(128, pfx.evex_vvvvv)[127..'eb] @ read_simd(128, xi)[('eb - 1)..0],
+  };
+  evex_write_scalar(dst, result, pfx, eb)
+}
+
 // Polymorphic broadcast: replicate an 'eb-bit element to fill 'vl bits.
 // Polymorphic broadcast-aware source: read source from reg/mem,
 // applying EVEX.b broadcast when the source is a memory operand.

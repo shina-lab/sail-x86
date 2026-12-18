@@ -67,6 +67,9 @@ void add_avx_mov_tests(std::vector<TestCase> &tests) {
       Evex e; e.mm = 1; e.pp = m.pp; e.W = m.W; e.opcode = m.opcode;
       e.reg = 0; e.vvvv = 0; e.rm = 1;
       add_evex_rr_tests(tests, cat, m.name, e, s, 0x2, m.W ? 0x55 : 0xAAAA);
+      // The first unmapped page is aligned for every vector length.
+      e.LL = 2;
+      add_evex_page_tests(tests, cat, m.name, e, GUEST_MEM_SIZE, 0, 1);
     }
 
     // VEX misaligned memory tests for packed FP moves

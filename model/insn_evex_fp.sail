@@ -271,39 +271,8 @@ function dispatch_evex_fp(op, pfx) = {
         let vl = evex_vl(pfx);
         evex_write(dst, evex_wmask(pfx, vl / 64), evex_move_src(vl, src2, pfx, 64))
       },
-      // VMOVSS (scalar f32 load/move, EVEX)
-      MP_F3 => {
-        // Memory: xmm1{k1}{z} = zero_extend(m32); bits 127:32 are zeroed
-        // whatever the mask (SDM MOVSS, VMOVSS xmm1 {k1}{z}, m32)
-        // Register: xmm1 = xmm2[127:32] @ xmm3[31:0]
-        match src2 {
-          XRM_mem(m) => {
-            let data : dword = v(m);
-            evex_write_scalar(dst, zero_extend(data), pfx, 32)
-          },
-          XRM_reg(xi) => {
-            let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-            let src2 : dword = read_simd(128, xi)[31..0];
-            evex_write_scalar(dst, src1[127..32] @ src2, pfx, 32)
-          },
-        }
-      },
-      // VMOVSD (scalar f64 load/move, EVEX)
-      MP_F2 => {
-        // Memory: xmm1{k1}{z} = zero_extend(m64), as VMOVSS
-        // Register: xmm1 = xmm2[127:64] @ xmm3[63:0]
-        match src2 {
-          XRM_mem(m) => {
-            let data : qword = v(m);
-            evex_write_scalar(dst, zero_extend(data), pfx, 64)
-          },
-          XRM_reg(xi) => {
-            let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-            let src2 : qword = read_simd(128, xi)[63..0];
-            evex_write_scalar(dst, src1[127..64] @ src2, pfx, 64)
-          },
-        }
-      },
+      MP_F3 => evex_mov_scalar(dst, src2, pfx, 32),
+      MP_F2 => evex_mov_scalar(dst, src2, pfx, 64),
     }
   },
 
@@ -567,15 +536,8 @@ function dispatch_evex_fp(op, pfx) = {
     let src2 = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
     let vl = evex_vl(pfx);
     match src2 { XRM_mem(m) => check_alignment(m, vl / 8), _ => () };
-    match pfx.evex_ll {
-      0 => if mp == MP_66 then evex_write(dst, evex_wmask(pfx, 2), evex_src(128, src2))
-             else evex_write(dst, evex_wmask(pfx, 4), evex_src(128, src2)),
-      1 => if mp == MP_66 then evex_write(dst, evex_wmask(pfx, 4), evex_src(256, src2))
-             else evex_write(dst, evex_wmask(pfx, 8), evex_src(256, src2)),
-      2 => if mp == MP_66 then evex_write(dst, evex_wmask(pfx, 8), evex_src(512, src2))
-             else evex_write(dst, evex_wmask(pfx, 16), evex_src(512, src2)),
-      3 => raise_UD(),
-    }
+    let eb = evex_elem(pfx);
+    evex_write(dst, evex_wmask(pfx, vl / eb), evex_move_src(vl, src2, pfx, eb))
   },
 
   // 0F 29: VMOVAPS/VMOVAPD (EVEX store)

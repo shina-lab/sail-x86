@@ -513,26 +513,8 @@ function dispatch_evex_map5(opcode, pfx) = {
     // MAP5 0x10: VMOVSH (F3) — scalar FP16 move (load or reg-reg)
     16 => {
       if mp != MP_F3 then raise_UD();
-      let modrm = fetch(1);
-      let dst = evex_reg_idx(modrm, pfx);
-      let src = modrm_xrm_evex(modrm, pfx, 2);
-      match src {
-        XRM_mem(m) => {
-          // VMOVSH load: 2-operand, load 16-bit under the writemask (k[0]
-          // clear leaves the low element or zeroes it), upper bits zero
-          let src : word = v(m);
-          let old : word = read_simd(128, dst)[15..0];
-          let merge : word = blend(old, zeros(), pfx.evex_z);
-          let lo : word = blend(merge, src, evex_kmask64(pfx)[0]);
-          write_simd(128, dst, zero_extend(lo))
-        },
-        XRM_reg(xi) => {
-          // VMOVSH reg-reg: 3-operand (src1=vvvvv upper bits, src2=src low 16 bits)
-          let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-          let src2 : word = read_simd(128, xi)[15..0];
-          evex_write_scalar(dst, src1[127..16] @ src2, pfx, 16)
-        },
-      }
+      let (dst, src) = fetch_modrm_evex(pfx, 2);
+      evex_mov_scalar(dst, src, pfx, 16)
     },
 
     // MAP5 0x11: VMOVSH (F3) — scalar FP16 store

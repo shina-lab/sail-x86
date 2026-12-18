@@ -2206,6 +2206,17 @@ void test_vrsqrt28ps_512(void) {
   check(((unsigned*)&dst)[1] == 0x3F000000u, "vrsqrt28ps zmm 1/sqrt(4)=0.5");
 }
 
+static void test_vmovsh_masked_load(void) {
+  typedef u64 v2di __attribute__((vector_size(16)));
+  v2di dst = {~0UL, ~0UL};
+  // k1[0] is clear. The unmapped source is skipped, the low half is
+  // preserved, and the rest of the destination is cleared.
+  __asm__ volatile("kmovw %1, %%k1\n\t"
+                   "vmovsh (%2), %0%{%%k1%}"
+                   : "+x"(dst) : "r"(2), "r"(0UL) : "k1", "memory");
+  check(dst[0] == 0xffff && dst[1] == 0, "vmovsh masked-off load");
+}
+
 void test_vcmpph_512(void) {
   typedef unsigned short v32hu __attribute__((vector_size(64)));
   v32hu a, b;
@@ -2249,7 +2260,7 @@ void test_vgatherpf0dps(void) {
 
 void __attribute__((force_align_arg_pointer)) _start(void) {
   print("TAP version 13\n");
-  print("1..194\n");
+  print("1..201\n");
 
   test_vmovups_512();
   test_vmovaps_512();
@@ -2428,6 +2439,7 @@ void __attribute__((force_align_arg_pointer)) _start(void) {
   test_vexp2ps_512();
   test_vrcp28ps_512();
   test_vrsqrt28ps_512();
+  test_vmovsh_masked_load();
   test_vcmpph_512();
   test_vgatherpf0dps();
 
