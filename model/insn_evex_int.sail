@@ -147,16 +147,8 @@ function dispatch_evex_int(op, pfx) = {
   match op {
   // 0F 6F/7F: VMOVDQA32/64 (66), VMOVDQU32/64 (F3), VMOVDQU8/16 (F2)
   op if op == 111 | op == 127 => {
-    let (r, rm) = fetch_modrm_evex(pfx, evex_full_disp_n(pfx));
-    let vl = evex_vl(pfx);
-    // SDM MOVDQA,VMOVDQA32/64: a memory operand must be aligned on a 16
-    // (EVEX.128)/32 (EVEX.256)/64 (EVEX.512) byte boundary or #GP is
-    // generated; the F3/F2 forms are VMOVDQU* and have no such rule.
-    match (mp, rm) { (MP_66, XRM_mem(m)) => check_alignment(m, vl / 8), _ => () };
     let eb : {8, 16, 32, 64} = if mp == MP_F2 then evex_elem_bw(pfx) else evex_elem(pfx);
-    let wm = evex_wmask(pfx, vl / eb);
-    if op == 111 then evex_write(r, wm, evex_masked_src(vl, rm, pfx, eb))
-    else evex_write_rm(rm, pfx, wm, read_simd(vl, r))
+    evex_move_packed(pfx, eb, mp == MP_66, op == 127)
   },
 
   // 0F DB: VPANDD/Q (66) / 0F EB: VPORD/Q (66) / 0F EF: VPXORD/Q (66)

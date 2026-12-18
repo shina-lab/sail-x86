@@ -145,15 +145,6 @@ function evex_masked_src(vl, src, pfx, eb) = match src {
   XRM_reg(xi) => ZMM[xi][vl - 1 .. 0],
 }
 
-// The aligned EVEX moves (VMOVAPS/PD, VMOVDQA32/64) check the alignment of
-// their memory operand whatever the writemask, also where it selects no
-// element: exception class E1 suppresses the #SS, #GP and #PF of an
-// "illegal address" for masked-off elements ("If fault suppression not
-// set, and ..."), but not the alignment #GP ("EVEX.512: Memory operand is
-// not 64-byte aligned", SDM Vol.2A Table 2-46), and APM MOVAPS says "A
-// memory operand that is not aligned causes a general-protection
-// exception" (Vol.4 p.284).  The handlers call check_alignment.
-
 struct Writemask('n : Int), 'n > 0 = {
   bits : bits('n),
   zeroing : bit,
@@ -207,6 +198,23 @@ function evex_wmask(pfx, n) =
     bits = evex_kmask64(pfx)[('n - 1)..0],
     zeroing = pfx.evex_z,
   }
+
+// VMOVAPS/PD and VMOVDQA32/64 require full-vector alignment for any
+// memory access. Both Intel and AMD skip that check when no lane is
+// selected. Use only the writemask bits that correspond to this VL and
+// element width, and still apply merging/zeroing to a masked-off load.
+val evex_move_packed : (Prefixes, {8, 16, 32, 64}, bool, bool) -> unit
+function evex_move_packed(pfx, eb, aligned, store) = {
+  let (r, rm) = fetch_modrm_evex(pfx, evex_full_disp_n(pfx));
+  let vl = evex_vl(pfx);
+  let wm = evex_wmask(pfx, vl / eb);
+  match rm {
+    XRM_mem(m) if aligned & wm.bits != zeros() => check_alignment(m, vl / 8),
+    _ => (),
+  };
+  if store then evex_write_rm(rm, pfx, wm, read_simd(vl, r))
+  else evex_write(r, wm, evex_masked_src(vl, rm, pfx, eb))
+}
 
 // Compress writes a contiguous prefix, not the positions selected in the
 // source mask. The remaining destination elements are merged or zeroed.

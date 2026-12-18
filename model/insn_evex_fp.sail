@@ -539,45 +539,8 @@ function dispatch_evex_fp(op, pfx) = {
     match dest { XRM_mem(m) => write_mem(m, src[127..64]), _ => raise_UD() }
   },
 
-  // 0F 28: VMOVAPS/VMOVAPD (EVEX load)
-  // SDM MOVAPS/MOVAPD: a memory operand must be aligned on a 16 (EVEX.128),
-  // 32 (EVEX.256) or 64 (EVEX.512) byte boundary or #GP is generated.
-  40 => {
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src2 = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-    let vl = evex_vl(pfx);
-    match src2 { XRM_mem(m) => check_alignment(m, vl / 8), _ => () };
-    let eb = evex_elem(pfx);
-    evex_write(dst, evex_wmask(pfx, vl / eb), evex_masked_src(vl, src2, pfx, eb))
-  },
-
-  // 0F 29: VMOVAPS/VMOVAPD (EVEX store)
-  41 => {
-    let modrm = fetch(1);
-    let src = evex_reg_idx(modrm, pfx);
-    let dest = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-    match dest {
-      XRM_reg(xi) => {
-        let dst = xi;
-        match pfx.evex_ll {
-          0 => if mp == MP_66 then evex_write(dst, evex_wmask(pfx, 2), read_simd(128, src))
-                 else evex_write(dst, evex_wmask(pfx, 4), read_simd(128, src)),
-          1 => if mp == MP_66 then evex_write(dst, evex_wmask(pfx, 4), read_simd(256, src))
-                 else evex_write(dst, evex_wmask(pfx, 8), read_simd(256, src)),
-          2 => if mp == MP_66 then evex_write(dst, evex_wmask(pfx, 8), ZMM[src])
-                 else evex_write(dst, evex_wmask(pfx, 16), ZMM[src]),
-          3 => raise_UD(),
-        }
-      },
-      XRM_mem(m) => {
-        let elem : {4, 8} = if mp == MP_66 then 8 else 4;
-        let nbytes : {16, 32, 64} = match pfx.evex_ll { 0 => 16, 1 => 32, 2 => 64 , 3 => { raise_UD(); 16 } };
-        check_alignment(m, nbytes);
-        evex_masked_mem_store(m, ZMM[src], pfx.evex_aaa, nbytes, elem)
-      },
-    }
-  },
+  // 0F 28/29: VMOVAPS/VMOVAPD
+  op if op == 40 | op == 41 => evex_move_packed(pfx, evex_elem(pfx), true, op == 41),
 
   // 0F 2A: VCVTSI2SS (F3) / VCVTSI2SD (F2) — scalar, GPR/mem to XMM
   // F3: {er}, F2/W1: {er}.  Outside 64-bit mode EVEX.W1 here and in the

@@ -445,28 +445,33 @@ void add_avx_mov_tests(std::vector<TestCase> &tests) {
           tests.push_back(std::move(f));
         }
       }
-      // The same under a writemask that selects no element: the alignment
-      // #GP is the one memory fault of class E1 without "If fault
-      // suppression not set" ("EVEX.512: Memory operand is not 64-byte
-      // aligned", SDM Vol.2A Table 2-46; APM Vol.4 MOVAPS: "A memory
-      // operand that is not aligned causes a general-protection
-      // exception").
+      // No active element means no alignment check. Contrast a mask
+      // outside VL with one selecting only the last element, which still
+      // requires full-vector alignment on both AMD and Intel.
       for (auto &a : al) {
-        for (int ll : {0, 2}) {
+        for (int ll = 0; ll <= 2; ll++) {
           Evex e; e.mm = 1; e.pp = a.pp; e.W = a.W; e.LL = ll; e.aaa = 1;
           for (bool store : {false, true}) {
             e.opcode = store ? a.store : a.load; e.reg = store ? 1 : 0;
             TestCase f; f.category = cat;
-            f.name = store ? std::format("Masked-off misaligned EVEX {} [rdi+1]{{k1}},{}1",
-                                         a.name, vl_name[ll])
-                           : std::format("Masked-off misaligned EVEX {} {}0{{k1}},[rdi+1]",
-                                         a.name, vl_name[ll]);
+            std::string move = store ? std::format("misaligned EVEX {} [rdi+1]{{k1}},{}1", a.name, vl_name[ll])
+                                     : std::format("misaligned EVEX {} {}0{{k1}},[rdi+1]", a.name, vl_name[ll]);
             f.code = store ? e.encode_mr_mem() : e.encode_rm_mem();
             f.initial = with_vector_inputs(src, 0x2);
             f.initial.rdi = DATA_ADDR + 1;
-            f.initial.kregs[1] = 0xFFFFFFFFFFFF0000ULL;
-            f.expect_fault = true; f.expected_vector = 13;
             f.init_data = fill;
+            f.name = "Masked-off " + move;
+            f.initial.kregs[1] = 0xFFFFFFFFFFFF0000ULL;
+            tests.push_back(f);
+
+            int lanes = (128 << ll) / (a.W ? 64 : 32);
+            f.name = "First unused bit " + move;
+            f.initial.kregs[1] = u64(1) << lanes;
+            tests.push_back(f);
+
+            f.name = "Last lane enabled " + move;
+            f.initial.kregs[1] = u64(1) << (lanes - 1);
+            f.expect_fault = true; f.expected_vector = 13;
             tests.push_back(std::move(f));
           }
         }
