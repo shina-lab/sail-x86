@@ -30,7 +30,7 @@ function mmx_exec_shift(op, eb, pfx) = {
   let modrm = fetch(1);
   let dst = unsigned(modrm[5..3]);
   let src = modrm_rm(modrm, pfx);
-  let c : nat = unsigned(mmx_read_rm(modrm, src)[63..0]);
+  let c = unsigned(mmx_read_rm(modrm, src)[63..0]);
   x87_ST[dst] = ones(16) @ (packed_uniform_shift(op, eb, x87_ST[dst][63..0], c))
 }
 
@@ -156,7 +156,7 @@ function dispatch_mmx(op, pfx) = {
     op if 113 <= op & op <= 115 => {
       let modrm = fetch(1);
       let dst = unsigned(modrm[2..0]);
-      let c : nat = unsigned(fetch(1));
+      let c = unsigned(fetch(1));
       let d : qword = x87_ST[dst][63..0];
       match (op, unsigned(modrm[5..3])) {
         (113, 2) => x87_ST[dst] = ones(16) @ (packed_uniform_shift(PS_Srl, 16, d, c)),

@@ -112,6 +112,18 @@ function pmaddwd_pair(a, b, c, d) =
 val packed_horiz : forall 'ew, 'ew in {16, 32, 64}.
   (PackedBinOp, int('ew), bits(128)) -> bits(64)
 
+// Shifting by the lane width gives zero for logical shifts and the
+// replicated sign for arithmetic shifts (SDM PSRL*, PSLL*, PSRA*).
+// Take the borrow from the full count before narrowing it, so large
+// counts with small low bytes still saturate.
+val packed_shift_count : forall 'n, 'n in {8, 16, 32, 64, 128}.
+  ({8, 16, 32, 64, 128}, bits('n)) -> range(0, 255)
+function packed_shift_count(eb, raw) = {
+  let limit = to_bits(8, eb);
+  let diff : bits('n + 1) = zero_extend(raw) - zero_extend(limit);
+  unsigned(blend(limit, raw[7..0], diff['n]))
+}
+
 // Per-element dispatch: applies the operation to one pair of elements.
 // Most ops work at eb in {8,16,32,64}; lane ops (PB_Pshufb etc.) work at eb=128.
 val packed_elem_op : forall 'eb, 'eb in {8, 16, 32, 64, 128}.
@@ -128,14 +140,9 @@ function packed_elem_op(op, a, b) = match op {
   PB_MinS     => { assert('eb <= 64); min_s(a, b) },
   PB_MaxS     => { assert('eb <= 64); max_s(a, b) },
   PB_Avg      => { assert('eb <= 64); avg(a, b) },
-  // Per-element shift counts (VPSRLV*, VPSRAV*, VPSLLV*; SDM Vol.2C): a
-  // count of at least the element width leaves 0, or for the arithmetic
-  // shift every bit equal to the sign bit.  Shifting by the raw lane value
-  // would build an intermediate as wide as the count.
-  PB_Srl      => if unsigned(b) >= 'eb then zeros() else a >> unsigned(b),
-  PB_Sra      => if unsigned(b) >= 'eb then (if a['eb - 1] == bitone then ones() else zeros())
-                 else a >>> unsigned(b),
-  PB_Sll      => if unsigned(b) >= 'eb then zeros() else a << unsigned(b),
+  PB_Srl      => a >> packed_shift_count('eb, b),
+  PB_Sra      => a >>> packed_shift_count('eb, b),
+  PB_Sll      => a << packed_shift_count('eb, b),
   PB_MulLow   => to_bits_truncate(signed(a) * signed(b)),
   PB_MulHighS => get_slice_int('eb, signed(a) * signed(b), 'eb),
   PB_MulHighU => get_slice_int('eb, unsigned(a) * unsigned(b), 'eb),
@@ -255,15 +262,9 @@ function packed_lane_imm_op(op, src, imm) = {
 enum PackedShiftOp = { PS_Srl, PS_Sra, PS_Sll }
 
 val packed_uniform_shift : forall 'vl 'eb, 'vl in {64, 128, 256, 512} & 'eb in {16, 32, 64, 128}.
-  (PackedShiftOp, int('eb), bits('vl), nat) -> bits('vl)
+  (PackedShiftOp, int('eb), bits('vl), range(0, 2 ^ 64 - 1)) -> bits('vl)
 function packed_uniform_shift(op, eb, src, count) = {
-  // A count greater than the element width leaves all 0s (PSRL*, PSLL*) or
-  // the sign bit in every position (PSRA*): SDM PSRLW/PSRLD/PSRLQ,
-  // PSLLW/PSLLD/PSLLQ, PSRAW/PSRAD/PSRAQ, Description.  Shifting by the
-  // width itself gives the same result, so clamp the count there; the
-  // 64-bit register count can otherwise exceed what the bitvector shift
-  // accepts.
-  let c : nat = if count > eb then eb else count;
+  let c = packed_shift_count(eb, to_bits(64, count));
   var r : bits('vl) = zeros();
   foreach (i from 0 to ('vl / 'eb - 1)) {
     let lo = i * 'eb;

@@ -139,7 +139,7 @@ function vex_exec_shift(op, eb, pfx) = {
   let modrm = fetch(1);
   let dst = modrm_xreg(modrm, pfx);
   let src = modrm_xrm(modrm, pfx);
-  let c : nat = unsigned(decode_vex_src(128, src)[63..0]);
+  let c = unsigned(decode_vex_src(128, src)[63..0]);
   let vl = vex_vl(pfx);
   write_simd(vl, dst, packed_uniform_shift(op, eb, read_simd(vl, pfx.vex_vvvv), c))
 }

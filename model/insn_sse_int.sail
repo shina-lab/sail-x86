@@ -39,7 +39,7 @@ function sse_exec_shift(op, shift_op, eb, pfx) = {
     let xreg = modrm_xreg(modrm, pfx);
     let src = modrm_xrm(modrm, pfx);
     let src_xmm : xmmword = decode_xmm_src(src);
-    let c : nat = unsigned(src_xmm[63..0]);
+    let c = unsigned(src_xmm[63..0]);
     ZMM[xreg][127..0] = packed_uniform_shift(shift_op, eb, read_simd(xreg), c)
   }
 }
@@ -540,7 +540,7 @@ function dispatch_2byte_sse_int(op, pfx) = {
       } else {
         let modrm = fetch(1);
         let xreg = xrm_reg(modrm_xrm(modrm, pfx));
-        let c : nat = unsigned(fetch(1));
+        let c = unsigned(fetch(1));
         let a : xmmword = read_simd(xreg);
         match (op, unsigned(modrm[5..3])) {
           // Group 12: word shifts

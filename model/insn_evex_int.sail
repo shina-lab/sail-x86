@@ -101,11 +101,6 @@ function packed_rotate(dir, eb, src, count) = {
   r
 }
 
-// Clamp a 64-bit shift count to range(0, 255), saturating at 255.
-val clamp_shift_bv64 : bits(64) -> range(0, 255)
-function clamp_shift_bv64(raw) =
-  unsigned(raw[7..0] | sign_extend(is_nonzero(raw[63..8])))
-
 // EVEX shift-by-xmm: count comes from low 64 bits of second source XMM.
 val evex_exec_shift_xmm : (PackedShiftOp, {16, 32, 64}, Prefixes) -> unit
 function evex_exec_shift_xmm(op, eb, pfx) = {
@@ -113,7 +108,7 @@ function evex_exec_shift_xmm(op, eb, pfx) = {
   let dst = evex_reg_idx(modrm, pfx);
   let src = modrm_xrm_evex(modrm, pfx, 16);
   let count_xmm : xmmword = evex_src(128, src);
-  let count = clamp_shift_bv64(count_xmm[63..0]);
+  let count = unsigned(count_xmm[63..0]);
   let vl = evex_vl(pfx);
   let nm : range(2, 32) = vl / eb; assert(nm == 2 | nm == 4 | nm == 8 | nm == 16 | nm == 32);
   evex_write(dst, evex_wmask(pfx, nm), packed_uniform_shift(op, eb, read_simd(vl, pfx.evex_vvvvv), count))
