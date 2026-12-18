@@ -107,6 +107,18 @@ function packed_cmp_pred(eb, a, b, pred) = {
   r
 }
 
+// The SSE3 and AVX forms apply the same operation to each 128-bit lane.
+val sse3_fp_op : (range(0, 255), MandatoryPrefix) -> PackedBinOp
+function sse3_fp_op(op, mp) = match (op, mp) {
+  (124, MP_F2) => PB_HorizFAddS,
+  (124, MP_66) => PB_HorizFAddD,
+  (125, MP_F2) => PB_HorizFSubS,
+  (125, MP_66) => PB_HorizFSubD,
+  (208, MP_F2) => PB_FAddSubS,
+  (208, MP_66) => PB_FAddSubD,
+  _ => raise_UD(),
+}
+
 val dispatch_2byte_sse_fp : (range(0, 255), Prefixes) -> unit
 function dispatch_2byte_sse_fp(op, pfx) = {
   match op {
@@ -646,31 +658,15 @@ function dispatch_2byte_sse_fp(op, pfx) = {
         },
       }
     },
-    // 0F 7C: HADDPS/HADDPD (SSE3)
-    124 => {
-      let mp = get_mandatory_prefix(pfx);
+    // 0F 7C/7D/D0: HADD, HSUB, ADDSUB
+    op if op == 124 | op == 125 | op == 208 => {
+      let binop = sse3_fp_op(op, get_mandatory_prefix(pfx));
       let modrm = fetch(1);
       let xreg = modrm_xreg(modrm, pfx);
-      let src = modrm_xrm(modrm, pfx);
-      let src_xmm : xmmword = decode_xmm_src(src);
-      match mp {
-        MP_F2 => ZMM[xreg][127..0] = packed_binop(PB_HorizFAddS, 128, read_simd(xreg), src_xmm),
-        MP_66 => ZMM[xreg][127..0] = packed_binop(PB_HorizFAddD, 128, read_simd(xreg), src_xmm),
-        _     => raise_UD(),
-      }
-    },
-    // 0F 7D: HSUBPS/HSUBPD (SSE3)
-    125 => {
-      let mp = get_mandatory_prefix(pfx);
-      let modrm = fetch(1);
-      let xreg = modrm_xreg(modrm, pfx);
-      let src = modrm_xrm(modrm, pfx);
-      let src_xmm : xmmword = decode_xmm_src(src);
-      match mp {
-        MP_F2 => ZMM[xreg][127..0] = packed_binop(PB_HorizFSubS, 128, read_simd(xreg), src_xmm),
-        MP_66 => ZMM[xreg][127..0] = packed_binop(PB_HorizFSubD, 128, read_simd(xreg), src_xmm),
-        _     => raise_UD(),
-      }
+      let src : xmmword = decode_xmm_src(modrm_xrm(modrm, pfx));
+      let _ = __take_fp_flags();
+      ZMM[xreg][127..0] = packed_binop(binop, 128, read_simd(xreg), src);
+      commit_sse_fp_flags()
     },
     // 0F C2: CMPPS/CMPPD/CMPSS/CMPSD xmm, xmm/m, imm8
     194 => {
@@ -687,19 +683,6 @@ function dispatch_2byte_sse_fp(op, pfx) = {
         MP_66   => ZMM[xreg][127..0] = packed_cmp_pred(64, a, src_xmm, pred),
         MP_F3   => ZMM[xreg][127..0] = a[127..32] @ cmp_pred(a[31..0], src_xmm[31..0], pred),
         MP_F2   => ZMM[xreg][127..0] = a[127..64] @ cmp_pred(a[63..0], src_xmm[63..0], pred),
-      }
-    },
-    // 0F D0: ADDSUBPS/ADDSUBPD (SSE3)
-    208 => {
-      let mp = get_mandatory_prefix(pfx);
-      let modrm = fetch(1);
-      let xreg = modrm_xreg(modrm, pfx);
-      let src = modrm_xrm(modrm, pfx);
-      let src_xmm : xmmword = decode_xmm_src(src);
-      match mp {
-        MP_F2 => ZMM[xreg][127..0] = packed_binop(PB_FAddSubS, 128, read_simd(xreg), src_xmm),
-        MP_66 => ZMM[xreg][127..0] = packed_binop(PB_FAddSubD, 128, read_simd(xreg), src_xmm),
-        _     => raise_UD(),
       }
     },
     _ => raise_UD(),

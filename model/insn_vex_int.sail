@@ -208,17 +208,11 @@ function dispatch_vex_0f_int(op, pfx) = {
     }
   },
 
-  // 0F 7C: VHADDPS (F2) / VHADDPD (66)
-  124 => match mp {
-    MP_F2 => vex_exec_binop(PB_HorizFAddS, 128, pfx),
-    MP_66 => vex_exec_binop(PB_HorizFAddD, 128, pfx),
-    _     => raise_UD(),
-  },
-  // 0F 7D: VHSUBPS (F2) / VHSUBPD (66)
-  125 => match mp {
-    MP_F2 => vex_exec_binop(PB_HorizFSubS, 128, pfx),
-    MP_66 => vex_exec_binop(PB_HorizFSubD, 128, pfx),
-    _     => raise_UD(),
+  // 0F 7C/7D/D0: VHADD, VHSUB, VADDSUB
+  op if op == 124 | op == 125 | op == 208 => {
+    let _ = __take_fp_flags();
+    vex_exec_binop(sse3_fp_op(op, mp), 128, pfx);
+    commit_sse_fp_flags()
   },
 
   // 0F 7E: VMOVD/VMOVQ xmm -> gpr/mem (66 prefix) / VMOVQ xmm,xmm/m64 (F3 prefix)
@@ -419,13 +413,6 @@ function dispatch_vex_0f_int(op, pfx) = {
     let sel : range(0, 7) = unsigned(imm[2..0]);
     let result : word = src[(16 * sel + 15) .. (16 * sel)];
     v(dst_gpr) = zero_extend(32, result)
-  },
-
-  // 0F D0: VADDSUBPS (F2) / VADDSUBPD (66) — alternating sub/add
-  208 => match mp {
-    MP_F2 => vex_exec_binop(PB_FAddSubS, 128, pfx),
-    MP_66 => vex_exec_binop(PB_FAddSubD, 128, pfx),
-    _     => raise_UD(),
   },
 
   // 0F D1-D3: VPSRLW/D/Q xmm/ymm, xmm/ymm, xmm/m128 (66 prefix) — shift by xmm count
