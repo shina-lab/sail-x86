@@ -1431,7 +1431,8 @@ u64 Model::z__f64_getmant(u64 a, u64 imm) {
 // the same rounding mode. Only the subtraction can report inexact.
 // The reduction of either infinity is +0, without an invalid operation.
 template <int ExpBits, int FracBits, typename Subtract>
-static u64 reduce_fp(u64 a, u64 imm, MXCSRState &state, Subtract sub) {
+static u64 reduce_fp(u64 a, u64 imm, MXCSRState &state, zVendor vendor,
+                     Subtract sub) {
   constexpr u64 inf = ((1ULL << ExpBits) - 1) << FracBits;
   constexpr u64 sign = 1ULL << (FracBits + ExpBits);
   if ((a & (sign - 1)) == inf) return 0;
@@ -1439,6 +1440,10 @@ static u64 reduce_fp(u64 a, u64 imm, MXCSRState &state, Subtract sub) {
   if ((a & (sign - 1)) > inf) return rounded; // NaN, already quieted
   const MXCSRState saved = state;
   if (!(imm & 4)) state.mxcsr = (state.mxcsr & ~0x6000) | ((imm & 3) << 13);
+  // VREDUCE cannot report underflow. Intel applies FTZ to the
+  // subtraction even when UM is clear. AMD follows the usual UM rule.
+  // FP16 ignores FTZ on both the input and the result.
+  if (ExpBits != 5 && vendor == zVendor_Intel) state.mxcsr |= 0x800;
   state.pending_flags = 0;
   const u64 result = sub(a, rounded);
   const u32 precision = state.pending_flags & 0x20;
@@ -1448,11 +1453,13 @@ static u64 reduce_fp(u64 a, u64 imm, MXCSRState &state, Subtract sub) {
 }
 
 u64 Model::z__f32_reduce(u64 a, u64 imm) {
-  return reduce_fp<8, 23>(a, imm, mxcsr_state, [this](u64 x, u64 y) { return z__f32_sub(x, y); });
+  return reduce_fp<8, 23>(a, imm, mxcsr_state, zvendor,
+                          [this](u64 x, u64 y) { return z__f32_sub(x, y); });
 }
 
 u64 Model::z__f64_reduce(u64 a, u64 imm) {
-  return reduce_fp<11, 52>(a, imm, mxcsr_state, [this](u64 x, u64 y) { return z__f64_sub(x, y); });
+  return reduce_fp<11, 52>(a, imm, mxcsr_state, zvendor,
+                           [this](u64 x, u64 y) { return z__f64_sub(x, y); });
 }
 
 // VFIXUPIMM (SDM Vol. 2C): imm8 selects exception reports independently
@@ -1934,7 +1941,8 @@ u64 Model::z__f16_getmant(u64 a, u64 imm) {
 }
 
 u64 Model::z__f16_reduce(u64 a, u64 imm) {
-  return reduce_fp<5, 10>(a, imm, mxcsr_state, [this](u64 x, u64 y) { return z__f16_sub(x, y); });
+  return reduce_fp<5, 10>(a, imm, mxcsr_state, zvendor,
+                          [this](u64 x, u64 y) { return z__f16_sub(x, y); });
 }
 
 } // namespace x86

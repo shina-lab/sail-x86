@@ -702,6 +702,29 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
     }
   }
 
+  // A tiny input reduces to itself before flushing. With FTZ set and
+  // UM clear, Intel flushes the result and AMD keeps it. Check the sign,
+  // precision flag, unmasked precision exception and its suppression.
+  for (bool w : {false, true}) {
+    for (bool scalar : {false, true}) {
+      const char *suffix = scalar ? (w ? "SD" : "SS") : (w ? "PD" : "PS");
+      Evex e{.mm = 3, .pp = 1, .W = w, .vvvv = scalar ? 1 : 0, .rm = 2,
+             .opcode = u8(scalar ? 0x57 : 0x56)};
+      for (u32 csr : {0x1780, 0x9F80, 0x9780, 0x8780, 0x97C0}) {
+        ArchState s;
+        s.mxcsr = csr;
+        s.xmm[2] = {};
+        s.xmm[2].q[0] = w ? 0x8000000000000001ULL : 0x0000000180000001ULL;
+        for (u8 imm : {0, 8}) {
+          TestCase tc{std::format("VREDUCE{} MXCSR={:#x} imm={}", suffix, csr, imm),
+                      "VREDUCE FTZ", e.encode_rr_imm(imm), s};
+          tc.may_fault = !(csr & 0x1000);
+          tests.push_back(tc);
+        }
+      }
+    }
+  }
+
   // VREDUCEPS: EVEX.66.0F3A.W0 56 /r ib
   // VREDUCEPD: EVEX.66.0F3A.W1 56 /r ib
   {
