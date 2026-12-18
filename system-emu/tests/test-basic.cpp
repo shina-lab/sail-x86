@@ -2305,6 +2305,31 @@ TEST(lmsw_preserves_pe_and_long_mode) {
 // Legacy state and interrupt returns
 // =========================================================================
 
+TEST(x87_host_environment) {
+  x86::Model model;
+  init_model(model);
+  model.zx87_init(UNIT);
+  model.z__f80_from_f64(&model.zx87_ST.data[0], 0x3FF8000000000000ULL); // 1.5
+
+  // Host rounds down and has IE set after 0/0. Guest rounds to nearest
+  // and sets PE instead. Restore the host environment before assertions.
+  u8 saved[108];
+  const u16 control = 0x077F;
+  asm volatile("fnsave %[saved]\n\t"
+               "fldcw %[cw]\n\t"
+               "fldz\n\tfldz\n\tfdivp\n\tfstp %%st(0)"
+               : [saved] "=&m"(saved) : [cw] "m"(control) : "memory");
+  const u64 rounded = model.z__f80_to_int32(model.zx87_ST.data[0]);
+  u16 cw, sw;
+  asm volatile("fnstcw %[cw]\n\tfnstsw %[sw]\n\tfrstor %[saved]"
+               : [cw] "=m"(cw), [sw] "=m"(sw) : [saved] "m"(saved) : "memory");
+  ASSERT_EQ(cw, control);
+  ASSERT_EQ(sw & 0x3F, 1);
+  ASSERT_EQ(rounded, 2u);
+  ASSERT_EQ(model.z__take_x87_flags(UNIT), 0x220u);
+  model.model_fini();
+}
+
 TEST(x87_numerical_status) {
   x86::Model model;
   init_model(model);
@@ -3606,6 +3631,7 @@ int main() {
 
   printf("\nIRET tests:\n");
   run_test_real_mode_iret_no_pop_sp_ss();
+  run_test_x87_host_environment();
   run_test_x87_numerical_status();
   run_test_x87_save_restore_large_memory_operand();
   run_test_real_mode_iret_with_nt();
