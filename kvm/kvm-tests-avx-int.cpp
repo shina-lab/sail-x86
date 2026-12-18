@@ -127,6 +127,24 @@ void add_avx_int_tests(std::vector<TestCase> &tests) {
       add_vok("VPSUBQ xmm,[rdi] misaligned", vex_bin(1, 0xFB, false), {1});
     }
 
+    // VPSHUFB shuffles within each 128-bit lane, with one mask bit per byte.
+    {
+      ArchState s;
+      fill_bytes(s.xmm[1], 1);
+      fill_bytes(s.xmm[2], 3);
+      add_int_binary("VPSHUFB", 2, 1, false, 0x00, s, 0xAAAAAAAA);
+      // Even with only the first byte selected, the rest of the
+      // memory operand can fault.
+      Evex e; e.mm = 2; e.pp = 1; e.opcode = 0x00; e.LL = 2; e.vvvv = 1; e.aaa = 1;
+      TestCase tc = {"VPSHUFB zmm0{k1},zmm1,[rdi] crosses page", cat, e.encode_rm_mem()};
+      tc.initial.rdi = GUEST_MEM_SIZE - 1;
+      tc.initial.kregs[1] = 1;
+      tc.enable_paging = true;
+      tc.expect_fault = true;
+      tc.expected_vector = 14;
+      tests.push_back(std::move(tc));
+    }
+
     // --- Saturating add/sub ---
     // VPADDSB: 66 0F EC, WIG   VPADDSW: 66 0F ED, WIG
     // VPSUBSB: 66 0F E8, WIG   VPSUBSW: 66 0F E9, WIG

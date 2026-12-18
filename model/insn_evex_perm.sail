@@ -219,7 +219,16 @@ function dispatch_evex_perm(op, pfx) = {
   },
 
   // 0F38 00: VPSHUFB (66) [BW]
-  0 => { if mp != MP_66 then raise_UD(); evex_exec_binop(PB_Pshufb, 128, pfx) },
+  0 => {
+    if mp != MP_66 then raise_UD();
+    let (dst, src) = fetch_modrm_evex(pfx, evex_full_disp_n(pfx));
+    let vl = evex_vl(pfx);
+    // VPSHUFB reads the full control vector and shuffles within 128-bit
+    // lanes. Each writemask bit selects one byte of the result.
+    let ctrl = evex_src(vl, src);
+    let data = read_simd(vl, pfx.evex_vvvvv);
+    evex_write(dst, evex_wmask(pfx, vl / 8), packed_binop(PB_Pshufb, 128, data, ctrl))
+  },
 
   // 0F38 75: VPERMI2B (66,W0) [VBMI] / VPERMI2W (66,W1) [BW]
   117 => {
