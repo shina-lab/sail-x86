@@ -472,7 +472,7 @@ void add_fp_edge_tests(std::vector<TestCase> &tests) {
     ArchState s;
     s.xmm[1] = xmm_from_u32(ONE, TWO, FOUR, QNAN);
     s.xmm[2] = xmm_from_u32(ONE, THREE, THREE, ONE);
-    for (int pred = 0; pred < 8; pred++) {
+    for (int pred = 0; pred < 32; pred++) {
       std::string n = std::format("vcmpps mixed pred{}", pred);
       add_xmm(n, {0xC5, 0xF0, 0xC2, 0xC2, (u8)pred}, s, 0x7);
     }
@@ -1768,5 +1768,48 @@ void add_fp_edge_tests(std::vector<TestCase> &tests) {
     status("vminpd quiet NaN raises invalid", min.encode_rr(), s);
     min.b = true;
     status("vminpd SAE suppresses invalid", min.encode_rr(), s);
+  }
+
+  // Check the sticky flags independently of the comparison result. A NaN
+  // prevents the denormal in the same pair from raising DE. Separate lanes
+  // can still raise IE and DE together.
+  cat = "FP compare status";
+  {
+    ArchState s;
+    s.mxcsr |= 4; // preexisting ZE
+    s.xmm[0] = xmm_from_u64(0x7FF8000000000001ULL, 0);
+    s.xmm[1] = xmm_from_u64(1, 0);
+    add_xmm("ucomisd qnan vs denormal", {0x66, 0x0F, 0x2E, 0xC1}, s, 0);
+    add_xmm("comisd qnan vs denormal", {0x66, 0x0F, 0x2F, 0xC1}, s, 0);
+    s.xmm[0] = xmm_from_u64(0x7FF0000000000001ULL, 0);
+    add_xmm("ucomisd snan vs denormal", {0x66, 0x0F, 0x2E, 0xC1}, s, 0);
+  }
+  {
+    ArchState s;
+    s.mxcsr |= 4;
+    s.xmm[1] = xmm_from_u32(0x7F800001, 1, 0x7FC00000, 0);
+    s.xmm[2] = {};
+    Evex cmp{.LL = 2, .aaa = 2, .reg = 1, .vvvv = 1, .rm = 2, .opcode = 0xC2};
+    for (int mask : {0, 1, 2, 3, 4}) {
+      s.kregs[2] = mask;
+      add_xmm(std::format("vcmpps quiet k2={}", mask), cmp.encode_rr_imm(0), s, 0);
+    }
+    s.kregs[2] = 3;
+    cmp.b = true;
+    add_xmm("vcmpps SAE", cmp.encode_rr_imm(0), s, 0);
+    s.rdi = DATA_ADDR;
+    tests.push_back({"vcmpps broadcast raises flags", cat, cmp.encode_rm_mem_imm(0), s,
+                     FL_ALL, 0, false, std::vector<u8>(4)});
+  }
+  {
+    // FP16 denormals are compared as-is even when MXCSR.DAZ is set.
+    ArchState s;
+    s.mxcsr |= 0x40;
+    s.xmm[1] = xmm_from_u64(1, 0);
+    s.xmm[2] = {};
+    Evex cmp{.mm = 3, .pp = 2, .reg = 1, .vvvv = 1, .rm = 2, .opcode = 0xC2};
+    add_xmm("vcmpsh DAZ denormal vs zero", cmp.encode_rr_imm(0), s, 0);
+    cmp.b = true;
+    add_xmm("vcmpsh SAE denormal vs zero", cmp.encode_rr_imm(0), s, 0);
   }
 }

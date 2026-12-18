@@ -743,9 +743,9 @@ function packed_compress_mem(eb, m, src, mask) = {
 // Sets ZF/PF/CF from comparison result, clears OF/SF/AF.
 // =========================================================================
 
-val set_eflags_fp_compare : forall 'n, 'n in {16, 32, 64, 80}. (bits('n), bits('n)) -> unit
-function set_eflags_fp_compare(a, b) = {
-  match fp_compare(a, b) {
+val set_eflags_fp_result : FPCompareResult -> unit
+function set_eflags_fp_result(result) = {
+  match result {
     FP_UNORDERED => { ZF = 0b1; PF = 0b1; CF = 0b1 },
     FP_GT        => { ZF = 0b0; PF = 0b0; CF = 0b0 },
     FP_LT        => { ZF = 0b0; PF = 0b0; CF = 0b1 },
@@ -753,3 +753,6 @@ function set_eflags_fp_compare(a, b) = {
   };
   OF = 0b0; SF = 0b0; AF = 0b0
 }
+
+val set_eflags_fp_compare : forall 'n, 'n in {16, 32, 64, 80}. (bits('n), bits('n)) -> unit
+function set_eflags_fp_compare(a, b) = set_eflags_fp_result(fp_compare(a, b))

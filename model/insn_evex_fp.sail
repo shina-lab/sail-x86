@@ -115,27 +115,30 @@ function avx_unpckhpd(vl, a, b) = {
   r
 }
 
-// FP compare predicate (5-bit imm8 for AVX/AVX-512 VCMPPS/VCMPPD)
-
-// Polymorphic compare-to-kmask for EVEX VCMPPS/VCMPPD
-val avx_vcmpps_kmask : forall 'vl, 'vl in {128, 256, 512}.
-  (implicit('vl), bits('vl), bits('vl), range(0, 31)) -> qword
-function avx_vcmpps_kmask(vl, a, b, pred) = {
-  var r : qword = zeros();
-  foreach (i from 0 to ('vl / 32 - 1)) {
-    r[i] = cmp_pred5(velem(32, a, i), velem(32, b, i), pred)
+// Mask both the result and the exception contribution of each lane.
+// EVEX.b requests SAE for a register and broadcast for a memory operand.
+val evex_compare : forall 'eb, 'eb in {16, 32, 64}.
+  (int('eb), bool, Prefixes, byte, XRM) -> unit
+function evex_compare(eb, scalar, pfx, modrm, src) = {
+  let dst = evex_kreg_dest(modrm);
+  let pred = fetch(1)[4..0];
+  let k = evex_kmask64(pfx);
+  let sae = pfx.evex_b & modrm[7..6] == 0b11;
+  let report : qword = k & sign_extend(~(bool_to_bit(sae)));
+  var result : qword = zeros();
+  if scalar then {
+    let a = read_simd(128, pfx.evex_vvvvv)[('eb - 1)..0];
+    let b = evex_masked_src(eb, src, pfx, eb);
+    result[0] = cmp_pred5(a, b, pred, report[0])
+  } else {
+    let vl = ll_to_vl(evex_sae_ll(pfx, src));
+    let a = read_simd(vl, pfx.evex_vvvvv);
+    let b = evex_masked_src(vl, src, pfx, eb);
+    foreach (i from 0 to (vl / eb - 1)) {
+      result[i] = cmp_pred5(velem(eb, a, i), velem(eb, b, i), pred, report[i])
+    }
   };
-  r
-}
-
-val avx_vcmppd_kmask : forall 'vl, 'vl in {128, 256, 512}.
-  (implicit('vl), bits('vl), bits('vl), range(0, 31)) -> qword
-function avx_vcmppd_kmask(vl, a, b, pred) = {
-  var r : qword = zeros();
-  foreach (i from 0 to ('vl / 64 - 1)) {
-    r[i] = cmp_pred5(velem(64, a, i), velem(64, b, i), pred)
-  };
-  r
+  write_kreg(dst, result & k)
 }
 
 // Cross-width packed conversions (32↔64)
@@ -668,38 +671,13 @@ function dispatch_evex_fp(op, pfx) = {
     }
   },
 
-  // 0F 2E: VUCOMISS (NP,W0) / VUCOMISD (66,W1) — compare scalars, set EFLAGS
-  46 => {
+  // 0F 2E/2F: VUCOMISS/VUCOMISD and VCOMISS/VCOMISD, with optional SAE
+  op if op == 46 | op == 47 => {
     let modrm = fetch(1);
     let dst = evex_reg_idx(modrm, pfx);
-    match mp {
-      MP_NONE => {
-        let src = modrm_xrm_evex(modrm, pfx, 4);
-        set_eflags_fp_compare(read_simd(128, dst)[31..0] : dword, decode_scalar_src(src))
-      },
-      MP_66 => {
-        let src = modrm_xrm_evex(modrm, pfx, 8);
-        set_eflags_fp_compare(read_simd(128, dst)[63..0] : qword, decode_scalar_src(src))
-      },
-      _ => raise_UD(),
-    }
-  },
-
-  // 0F 2F: VCOMISS (NP,W0) / VCOMISD (66,W1) — ordered compare scalars, set EFLAGS
-  47 => {
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    match mp {
-      MP_NONE => {
-        let src = modrm_xrm_evex(modrm, pfx, 4);
-        set_eflags_fp_compare(read_simd(128, dst)[31..0] : dword, decode_scalar_src(src))
-      },
-      MP_66 => {
-        let src = modrm_xrm_evex(modrm, pfx, 8);
-        set_eflags_fp_compare(read_simd(128, dst)[63..0] : qword, decode_scalar_src(src))
-      },
-      _ => raise_UD(),
-    }
+    let eb = evex_elem(pfx);
+    let src = modrm_xrm_evex(modrm, pfx, eb / 8);
+    simd_comi(eb, dst, src, op == 47, pfx.evex_b)
   },
 
   // 0F 58: VADDPS/PD/SS/SD (EVEX) — supports {er}
@@ -913,23 +891,8 @@ function dispatch_evex_fp(op, pfx) = {
   // k1{k2}: a result bit whose k2 bit is clear is zero (SDM CMPPS, CMPSS).
   194 => {
     let modrm = fetch(1);
-    let dst_k : range(0, 7) = evex_kreg_dest(modrm);
     let src = modrm_xrm_evex(modrm, pfx, evex_fp_disp_n(mp, pfx));
-    let imm = fetch(1);
-    let pred : range(0, 31) = unsigned(imm[4..0]);
-    let 'eb = evex_elem(pfx);
-    let k = evex_kmask64(pfx);
-    if mp == MP_F3 | mp == MP_F2 then {
-      let a = read_simd(128, pfx.evex_vvvvv)[('eb - 1)..0];
-      let bit0 : bit = cmp_pred5(a, evex_scalar_src(eb, src, pfx), pred) & k[0];
-      write_kreg(dst_k, zero_extend(bit0))
-    } else {
-      let vl = ll_to_vl(evex_sae_ll(pfx, src));
-      let a = read_simd(vl, pfx.evex_vvvvv);
-      let b = evex_masked_src(vl, src, pfx, eb);
-      let result : qword = if eb == 32 then avx_vcmpps_kmask(a, b, pred) else avx_vcmppd_kmask(a, b, pred);
-      write_kreg(dst_k, result & k)
-    }
+    evex_compare(evex_elem(pfx), mp == MP_F3 | mp == MP_F2, pfx, modrm, src)
   },
 
   // 0F C6: VSHUFPS (NP,W0) / VSHUFPD (66,W1)

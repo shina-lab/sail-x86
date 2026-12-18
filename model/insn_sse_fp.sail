@@ -45,6 +45,65 @@ function sse_exec_fp_unop(op, xreg, src_xmm, mp) = {
 // SSE floating-point dispatch
 // =========================================================================
 
+// Classifies one element against imm8 class bits:
+//   bit 0: QNaN, bit 1: +0, bit 2: -0, bit 3: +Inf,
+//   bit 4: -Inf, bit 5: Denormal, bit 6: Negative finite, bit 7: SNaN
+
+// VFPCLASS: classify IEEE 754 float against imm8 predicates.
+val fpclass : forall 'e 'f, 'e > 0 & 'f > 0 & 'e <= 64 & 'f <= 64.
+  (bit, bits('e), bits('f), byte) -> bit
+function fpclass(sign, exp, frac, imm) = {
+  let exp_all  : bit = is_zero(~(exp));
+  let exp_zero : bit = is_zero(exp);
+  let frac_nz  : bit = is_nonzero(frac);
+  let frac_zero : bit = ~(frac_nz);
+  let is_qnan  : bit = exp_all & frac_nz & frac['f - 1];
+  let is_snan  : bit = exp_all & frac_nz & ~(frac['f - 1]);
+  (imm[0] & is_qnan) |
+  (imm[1] & ~(sign) & exp_zero & frac_zero) |
+  (imm[2] & sign & exp_zero & frac_zero) |
+  (imm[3] & ~(sign) & exp_all & frac_zero) |
+  (imm[4] & sign & exp_all & frac_zero) |
+  (imm[5] & exp_zero & frac_nz) |
+  (imm[6] & sign & ~(exp_all) & ~(exp_zero & frac_zero)) |
+  (imm[7] & is_snan)
+}
+
+// Per-element fpclass: extract sign/exp/frac fields by element width.
+val fpclass_elem : forall 'eb, 'eb in {16, 32, 64}. (bits('eb), byte) -> bit
+function fpclass_elem(v, imm) = match 'eb {
+  16 => fpclass(v[15], v[14..10], v[9..0], imm),
+  32 => fpclass(v[31], v[30..23], v[22..0], imm),
+  64 => fpclass(v[63], v[62..52], v[51..0], imm),
+}
+
+// An unordered pair reports invalid for either SNaN, and for a QNaN
+// only with a signaling predicate. The other operand of an unordered
+// pair does not signal denormal. FP16 comparisons ignore DAZ.
+val simd_compare : forall 'n, 'n in {16, 32, 64}.
+  (bits('n), bits('n), bit, bit) -> FPCompareResult
+function simd_compare(a, b, signaling, report) = {
+  let result = fp_compare(a, b);
+  let mxcsr = __stmxcsr();
+  let snan = fpclass_elem(a, 0x80) | fpclass_elem(b, 0x80);
+  let unordered = snan | fpclass_elem(a, 0x01) | fpclass_elem(b, 0x01);
+  let denormal = fpclass_elem(a, 0x20) | fpclass_elem(b, 0x20);
+  let daz = if 'n == 16 then bitzero else mxcsr[6];
+  let ie = report & unordered & (signaling | snan);
+  let de = report & ~(unordered) & ~(daz) & denormal;
+  __ldmxcsr(mxcsr | zero_extend(de @ ie));
+  result
+}
+
+val simd_comi : forall 'eb, 'eb in {16, 32, 64}.
+  (int('eb), simd_idx, XRM, bool, bool) -> unit
+function simd_comi(eb, xreg, src, signaling, sae) = {
+  let a = read_simd(128, xreg)[('eb - 1)..0];
+  let b = decode_scalar_src(eb, src);
+  let result = simd_compare(a, b, bool_to_bit(signaling), ~(bool_to_bit(sae)));
+  set_eflags_fp_result(result)
+}
+
 // FP comparison predicate helpers (used by CMPPS/CMPPD/CMPSS/CMPSD and
 // EVEX VCMPPS/PD/SS/SD). SDM defines 32 predicates (imm8[4:0]).
 // Predicates 16-31 repeat 0-15 with signaling/quiet flipped (same results).
@@ -78,22 +137,18 @@ function eval_fp_predicate(r, pred) = {
   }
 }
 
-// SSE CMPPS/CMPPD: returns full-width mask (all-ones or all-zeros per element)
-val cmp_pred : forall 'n, 'n in {32, 64}. (bits('n), bits('n), bits(5)) -> bits('n)
-function cmp_pred(a, b, pred) =
-  match('n) {
-    32 => sign_extend(eval_fp_predicate(fp_compare(a, b), pred[3..0])),
-    64 => sign_extend(eval_fp_predicate(fp_compare(a, b), pred[3..0])),
-  }
+// The low four bits select the truth table. Predicates 1, 2, 5, 6,
+// 9, 10, 13 and 14 signal on QNaNs. Bit 4 reverses that choice.
+val cmp_pred5 : forall 'n, 'n in {16, 32, 64}.
+  (bits('n), bits('n), bits(5), bit) -> bit
+function cmp_pred5(a, b, pred, report) = {
+  let signaling = pred[0] ^ pred[1] ^ pred[4];
+  eval_fp_predicate(simd_compare(a, b, signaling, report), pred[3..0])
+}
 
-// EVEX VCMPPS/VCMPPD: returns 1 bit per element (for kmask)
-// pred[3:0] selects comparison; pred[4] only affects signaling (not modeled).
-val cmp_pred5 : forall 'n, 'n in {32, 64}. (bits('n), bits('n), range(0, 31)) -> bit
-function cmp_pred5(a, b, pred) =
-  match 'n {
-    32 => eval_fp_predicate(fp_compare(a, b), to_bits(4, pred % 16)),
-    64 => eval_fp_predicate(fp_compare(a, b), to_bits(4, pred % 16)),
-  }
+// Legacy and VEX compares return all ones or all zeros per element.
+val cmp_pred : forall 'n, 'n in {32, 64}. (bits('n), bits('n), bits(5)) -> bits('n)
+function cmp_pred(a, b, pred) = sign_extend(cmp_pred5(a, b, pred, bitone))
 
 // Packed FP compare with predicate: element-wise CMPPS/CMPPD
 val packed_cmp_pred : forall 'vl 'eb, 'vl in {128, 256} & 'eb in {32, 64}.
@@ -432,25 +487,14 @@ function dispatch_2byte_sse_fp(op, pfx) = {
       };
       commit_sse_fp_flags()
     },
-    // 0F 2E: UCOMISS/UCOMISD
-    46 => {
+    // 0F 2E/2F: UCOMISS/UCOMISD and COMISS/COMISD
+    op if op == 46 | op == 47 => {
       let mp = get_mandatory_prefix(pfx);
       let modrm = fetch(1);
       let xreg = modrm_xreg(modrm, pfx);
       let src = modrm_xrm(modrm, pfx);
-      if mp == MP_NONE
-      then set_eflags_fp_compare(read_simd(128, xreg)[31..0] : dword, decode_scalar_src(src))
-      else set_eflags_fp_compare(read_simd(128, xreg)[63..0] : qword, decode_scalar_src(src))
-    },
-    // 0F 2F: COMISS/COMISD
-    47 => {
-      let mp = get_mandatory_prefix(pfx);
-      let modrm = fetch(1);
-      let xreg = modrm_xreg(modrm, pfx);
-      let src = modrm_xrm(modrm, pfx);
-      if mp == MP_NONE
-      then set_eflags_fp_compare(read_simd(128, xreg)[31..0] : dword, decode_scalar_src(src))
-      else set_eflags_fp_compare(read_simd(128, xreg)[63..0] : qword, decode_scalar_src(src))
+      let eb : {32, 64} = if mp == MP_NONE then 32 else 64;
+      simd_comi(eb, xreg, src, op == 47, false)
     },
     // 0F 50: MOVMSKPS/MOVMSKPD
     80 => {

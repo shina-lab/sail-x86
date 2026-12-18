@@ -70,69 +70,6 @@ function vpternlog(a, b, c, imm) = {
   r
 }
 
-// AVX-512 opmask (k-register) operations
-
-// AVX-512 Mask Register (k*) Instructions
-//
-// These instructions operate on opmask registers k0-k7.
-// Opmask registers are defined in regs.sail as KREG[8].
-
-// KADD -- Add Mask Registers
-val cmp_pred5_f16 : (word, word, range(0, 31)) -> bit
-function cmp_pred5_f16(a, b, pred) = {
-  let r = fp_compare(a, b);
-  let unord : bit = match r { FP_UNORDERED => 0b1, _ => 0b0 };
-  let eq : bit = match r { FP_EQ => 0b1, _ => 0b0 };
-  let lt : bit = match r { FP_LT => 0b1, _ => 0b0 };
-  let gt : bit = match r { FP_GT => 0b1, _ => 0b0 };
-  let le : bit = lt | eq;
-  match pred {
-    0  => eq,                    // EQ_OQ
-    1  => lt,                    // LT_OS
-    2  => le,                    // LE_OS
-    3  => unord,                 // UNORD_Q
-    4  => ~(eq),                 // NEQ_UQ (true when unordered)
-    5  => ~(lt),                 // NLT_US (true when unordered)
-    6  => ~(le),                 // NLE_US (true when unordered)
-    7  => ~(unord),              // ORD_Q
-    8  => eq | unord,            // EQ_UQ
-    9  => lt | unord,            // NGE_US
-    10 => le | unord,            // NGT_US
-    11 => 0b0,                   // FALSE_OQ
-    12 => lt | gt,               // NEQ_OQ (false when unordered)
-    13 => gt | eq,               // GE_OS (false when unordered)
-    14 => gt,                    // GT_OS
-    15 => 0b1,                   // TRUE_UQ
-    16 => eq,                    // EQ_OS
-    17 => lt,                    // LT_OQ
-    18 => le,                    // LE_OQ
-    19 => unord,                 // UNORD_S
-    20 => ~(eq),                 // NEQ_US (true when unordered)
-    21 => ~(lt),                 // NLT_UQ (true when unordered)
-    22 => ~(le),                 // NLE_UQ (true when unordered)
-    23 => ~(unord),              // ORD_S
-    24 => eq | unord,            // EQ_US
-    25 => lt | unord,            // NGE_UQ
-    26 => le | unord,            // NGT_UQ
-    27 => 0b0,                   // FALSE_OS
-    28 => lt | gt,               // NEQ_OS (false when unordered)
-    29 => gt | eq,               // GE_OQ (false when unordered)
-    30 => gt,                    // GT_OQ
-    31 => 0b1,                   // TRUE_US
-  }
-}
-
-// VCMPPH → kmask: compare FP16 elements, return mask
-val avx_vcmpph_kmask : forall 'vl, 'vl in {128, 256, 512}.
-  (bits('vl), bits('vl), range(0, 31)) -> qword
-function avx_vcmpph_kmask(a, b, pred) = {
-  var r : qword = zeros();
-  foreach (i from 0 to ('vl / 16 - 1)) {
-    r[i] = cmp_pred5_f16(velem(16, a, i), velem(16, b, i), pred);
-  };
-  r
-}
-
 val avx_vpermq_imm_256 : (ymmword, byte) -> ymmword
 function avx_vpermq_imm_256(src, imm) = {
   var r : ymmword = zeros();
@@ -1373,33 +1310,11 @@ function dispatch_evex_imm(op, pfx) = {
   // 0F3A C2: VCMPPH (NP,W0) / VCMPSH (F3,W0) [FP16]
   194 => {
     if pfx.rex_w then raise_UD();
-    match mp {
-      MP_NONE => {
-        // VCMPPH: packed FP16 compare → kmask k1{k2}, xmm3/m128/m16bcst
-        // ...: Full tuple with 16-bit elements.  A result bit whose k2 bit
-        // is clear is zero (SDM VCMPPH).
-        let modrm = fetch(1);
-        let k_idx : range(0, 7) = evex_kreg_dest(modrm);
-        let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n_fp16(pfx));
-        let pred_byte = fetch(1);
-        let pred : range(0, 31) = unsigned(pred_byte[4..0]);
-        let vl = ll_to_vl(evex_sae_ll(pfx, src));  // {sae}
-        write_kreg(k_idx, avx_vcmpph_kmask(read_simd(vl, pfx.evex_vvvvv), evex_masked_src(vl, src, pfx, 16), pred) & evex_kmask64(pfx))
-      },
-      MP_F3 => {
-        // VCMPSH: scalar FP16 compare → kmask bit 0
-        let modrm = fetch(1);
-        let k_idx : range(0, 7) = evex_kreg_dest(modrm);
-        let src = modrm_xrm_evex(modrm, pfx, 2);
-        let pred_byte = fetch(1);
-        let pred : range(0, 31) = unsigned(pred_byte[4..0]);
-        let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-        let result : bit =
-          cmp_pred5_f16(src1[15..0], evex_scalar_src(16, src, pfx), pred) & evex_kmask64(pfx)[0];
-        write_kreg(k_idx, zero_extend(result))
-      },
-      _ => raise_UD(),
-    }
+    if mp != MP_NONE & mp != MP_F3 then raise_UD();
+    let modrm = fetch(1);
+    let disp_n = if mp == MP_F3 then 2 else evex_full_disp_n_fp16(pfx);
+    let src = modrm_xrm_evex(modrm, pfx, disp_n);
+    evex_compare(16, mp == MP_F3, pfx, modrm, src)
   },
 
   _ => raise_UD(),

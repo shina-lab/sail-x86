@@ -193,41 +193,6 @@ function avx_cvtpd2ph(n, src) = {
   r
 }
 
-// =========================================================================
-// FP16 FPCLASS helper (pure Sail bit manipulation)
-// Classifies a single FP16 value against imm8 class bits:
-//   bit 0: QNaN, bit 1: +0, bit 2: -0, bit 3: +Inf,
-//   bit 4: -Inf, bit 5: Denormal, bit 6: Negative finite, bit 7: SNaN
-// =========================================================================
-
-// VFPCLASS: classify IEEE 754 float against imm8 predicates.
-val fpclass : forall 'e 'f, 'e > 0 & 'f > 0 & 'e <= 64 & 'f <= 64.
-  (bit, bits('e), bits('f), byte) -> bit
-function fpclass(sign, exp, frac, imm) = {
-  let exp_all  : bit = is_zero(~(exp));
-  let exp_zero : bit = is_zero(exp);
-  let frac_nz  : bit = is_nonzero(frac);
-  let frac_zero : bit = ~(frac_nz);
-  let is_qnan  : bit = exp_all & frac_nz & frac['f - 1];
-  let is_snan  : bit = exp_all & frac_nz & ~(frac['f - 1]);
-  (imm[0] & is_qnan) |
-  (imm[1] & ~(sign) & exp_zero & frac_zero) |
-  (imm[2] & sign & exp_zero & frac_zero) |
-  (imm[3] & ~(sign) & exp_all & frac_zero) |
-  (imm[4] & sign & exp_all & frac_zero) |
-  (imm[5] & exp_zero & frac_nz) |
-  (imm[6] & sign & ~(exp_all) & ~(exp_zero & frac_zero)) |
-  (imm[7] & is_snan)
-}
-
-// Per-element fpclass: extract sign/exp/frac fields by element width.
-val fpclass_elem : forall 'eb, 'eb in {16, 32, 64}. (bits('eb), byte) -> bit
-function fpclass_elem(v, imm) = match 'eb {
-  16 => fpclass(v[15], v[14..10], v[9..0], imm),
-  32 => fpclass(v[31], v[30..23], v[22..0], imm),
-  64 => fpclass(v[63], v[62..52], v[51..0], imm),
-}
-
 // Packed fpclass: classify each element, return kmask.
 val packed_fpclass : forall 'vl 'eb, 'vl in {128, 256, 512} & 'eb in {16, 32, 64}.
   (int('eb), bits('vl), byte) -> qword
@@ -566,22 +531,13 @@ function dispatch_evex_map5(opcode, pfx) = {
       evex_end_rc(saved)
     },
 
-    // MAP5 0x2E: VUCOMISH (NP) — unordered compare scalar FP16, set EFLAGS
-    46 => {
+    // MAP5 2E/2F: VUCOMISH / VCOMISH, with optional SAE
+    op if op == 46 | op == 47 => {
       if mp != MP_NONE then raise_UD();
       let modrm = fetch(1);
       let src_reg = evex_reg_idx(modrm, pfx);
       let src = modrm_xrm_evex(modrm, pfx, 2);
-      set_eflags_fp_compare(read_simd(128, src_reg)[15..0] : word, decode_scalar_src(16, src))
-    },
-
-    // MAP5 0x2F: VCOMISH (NP) — ordered compare scalar FP16, set EFLAGS
-    47 => {
-      if mp != MP_NONE then raise_UD();
-      let modrm = fetch(1);
-      let src_reg = evex_reg_idx(modrm, pfx);
-      let src = modrm_xrm_evex(modrm, pfx, 2);
-      set_eflags_fp_compare(read_simd(128, src_reg)[15..0] : word, decode_scalar_src(16, src))
+      simd_comi(16, src_reg, src, op == 47, pfx.evex_b)
     },
 
     // MAP5 0x6E: VMOVW (66) — load 16-bit value to XMM low, zero-extend
