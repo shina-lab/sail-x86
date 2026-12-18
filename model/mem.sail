@@ -334,9 +334,9 @@ function check_seg_limit(seg, offset, access_size) = {
 // Then passes the linear address through paging (translate_addr).
 // =========================================================================
 
-// Translate a logical (segment, offset) pair to a linear address,
-// performing segment limit checking with the given access size.
-// Also applies the RIP-relative fixup if pending.
+// Translate a logical address and check the bytes of one data access.
+// For a masked operand, add the element offset after the RIP-relative
+// fixup so that it is included even when the base is relative to RIP.
 //
 // Linear address width (SDM Vol.1 §3.3.3):
 //   Long mode:        64-bit canonical linear addresses.
@@ -349,11 +349,10 @@ function check_seg_limit(seg, offset, access_size) = {
 //                     64-bit sum overflows past 4GB into unmapped
 //                     territory and every TLS load #PFs.
 //   Real/protected:   32-bit linear — same truncation.
-val seg_linear : (MemRef, int) -> qword
-function seg_linear(m, access_size) = {
-  // Apply RIP-relative fixup if pending (only in LongMode, where
-  // mod=00 rm=101 means [RIP+disp32])
-  let offset = if rip_rel_pending then decode_pos + rip_rel_disp else m.addr;
+val seg_linear_at : (MemRef, int, int) -> qword
+function seg_linear_at(m, byte_offset, access_size) = {
+  let base = if rip_rel_pending then decode_pos + rip_rel_disp else m.addr;
+  let offset = base + byte_offset;
   check_seg_limit(m.seg, offset, access_size);
   let linear : qword = offset + get_seg_base(m.seg);
   if cur_mode == LongMode then {
@@ -370,6 +369,9 @@ function seg_linear(m, access_size) = {
     zero_extend(linear[31..0])
   }
 }
+
+val seg_linear : (MemRef, int) -> qword
+function seg_linear(m, access_size) = seg_linear_at(m, 0, access_size)
 
 // Segmented memory read/write via MemRef (n is in bits; seg_linear takes bytes).
 function read_mem_ref(n, m) = read_mem_linear(seg_linear(m, n / 8), PT_Read)

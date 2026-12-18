@@ -939,19 +939,23 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   if (host_has(feature::CLWB))
     add_fault("clwb [rdi] non-canonical → #GP(0)", {0x66, 0x0F, 0xAE, 0x37},
               {.rdi = 0x0000800000000000ULL}, 13);
-  // The last canonical address of the low half is reachable (a #PF from
-  // the unmapped page, not #GP).
+  // The last page of the canonical low half is unmapped.
   {
-    TestCase tc;
-    tc.name = "mov rax,[rdi] canonical 0x00007FFFFFFFFFF8 → #PF";
-    tc.category = cat;
-    tc.code = {0x48, 0x8B, 0x07};
-    tc.initial = {.rdi = 0x00007FFFFFFFFFF8ULL};
-    tc.flags_mask = FL_ALL;
-    tc.expect_fault = true;
-    tc.expected_vector = 14;
-    tc.enable_paging = true;
-    tests.push_back(std::move(tc));
+    constexpr u64 boundary = 0x0000800000000000ULL;
+    auto at_boundary = [&](const std::string &name, std::vector<u8> code, ArchState init, int vec) {
+      add_fault(name, std::move(code), init, vec);
+      tests.back().enable_paging = true;
+    };
+    at_boundary("mov rax,[rdi] canonical 0x00007FFFFFFFFFF8 → #PF",
+                {0x48, 0x8B, 0x07}, {.rdi = boundary - 8}, 14);
+
+    // Selecting only the second dword skips the unmapped first dword
+    // and starts at a non-canonical address.
+    ArchState second = {.rbx = boundary - 4};
+    second.kregs[1] = 2;
+    second.xmm[0] = {};
+    at_boundary("vmovdqu32 [rbx]{k1},zmm0 second dword non-canonical → #GP(0)",
+                {0x62, 0xF1, 0x7E, 0x49, 0x7F, 0x03}, second, 13);
   }
 
   // 15x F3 + 90 = 16 bytes → #GP(0)

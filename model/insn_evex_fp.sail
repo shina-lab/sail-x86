@@ -261,25 +261,15 @@ function dispatch_evex_fp(op, pfx) = {
     let modrm = fetch(1);
     let dst = evex_reg_idx(modrm, pfx);
     let src2 = modrm_xrm_evex(modrm, pfx, evex_fp_disp_n(mp, pfx));
-    let is_mem : bool = match src2 { XRM_mem(_) => true, _ => false };
     match mp {
-      // VMOVUPS xmm1/ymm1/zmm1, xmm2/ymm2/zmm2/m128/m256/m512
+      // VMOVUPS/VMOVUPD
       MP_NONE => {
-        match pfx.evex_ll {
-          0 => evex_write(dst, evex_wmask(pfx, 4), evex_src(128, src2)),
-          1 => evex_write(dst, evex_wmask(pfx, 8), evex_src(256, src2)),
-          2 => evex_write(dst, evex_wmask(pfx, 16), evex_bcast_src(512, src2, pfx, 32)),
-          3 => raise_UD(),
-        }
+        let vl = evex_vl(pfx);
+        evex_write(dst, evex_wmask(pfx, vl / 32), evex_move_src(vl, src2, pfx, 32))
       },
-      // VMOVUPD xmm1/ymm1/zmm1, xmm2/ymm2/zmm2/m128/m256/m512
       MP_66 => {
-        match pfx.evex_ll {
-          0 => evex_write(dst, evex_wmask(pfx, 2), evex_src(128, src2)),
-          1 => evex_write(dst, evex_wmask(pfx, 4), evex_src(256, src2)),
-          2 => evex_write(dst, evex_wmask(pfx, 8), evex_bcast_src(512, src2, pfx, 64)),
-          3 => raise_UD(),
-        }
+        let vl = evex_vl(pfx);
+        evex_write(dst, evex_wmask(pfx, vl / 64), evex_move_src(vl, src2, pfx, 64))
       },
       // VMOVSS (scalar f32 load/move, EVEX)
       MP_F3 => {
@@ -337,7 +327,7 @@ function dispatch_evex_fp(op, pfx) = {
           },
           XRM_mem(m) => {
             let nbytes : {16, 32, 64} = match pfx.evex_ll { 0 => 16, 1 => 32, 2 => 64 , 3 => { raise_UD(); 16 } };
-            evex_masked_mem_store(m, ZMM[src], evex_kmask64(pfx), nbytes, 4)
+            evex_masked_mem_store(m, ZMM[src], pfx.evex_aaa, nbytes, 4)
           },
         }
       },
@@ -355,7 +345,7 @@ function dispatch_evex_fp(op, pfx) = {
           },
           XRM_mem(m) => {
             let nbytes : {16, 32, 64} = match pfx.evex_ll { 0 => 16, 1 => 32, 2 => 64 , 3 => { raise_UD(); 16 } };
-            evex_masked_mem_store(m, ZMM[src], evex_kmask64(pfx), nbytes, 8)
+            evex_masked_mem_store(m, ZMM[src], pfx.evex_aaa, nbytes, 8)
           },
         }
       },
@@ -610,7 +600,7 @@ function dispatch_evex_fp(op, pfx) = {
         let elem : {4, 8} = if mp == MP_66 then 8 else 4;
         let nbytes : {16, 32, 64} = match pfx.evex_ll { 0 => 16, 1 => 32, 2 => 64 , 3 => { raise_UD(); 16 } };
         check_alignment(m, nbytes);
-        evex_masked_mem_store(m, ZMM[src], evex_kmask64(pfx), nbytes, elem)
+        evex_masked_mem_store(m, ZMM[src], pfx.evex_aaa, nbytes, elem)
       },
     }
   },

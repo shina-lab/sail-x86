@@ -596,6 +596,36 @@ function packed_permute2(eb, t1, t2, idx) = {
   r
 }
 
+// Masked memory transfers access only the selected elements.
+val simd_masked_load : forall 'vl 'eb, 'vl in {128, 256, 512} & 'eb in {8, 16, 32, 64}.
+  (implicit('vl), MemRef, qword, int('eb)) -> bits('vl)
+function simd_masked_load(vl, m, mask, eb) = {
+  var result : bits('vl) = zeros();
+  foreach (i from 0 to ('vl / 'eb - 1)) {
+    if mask[i] == bitone then {
+      let lo = i * 'eb;
+      let addr = seg_linear_at(m, lo / 8, 'eb / 8);
+      result[(lo + 'eb - 1)..lo] = read_mem('eb, addr)
+    }
+  };
+  result
+}
+
+val simd_masked_store : (MemRef, zmmword, qword, int, int) -> unit
+function simd_masked_store(m, data, mask, nbytes, elem_bytes) = {
+  assert(elem_bytes > 0);
+  var off : int = 0;
+  var k : qword = mask;
+  while off < nbytes do {
+    if k[0] == bitone then {
+      let addr = seg_linear_at(m, off, elem_bytes);
+      write_mem(8 * elem_bytes, addr, get_slice_int(8 * elem_bytes, unsigned(data), off * 8))
+    };
+    off = off + elem_bytes;
+    k = k >> 1
+  }
+}
+
 // =========================================================================
 // Expand/compress: mask-driven scatter/gather within a vector
 // =========================================================================

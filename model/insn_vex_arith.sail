@@ -66,33 +66,23 @@ function vex_exec_unop(op, eb, pfx) = {
   write_simd(vl, dst, packed_unop(op, eb, decode_vex_src(src)))
 }
 
-// VMASKMOVPS load 128-bit: conditional load of dword lanes based on sign bit of mask
-val vex_maskmovps_load_128 : (xmmword, xmmword) -> xmmword
-function vex_maskmovps_load_128(mask, data) =
-  (data[127..96] & sign_extend(mask[127])) @
-  (data[95..64]  & sign_extend(mask[95])) @
-  (data[63..32]  & sign_extend(mask[63])) @
-  (data[31..0]   & sign_extend(mask[31]))
-
-val vex_maskmovps_load_256 : (ymmword, ymmword) -> ymmword
-function vex_maskmovps_load_256(mask, data) =
-  vex_maskmovps_load_128(mask[255..128], data[255..128]) @
-  vex_maskmovps_load_128(mask[127..0], data[127..0])
-
-// VMASKMOVPD load 128-bit: conditional load of qword lanes based on sign bit of mask
-val vex_maskmovpd_load_128 : (xmmword, xmmword) -> xmmword
-function vex_maskmovpd_load_128(mask, data) =
-  (data[127..64] & sign_extend(mask[127])) @
-  (data[63..0]   & sign_extend(mask[63]))
-
-val vex_maskmovpd_load_256 : (ymmword, ymmword) -> ymmword
-function vex_maskmovpd_load_256(mask, data) =
-  vex_maskmovpd_load_128(mask[255..128], data[255..128]) @
-  vex_maskmovpd_load_128(mask[127..0], data[127..0])
-
-// VMASKMOVPS store helpers: return (data_to_write, write_mask) pairs not needed;
-// we write individual dwords/qwords conditionally in the dispatch code.
-
+// VMASKMOVPS/PD and VPMASKMOVD/Q access only elements whose mask
+// sign bit is set.  Check each element at its own address and width.
+val vex_maskmov : (Prefixes, {32, 64}, bool) -> unit
+function vex_maskmov(pfx, eb, store) = {
+  let modrm = fetch(1);
+  let reg = modrm_xreg(modrm, pfx);
+  let m : MemRef = match modrm_xrm(modrm, pfx) {
+    XRM_mem(m) => m,
+    XRM_reg(_) => raise_UD(),
+  };
+  let vl = vex_vl(pfx);
+  var mask : qword = zeros();
+  foreach (i from 0 to (vl / eb - 1))
+    mask[i] = ZMM[pfx.vex_vvvv][(i + 1) * eb - 1];
+  if store then simd_masked_store(m, ZMM[reg], mask, vl / 8, eb / 8)
+  else write_simd(vl, reg, simd_masked_load(vl, m, mask, eb))
+}
 
 val dispatch_vex_0f38_arith : (range(0, 255), Prefixes) -> unit
 function dispatch_vex_0f38_arith(op, pfx) = {
@@ -519,50 +509,10 @@ function dispatch_vex_0f38_arith(op, pfx) = {
     write_simd(256, dst, packed_permute(32, src, ctrl))
   },
 
-  // 0F38 2C: VMASKMOVPS load / 0F38 2D: VMASKMOVPD load (VEX.128/256.66.0F38.W0)
-  op if op == 44 | op == 45 => {
+  // 0F38 2C/2D: VMASKMOVPS/PD load, 2E/2F: store
+  op if op >= 44 & op <= 47 => {
     if mp != MP_66 | pfx.vex_w then raise_UD();
-    let modrm = fetch(1);
-    let dst = modrm_xreg(modrm, pfx);
-    let src = modrm_xrm(modrm, pfx);
-    match src {
-      XRM_mem(m) => {
-        if pfx.vex_l then {
-          let mask : ymmword = read_simd(pfx.vex_vvvv);
-          let data : ymmword = read_mem(m);
-          write_simd(256, dst, if op == 44 then vex_maskmovps_load_256(mask, data)
-                                else vex_maskmovpd_load_256(mask, data))
-        } else {
-          let mask : xmmword = read_simd(pfx.vex_vvvv);
-          let data : xmmword = read_mem(m);
-          write_simd(128, dst, if op == 44 then vex_maskmovps_load_128(mask, data)
-                                else vex_maskmovpd_load_128(mask, data))
-        }
-      },
-      XRM_reg(_) => raise_UD(),
-    }
-  },
-
-  // 0F38 2E: VMASKMOVPS store / 0F38 2F: VMASKMOVPD store (VEX.128/256.66.0F38.W0)
-  // src = modrm_reg, mask = vvvv, dst = memory (RM_reg → #UD)
-  op if op == 46 | op == 47 => {
-    if mp != MP_66 | pfx.vex_w then raise_UD();
-    let eb : {32, 64} = if op == 46 then 32 else 64;
-    let modrm = fetch(1);
-    let src_idx = modrm_xreg(modrm, pfx);
-    let src2 = modrm_xrm(modrm, pfx);
-    match src2 {
-      XRM_reg(_) => raise_UD(),
-      XRM_mem(m) => {
-        let a = seg_linear(m, if pfx.vex_l then 32 else 16);
-        let n_elems : range(1, 8) = (if pfx.vex_l then 256 else 128) / eb;
-        foreach (i from 0 to 7) {
-          if i < n_elems & ZMM[pfx.vex_vvvv][(i + 1) * eb - 1] == 0b1 then
-            write_mem(eb, a + zero_extend(to_bits(64, i * (eb / 8))),
-                      ZMM[src_idx][((i + 1) * eb - 1) .. (i * eb)])
-        }
-      },
-    }
+    vex_maskmov(pfx, if op == 44 | op == 46 then 32 else 64, op >= 46)
   },
 
   // 0F38 45: VPSRLVD (W0) / VPSRLVQ (W1) (VEX.128/256.66.0F38)
@@ -651,110 +601,10 @@ function dispatch_vex_0f38_arith(op, pfx) = {
   // 0F38 37: VPCMPGTQ xmm/ymm, xmm/ymm, xmm/ymm/m (66 prefix)
   55 => { if mp != MP_66 then raise_UD(); vex_exec_binop(PB_CmpGt, 64, pfx) },
 
-  // 0F38 8C: VPMASKMOVD/Q (load) xmm/ymm, xmm/ymm, m (66 prefix)
-  140 => {
+  // 0F38 8C: VPMASKMOVD/Q load, 8E: store
+  op if op == 140 | op == 142 => {
     if mp != MP_66 then raise_UD();
-    let modrm = fetch(1);
-    let dst = modrm_xreg(modrm, pfx);
-    let src = modrm_xrm(modrm, pfx);
-    match src {
-      XRM_mem(m) => {
-        let a = seg_linear(m, if pfx.vex_l then 32 else 16);
-        let mask_idx = pfx.vex_vvvv;
-        match (pfx.vex_l, pfx.rex_w) {
-          // VPMASKMOVQ: qword elements
-          (true, true) => {
-            let mask : ymmword = read_simd(mask_idx);
-            var result : ymmword = zeros();
-            foreach (i from 0 to 3) {
-              if mask[(i * 64 + 63)] == 0b1 then
-                result[(i * 64 + 63) .. (i * 64)] = read_mem(64, a + to_bits(64, i * 8))
-            };
-            write_simd(256, dst, result)
-          },
-          (false, true) => {
-            let mask : xmmword = read_simd(mask_idx);
-            var result : xmmword = zeros();
-            foreach (i from 0 to 1) {
-              if mask[(i * 64 + 63)] == 0b1 then
-                result[(i * 64 + 63) .. (i * 64)] = read_mem(64, a + to_bits(64, i * 8))
-            };
-            write_simd(128, dst, result)
-          },
-          // VPMASKMOVD: dword elements
-          (true, false) => {
-            let mask : ymmword = read_simd(mask_idx);
-            var result : ymmword = zeros();
-            foreach (i from 0 to 7) {
-              if mask[(i * 32 + 31)] == 0b1 then
-                result[(i * 32 + 31) .. (i * 32)] = read_mem(32, a + to_bits(64, i * 4))
-            };
-            write_simd(256, dst, result)
-          },
-          (false, false) => {
-            let mask : xmmword = read_simd(mask_idx);
-            var result : xmmword = zeros();
-            foreach (i from 0 to 3) {
-              if mask[(i * 32 + 31)] == 0b1 then
-                result[(i * 32 + 31) .. (i * 32)] = read_mem(32, a + to_bits(64, i * 4))
-            };
-            write_simd(128, dst, result)
-          },
-        }
-      },
-      XRM_reg(_) => raise_UD(),
-    }
-  },
-
-  // 0F38 8E: VPMASKMOVD/Q (store) m, xmm/ymm, xmm/ymm (66 prefix)
-  142 => {
-    if mp != MP_66 then raise_UD();
-    let modrm = fetch(1);
-    let src = modrm_xreg(modrm, pfx);
-    let dest = modrm_xrm(modrm, pfx);
-    match dest {
-      XRM_mem(m) => {
-        let a = seg_linear(m, if pfx.vex_l then 32 else 16);
-        let mask_idx = pfx.vex_vvvv;
-        match (pfx.vex_l, pfx.rex_w) {
-          // VPMASKMOVQ: qword elements
-          (true, true) => {
-            let mask : ymmword = read_simd(mask_idx);
-            let data : ymmword = read_simd(src);
-            foreach (i from 0 to 3) {
-              if mask[(i * 64 + 63)] == 0b1 then
-                write_mem(64, a + to_bits(64, i * 8), data[(i * 64 + 63) .. (i * 64)])
-            }
-          },
-          (false, true) => {
-            let mask : xmmword = read_simd(mask_idx);
-            let data : xmmword = read_simd(src);
-            foreach (i from 0 to 1) {
-              if mask[(i * 64 + 63)] == 0b1 then
-                write_mem(64, a + to_bits(64, i * 8), data[(i * 64 + 63) .. (i * 64)])
-            }
-          },
-          // VPMASKMOVD: dword elements
-          (true, false) => {
-            let mask : ymmword = read_simd(mask_idx);
-            let data : ymmword = read_simd(src);
-            foreach (i from 0 to 7) {
-              if mask[(i * 32 + 31)] == 0b1 then
-                write_mem(32, a + to_bits(64, i * 4), data[(i * 32 + 31) .. (i * 32)])
-            }
-          },
-          (false, false) => {
-            let mask : xmmword = read_simd(mask_idx);
-            let data : xmmword = read_simd(src);
-            foreach (i from 0 to 3) {
-              if mask[(i * 32 + 31)] == 0b1 then
-                write_mem(32, a + to_bits(64, i * 4), data[(i * 32 + 31) .. (i * 32)])
-            }
-          },
-        }
-      },
-      XRM_reg(_) => raise_UD(),
-    }
+    vex_maskmov(pfx, vex_elem(pfx), op == 142)
   },
 
   // VGF2P8MULB: VEX.128/256.66.0F38.W0 CF /r — GFNI + AVX

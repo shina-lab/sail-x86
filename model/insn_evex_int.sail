@@ -168,15 +168,8 @@ function dispatch_evex_int(op, pfx) = {
     // (EVEX.128)/32 (EVEX.256)/64 (EVEX.512) byte boundary or #GP is
     // generated; the F3/F2 forms are VMOVDQU* and have no such rule.
     match (mp, src) { (MP_66, XRM_mem(m)) => check_alignment(m, vl / 8), _ => () };
-    let s = evex_src(vl, src);
-    // Element size depends on prefix: F2→byte/word, others→dword/qword
-    match mp {
-      MP_F2 => if pfx.rex_w
-               then evex_write(dst, evex_wmask(pfx, vl / 16), s)
-               else evex_write(dst, evex_wmask(pfx, vl / 8), s),
-      _     => { let eb = evex_elem(pfx);
-                 evex_write(dst, evex_wmask(pfx, vl / eb), s) },
-    }
+    let eb : {8, 16, 32, 64} = if mp == MP_F2 then evex_elem_bw(pfx) else evex_elem(pfx);
+    evex_write(dst, evex_wmask(pfx, vl / eb), evex_move_src(vl, src, pfx, eb))
   },
 
   // 0F 7F: VMOVDQA32/VMOVDQA64/VMOVDQU32/VMOVDQU64 (EVEX store)
@@ -192,14 +185,13 @@ function dispatch_evex_int(op, pfx) = {
         evex_write(xi, evex_wmask(pfx, nm), read_simd(vl, src))
       },
       XRM_mem(m) => {
-        let mask : qword = evex_kmask64(pfx);
         let elem_size : {1, 2, 4, 8} =
           if pfx.has_repne then (if pfx.rex_w then 2 else 1)
           else (if pfx.rex_w then 8 else 4);
         let nbytes : {16, 32, 64} = match pfx.evex_ll { 0 => 16, 1 => 32, 2 => 64 , 3 => { raise_UD(); 16 } };
         // SDM MOVDQA,VMOVDQA32/64 (66 prefix): #GP unless aligned to the operand size
         if get_mandatory_prefix(pfx) == MP_66 then check_alignment(m, nbytes);
-        evex_masked_mem_store(m, ZMM[src], mask, nbytes, elem_size)
+        evex_masked_mem_store(m, ZMM[src], pfx.evex_aaa, nbytes, elem_size)
       },
     }
   },

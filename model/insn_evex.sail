@@ -53,10 +53,10 @@ function fetch_modrm_evex(pfx, disp_n) = {
 // a vector (16/32/64), or the 2 to 32 bytes of a narrowing store
 // (VPMOV[S|US]QB/QW/QD/DB/DW/WB: Eighth/Quarter/Half Mem, SDM Vol.2
 // Table 2-35; VCVTPS2PH xmm/m64).
-val evex_masked_mem_store : (MemRef, zmmword, qword, int, int) -> unit
-function evex_masked_mem_store(m, data, mask, nbytes, elem_bytes) = {
-  if mask == ones() then {
-    // Fast path: no masking, write the whole operand.
+val evex_masked_mem_store : (MemRef, zmmword, kreg_idx, int, int) -> unit
+function evex_masked_mem_store(m, data, aaa, nbytes, elem_bytes) = {
+  if aaa == 0 then {
+    // Only an unmasked store checks the whole operand at once.
     match nbytes {
       64 => write_mem(m, data),
       32 => write_mem(256, m, data[255..0]),
@@ -65,25 +65,7 @@ function evex_masked_mem_store(m, data, mask, nbytes, elem_bytes) = {
       4  => write_mem(32, m, data[31..0]),
       _  => write_mem(16, m, data[15..0]),
     }
-  } else {
-    // Slow path: write only elements where the corresponding mask bit = 1
-    let addr = seg_linear(m, nbytes);
-    var off : int = 0;
-    var k : qword = mask;
-    while off < nbytes do {
-      if k[0] == 0b1 then {
-        var j : int = 0;
-        while j < elem_bytes do {
-          let idx : int = off + j;
-          assert(0 <= idx & idx < 512);
-          write_mem(addr + to_bits(64, idx), get_slice_int(8, unsigned(data), idx * 8));
-          j = j + 1;
-        }
-      };
-      off = off + elem_bytes;
-      k = k >> 1;
-    }
-  }
+  } else simd_masked_store(m, data, read_kreg(aaa), nbytes, elem_bytes)
 }
 
 // Convert an LL value (0-3) to vector length in bits.
@@ -158,6 +140,15 @@ function evex_kmask64(pfx) = {
   sign_extend(is_zero(to_bits(3, pfx.evex_aaa))) | read_kreg(pfx.evex_aaa)
 }
 
+// A masked move checks each selected memory element separately.  An
+// unmasked move checks the entire vector as one access.
+val evex_move_src : forall 'vl 'eb, 'vl in {128, 256, 512} & 'eb in {8, 16, 32, 64}.
+  (implicit('vl), XRM, Prefixes, int('eb)) -> bits('vl)
+function evex_move_src(vl, src, pfx, eb) = match src {
+  XRM_mem(m) if pfx.evex_aaa != 0 => simd_masked_load(vl, m, read_kreg(pfx.evex_aaa), eb),
+  _ => evex_src(vl, src),
+}
+
 // The aligned EVEX moves (VMOVAPS/PD, VMOVDQA32/64) check the alignment of
 // their memory operand whatever the writemask, also where it selects no
 // element: exception class E1 suppresses the #SS, #GP and #PF of an
@@ -207,7 +198,7 @@ function evex_write_rm(dst, pfx, wm, result) = match dst {
   XRM_mem(m)  => {
     let nbytes = 'vl / 8;
     let num_elems = length(wm.bits);
-    evex_masked_mem_store(m, zero_extend(result), evex_kmask64(pfx), nbytes, nbytes / num_elems)
+    evex_masked_mem_store(m, zero_extend(result), pfx.evex_aaa, nbytes, nbytes / num_elems)
   },
 }
 
