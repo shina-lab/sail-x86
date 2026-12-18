@@ -1953,39 +1953,21 @@ u64 Model::z__f16_sqrt(u64 a) {
   return r;
 }
 
-u64 Model::z__f16_min(u64 a, u64 b) {
-  a = f16_daz_bits(a, mxcsr_state.mxcsr);
-  b = f16_daz_bits(b, mxcsr_state.mxcsr);
-  u16 ua = (u16)a, ub = (u16)b;
+// A strict comparison selects the second operand on equality or NaN.
+// Return its original bits so that even a signaling NaN is unchanged.
+static u16 f16_minmax(u16 a, u16 b, bool maximum) {
   _Float16 ha, hb;
-  memcpy(&ha, &ua, 2);
-  memcpy(&hb, &ub, 2);
-  float fa = (float)ha, fb = (float)hb;
-  // MINPH: if either is NaN, return src2 (b); if both zero, return src2
-  if (__builtin_isnan(fa)) { return b; }
-  if (__builtin_isnan(fb)) { return a; }
-  if (fa == 0.0f && fb == 0.0f) { return b; }
-  _Float16 hr = fa < fb ? ha : hb;
-  u16 r;
-  memcpy(&r, &hr, 2);
-  return r;
+  memcpy(&ha, &a, 2);
+  memcpy(&hb, &b, 2);
+  return (maximum ? ha > hb : ha < hb) ? a : b;
+}
+
+u64 Model::z__f16_min(u64 a, u64 b) {
+  return f16_minmax(a, b, false);
 }
 
 u64 Model::z__f16_max(u64 a, u64 b) {
-  a = f16_daz_bits(a, mxcsr_state.mxcsr);
-  b = f16_daz_bits(b, mxcsr_state.mxcsr);
-  u16 ua = (u16)a, ub = (u16)b;
-  _Float16 ha, hb;
-  memcpy(&ha, &ua, 2);
-  memcpy(&hb, &ub, 2);
-  float fa = (float)ha, fb = (float)hb;
-  if (__builtin_isnan(fa)) { return b; }
-  if (__builtin_isnan(fb)) { return a; }
-  if (fa == 0.0f && fb == 0.0f) { return b; }
-  _Float16 hr = fa > fb ? ha : hb;
-  u16 r;
-  memcpy(&r, &hr, 2);
-  return r;
+  return f16_minmax(a, b, true);
 }
 
 // FP16 FMA

@@ -127,6 +127,27 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     }
   }
 
+  // MIN and MAX take the second operand for an unordered comparison
+  // or equal zeros. Include a signaling NaN and both subnormal signs.
+  for (bool daz : {false, true}) {
+    ArchState s;
+    s.mxcsr = 0x1F80 | (daz ? 0x40 : 0);
+    u16 a[] = {0x3C00, 0x7E13, 0xFE05, 0x3C00, 0, 0x8000, 1, 0x8001};
+    u16 b[] = {0xFFFF, 0x3C00, 0x7E02, 0x7C07, 0x8000, 0, 0, 0};
+    memcpy(s.xmm[1].q, a, sizeof(a));
+    memcpy(s.xmm[2].q, b, sizeof(b));
+    Evex e; e.mm = 5; e.vvvv = 1; e.rm = 2;
+    for (bool scalar : {false, true}) {
+      e.pp = scalar ? 2 : 0;
+      for (bool max : {false, true}) {
+        e.opcode = max ? 0x5F : 0x5D;
+        auto name = std::format("V{}{} special DAZ={}", max ? "MAX" : "MIN",
+                                scalar ? "SH" : "PH", daz);
+        tests.push_back({name, cat, e.encode_rr(), s, FL_ALL, 0x7, false});
+      }
+    }
+  }
+
   // VSQRTPH: EVEX.NP.MAP5.W0 51 /r (unary), perfect squares.
   {
     ArchState s;
