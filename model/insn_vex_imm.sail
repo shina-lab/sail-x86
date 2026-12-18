@@ -274,17 +274,9 @@ function dispatch_vex_0f3a(opcode, pfx) = {
     __ldmxcsr(__stmxcsr() | zero_extend(flags))
   },
 
-  // 0F3A 20/22: VPINSRB / VPINSRD/Q — VEX.128.  Outside 64-bit mode the SDM
-  // says both "Attempt to execute VPINSRQ in non-64-bit mode will cause
-  // #UD" and "VEX.W/EVEX.W in non-64 bit is ignored; the instructions
-  // behaves as if the W0 version is used" (PINSRB/PINSRD/PINSRQ).  The
-  // model takes the second, which §2.3.5.5 states for every AVX form of a
-  // legacy instruction whose REX.W promotes a GPR operand ("In 32-bit
-  // modes for these instructions, VEX.W is silently ignored") and the APM
-  // for this one ("VPINSRD xmm, reg32/mem32, xmm, imm8 C4 RXB.03
-  // x.1111.0.01", "only available in non-64-bit modes", Vol.4 VPINSRD):
-  // VEX.W1 is VPINSRD there (and VPEXTRQ, 0F3A 16, VPEXTRD, as both
-  // manuals say).
+  // 0F3A 20/22: VPINSRB / VPINSRD/Q. In compatibility mode Intel
+  // ignores VEX.W (SDM Vol.2A §2.3.5.5), while Zen 4 raises #UD for
+  // the W1 form of VPINSRD, as checked by vex_forms_0f3a.
   op if op == 32 | op == 34 => {
     if pfx.vex_l then raise_UD();
     let modrm = fetch(1);

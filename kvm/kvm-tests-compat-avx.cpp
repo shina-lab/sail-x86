@@ -187,20 +187,22 @@ void add_compat_avx_tests(std::vector<TestCase> &tests) {
     // VPINSRD/Q, CVTSI2SS/SD, CVTSS2SI, CVTSD2SI ...).  The APM's rows
     // outside 64-bit mode have "x" for W, but W0 for VCVTSI2SS ("0.src.X.10")
     // and W1 with opcode 6E for the VMOVD store; VPINSRQ is the SDM's
-    // conflict (EITHER, above).
+    // conflict (above). Zen 4 raises #UD on VEX.W1 VPEXTRQ and VPINSRQ
+    // in this mode, but runs their EVEX forms.
     {
       ArchState s = g;
       s.rax = 0x0000000180000000;  // a negative EAX, a positive RAX
       s.xmm[1].set<double>(0, 3e9);  // fits in 64 bits, not in 32
       s.xmm[3].set<float>(0, 3e9f);
       struct Gpr { const char *name; int mm, pp; u8 op; int reg, vvvv, rm, imm; Outcome outcome; };
-      static const Gpr gprs[] = {
+      const Outcome extract_insert = amd_host() ? UD : DONE;
+      const Gpr gprs[] = {
         {"vmovq xmm0,eax", 1, 1, 0x6E, 0, 0, 0, -1, EITHER},
         {"vmovq eax,xmm1", 1, 1, 0x7E, 1, 0, 0, -1, EITHER},
-        {"vpextrq eax,xmm1,1", 3, 1, 0x16, 1, 0, 0, 1, DONE},
-        {"vpextrq eax,xmm1,3", 3, 1, 0x16, 1, 0, 0, 3, DONE},
-        {"vpinsrq xmm0,xmm1,eax,1", 3, 1, 0x22, 0, 1, 0, 1, EITHER},
-        {"vpinsrq xmm0,xmm1,eax,3", 3, 1, 0x22, 0, 1, 0, 3, EITHER},
+        {"vpextrq eax,xmm1,1", 3, 1, 0x16, 1, 0, 0, 1, extract_insert},
+        {"vpextrq eax,xmm1,3", 3, 1, 0x16, 1, 0, 0, 3, extract_insert},
+        {"vpinsrq xmm0,xmm1,eax,1", 3, 1, 0x22, 0, 1, 0, 1, extract_insert},
+        {"vpinsrq xmm0,xmm1,eax,3", 3, 1, 0x22, 0, 1, 0, 3, extract_insert},
         {"vcvtsi2sd xmm0,xmm1,eax", 1, 3, 0x2A, 0, 1, 0, -1, DONE},
         {"vcvtsi2ss xmm0,xmm1,eax", 1, 2, 0x2A, 0, 1, 0, -1, EITHER},
         {"vcvtsd2si eax,xmm1", 1, 3, 0x2D, 0, 0, 1, -1, DONE},

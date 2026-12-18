@@ -502,14 +502,18 @@ function vex_forms_0f3a(op, mp) = match (op, mp) {
   // VPEXTRB, VPEXTRW and VPINSRB: as VPINSRW, W0 but VEX.W1 is ignored.
   (0x14, MP_66)    => vex_form(VEX_L0, VEX_WIG, VEX_V1111, VEX_RM), // VPEXTRB
   (0x15, MP_66)    => vex_form(VEX_L0, VEX_WIG, VEX_V1111, VEX_RM), // VPEXTRW
-  (0x16, MP_66)    => vex_form(VEX_L0, VEX_W0 | VEX_W1, VEX_V1111, VEX_RM), // VPEXTRD, VPEXTRQ
+  // Outside 64-bit mode Intel ignores VEX.W on VPEXTRD and VPINSRD.
+  // Zen 4 rejects W1 on these VEX forms, for both registers and memory.
+  (0x16, MP_66)    => vex_form(VEX_L0, if vendor == Vendor_AMD & cur_mode != LongMode
+                                then VEX_W0 else VEX_WIG, VEX_V1111, VEX_RM), // VPEXTRD, VPEXTRQ
   (0x17, MP_66)    => vex_form(VEX_L0, VEX_WIG, VEX_V1111, VEX_RM), // VEXTRACTPS
   (0x18, MP_66)    => vex_form(VEX_L1, VEX_W0, VEX_VVVV, VEX_RM), // VINSERTF128
   (0x19, MP_66)    => vex_form(VEX_L1, VEX_W0, VEX_V1111, VEX_RM), // VEXTRACTF128
   (0x1D, MP_66)    => vex_form(VEX_L0 | VEX_L1, VEX_W0, VEX_V1111, VEX_RM), // VCVTPS2PH
   (0x20, MP_66)    => vex_form(VEX_L0, VEX_WIG, VEX_VVVV, VEX_RM), // VPINSRB
   (0x21, MP_66)    => vex_form(VEX_L0, VEX_WIG, VEX_VVVV, VEX_RM), // VINSERTPS
-  (0x22, MP_66)    => vex_form(VEX_L0, VEX_W0 | VEX_W1, VEX_VVVV, VEX_RM), // VPINSRD, VPINSRQ
+  (0x22, MP_66)    => vex_form(VEX_L0, if vendor == Vendor_AMD & cur_mode != LongMode
+                                then VEX_W0 else VEX_WIG, VEX_VVVV, VEX_RM), // VPINSRD, VPINSRQ
   (0x30, MP_66)    => vex_form(VEX_L0, VEX_W0 | VEX_W1, VEX_V1111, VEX_REG), // KSHIFTRB, KSHIFTRW
   (0x31, MP_66)    => vex_form(VEX_L0, VEX_W0 | VEX_W1, VEX_V1111, VEX_REG), // KSHIFTRD, KSHIFTRQ
   (0x32, MP_66)    => vex_form(VEX_L0, VEX_W0 | VEX_W1, VEX_V1111, VEX_REG), // KSHIFTLB, KSHIFTLW
