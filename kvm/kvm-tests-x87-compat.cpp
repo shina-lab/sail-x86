@@ -70,6 +70,17 @@ void add_x87_compat_tests(std::vector<TestCase> &tests) {
     }
   }
 
+  // DB E0 leaves the preceding instruction's pointers alone. A masked
+  // stack underflow still records FOP on AMD. The second sequence also
+  // checks that FNSAVE retains the address of the last memory operand.
+  for (bool compat32 : {false, true}) {
+    add_state("fucom st(7); obsolete NOP DB e0", {0xDD, 0xE7, 0xDB, 0xE0},
+              0x037F, 0, 0xFFFF, compat32, 0);
+    add_state("fld [rdi]; fld1; obsolete NOP DB e0",
+              {0xDD, 0x07, 0xD9, 0xE8, 0xDB, 0xE0},
+              0x037F, 0, 0xFFFF, compat32, 0);
+  }
+
   // Exercise all seven ordinary aliases and their canonical counterparts.
   // All eight registers contain distinct values (including zero and
   // negative numbers). Rotating TOP catches physical/logical-index errors;
