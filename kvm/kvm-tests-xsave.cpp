@@ -82,10 +82,9 @@ void add_xsave_tests(std::vector<TestCase> &tests) {
   // 1F80H" and "saves all of state component 1" (Vol.1 §13.10); the APM
   // has XSTATE_BV = "the logical AND of the RFBM and XINUSE bitmaps" and
   // no MXCSR rule (Vol.4 XSAVEC p.1776), and XINUSE[1] may be either value
-  // for XMM registers in their initial configuration.  So the bit and the
-  // component (MXCSR, MXCSR_MASK and the XMM registers) are open, as in
-  // the model; the rest of the image is compared.  The page starts as EEh,
-  // so the bytes XSAVEC leaves show.
+  // for XMM registers in their initial configuration. Compare the bit
+  // and the entire component together. The page starts as EEh to make
+  // the difference between writing and skipping a component visible.
   if (xsave && host_has(XSAVEC)) {
     ArchState s = with_xsave_vector_inputs({}, 0x2);
     s.rflags = initial_flags();
@@ -96,9 +95,6 @@ void add_xsave_tests(std::vector<TestCase> &tests) {
     tests.push_back({"xsavec [rdi] mask SSE (XMM registers 0, MXCSR 7F80H)", cat,
                       {0x0F, 0xC7, 0x27},             // XSAVEC [RDI]
                       s, FL_ALL, 0, false, std::vector<u8>(0x1000, 0xEE), 0});
-    tests.back().data_undefined.push_back({0x200, 0x02});
-    for (u16 j = 0x18; j < 0x20; j++) tests.back().data_undefined.push_back({j, 0xFF});
-    for (u16 j = 0xA0; j < 0x1A0; j++) tests.back().data_undefined.push_back({j, 0xFF});
   }
 
   // =====================================================================
@@ -117,9 +113,9 @@ void add_xsave_tests(std::vector<TestCase> &tests) {
 
   // XGETBV ECX=1: XCR0 AND XINUSE, where XINUSE[i] is 1 for a component
   // out of its initial configuration and either value for one in it
-  // (SDM Vol.1 §13.6; APM Vol.4 XGETBV p.1763).  The bits of the
-  // components left initial are masked, EAX[1] with MXCSR 7F80H as well:
-  // the SDM sets it "if XCR0[1] = 1 and MXCSR does not have its RESET
+  // (SDM Vol.1 §13.6, APM Vol.4 XGETBV p.1763). Compare the full bitmap,
+  // including EAX[1] with MXCSR 7F80H. The SDM sets that bit
+  // "if XCR0[1] = 1 and MXCSR does not have its RESET
   // value of 1F80H", the APM has no such rule.  ECX = 1 needs
   // CPUID.(0DH,1):EAX[2] (SDM Vol.2D XGETBV p.6-35).
   if (xsave && host_has(XGETBV1)) {
@@ -132,7 +128,6 @@ void add_xsave_tests(std::vector<TestCase> &tests) {
     tc.code = {0xD9, 0xE8, 0x0F, 0x01, 0xD0};
     tc.initial = s;
     tc.flags_mask = FL_ALL;
-    tc.undefined.gpr[0] = 0xFFFFFFFC;
     tests.push_back(tc);
 
     s = ArchState{};
@@ -141,7 +136,6 @@ void add_xsave_tests(std::vector<TestCase> &tests) {
     tc.name = "xgetbv ecx=1 (XMM registers 0, MXCSR 7F80H)";
     tc.code = {0x0F, 0x01, 0xD0};
     tc.initial = s;
-    tc.undefined.gpr[0] = 0xFFFFFFFF;
     tests.push_back(tc);
   }
 
