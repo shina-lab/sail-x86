@@ -413,12 +413,12 @@ void add_avx_int_tests(std::vector<TestCase> &tests) {
     // VPABSW: 66 0F38 1D, WIG
     // VPABSD: 66 0F38 1E, W0
     // VPABSQ: 66 0F38 1F, W1
-    auto add_unary = [&](const char *name, int mm, int pp, bool W, u8 opcode,
-                          ArchState s, u32 kmask) {
-      Evex e;
-      e.mm = mm; e.pp = pp; e.W = W; e.opcode = opcode;
-      e.reg = 0; e.vvvv = 0; e.rm = 1;  // unary: no vvvv source
+    auto add_unary = [&](const char *name, int bytes, bool W, u8 opcode,
+                         ArchState s, u32 kmask) {
+      Evex e; e.mm = 2; e.pp = 1; e.W = W; e.opcode = opcode; e.rm = 1;
       add_evex_rr_tests(tests, cat, name, e, s, 0x2, kmask);
+      e.LL = 2;
+      add_evex_page_tests(tests, cat, name, e, GUEST_MEM_SIZE - bytes, 1, 2);
     };
 
     {
@@ -426,28 +426,28 @@ void add_avx_int_tests(std::vector<TestCase> &tests) {
       // Mix of positive and negative values
       for (int i = 0; i < 64; i++) ((int8_t *)s.xmm[1].q)[i] = -64 + i;
       for (int i = 0; i < 8; i++) s.xmm[0].q[i] = 0xDEADDEADDEADDEAD;
-      add_unary("VPABSB", 2, 1, false, 0x1C, s, 0xAAAAAAAA);
+      add_unary("VPABSB", 1, false, 0x1C, s, 0xAAAAAAAA);
       add_vok("VPABSB xmm,[rdi] misaligned", vex38_un(1, 0x1C, false));
     }
     {
       ArchState s;
       for (int i = 0; i < 32; i++) s.xmm[1].set<int16_t>(i, -16000 + i * 1000);
       for (int i = 0; i < 8; i++) s.xmm[0].q[i] = 0xDEADDEADDEADDEAD;
-      add_unary("VPABSW", 2, 1, false, 0x1D, s, 0x55555555);
+      add_unary("VPABSW", 2, false, 0x1D, s, 0x55555555);
       add_vok("VPABSW xmm,[rdi] misaligned", vex38_un(1, 0x1D, false));
     }
     {
       ArchState s;
       for (int i = 0; i < 16; i++) s.xmm[1].set<int32_t>(i, -8000 + i * 1000);
       for (int i = 0; i < 8; i++) s.xmm[0].q[i] = 0xDEADDEADDEADDEAD;
-      add_unary("VPABSD", 2, 1, false, 0x1E, s, 0xAAAA);
+      add_unary("VPABSD", 4, false, 0x1E, s, 0xAAAA);
       add_vok("VPABSD xmm,[rdi] misaligned", vex38_un(1, 0x1E, false));
     }
     {
       ArchState s;
       for (int i = 0; i < 8; i++) s.xmm[1].q[i] = (u64)((int64_t)(-4000) + i * 1000);
       for (int i = 0; i < 8; i++) s.xmm[0].q[i] = 0xDEADDEADDEADDEAD;
-      add_unary("VPABSQ", 2, 1, true, 0x1F, s, 0x55);
+      add_unary("VPABSQ", 8, true, 0x1F, s, 0x55);
     }
 
     // VPOPCNTB: 66 0F38 54, W0  VPOPCNTW: 66 0F38 54, W1
@@ -457,16 +457,16 @@ void add_avx_int_tests(std::vector<TestCase> &tests) {
       fill_bytes(s.xmm[1], 0);
       for (int i = 0; i < 8; i++) s.xmm[0].q[i] = 0xDEADDEADDEADDEAD;
 
-      add_unary("VPOPCNTB", 2, 1, false, 0x54, s, 0xAAAAAAAA);
-      add_unary("VPOPCNTW", 2, 1, true,  0x54, s, 0x55555555);
+      add_unary("VPOPCNTB", 1, false, 0x54, s, 0xAAAAAAAA);
+      add_unary("VPOPCNTW", 2, true,  0x54, s, 0x55555555);
     }
     {
       ArchState s;
       fill_dwords(s.xmm[1], 0, 0x11111111);
       for (int i = 0; i < 8; i++) s.xmm[0].q[i] = 0xDEADDEADDEADDEAD;
 
-      add_unary("VPOPCNTD", 2, 1, false, 0x55, s, 0xAAAA);
-      add_unary("VPOPCNTQ", 2, 1, true,  0x55, s, 0x55);
+      add_unary("VPOPCNTD", 4, false, 0x55, s, 0xAAAA);
+      add_unary("VPOPCNTQ", 8, true,  0x55, s, 0x55);
     }
 
     // VPLZCNTD: 66 0F38 44, W0  VPLZCNTQ: 66 0F38 44, W1
@@ -474,13 +474,13 @@ void add_avx_int_tests(std::vector<TestCase> &tests) {
       ArchState s;
       fill_dwords(s.xmm[1], 1, 0x100);
       for (int i = 0; i < 8; i++) s.xmm[0].q[i] = 0xDEADDEADDEADDEAD;
-      add_unary("VPLZCNTD", 2, 1, false, 0x44, s, 0xAAAA);
+      add_unary("VPLZCNTD", 4, false, 0x44, s, 0xAAAA);
     }
     {
       ArchState s;
       fill_qwords(s.xmm[1], 1, 0x10000);
       for (int i = 0; i < 8; i++) s.xmm[0].q[i] = 0xDEADDEADDEADDEAD;
-      add_unary("VPLZCNTQ", 2, 1, true, 0x44, s, 0x55);
+      add_unary("VPLZCNTQ", 8, true, 0x44, s, 0x55);
     }
   }
 }

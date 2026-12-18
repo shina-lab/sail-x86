@@ -349,30 +349,13 @@ function evex_exec_binop(op, eb, pfx) = {
   evex_write(dst, evex_wmask(pfx, vl / eb), packed_binop(op, eb, a, b))
 }
 
-// 2-operand EVEX unop with broadcast: dst = op(bcast_src) {mask}
-val evex_exec_unop_bcast : (PackedUnaryOp, {32, 64}, Prefixes) -> unit
-function evex_exec_unop_bcast(op, eb, pfx) = {
-  let modrm = fetch(1);
-  let dst = evex_reg_idx(modrm, pfx);
-  let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-  let vl = evex_vl(pfx);
-  let nm : range(2, 16) = vl / eb;
-  assert(nm == 2 | nm == 4 | nm == 8 | nm == 16);
-  let a = evex_bcast_src(vl, src, pfx, eb);
-  evex_write(dst, evex_wmask(pfx, nm), packed_unop(op, eb, a))
-}
-
-// 2-operand EVEX unop without broadcast: dst = op(src) {mask}
+// 2-operand EVEX unop: dst = op(src) {mask}
 val evex_exec_unop : (PackedUnaryOp, {8, 16, 32, 64}, Prefixes) -> unit
 function evex_exec_unop(op, eb, pfx) = {
-  let modrm = fetch(1);
-  let dst = evex_reg_idx(modrm, pfx);
-  let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
+  let (dst, src) = fetch_modrm_evex(pfx, evex_full_disp_n(pfx));
   let vl = evex_vl(pfx);
-  let nm : range(2, 64) = vl / eb;
-  assert(nm == 2 | nm == 4 | nm == 8 | nm == 16 | nm == 32 | nm == 64);
-  let a = evex_src(vl, src);
-  evex_write(dst, evex_wmask(pfx, nm), packed_unop(op, eb, a))
+  let a = evex_masked_src(vl, src, pfx, eb);
+  evex_write(dst, evex_wmask(pfx, vl / eb), packed_unop(op, eb, a))
 }
 
 // 3-operand EVEX ternop with broadcast: dst = op(dst, vvvvv, bcast_src) {mask}

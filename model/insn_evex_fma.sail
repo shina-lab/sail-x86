@@ -385,7 +385,7 @@ function dispatch_evex_fma(op, pfx) = {
   },
 
   // 0F38 4C: VRCP14PS (66,W0) / VRCP14PD (66,W1) [F]
-  76 => { if mp != MP_66 then raise_UD(); evex_exec_unop_bcast(PU_FPRcp14, evex_elem(pfx), pfx) },
+  76 => { if mp != MP_66 then raise_UD(); evex_exec_unop(PU_FPRcp14, evex_elem(pfx), pfx) },
 
   // 0F38 4D: VRCP14SS (66,W0) / VRCP14SD (66,W1) [T1S]
   77 => {
@@ -401,7 +401,7 @@ function dispatch_evex_fma(op, pfx) = {
   },
 
   // 0F38 4E: VRSQRT14PS (66,W0) / VRSQRT14PD (66,W1) [F]
-  78 => { if mp != MP_66 then raise_UD(); evex_exec_unop_bcast(PU_FPRsqrt14, evex_elem(pfx), pfx) },
+  78 => { if mp != MP_66 then raise_UD(); evex_exec_unop(PU_FPRsqrt14, evex_elem(pfx), pfx) },
 
   // 0F38 4F: VRSQRT14SS (66,W0) / VRSQRT14SD (66,W1) [T1S]
   79 => {

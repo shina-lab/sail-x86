@@ -268,10 +268,10 @@ function dispatch_evex_arith(op, pfx) = {
   // 0F38 1D: VPABSW (66) [BW]
   29 => { if mp != MP_66 then raise_UD(); evex_exec_unop(PU_Abs, 16, pfx) },
   // 0F38 1E: VPABSD (66,W0) [F]
-  30 => { if mp != MP_66 then raise_UD(); evex_exec_unop_bcast(PU_Abs, 32, pfx) },
+  30 => { if mp != MP_66 then raise_UD(); evex_exec_unop(PU_Abs, 32, pfx) },
 
   // 0F38 1F: VPABSQ (66,W1) [F]
-  31 => { if mp != MP_66 then raise_UD(); evex_exec_unop_bcast(PU_Abs, 64, pfx) },
+  31 => { if mp != MP_66 then raise_UD(); evex_exec_unop(PU_Abs, 64, pfx) },
 
   // 0F38 10: VPSRLVW (66,W1) [BW] / VPMOVUSWB (F3) [BW]
   16 => {
@@ -582,7 +582,7 @@ function dispatch_evex_arith(op, pfx) = {
   },
 
   // 0F38 44: VPLZCNTD (66, W=0) / VPLZCNTQ (66, W=1) [CD]
-  68 => { if mp != MP_66 then raise_UD(); evex_exec_unop_bcast(PU_Lzcnt, evex_elem(pfx), pfx) },
+  68 => { if mp != MP_66 then raise_UD(); evex_exec_unop(PU_Lzcnt, evex_elem(pfx), pfx) },
 
   // 0F38 50: VPDPBUSD (66) [VNNI]
   80 => { if mp != MP_66 then raise_UD(); evex_exec_ternop_bcast(PT_DPBusd, 32, pfx) },
@@ -618,7 +618,7 @@ function dispatch_evex_arith(op, pfx) = {
   84 => { if mp != MP_66 then raise_UD(); evex_exec_unop(PU_Popcnt, evex_elem_bw(pfx), pfx) },
 
   // 0F38 55: VPOPCNTD (66, W=0) / VPOPCNTQ (66, W=1) [VPOPCNTDQ]
-  85 => { if mp != MP_66 then raise_UD(); evex_exec_unop_bcast(PU_Popcnt, evex_elem(pfx), pfx) },
+  85 => { if mp != MP_66 then raise_UD(); evex_exec_unop(PU_Popcnt, evex_elem(pfx), pfx) },
 
   // 0F38 C4: VPCONFLICTD (66, W=0) / VPCONFLICTQ (66, W=1) [CD]
   196 => {
