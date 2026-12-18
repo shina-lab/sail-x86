@@ -550,15 +550,19 @@ void Model::z__f80_chs(lbits *rop, lbits a) {
   f80_to_lbits(rop, -lbits_to_f80(a));
 }
 
+// FUCOM distinguishes signaling NaNs and unsupported formats from
+// quiet NaNs. Sail adds IE for a quiet NaN on the ordered forms.
 enum zFPCompareResult Model::z__f80_compare(lbits a, lbits b) {
-  long double fa = lbits_to_f80(a), fb = lbits_to_f80(b);
-  if (__builtin_isnan(fa) || __builtin_isnan(fb))
-    return zFP_UNORDERED;
-  if (fa < fb)
-    return zFP_LT;
-  if (fa > fb)
-    return zFP_GT;
-  return zFP_EQ;
+  u8 x[10], y[10];
+  bits_to_bytes(a, x, 10);
+  bits_to_bytes(b, y, 10);
+  u16 sw;
+  X87_OP("fldt %[y]\n\tfldt %[x]\n\tfucom %%st(1)\n\tfnstsw %[result]",
+         "", sw, [x] "m"(x), [y] "m"(y));
+  if (sw & 0x0400) return zFP_UNORDERED;
+  if (sw & 0x4000) return zFP_EQ;
+  if (sw & 0x0100) return zFP_LT;
+  return zFP_GT;
 }
 
 // FLD m32fp/m64fp, FST(P) and FIST(P)/FISTTP report exceptions at

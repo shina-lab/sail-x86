@@ -1923,6 +1923,16 @@ void add_x87_avx_tests(std::vector<TestCase> &tests) {
       unmasked("x87 unmasked invalid FLD", i32b(0x7F800001), 0x037E,
                {0xD9, 0x07});
 
+      struct Compare { const char *name; u8 opcode, modrm; };
+      for (Compare c : {Compare{"FCOM", 0xD8, 0xD1}, {"FUCOM", 0xDD, 0xE1},
+                        {"FCOMI", 0xDB, 0xF1}, {"FUCOMI", 0xDB, 0xE9},
+                        {"FCOMIP", 0xDF, 0xF1}, {"FUCOMIP", 0xDF, 0xE9}}) {
+        for (u16 cw : {0x037F, 0x037E})
+          add_mem(std::format("x87 {} QNaN, CW={:04x}", c.name, cw),
+                  join({set_cw, FLD1, FLD_A, {c.opcode, c.modrm}, FNSTSW_AX}),
+                  s, FL_ALL, join({f64b(qnan), i16b(cw)}), 0);
+      }
+
       // Consume the status in the guest too. An exact store following a
       // rounded one clears C1 while leaving PE set.
       add_mem("x87 rounded FIST followed by exact FST", join({

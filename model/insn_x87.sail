@@ -41,9 +41,27 @@ function x87_finish_cc(opcode, modrm) = {
   if ~(x87_stack_faulted | keeps_c1) then x87_sw[9] = 0b0
 }
 
+// FCOM, FCOMI and FTST raise invalid operation for every NaN. FUCOM
+// and FUCOMI raise it only for a signaling NaN or unsupported operand,
+// as reported by the comparison extern. An unmasked invalid operation
+// reports unordered but suppresses the pop.
+val x87_compare_status : (bool, bit) -> unit
+function x87_compare_status(quiet, unordered) = {
+  let invalid = unordered & ~(bool_to_bit(quiet));
+  let flags = __take_x87_flags()[1..0] | (0b0 @ invalid);
+  if ~(x87_stack_faulted) then {
+    x87_sw[1..0] = x87_sw[1..0] | flags;
+    if (flags & ~(x87_cw[1..0])) != 0b00 then {
+      x87_sw[9] = 0b0;
+      x87_update_es();
+      throw X87Unmasked()
+    }
+  }
+}
+
 // Set x87 status word condition codes C3(14), C2(10), C0(8) from comparison
-val x87_set_sw_cc : FPCompareResult -> unit
-function x87_set_sw_cc(cmp) = {
+val x87_set_sw_cc : (FPCompareResult, bool) -> unit
+function x87_set_sw_cc(cmp, quiet) = {
   var sw : word = x87_sw;
   sw[9] = 0b0; // C1 is cleared by comparisons
   match cmp {
@@ -52,7 +70,8 @@ function x87_set_sw_cc(cmp) = {
     FP_EQ        => { sw[14] = 0b1; sw[10] = 0b0; sw[8] = 0b0; },
     FP_UNORDERED => { sw[14] = 0b1; sw[10] = 0b1; sw[8] = 0b1;  },
   };
-  x87_sw = sw
+  x87_sw = sw;
+  x87_compare_status(quiet, sw[10])
 }
 
 // =========================================================================
@@ -145,14 +164,15 @@ function x87_check_second_result() =
 // a stack underflow. Both tested processors set the integer flags even
 // when the unmasked exception prevents the pop. Set them before raising
 // the stack fault so the early exit preserves this result.
-val x87_compare_eflags : int -> unit
-function x87_compare_eflags(sti) = {
+val x87_compare_eflags : (int, bool) -> unit
+function x87_compare_eflags(sti, quiet) = {
   if x87_is_empty(0) | x87_is_empty(sti) then {
     ZF = 0b1; PF = 0b1; CF = 0b1;
     OF = 0b0; SF = 0b0; AF = 0b0;
     x87_stack_fault(0b0)
   } else {
-    set_eflags_fp_compare(x87_read_st(0), x87_read_st(sti))
+    set_eflags_fp_compare(x87_read_st(0), x87_read_st(sti));
+    x87_compare_status(quiet, PF)
   }
 }
 
@@ -268,8 +288,8 @@ function dispatch_x87_d8(modrm, src, _) = {
       match reg {
         0 => x87_write_result(0, fp_add(st0, src)),
         1 => x87_write_result(0, fp_mul(st0, src)),
-        2 => x87_set_sw_cc(fp_compare(st0, src)),
-        3 => { x87_set_sw_cc(fp_compare(st0, src)); let _ = x87_pop() },
+        2 => x87_set_sw_cc(fp_compare(st0, src), false),
+        3 => { x87_set_sw_cc(fp_compare(st0, src), false); let _ = x87_pop() },
         4 => x87_write_result(0, fp_sub(st0, src)),
         5 => x87_write_result(0, fp_sub(src, st0)),
         6 => x87_write_result(0, fp_div(st0, src)),
@@ -280,9 +300,9 @@ function dispatch_x87_d8(modrm, src, _) = {
       match reg {
         0 => x87_write_result(0, fp_add(x87_operand(0), x87_operand(sti))),
         1 => x87_write_result(0, fp_mul(x87_operand(0), x87_operand(sti))),
-        2 => x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(sti))),
+        2 => x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(sti)), false),
         3 => {
-          x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(sti)));
+          x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(sti)), false);
           let _ = x87_pop()
         },
         4 => x87_write_result(0, fp_sub(x87_operand(0), x87_operand(sti))),
@@ -358,7 +378,7 @@ function dispatch_x87_d9(modrm, operand, pfx) = {
             // FABS
             225 => x87_write_result(0, __f80_abs(x87_operand(0))),
             // FTST
-            228 => x87_set_sw_cc(fp_compare(x87_operand(0), __f80_zero())),
+            228 => x87_set_sw_cc(fp_compare(x87_operand(0), __f80_zero()), false),
             // FXAM — examine ST(0), set C3/C2/C0 for class, C1 for sign.
             // Empty is the register's tag, not a property of its contents;
             // C1 is the sign bit whether the register is empty or full.
@@ -490,8 +510,8 @@ function dispatch_x87_da(modrm, src, _) = {
       match reg {
         0 => x87_write_result(0, fp_add(st0, src)),
         1 => x87_write_result(0, fp_mul(st0, src)),
-        2 => x87_set_sw_cc(fp_compare(st0, src)),
-        3 => { x87_set_sw_cc(fp_compare(st0, src)); let _ = x87_pop() },
+        2 => x87_set_sw_cc(fp_compare(st0, src), false),
+        3 => { x87_set_sw_cc(fp_compare(st0, src), false); let _ = x87_pop() },
         4 => x87_write_result(0, fp_sub(st0, src)),
         5 => x87_write_result(0, fp_sub(src, st0)),
         6 => x87_write_result(0, fp_div(st0, src)),
@@ -507,7 +527,7 @@ function dispatch_x87_da(modrm, src, _) = {
         // FUCOMPP
         5 => {
           if sti == 1 then {
-            x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(1)));
+            x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(1)), true);
             let _ = x87_pop();
             let _ = x87_pop()
           } else {
@@ -567,8 +587,8 @@ function dispatch_x87_db(modrm, operand, _) = {
             raise_UD()
           }
         },
-        5 => x87_compare_eflags(sti),
-        6 => x87_compare_eflags(sti),
+        5 => x87_compare_eflags(sti, true),
+        6 => x87_compare_eflags(sti, false),
         7 => raise_UD(),
       }
     },
@@ -590,8 +610,8 @@ function dispatch_x87_dc(modrm, src, _) = {
       match reg {
         0 => x87_write_result(0, fp_add(st0, src)),
         1 => x87_write_result(0, fp_mul(st0, src)),
-        2 => x87_set_sw_cc(fp_compare(st0, src)),
-        3 => { x87_set_sw_cc(fp_compare(st0, src)); let _ = x87_pop() },
+        2 => x87_set_sw_cc(fp_compare(st0, src), false),
+        3 => { x87_set_sw_cc(fp_compare(st0, src), false); let _ = x87_pop() },
         4 => x87_write_result(0, fp_sub(st0, src)),
         5 => x87_write_result(0, fp_sub(src, st0)),
         6 => x87_write_result(0, fp_div(st0, src)),
@@ -657,9 +677,9 @@ function dispatch_x87_dd(modrm, operand, pfx) = {
         1 => raise_UD(),
         2 => x87_write_st(sti, x87_operand(0)),
         3 => { x87_write_st(sti, x87_operand(0)); let _ = x87_pop() },
-        4 => x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(sti))),
+        4 => x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(sti)), true),
         5 => {
-          x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(sti)));
+          x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(sti)), true);
           let _ = x87_pop()
         },
         6 => raise_UD(),
@@ -684,8 +704,8 @@ function dispatch_x87_de(modrm, src, _) = {
       match reg {
         0 => x87_write_result(0, fp_add(st0, src)),
         1 => x87_write_result(0, fp_mul(st0, src)),
-        2 => x87_set_sw_cc(fp_compare(st0, src)),
-        3 => { x87_set_sw_cc(fp_compare(st0, src)); let _ = x87_pop() },
+        2 => x87_set_sw_cc(fp_compare(st0, src), false),
+        3 => { x87_set_sw_cc(fp_compare(st0, src), false); let _ = x87_pop() },
         4 => x87_write_result(0, fp_sub(st0, src)),
         5 => x87_write_result(0, fp_sub(src, st0)),
         6 => x87_write_result(0, fp_div(st0, src)),
@@ -711,7 +731,7 @@ function dispatch_x87_de(modrm, src, _) = {
         // DE D8+i encodings are reserved
         3 => {
           if modrm_val == 217 then {
-            x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(1)));
+            x87_set_sw_cc(fp_compare(x87_operand(0), x87_operand(1)), false);
             let _ = x87_pop();
             let _ = x87_pop()
           } else {
@@ -790,12 +810,12 @@ function dispatch_x87_df(modrm, operand, _) = {
         },
         // FUCOMIP — unordered compare, set RFLAGS, pop
         5 => {
-          x87_compare_eflags(sti);
+          x87_compare_eflags(sti, true);
           let _ = x87_pop()
         },
         // FCOMIP — compare, set RFLAGS, pop
         6 => {
-          x87_compare_eflags(sti);
+          x87_compare_eflags(sti, false);
           let _ = x87_pop()
         },
         _ => raise_UD(),
