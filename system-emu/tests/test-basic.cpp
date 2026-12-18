@@ -538,6 +538,29 @@ TEST(umonitor_byte_access) {
   model.model_fini();
 }
 
+TEST(fxrstor_mxcsr_without_osfxsr) {
+  for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
+    x86::Model model;
+    init_model(model);
+    model.zvendor = vendor;
+    model.zCR4 &= ~(1ULL << 9);
+    model.zGPR.data[7] = 0x200000;
+    const u8 load[] = {0x0F, 0xAE, 0x0F};  // fxrstor [rdi]
+    const u8 save[] = {0x0F, 0xAE, 0x07};  // fxsave [rdi]
+    model.phys_mem.write16(0x200000, 0x037F);
+    for (u32 mxcsr : {0x1F80, 0x5FA0}) {
+      model.z__ldmxcsr(0x7F80);
+      model.phys_mem.write32(0x200018, mxcsr);
+      ASSERT_EQ(run_code(model, 0x100000, load, sizeof(load), 1), RUN_OK);
+      ASSERT_EQ(model.z__stmxcsr(UNIT), mxcsr);
+      model.phys_mem.write32(0x200018, 0);
+      ASSERT_EQ(run_code(model, 0x100000, save, sizeof(save), 1), RUN_OK);
+      ASSERT_EQ(model.phys_mem.read32(0x200018), mxcsr);
+    }
+    model.model_fini();
+  }
+}
+
 TEST(prefixed_clac) {
   x86::Model model;
   init_model(model);
@@ -3663,6 +3686,7 @@ int main() {
   run_test_cr0_decode_fault_priority();
   run_test_debug_fault_and_trap_state();
   run_test_umonitor_byte_access();
+  run_test_fxrstor_mxcsr_without_osfxsr();
   run_test_prefixed_clac();
   run_test_sysret_compatibility_mode();
   run_test_invalid_system_register_encodings();
