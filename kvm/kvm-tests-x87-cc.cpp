@@ -260,6 +260,19 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
                                x87_image(0x037F, cc, {a, b}), {0xD9, op.modrm}));
     };
     for (const Op &op : ops) {
+      // An exact nonzero remainder below the normal range signals
+      // underflow when UM is clear. Test normal and denormal inputs,
+      // including a rounded-up quotient and a denormal-operand trap.
+      for (u16 cw : {0x037F, 0x036F, 0x036D}) {
+        const F80 small = {INT_BIT, 1};
+        const F80 inputs[] = {small, {INT_BIT + 1, 1}, {~0ull, 1}, {1, 0x8000}};
+        for (F80 a : inputs) {
+          auto name = std::format("{} tiny remainder CW={:#x} ST0={:04x}{:016x}",
+                                  op.name, cw, a.se, a.m);
+          tests.push_back(x87_case(cat, name, x87_image(cw, 0, {a, small}), {0xD9, op.modrm}));
+        }
+      }
+
       for (u16 cc : {0x0000, 0x4700}) {
         // Every value of the quotient's low three bits, from a truncated
         // (FPREM) and a rounded (FPREM1) quotient: q + 1/4 rounds down,
