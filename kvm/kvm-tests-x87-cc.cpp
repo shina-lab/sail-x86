@@ -281,9 +281,9 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
     // FCOMI, FCOMIP, FUCOMI and FUCOMIP write ZF, PF and CF, and "set the
     // OF, SF, and AF flags to zero ... (regardless of whether an
     // invalid-operation exception is detected)" (SDM Vol.2A FCOMI,
-    // p.3-327).  Masked, an empty register compares unordered (111);
-    // unmasked, ZF, PF and CF keep their values, from all arithmetic flags
-    // clear or all set.  C1 is 0, C0, C2 and C3 are not affected, and
+    // p.3-327). An empty register compares unordered (111) on both
+    // hosts even with IE unmasked. Start with all flags clear or all set.
+    // C1 is 0, C0, C2 and C3 are not affected, and
     // FCOMIP and FUCOMIP pop only when masked. LAHF, MOV BL, AH and
     // SETO BH also capture the flags in BX.
     struct Cmp { const char *name; u8 op, modrm; };

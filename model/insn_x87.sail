@@ -114,19 +114,19 @@ val x87_check_second_result : unit -> unit
 function x87_check_second_result() =
   if ~(x87_is_empty(7)) then x87_stack_fault(0b1)
 
-// FCOMI, FUCOMI, FCOMIP and FUCOMIP: compare ST(0) with ST(i) into ZF,
-// PF and CF, and "set the OF, SF, and AF flags to zero ... (regardless of
-// whether an invalid-operation exception is detected)" (SDM Vol.2A FCOMI,
-// p.3-327).  A stack underflow is an invalid-operation exception detected
-// before the operation (Vol.1 §4.9.2), so masked it compares the
-// indefinite (unordered), and unmasked it stops the instruction before
-// the destination, ZF, PF and CF, is written: it "appears as if the
-// offending instruction has not been executed" (§4.9.2, p.4-25); "The
-// destination and the TOP are not changed." (APM Vol.1 Table 6-22).
+// FCOMI and FUCOMI, including the popping forms, report unordered on
+// a stack underflow. Both tested processors set the integer flags even
+// when the unmasked exception prevents the pop. Set them before raising
+// the stack fault so the early exit preserves this result.
 val x87_compare_eflags : int -> unit
 function x87_compare_eflags(sti) = {
-  OF = 0b0; SF = 0b0; AF = 0b0;
-  set_eflags_fp_compare(x87_operand(0), x87_operand(sti))
+  if x87_is_empty(0) | x87_is_empty(sti) then {
+    ZF = 0b1; PF = 0b1; CF = 0b1;
+    OF = 0b0; SF = 0b0; AF = 0b0;
+    x87_stack_fault(0b0)
+  } else {
+    set_eflags_fp_compare(x87_read_st(0), x87_read_st(sti))
+  }
 }
 
 // Write a computed result to ST(i): the indefinite after a masked stack
