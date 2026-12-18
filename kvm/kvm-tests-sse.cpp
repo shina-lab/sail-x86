@@ -1825,6 +1825,39 @@ void add_sse_tests(std::vector<TestCase> &tests) {
   {
     cat = "SSE4.2 str";
 
+    // PCMPESTRI/M take the absolute values of the two signed lengths
+    // before saturating to 16 bytes or 8 words. The low halves alone
+    // would give lengths of zero or one for the large inputs below.
+    for (bool vex : {false, true}) {
+      if (!host_has(vex ? feature::AVX : feature::SSE4_2)) continue;
+      for (bool wide : {false, true}) {
+        for (u8 op : {0x60, 0x61}) {
+          for (u8 imm : {0, 1}) {
+            std::vector<u8> code = vex
+              ? std::vector<u8>{0xC4, 0xE3, u8(wide ? 0xF9 : 0x79)}
+              : std::vector<u8>{0x66};
+            if (!vex && wide) code.push_back(0x48);
+            if (!vex) code.insert(code.end(), {0x0F, 0x3A});
+            code.insert(code.end(), {op, 0xCA, imm});
+            for (u64 length : {0x100000000ULL, 0xFFFFFFFFULL, 0x8000000000000000ULL,
+                               0xFFFFFFFFFFFFFFFFULL}) {
+              for (bool first : {false, true}) {
+                ArchState s;
+                s.rax = first ? length : 16;
+                s.rdx = first ? 16 : length;
+                s.xmm[1] = xmm_from_u64(0x0101010101010101, 0x0202020202020202);
+                s.xmm[2] = xmm_from_u64(0x0202020202020202, 0x0101010101010101);
+                auto name = std::format("{}pcmpestr{} W={} words={} A={:#x} B={:#x}",
+                                        vex ? "v" : "", op == 0x60 ? "m" : "i",
+                                        wide, imm, s.rax, s.rdx);
+                tests.push_back({name, cat, code, s});
+              }
+            }
+          }
+        }
+      }
+    }
+
     auto add_xmm = [&](const std::string &name, std::vector<u8> code, ArchState init,
                         u32 xmm_cmp) {
       tests.push_back({name, cat, std::move(code), init, FL_ALL, xmm_cmp, false});

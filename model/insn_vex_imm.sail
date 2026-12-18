@@ -369,8 +369,8 @@ function dispatch_vex_0f3a(opcode, pfx) = {
     let a : xmmword = read_simd(dst);
     let b : xmmword = decode_vex_src(128, src2);
     let ub : range(0, 15) = if imm[0] == bitone then 7 else 15;
-    let la = if op >= 98 then pcmp_implicit_len(a, ub) else pcmp_clamp_len(v(RAX), ub + 1);
-    let lb = if op >= 98 then pcmp_implicit_len(b, ub) else pcmp_clamp_len(v(RDX), ub + 1);
+    let la = if op >= 98 then pcmp_implicit_len(a, ub) else pcmp_clamp_len(pcmp_length_reg(pfx, RAX), ub + 1);
+    let lb = if op >= 98 then pcmp_implicit_len(b, ub) else pcmp_clamp_len(pcmp_length_reg(pfx, RDX), ub + 1);
     let (int_res2, cf, zf, sf, of) = pcmpxstrx_core(a, la, b, lb, imm);
     if op % 2 == 0
       then write_simd(128, 0, pcmp_expand_mask(int_res2, ub, imm[6]))

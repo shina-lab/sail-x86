@@ -333,10 +333,16 @@ function pcmpxstrx_core(a, la, b, lb, imm8) = {
   (int_res2, cf, zf, sf, of)
 }
 
-// Clamp explicit string length per SDM: abs(value), saturated to max_len.
-val pcmp_clamp_len : (dword, range(0, 16)) -> range(0, 16)
+// PCMPESTRI/M use RAX and RDX with REX.W or VEX.W in 64-bit mode,
+// EAX and EDX otherwise (SDM Vol.2, Operating Modes). Sign extend
+// before taking the magnitude and saturating to 16 bytes or 8 words.
+val pcmp_length_reg : (Prefixes, gpr_idx) -> qword
+function pcmp_length_reg(pfx, r) =
+  if pfx.rex_w & cur_mode == LongMode then v(64, r) else sign_extend(v(32, r))
+
+val pcmp_clamp_len : (qword, range(0, 16)) -> range(0, 16)
 function pcmp_clamp_len(raw, max_len) = {
-  let clamped : dword = min_u(abs(raw), to_bits(32, max_len));
+  let clamped : qword = min_u(abs(raw), to_bits(64, max_len));
   let result = unsigned(clamped);
   assert(result <= 16);
   result
@@ -403,7 +409,7 @@ function pcmpistrm(a, b, imm8) = {
 }
 
 // PCMPESTRI: explicit-length, return index in ECX
-val pcmpestri : (xmmword, dword, xmmword, dword, byte) -> (dword, bit, bit, bit, bit)
+val pcmpestri : (xmmword, qword, xmmword, qword, byte) -> (dword, bit, bit, bit, bit)
 function pcmpestri(a, raw_la, b, raw_lb, imm8) = {
   let ub : range(0, 15) = if imm8[0] == bitone then 7 else 15;
   let la = pcmp_clamp_len(raw_la, ub + 1);
@@ -414,7 +420,7 @@ function pcmpestri(a, raw_la, b, raw_lb, imm8) = {
 }
 
 // PCMPESTRM: explicit-length, return mask in XMM0
-val pcmpestrm : (xmmword, dword, xmmword, dword, byte) -> (xmmword, bit, bit, bit, bit)
+val pcmpestrm : (xmmword, qword, xmmword, qword, byte) -> (xmmword, bit, bit, bit, bit)
 function pcmpestrm(a, raw_la, b, raw_lb, imm8) = {
   let ub : range(0, 15) = if imm8[0] == bitone then 7 else 15;
   let la = pcmp_clamp_len(raw_la, ub + 1);
@@ -1120,8 +1126,8 @@ function dispatch_3byte_3a_sse_int(opcode, pfx) = {
     // SSE4.2 — PCMPESTRM (no alignment requirement — SDM exception class 4)
     96 => {
       let src_xmm = decode_xmm_src_u(xsrc);
-      let la : dword = v(RAX);
-      let lb : dword = v(RDX);
+      let la = pcmp_length_reg(pfx, RAX);
+      let lb = pcmp_length_reg(pfx, RDX);
       let (mask, cf_val, zf_val, sf_val, of_val) = pcmpestrm(read_simd(xreg), la, src_xmm, lb, imm);
       ZMM[0][127..0] = mask;
       CF = cf_val;
@@ -1134,8 +1140,8 @@ function dispatch_3byte_3a_sse_int(opcode, pfx) = {
     // SSE4.2 — PCMPESTRI (no alignment requirement — SDM exception class 4)
     97 => {
       let src_xmm = decode_xmm_src_u(xsrc);
-      let la : dword = v(RAX);
-      let lb : dword = v(RDX);
+      let la = pcmp_length_reg(pfx, RAX);
+      let lb = pcmp_length_reg(pfx, RDX);
       let (idx, cf_val, zf_val, sf_val, of_val) = pcmpestri(read_simd(xreg), la, src_xmm, lb, imm);
       v(RCX) = idx;
       CF = cf_val;
