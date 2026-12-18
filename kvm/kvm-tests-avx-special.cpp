@@ -13,6 +13,28 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
     add_evex_page_tests(tests, cat, "VPMADD52HUQ", e, GUEST_MEM_SIZE - 8, 1, 2);
   }
 
+  // Packed forms have one input element mapped. Scalar forms start
+  // on the next page with only an unused mask bit set.
+  for (bool W : {false, true}) {
+    Evex e; e.mm = 2; e.pp = 1; e.W = W;
+    auto packed = [&](const char *op, u8 opcode, int vvvv, int imm = -1) {
+      e.opcode = opcode; e.vvvv = vvvv;
+      std::string name = std::string(op) + (W ? "PD" : "PS");
+      add_evex_page_tests(tests, cat, name, e, GUEST_MEM_SIZE - (W ? 8 : 4), 1, 2, imm);
+    };
+    auto scalar = [&](const char *op, u8 opcode, int vvvv, int imm = -1) {
+      e.opcode = opcode; e.vvvv = vvvv;
+      std::string name = std::string(op) + (W ? "SD" : "SS");
+      add_evex_page_tests(tests, cat, name, e, GUEST_MEM_SIZE, 2, 1, imm);
+    };
+    packed("VSCALEF",  0x2C, 1);
+    scalar("VSCALEF",  0x2D, 1);
+    packed("VGETEXP",  0x42, 0);
+    scalar("VGETEXP",  0x43, 1);
+    scalar("VRCP14",   0x4D, 1);
+    scalar("VRSQRT14", 0x4F, 1);
+  }
+
   // =====================================================================
   // VPTERNLOGD/Q: ternary logic with immediate truth table
   // EVEX.66.0F3A.W0 25 /r ib (VPTERNLOGD)

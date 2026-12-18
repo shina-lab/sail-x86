@@ -317,7 +317,7 @@ function dispatch_evex_fma(op, pfx) = {
     // VSCALEFPS xmm1/ymm1/zmm1, xmm2/ymm2/zmm2, xmm3/ymm3/zmm3/m128/m256/m512
     let vl = ll_to_vl(eff_ll);
     let eb = evex_elem(pfx);
-    evex_write(dst, evex_wmask(pfx, vl / eb), packed_binop(PB_FPScalef, eb, read_simd(vl, pfx.evex_vvvvv), evex_bcast_src(vl, src, pfx, eb)));
+    evex_write(dst, evex_wmask(pfx, vl / eb), packed_binop(PB_FPScalef, eb, read_simd(vl, pfx.evex_vvvvv), evex_masked_src(vl, src, pfx, eb)));
     evex_end_rc(saved_mxcsr)
   },
 
@@ -329,10 +329,9 @@ function dispatch_evex_fma(op, pfx) = {
     let src = modrm_xrm_evex(modrm, pfx, if pfx.rex_w then 8 else 4);
     let (_, saved_mxcsr) = evex_begin_rc_xrm(pfx, src);
     let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-    let src2 = evex_scalar_xsrc(src, evex_elem(pfx));
-    // VSCALEFSD xmm1, xmm2, xmm3/m64 / VSCALEFSS xmm1, xmm2, xmm3/m32
-    if pfx.rex_w then evex_write_scalar(dst, src1[127..64] @ fp_scalef(src1[63..0], src2[63..0]), pfx, 64)
-    else evex_write_scalar(dst, src1[127..32] @ fp_scalef(src1[31..0], src2[31..0]), pfx, 32);
+    let 'eb = evex_elem(pfx);
+    let lo : bits('eb) = fp_scalef(src1[('eb - 1)..0], evex_scalar_src(eb, src, pfx));
+    evex_write_scalar(dst, src1[127..'eb] @ lo, pfx, eb);
     evex_end_rc(saved_mxcsr)
   },
 
@@ -347,7 +346,7 @@ function dispatch_evex_fma(op, pfx) = {
     // VGETEXPPS xmm1/ymm1/zmm1, xmm2/ymm2/zmm2/m128/m256/m512
     let vl = ll_to_vl(eff_ll);
     let eb = evex_elem(pfx);
-    evex_write(dst, evex_wmask(pfx, vl / eb), packed_unop(PU_FPGetexp, eb, evex_bcast_src(vl, src, pfx, eb)));
+    evex_write(dst, evex_wmask(pfx, vl / eb), packed_unop(PU_FPGetexp, eb, evex_masked_src(vl, src, pfx, eb)));
     evex_end_rc(saved_mxcsr)
   },
 
@@ -359,10 +358,9 @@ function dispatch_evex_fma(op, pfx) = {
     let src = modrm_xrm_evex(modrm, pfx, if pfx.rex_w then 8 else 4);
     let (_, saved_mxcsr) = evex_begin_rc_xrm(pfx, src);
     let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-    let src2 = evex_scalar_xsrc(src, evex_elem(pfx));
-    // VGETEXPSD xmm1, xmm2, xmm3/m64 / VGETEXPSS xmm1, xmm2, xmm3/m32
-    if pfx.rex_w then evex_write_scalar(dst, src1[127..64] @ fp_getexp(src2[63..0]), pfx, 64)
-    else evex_write_scalar(dst, src1[127..32] @ fp_getexp(src2[31..0]), pfx, 32);
+    let 'eb = evex_elem(pfx);
+    let lo : bits('eb) = fp_getexp(evex_scalar_src(eb, src, pfx));
+    evex_write_scalar(dst, src1[127..'eb] @ lo, pfx, eb);
     evex_end_rc(saved_mxcsr)
   },
 
@@ -376,10 +374,9 @@ function dispatch_evex_fma(op, pfx) = {
     let dst = evex_reg_idx(modrm, pfx);
     let src = modrm_xrm_evex(modrm, pfx, if pfx.rex_w then 8 else 4);
     let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-    let src2 = evex_scalar_xsrc(src, evex_elem(pfx));
-    // VRCP14SD xmm1, xmm2, xmm3/m64 / VRCP14SS xmm1, xmm2, xmm3/m32
-    if pfx.rex_w then evex_write_scalar(dst, src1[127..64] @ fp_rcp14(src2[63..0]), pfx, 64)
-    else evex_write_scalar(dst, src1[127..32] @ fp_rcp14(src2[31..0]), pfx, 32)
+    let 'eb = evex_elem(pfx);
+    let lo : bits('eb) = fp_rcp14(evex_scalar_src(eb, src, pfx));
+    evex_write_scalar(dst, src1[127..'eb] @ lo, pfx, eb)
   },
 
   // 0F38 4E: VRSQRT14PS (66,W0) / VRSQRT14PD (66,W1) [F]
@@ -392,10 +389,9 @@ function dispatch_evex_fma(op, pfx) = {
     let dst = evex_reg_idx(modrm, pfx);
     let src = modrm_xrm_evex(modrm, pfx, if pfx.rex_w then 8 else 4);
     let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-    let src2 = evex_scalar_xsrc(src, evex_elem(pfx));
-    // VRSQRT14SD xmm1, xmm2, xmm3/m64 / VRSQRT14SS xmm1, xmm2, xmm3/m32
-    if pfx.rex_w then evex_write_scalar(dst, src1[127..64] @ fp_rsqrt14(src2[63..0]), pfx, 64)
-    else evex_write_scalar(dst, src1[127..32] @ fp_rsqrt14(src2[31..0]), pfx, 32)
+    let 'eb = evex_elem(pfx);
+    let lo : bits('eb) = fp_rsqrt14(evex_scalar_src(eb, src, pfx));
+    evex_write_scalar(dst, src1[127..'eb] @ lo, pfx, eb)
   },
 
   // 0F38 2A: VPBROADCASTMB2Q (F3, W=1) [CD] — also VMOVNTDQA (66)
