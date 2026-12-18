@@ -444,9 +444,14 @@ function dispatch_vex_0f_fp(op, pfx) = {
     let src = modrm_xrm(modrm, pfx);
     let col : range(0, 15) = op - 80;
     let vl = vex_vl(pfx);
-    // Read at full vector length; scalar ops only access low bits
     let src1 : ymmword = read_simd(256, pfx.vex_vvvv);
-    let src2 : ymmword = decode_vex_src(256, src);
+    // VCVTPS2PD widens a half vector. F3 selects a scalar source
+    // except for VCVTTPS2DQ, which consumes a full vector.
+    let src2 : ymmword =
+      if col == 10 & mp == MP_NONE then zero_extend(decode_vex_half_src(pfx, src))
+      else if mp == MP_F3 & col != 11 then zero_extend(decode_scalar_src(32, src))
+      else if mp == MP_F2 then zero_extend(decode_scalar_src(64, src))
+      else zero_extend(decode_vex_src(vl, src));
     let _ = __take_fp_flags();
     match col {
       // VSQRTPS/VSQRTPD/VSQRTSS/VSQRTSD

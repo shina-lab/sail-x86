@@ -1414,7 +1414,7 @@ void add_avx_vex_only_tests(std::vector<TestCase> &tests) {
     }
 
     // Place the last source byte at the page boundary, then move it
-    // one byte beyond. VCVTDQ2PD reads half the vector length.
+    // one byte beyond. Widening forms read half the vector length.
     for (bool ymm : {false, true}) {
       auto boundary = [&](const char *name, u8 opcode, int pp, int bytes) {
         Vex v{.pp = pp, .L = ymm, .opcode = opcode};
@@ -1434,6 +1434,18 @@ void add_avx_vex_only_tests(std::vector<TestCase> &tests) {
       boundary("VCVTDQ2PD", 0xE6, 2, ymm ? 16 : 8);
       boundary("VCVTPD2DQ", 0xE6, 3, ymm ? 32 : 16);
       boundary("VCVTTPD2DQ", 0xE6, 1, ymm ? 32 : 16);
+      boundary("VCVTPS2PD", 0x5A, 0, ymm ? 16 : 8);
+      boundary("VCVTPD2PS", 0x5A, 1, ymm ? 32 : 16);
+      boundary("VCVTDQ2PS", 0x5B, 0, ymm ? 32 : 16);
+      boundary("VCVTPS2DQ", 0x5B, 1, ymm ? 32 : 16);
+      boundary("VCVTTPS2DQ", 0x5B, 2, ymm ? 32 : 16);
+      boundary("VADDPS", 0x58, 0, ymm ? 32 : 16);
+      if (!ymm) {
+        boundary("VCVTSS2SD", 0x5A, 2, 4);
+        boundary("VCVTSD2SS", 0x5A, 3, 8);
+        boundary("VSQRTSS", 0x51, 2, 4);
+        boundary("VADDSD", 0x58, 3, 8);
+      }
     }
 
     // VCVTTSS2SI/VCVTTSD2SI (0F 2C) and VCVTSS2SI/VCVTSD2SI (0F 2D) into a
