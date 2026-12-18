@@ -523,6 +523,46 @@ void add_avx_conv_tests(std::vector<TestCase> &tests) {
     tests.push_back({"VCMPSD LT", cat, code, s, FL_ALL, 0, false});
   }
 
+  // Negative fractions can round to unsigned zero. Choose the lanes
+  // that set IE and PE independently, with ZE already sticky.
+  {
+    auto packed = [&](const char *name, Evex e, ZmmVal src) {
+      ArchState s;
+      s.mxcsr = 0x1F84;
+      s.xmm[1] = src;
+      for (u64 mask : {1, 2, 3}) {
+        s.kregs[1] = mask;
+        tests.push_back({std::format("{} k1={}", name, mask), "AVX conversion flags",
+                         e.encode_rr(), s});
+      }
+      e.b = true;
+      e.LL = 0;
+      tests.push_back({std::format("{} k1=3 SAE", name), "AVX conversion flags",
+                       e.encode_rr(), s});
+    };
+    auto floats = xmm_from_f32(-0.5f, -1.0f, 0, 0);
+    packed("VCVTPS2UDQ", {.LL = 2, .aaa = 1, .rm = 1, .opcode = 0x79}, floats);
+    packed("VCVTPS2UQQ", {.pp = 1, .LL = 2, .aaa = 1, .rm = 1, .opcode = 0x79}, floats);
+    packed("VCVTTPD2UDQ", {.W = true, .LL = 2, .aaa = 1, .rm = 1, .opcode = 0x78},
+           xmm_from_f64(-0.75, -1.0));
+  }
+  {
+    Evex e{.pp = 3, .W = true, .rm = 1, .opcode = 0x78};
+    ArchState s;
+    s.xmm[1] = xmm_from_f64(-0.75, 0);
+    tests.push_back({"VCVTTSD2USI rax,-0.75", "AVX conversion flags", e.encode_rr(), s});
+    e.b = true;
+    tests.push_back({"VCVTTSD2USI rax,-0.75 SAE", "AVX conversion flags", e.encode_rr(), s});
+  }
+  {
+    Evex e{.pp = 3, .W = true, .vvvv = 1, .opcode = 0x7B};
+    ArchState s = {.rax = ~0ULL};
+    tests.push_back({"VCVTUSI2SD UINT64_MAX", "AVX conversion flags", e.encode_rr(), s});
+    e.b = true;
+    e.LL = 1;
+    tests.push_back({"VCVTUSI2SD UINT64_MAX RD SAE", "AVX conversion flags", e.encode_rr(), s});
+  }
+
   // =====================================================================
   // VCVTPS2PH xmm/m64 {k1}{z}, xmm, imm8  EVEX.128.66.0F3A.W0 1D
   // VCVTPS2PH xmm/m128, ymm / ymm/m256, zmm at the other lengths.

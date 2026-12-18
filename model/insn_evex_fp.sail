@@ -148,12 +148,12 @@ function widen32to64_elem(op, a) = match op {
   W3264_U2F  => __uint32_to_f64(a),
 }
 
-val packed_widen_32_64 : forall 'n, 'n in {2, 4, 8}. (Widen32to64, int('n), bits('n * 32)) -> bits('n * 64)
-function packed_widen_32_64(op, n, src) = {
+val packed_widen_32_64 : forall 'n, 'n in {2, 4, 8}. (Widen32to64, int('n), bits('n * 32), qword) -> bits('n * 64)
+function packed_widen_32_64(op, n, src, mask) = {
   var r : bits('n * 64) = zeros();
   foreach (i from 0 to ('n - 1)) {
     let lo = i * 64;
-    r[(lo + 63)..lo] = widen32to64_elem(op, velem(32, src, i))
+    r[(lo + 63)..lo] = widen32to64_elem(op, velem(32, src, i) & sign_extend(mask[i]))
   };
   r
 }
@@ -174,12 +174,12 @@ function narrow64to32_elem(op, a) = match op {
   N6432_U2F  => __uint64_to_f32(a),
 }
 
-val packed_narrow_64_32 : forall 'n, 'n in {2, 4, 8}. (Narrow64to32, int('n), bits('n * 64)) -> bits('n * 32)
-function packed_narrow_64_32(op, n, src) = {
+val packed_narrow_64_32 : forall 'n, 'n in {2, 4, 8}. (Narrow64to32, int('n), bits('n * 64), qword) -> bits('n * 32)
+function packed_narrow_64_32(op, n, src, mask) = {
   var r : bits('n * 32) = zeros();
   foreach (i from 0 to ('n - 1)) {
     let lo = i * 32;
-    r[(lo + 31)..lo] = narrow64to32_elem(op, velem(64, src, i))
+    r[(lo + 31)..lo] = narrow64to32_elem(op, velem(64, src, i) & sign_extend(mask[i]))
   };
   r
 }
@@ -208,18 +208,19 @@ function evex_convert(op, modrm, pfx) = {
     CvtSame(uop) => {
       let eb = evex_elem(pfx);
       let a = evex_masked_src(vl, src, pfx, eb);
-      evex_write(dst, evex_wmask(pfx, vl / eb), packed_unop(uop, eb, a))
+      evex_write(dst, evex_wmask(pfx, vl / eb), evex_packed_unop(uop, eb, a, pfx))
     },
     CvtWiden(wop) => {
       let a = evex_masked_src(vl / 2, src, pfx, 32);
-      evex_write(dst, evex_wmask(pfx, vl / 64), packed_widen_32_64(wop, vl / 64, a))
+      evex_write(dst, evex_wmask(pfx, vl / 64), packed_widen_32_64(wop, vl / 64, a, evex_kmask64(pfx)))
     },
     CvtNarrow(nop) => {
       let a = evex_masked_src(vl, src, pfx, 64);
-      evex_write(dst, evex_wmask(pfx, vl / 64), packed_narrow_64_32(nop, vl / 64, a))
+      evex_write(dst, evex_wmask(pfx, vl / 64), packed_narrow_64_32(nop, vl / 64, a, evex_kmask64(pfx)))
     },
   };
-  evex_end_rc(saved_mxcsr)
+  evex_end_rc(saved_mxcsr);
+  evex_commit_fp_flags(pfx, src)
 }
 
 // VSHUFPS: shuffle f32 per 128-bit lane
@@ -570,7 +571,8 @@ function dispatch_evex_fp(op, pfx) = {
       },
       _ => raise_UD(),
     };
-    evex_end_rc(saved_mxcsr)
+    evex_end_rc(saved_mxcsr);
+    evex_commit_fp_flags_rm(pfx, src)
   },
 
   // 0F 2B: VMOVNTPS (NP) / VMOVNTPD (66) — non-temporal store
@@ -604,7 +606,8 @@ function dispatch_evex_fp(op, pfx) = {
           64 => v(dst_gpr) = __f32_to_int64_trunc(src_f32),
           _  => v(dst_gpr) = zero_extend(32, __f32_to_int32_trunc(src_f32)),
         };
-        evex_end_rc(saved_mxcsr)
+        evex_end_rc(saved_mxcsr);
+        evex_commit_fp_flags(pfx, src)
       },
       // VCVTTSD2SI — supports {sae}
       MP_F2 => {
@@ -615,7 +618,8 @@ function dispatch_evex_fp(op, pfx) = {
           64 => v(dst_gpr) = __f64_to_int64_trunc(src_f64),
           _  => v(dst_gpr) = zero_extend(32, __f64_to_int32_trunc(src_f64)),
         };
-        evex_end_rc(saved_mxcsr)
+        evex_end_rc(saved_mxcsr);
+        evex_commit_fp_flags(pfx, src)
       },
       _ => raise_UD(),
     }
@@ -637,7 +641,8 @@ function dispatch_evex_fp(op, pfx) = {
           64 => v(dst_gpr) = __f32_to_int64(src_f32),
           _  => v(dst_gpr) = zero_extend(32, __f32_to_int32(src_f32)),
         };
-        evex_end_rc(saved_mxcsr)
+        evex_end_rc(saved_mxcsr);
+        evex_commit_fp_flags(pfx, src)
       },
       // VCVTSD2SI — supports {er}
       MP_F2 => {
@@ -648,7 +653,8 @@ function dispatch_evex_fp(op, pfx) = {
           64 => v(dst_gpr) = __f64_to_int64(src_f64),
           _  => v(dst_gpr) = zero_extend(32, __f64_to_int32(src_f64)),
         };
-        evex_end_rc(saved_mxcsr)
+        evex_end_rc(saved_mxcsr);
+        evex_commit_fp_flags(pfx, src)
       },
       _ => raise_UD(),
     }
@@ -786,7 +792,8 @@ function dispatch_evex_fp(op, pfx) = {
         let src_f32 : dword = decode_scalar_src(rm2);
         if vex_gpr_size(pfx) == 64 then v(dst_gpr) = __f32_to_uint64_trunc(src_f32)
         else v(dst_gpr) = zero_extend(32, __f32_to_uint32_trunc(src_f32));
-        evex_end_rc(saved_mxcsr)
+        evex_end_rc(saved_mxcsr);
+        evex_commit_fp_flags(pfx, rm2)
       },
       // VCVTTSD2USI: scalar f64→unsigned GPR trunc — supports {sae}
       MP_F2 => {
@@ -796,7 +803,8 @@ function dispatch_evex_fp(op, pfx) = {
         let src_f64 : qword = decode_scalar_src(rm2);
         if vex_gpr_size(pfx) == 64 then v(dst_gpr) = __f64_to_uint64_trunc(src_f64)
         else v(dst_gpr) = zero_extend(32, __f64_to_uint32_trunc(src_f64));
-        evex_end_rc(saved_mxcsr)
+        evex_end_rc(saved_mxcsr);
+        evex_commit_fp_flags(pfx, rm2)
       },
     }
   },
@@ -817,7 +825,8 @@ function dispatch_evex_fp(op, pfx) = {
         let src_f32 : dword = decode_scalar_src(rm2);
         if vex_gpr_size(pfx) == 64 then v(dst_gpr) = __f32_to_uint64(src_f32)
         else v(dst_gpr) = zero_extend(32, __f32_to_uint32(src_f32));
-        evex_end_rc(saved_mxcsr)
+        evex_end_rc(saved_mxcsr);
+        evex_commit_fp_flags(pfx, rm2)
       },
       // VCVTSD2USI: scalar f64→unsigned GPR round — supports {er}
       MP_F2 => {
@@ -827,7 +836,8 @@ function dispatch_evex_fp(op, pfx) = {
         let src_f64 : qword = decode_scalar_src(rm2);
         if vex_gpr_size(pfx) == 64 then v(dst_gpr) = __f64_to_uint64(src_f64)
         else v(dst_gpr) = zero_extend(32, __f64_to_uint32(src_f64));
-        evex_end_rc(saved_mxcsr)
+        evex_end_rc(saved_mxcsr);
+        evex_commit_fp_flags(pfx, rm2)
       },
     }
   },
@@ -863,7 +873,8 @@ function dispatch_evex_fp(op, pfx) = {
         var dst_val = src1;
         dst_val[31..0] = result_f32;
         write_simd(128, dst_xmm, dst_val);
-        evex_end_rc(saved_mxcsr)
+        evex_end_rc(saved_mxcsr);
+        evex_commit_fp_flags_rm(pfx, rm2)
       },
       // VCVTUSI2SD: scalar u32/u64→f64 — W1 supports {er}
       MP_F2 => {
@@ -877,7 +888,8 @@ function dispatch_evex_fp(op, pfx) = {
         var dst_val = src1;
         dst_val[63..0] = result_f64;
         write_simd(128, dst_xmm, dst_val);
-        evex_end_rc(saved_mxcsr)
+        evex_end_rc(saved_mxcsr);
+        evex_commit_fp_flags_rm(pfx, rm2)
       },
       _ => raise_UD(),
     }
