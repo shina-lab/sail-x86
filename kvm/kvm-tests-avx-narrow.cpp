@@ -111,12 +111,12 @@ void add_avx_narrow_tests(std::vector<TestCase> &tests) {
   //   VPMOVZXBW=30 VPMOVZXBD=31 VPMOVZXBQ=32 VPMOVZXWD=33 VPMOVZXWQ=34 VPMOVZXDQ=35
   // =====================================================================
   {
-    struct WidenEntry { const char *name; u8 opcode; bool W; };
+    struct WidenEntry { const char *name; u8 opcode; int src_bytes; u32 kmask; };
     static const WidenEntry widen[] = {
-      {"VPMOVSXBW", 0x20, false}, {"VPMOVSXBD", 0x21, false}, {"VPMOVSXBQ", 0x22, false},
-      {"VPMOVSXWD", 0x23, false}, {"VPMOVSXWQ", 0x24, false}, {"VPMOVSXDQ", 0x25, false},
-      {"VPMOVZXBW", 0x30, false}, {"VPMOVZXBD", 0x31, false}, {"VPMOVZXBQ", 0x32, false},
-      {"VPMOVZXWD", 0x33, false}, {"VPMOVZXWQ", 0x34, false}, {"VPMOVZXDQ", 0x35, false},
+      {"VPMOVSXBW", 0x20, 1, 0x55555555}, {"VPMOVSXBD", 0x21, 1, 0xAAAA}, {"VPMOVSXBQ", 0x22, 1, 0x55},
+      {"VPMOVSXWD", 0x23, 2, 0x55555555}, {"VPMOVSXWQ", 0x24, 2, 0xAAAA}, {"VPMOVSXDQ", 0x25, 4, 0x55},
+      {"VPMOVZXBW", 0x30, 1, 0x55555555}, {"VPMOVZXBD", 0x31, 1, 0xAAAA}, {"VPMOVZXBQ", 0x32, 1, 0x55},
+      {"VPMOVZXWD", 0x33, 2, 0x55555555}, {"VPMOVZXWQ", 0x34, 2, 0xAAAA}, {"VPMOVZXDQ", 0x35, 4, 0x55},
     };
 
     ArchState s;
@@ -126,16 +126,12 @@ void add_avx_narrow_tests(std::vector<TestCase> &tests) {
 
     for (const auto &w : widen) {
       Evex e;
-      e.mm = 2; e.pp = 1; e.W = w.W; e.opcode = w.opcode;
-      e.reg = 0; e.vvvv = 0; e.rm = 1;
-      // Determine mask based on output element count
-      u32 kmask = 0x55555555;  // default
-      if (w.opcode == 0x22 || w.opcode == 0x32) kmask = 0x55;  // BQ: 8 qwords max
-      else if (w.opcode == 0x21 || w.opcode == 0x31 || w.opcode == 0x24 || w.opcode == 0x34)
-        kmask = 0xAAAA;  // BD,WQ: 16 dwords/qwords max
-      else if (w.opcode == 0x25 || w.opcode == 0x35) kmask = 0x55;  // DQ: 8 qwords max
+      e.mm = 2; e.pp = 1; e.opcode = w.opcode; e.rm = 1;
+      add_evex_rr_tests(tests, cat, w.name, e, s, 0x2, w.kmask);
 
-      add_evex_rr_tests(tests, cat, w.name, e, s, 0x2, kmask);
+      // Only the first narrow element fits, even for a two-byte
+      // memory operand widened to two qwords.
+      add_evex_page_tests(tests, cat, w.name, e, GUEST_MEM_SIZE - w.src_bytes, 1, 2);
     }
   }
 

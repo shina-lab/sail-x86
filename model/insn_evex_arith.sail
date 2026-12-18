@@ -319,7 +319,7 @@ function dispatch_evex_arith(op, pfx) = {
       let src = modrm_xrm_evex(modrm, pfx, n);
       let vl = ll_to_vl(evex_sae_ll(pfx, src));
       let mask = evex_wmask(pfx, vl / 32);
-      evex_write(dst, mask, avx_vcvtph2ps(evex_widen_src(vl, 2, src)))
+      evex_write(dst, mask, avx_vcvtph2ps(evex_widen_src(vl / 2, src, pfx, 16)))
     } else if mp == MP_F3 then {
       // VPMOVUSDW: dword->word, unsigned saturation
       let modrm = fetch(1);

@@ -3,6 +3,12 @@
 void add_avx_conv_tests(std::vector<TestCase> &tests) {
   std::string cat = "AVX conv";
 
+  // VCVTPH2PS reads one half per selected single.
+  {
+    Evex e; e.mm = 2; e.pp = 1; e.opcode = 0x13; e.LL = 2;
+    add_evex_page_tests(tests, cat, "VCVTPH2PS", e, GUEST_MEM_SIZE - 2, 1, 2);
+  }
+
   // =====================================================================
   // Same-width conversions (VL stays the same)
   // VCVTPS2DQ:  EVEX.66.0F.W0  5B /r  (f32→i32)

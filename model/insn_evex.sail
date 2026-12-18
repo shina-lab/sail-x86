@@ -121,16 +121,14 @@ function evex_scalar_xsrc(xm, eb) = match xm {
   XRM_mem(m)  => zero_extend(read_mem(eb, m) : bits('eb)),
 }
 
-// Read narrow source for widening instructions.
-// Returns vl/ratio bits from register or memory.
-val evex_widen_src : forall 'vl 'r, 'vl in {128, 256, 512} & 'r in {2, 4, 8}.
-  (implicit('vl), int('r), XRM) -> bits(div('vl, 'r))
-function evex_widen_src(vl, ratio, xm) = {
-  let n = vl / ratio;
-  match xm {
-    XRM_reg(xi) => ZMM[xi][n - 1 .. 0],
-    XRM_mem(m)  => read_mem(n, m),
-  }
+// Widening loads use one mask bit per narrow source element. The
+// smallest source is two bytes for VPMOVSXBQ or VPMOVZXBQ into XMM.
+val evex_widen_src : forall 'n 'eb, 'n in {16, 32, 64, 128, 256} & 'eb in {8, 16, 32} & 'eb <= 'n.
+  (implicit('n), XRM, Prefixes, int('eb)) -> bits('n)
+function evex_widen_src(n, xm, pfx, eb) = match xm {
+  XRM_reg(xi) => ZMM[xi][n - 1 .. 0],
+  XRM_mem(m) if pfx.evex_aaa != 0 => simd_masked_load(n, m, read_kreg(pfx.evex_aaa), eb),
+  XRM_mem(m) => read_mem(n, m),
 }
 
 // Get the effective 64-bit opmask: aaa=0 → all-ones (no masking), else kreg(aaa).
@@ -287,8 +285,8 @@ val evex_exec_widen_load : forall 'src 'dst,
 function evex_exec_widen_load(op, src_eb, dst_eb, modrm, pfx) = {
   let dst = evex_reg_idx(modrm, pfx);
   let vl = evex_vl(pfx);
-  let ratio = dst_eb / src_eb;
-  let src = evex_widen_src(vl, ratio, modrm_xrm_evex(modrm, pfx, vl / (ratio * 8)));
+  let n = vl / (dst_eb / src_eb);
+  let src = evex_widen_src(n, modrm_xrm_evex(modrm, pfx, n / 8), pfx, src_eb);
   evex_write(dst, evex_wmask(pfx, vl / dst_eb), packed_widen_unop(vl, op, src_eb, dst_eb, src))
 }
 
