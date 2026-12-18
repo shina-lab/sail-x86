@@ -1350,8 +1350,8 @@ void add_avx_vex_only_tests(std::vector<TestCase> &tests) {
       // the exception; in this case, EFLAG.RF is set to one so an
       // instruction breakpoint is not re-triggered when the instruction is
       // continued" (p.5-555; APM VPGATHERDD p.1397), a #DB with B0, the
-      // gather's RIP and RF = 1 in the image.  Without the fault the #DB
-      // follows the instruction (Vol.3B §20.3.1.2).
+      // gather's RIP and RF set on Intel, clear on AMD (APM Vol.2 §8.2.2).
+      // Without the fault the #DB follows the instruction (Vol.3B §20.3.1.2).
       {
         Vex v; v.mm = 2; v.pp = 1; v.W = true; v.L = true; v.opcode = gathers[3].opcode;
         v.reg = 0; v.vvvv = 1; v.rm = 2;

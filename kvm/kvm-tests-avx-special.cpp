@@ -1141,8 +1141,9 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
       // in this case, EFLAG.RF is set to one so an instruction breakpoint
       // is not re-triggered when the instruction is continued" (p.5-548,
       // VPSCATTERDD p.5-619; APM VPGATHERDD p.1397, VPSCATTERDD p.1573), a
-      // #DB with B0, the instruction's RIP and RF = 1 in the image.  Without
-      // the fault the #DB follows the instruction (Vol.3B §20.3.1.2).
+      // #DB with B0 and the instruction's RIP. Intel sets RF in the image,
+      // AMD clears it (APM Vol.2 §8.2.2). Without the fault the #DB follows
+      // the instruction (Vol.3B §20.3.1.2).
       for (const Vsib &c : {vsibs[3], vsibs[11]}) {
         bool scatter = c.op >= 0xA0;
         const int64_t nc = 0x2000000000000000LL;

@@ -38,9 +38,10 @@ function gather_addr(vsib, idx) = {
 // delivered in lieu of the exception; in this case, EFLAG.RF is set to one
 // so an instruction breakpoint is not re-triggered when the instruction is
 // continued" (SDM VPGATHERDD p.5-551, VPSCATTERDD p.5-619; APM VPGATHERDD
-// p.1397, VPSCATTERDD p.1573, "the RF flag is set").  Then the access
-// returns None (false): the instruction stops there with RIP at its first
-// byte and RF set, and step() raises the #DB for pending_dbp.  hits is
+// p.1397, VPSCATTERDD p.1573, "the RF flag is set"). Intel delivers that
+// RF value. AMD clears RF in the saved #DB image (APM Vol.2 §8.2.2).
+// The access returns None (false), RIP stays at the first byte of the
+// instruction, and step() raises the #DB for pending_dbp.  hits is
 // pending_dbp at the start of the instruction; the faulting access, which
 // is not completed, hits no breakpoint.  A #PF has loaded CR2 as it was
 // detected (paging.sail), and the model leaves CR2 so when the #DB takes
@@ -53,7 +54,7 @@ function vsib_trap_in_lieu(before, hits) = {
   if before == hits then false
   else {
     next_rip = Some(insn_start);
-    RF = 0b1;
+    RF = bool_to_bit(vendor == Vendor_Intel);
     true
   }
 }
