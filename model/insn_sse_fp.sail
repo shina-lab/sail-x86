@@ -484,6 +484,7 @@ function dispatch_2byte_sse_fp(op, pfx) = {
         9 => sse_exec_fp_binop(PB_FMul, xreg, src_xmm, mp),
         // 0F 5A: CVTPS2PD/CVTPD2PS/CVTSS2SD/CVTSD2SS
         10 => {
+          let _ = __take_fp_flags();
           match mp {
             // CVTPS2PD: reads xmm/m64 (already decoded above)
             MP_NONE => {
@@ -499,7 +500,8 @@ function dispatch_2byte_sse_fp(op, pfx) = {
             MP_F3 => ZMM[xreg][63..0] = __f32_to_f64(src_xmm[31..0]),
             // CVTSD2SS: reads xmm/m64
             MP_F2 => ZMM[xreg][31..0] = __f64_to_f32(src_xmm[63..0]),
-          }
+          };
+          commit_sse_fp_flags()
         },
         // 0F 5B: CVTDQ2PS/CVTPS2DQ/CVTTPS2DQ — all packed (F3 is NOT scalar)
         11 => {

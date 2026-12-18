@@ -255,6 +255,16 @@ u64 Model::z__f64_sqrt(u64 b) {
   SSE_LANE("sqrtsd", u64);
 }
 
+u64 Model::z__f64_to_f32(u64 b) {
+  u64 a = 0;
+  SSE_LANE("cvtsd2ss", u32);
+}
+
+u64 Model::z__f32_to_f64(u64 b) {
+  u64 a = 0;
+  SSE_LANE("cvtss2sd", u64);
+}
+
 #undef SSE_LANE
 
 unit Model::z__put_fp_flags(u64 flags) {
@@ -498,27 +508,6 @@ u64 Model::z__f32_to_int64_trunc(u64 a) {
   if (ld > (long double)INT64_MAX || ld < (long double)INT64_MIN)
     return (u64)INT64_MIN;
   return (u64)(i64)fa;
-}
-
-u64 Model::z__f64_to_f32(u64 a) {
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  double fa;
-  memcpy(&fa, &a, 8);
-  SYNC_MXCSR_RC();
-  float fr = f32_ftz((float)fa, mxcsr_state.mxcsr);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
-}
-
-u64 Model::z__f32_to_f64(u64 a) {
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  float fa;
-  memcpy(&fa, &a, 4);
-  double fr = (double)fa;
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
 }
 
 // x87 FPU state is now managed in Sail (core/x87_regs.sail).

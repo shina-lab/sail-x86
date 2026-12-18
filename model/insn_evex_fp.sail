@@ -760,7 +760,8 @@ function dispatch_evex_fp(op, pfx) = {
         let src1 : xmmword = read_simd(pfx.evex_vvvvv);
         let lo : qword = __f32_to_f64(evex_scalar_src(src, pfx));
         evex_write_scalar_fp(dst, src1[127..64] @ lo, pfx, 64);
-        evex_end_rc(saved_mxcsr)
+        evex_end_rc(saved_mxcsr);
+        evex_commit_fp_flags(pfx, src)
       },
       // VCVTSD2SS: scalar f64→f32 — supports {er}
       MP_F2 => {
@@ -769,7 +770,8 @@ function dispatch_evex_fp(op, pfx) = {
         let src1 : xmmword = read_simd(pfx.evex_vvvvv);
         let lo : dword = __f64_to_f32(evex_scalar_src(src, pfx));
         evex_write_scalar_fp(dst, src1[127..32] @ lo, pfx, 32);
-        evex_end_rc(saved_mxcsr)
+        evex_end_rc(saved_mxcsr);
+        evex_commit_fp_flags(pfx, src)
       },
     }
   },

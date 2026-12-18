@@ -131,6 +131,13 @@ void add_sse_tests(std::vector<TestCase> &tests) {
     status("maxpd QNaN IE", {0x66, 0x0F, 0x5F, 0xC1}, one, nan);
     status("sqrtss -1 IE", {0xF3, 0x0F, 0x51, 0xC1}, {}, xmm_from_u64(0xBF800000, 0));
     status("sqrtpd 2 PE", {0x66, 0x0F, 0x51, 0xC1}, {}, two);
+    status("cvtpd2ps overflow and underflow", {0x66, 0x0F, 0x5A, 0xC1}, {},
+           xmm_from_u64(0x7FEFFFFFFFFFFFFF, 0x0010000000000000));
+    status("cvtsd2ss halfway preserves ZE", {0xF2, 0x0F, 0x5A, 0xC1}, {},
+           xmm_from_u64(0x3FF0000010000000, 0), 0x1F84);
+    const auto narrow = xmm_from_u32(1, 0x7F800001, 0, 0);
+    status("cvtps2pd subnormal and SNaN", {0x0F, 0x5A, 0xC1}, {}, narrow);
+    status("cvtss2sd DAZ ignores high SNaN", {0xF3, 0x0F, 0x5A, 0xC1}, {}, narrow, 0x1FC0);
     // 1/0, 0/0, 1/3 and 1/1: combine ZE, IE and PE, preserving DE.
     const auto a = xmm_from_u32(0x3F800000, 0, 0x3F800000, 0x3F800000);
     const auto b = xmm_from_u32(0, 0, 0x40400000, 0x3F800000);
