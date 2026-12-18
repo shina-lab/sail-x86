@@ -358,7 +358,7 @@ static x86::zVendor host_vendor() {
 // them at idt_addr.  The gates select IST1, the handlers' own stack, so
 // that delivery neither depends on the test's RSP (which may point where
 // nothing is mapped) nor writes the test's memory.  The common handler
-// records vector, error code, pushed RIP and pushed RFLAGS at
+// records vector, error code, pushed RIP, RFLAGS and RSP at
 // fault_info_addr and halts.  Addresses are relative to base: the guest
 // memory for the KVM side, the process's own address space (base 0) for
 // the model.
@@ -407,6 +407,8 @@ static void write_idt(u8 *base, u64 idt_addr, u64 handler_addr, u64 fault_info_a
   emit({0x48, 0x89, 0x04, 0x25}, fault_info_addr + 16);         // mov [fi+16], rax
   emit({0x48, 0x8B, 0x44, 0x24, 0x10});                         // mov rax, [rsp+16]  (pushed RFLAGS)
   emit({0x48, 0x89, 0x04, 0x25}, fault_info_addr + 24);         // mov [fi+24], rax
+  emit({0x48, 0x8B, 0x44, 0x24, 0x18});                         // mov rax, [rsp+24]  (pushed RSP)
+  emit({0x48, 0x89, 0x04, 0x25}, fault_info_addr + 32);         // mov [fi+32], rax
   emit({0xF4});                                                 // hlt
   memcpy(base + common_handler, common.data(), common.size());
 
@@ -462,7 +464,7 @@ static void write_system_tables(u8 *base) {
 
   // IDT: exception handlers for vectors 0-31, and no fault recorded yet
   write_idt(base, IDT_ADDR, HANDLER_ADDR, FAULT_INFO_ADDR);
-  memset(base + FAULT_INFO_ADDR, 0xFF, 32);
+  memset(base + FAULT_INFO_ADDR, 0xFF, 40);
 }
 
 // Identity page tables for the low 2MB in four consecutive pages from
@@ -989,6 +991,7 @@ struct KvmVm {
       fi.dr6 = dbg.dr6;
       fi.dr7 = dbg.dr7;
       memcpy(&fi.rflags_image, guest_mem + FAULT_INFO_ADDR + 24, 8);
+      memcpy(&fi.saved_rsp, guest_mem + FAULT_INFO_ADDR + 32, 8);
       return true;
     }
     return false;
@@ -1482,6 +1485,7 @@ ArchState run_sail(const TestCase &tc, MemPages *pages_out, FaultInfo *fault_out
         fault_out->vector = (int)vec;
         fault_out->error_code = err_code;
         fault_out->faulting_rip = model.zRIP;
+        fault_out->saved_rsp = model.zGPR.data[4];
         fault_out->cr2 = model.zCR2;
         fault_out->dr6 = model.zDR6;
         fault_out->dr7 = model.zDR7;
@@ -1538,6 +1542,7 @@ done:
       fault_out->vector = (int)vec_val;
       fault_out->error_code = err_val;
       fault_out->faulting_rip = rip_val;
+      memcpy(&fault_out->saved_rsp, (void *)(FAULT_INFO_ADDR + 32), 8);
       fault_out->cr2 = model.zCR2;
       fault_out->dr6 = model.zDR6;
       fault_out->dr7 = model.zDR7;
@@ -1967,6 +1972,11 @@ static bool compare_faults(const TestCase &tc, KvmVm &vm, const FaultInfo &kvm_f
   if (kvm_fault.faulting_rip != sail_fault.faulting_rip) {
     fprintf(stderr, "  MISMATCH RIP: kvm=0x%lx sail=0x%lx\n",
             kvm_fault.faulting_rip, sail_fault.faulting_rip);
+    ok = false;
+  }
+  if (kvm_fault.saved_rsp != sail_fault.saved_rsp) {
+    fprintf(stderr, "  MISMATCH saved RSP: kvm=0x%lx sail=0x%lx\n",
+            kvm_fault.saved_rsp, sail_fault.saved_rsp);
     ok = false;
   }
   if ((kvm_fault.dr6 ^ sail_fault.dr6) & DR6_CMP_MASK & ~tc.undefined.dr6) {

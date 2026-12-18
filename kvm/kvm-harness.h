@@ -488,6 +488,7 @@ struct FaultInfo {
   int vector = -1;
   u64 error_code = 0;
   u64 faulting_rip = 0;  // RIP the CPU pushed: the instruction for a fault, the next one for a trap
+  u64 saved_rsp = 0;     // RSP before the switch to the handler stack
   u64 cr2 = 0;  // CR2 after the fault (meaningful for #PF; 0 otherwise)
   u64 dr6 = 0;  // DR6 after the fault (meaningful for #DB; compared under DR6_CMP_MASK)
   u64 dr7 = 0;  // DR7 after the fault (general detect clears GD)
