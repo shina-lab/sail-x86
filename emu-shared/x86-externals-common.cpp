@@ -5,6 +5,7 @@
 #include "sail_x86_model.h"
 #include "x86-cpuid.h"
 #include "x86-helpers.h"
+#include <algorithm>
 #include <bit>
 #include <initializer_list>
 #include <limits>
@@ -1089,77 +1090,119 @@ u64 Model::z__vdpbf16ps_elem(u64 dst, u64 src1, u64 src2) {
 // AVX-512 FP math: VSCALEF, VGETEXP, VRCP14, VRSQRT14
 // =========================================================================
 
-// VSCALEF: result = src1 * 2^(floor(src2))
+// Normalize a nonzero subnormal and return its biased exponent.
+template <int FracBits>
+static int normalize_subnormal(u64 &frac) {
+  constexpr u64 leading = 1ULL << FracBits;
+  int exp = 1;
+  while (!(frac & leading)) {
+    frac <<= 1;
+    --exp;
+  }
+  frac &= leading - 1;
+  return exp;
+}
+
+// VSCALEF scales the significand directly. Computing 2^floor(b) first
+// can overflow or underflow even when the final result is exact.
+template <int ExpBits, int FracBits, typename Multiply>
+static u64 scale_fp(u64 a, u64 b, MXCSRState &state, Multiply mul) {
+  constexpr int max_exp = (1 << ExpBits) - 1, bias = max_exp / 2;
+  constexpr u64 leading = 1ULL << FracBits, quiet = leading >> 1;
+  constexpr u64 inf = max_exp * leading, sign_bit = leading << ExpBits;
+  u64 sign = a & sign_bit;
+  bool negative = b & sign_bit;
+  u64 x = a & (sign_bit - 1), y = b & (sign_bit - 1);
+  if (x > inf || y > inf) {
+    if ((x > inf && !(x & quiet)) || (y > inf && !(y & quiet)))
+      state.pending_flags |= 1;
+    else if (y == inf)
+      return negative ? 0 : inf;
+    return (x > inf ? a : b) | quiet;
+  }
+  if (x && x < leading)
+    state.pending_flags |= 2;
+  if (y == inf) {
+    if ((!negative && !x) || (negative && x == inf)) {
+      state.pending_flags |= 1;
+      return sign_bit | inf | quiet;
+    }
+    return sign | (negative ? 0 : inf);
+  }
+  if (!x || x == inf)
+    return a;
+
+  // Only the first operand can raise DE. Tiny negative exponents
+  // still round down to -1. Saturate beyond either format's range.
+  int e = int(y >> FracBits) - bias;
+  int scale;
+  if (e < 0) {
+    scale = (negative && y) ? -1 : 0;
+  } else if (e >= 12) {
+    scale = negative ? -4096 : 4096;
+  } else {
+    int shift = FracBits - e;
+    u64 significand = leading | (y & (leading - 1));
+    int magnitude = significand >> shift;
+    bool discarded = (significand & ((1ULL << shift) - 1)) != 0;
+    scale = negative ? -magnitude - int(discarded) : magnitude;
+  }
+
+  int exp = x >> FracBits;
+  u64 frac = x & (leading - 1);
+  if (!exp)
+    exp = normalize_subnormal<FracBits>(frac);
+  exp += scale;
+  if (exp > 0 && exp < max_exp)
+    return sign | (u64(exp) << FracBits) | frac;
+
+  // At the limits, use a single multiply of two normal operands for
+  // guest rounding, FTZ and exception status. Clamping only affects
+  // products far beyond overflow or below half the smallest subnormal.
+  int left = exp <= 0 ? 1 : max_exp - 1;
+  int right = std::clamp(bias + exp - left, 1, max_exp - 1);
+  return mul(sign | (u64(left) << FracBits) | frac, u64(right) << FracBits);
+}
+
 u64 Model::z__f32_scalef(u64 a, u64 b) {
-  float fa;
-  float fb;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  float result = fa * powf(2.0f, floorf(fb));
-  u32 r;
-  memcpy(&r, &result, 4);
-  return r;
+  a = f32_daz_bits(a, mxcsr_state.mxcsr);
+  b = f32_daz_bits(b, mxcsr_state.mxcsr);
+  return scale_fp<8, 23>(a, b, mxcsr_state, [this](u64 x, u64 y) { return z__f32_mul(x, y); });
 }
 
 u64 Model::z__f64_scalef(u64 a, u64 b) {
-  double da;
-  double db;
-  memcpy(&da, &a, 8);
-  memcpy(&db, &b, 8);
-  double result = da * pow(2.0, floor(db));
-  memcpy(&a, &result, 8);
-  return a;
+  a = f64_daz_bits(a, mxcsr_state.mxcsr);
+  b = f64_daz_bits(b, mxcsr_state.mxcsr);
+  return scale_fp<11, 52>(a, b, mxcsr_state, [this](u64 x, u64 y) { return z__f64_mul(x, y); });
 }
 
-// VGETEXP: extract unbiased exponent as FP value
+// VGETEXP returns the unbiased exponent, including for subnormals.
+template <int ExpBits, int FracBits, typename Float, typename Bits>
+static u64 getexp_fp(u64 a, MXCSRState &state) {
+  constexpr int max_exp = (1 << ExpBits) - 1;
+  constexpr u64 leading = 1ULL << FracBits, quiet = leading >> 1;
+  constexpr u64 inf = max_exp * leading, sign_bit = leading << ExpBits;
+  u64 frac = a & (leading - 1);
+  int exp = (a >> FracBits) & max_exp;
+  if (exp == max_exp) {
+    if (!frac) return inf;
+    if (!(frac & quiet)) state.pending_flags |= 1;
+    return a | quiet;
+  }
+  if (!exp) {
+    if (!frac || (state.mxcsr & 0x40)) return sign_bit | inf;
+    state.pending_flags |= 2;
+    exp = normalize_subnormal<FracBits>(frac);
+  }
+  return std::bit_cast<Bits>(Float(exp - max_exp / 2));
+}
+
 u64 Model::z__f32_getexp(u64 a) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  if (fa == 0.0f || fa == -0.0f) {
-    float r = -INFINITY;
-    u32 rr;
-    memcpy(&rr, &r, 4);
-    return rr;
-  }
-  if (std::isinf(fa)) {
-    float r = INFINITY;
-    u32 rr;
-    memcpy(&rr, &r, 4);
-    return rr;
-  }
-  if (std::isnan(fa)) {
-    u32 rr;
-    memcpy(&rr, &fa, 4);
-    return rr;
-  }
-  int exp;
-  frexpf(fabsf(fa), &exp);
-  float result = (float)(exp - 1);  // frexp returns [0.5, 1.0) so exp is biased by 1
-  u32 r;
-  memcpy(&r, &result, 4);
-  return r;
+  return getexp_fp<8, 23, float, u32>(a, mxcsr_state);
 }
 
 u64 Model::z__f64_getexp(u64 a) {
-  double da;
-  memcpy(&da, &a, 8);
-  if (da == 0.0 || da == -0.0) {
-    double r = -INFINITY;
-    memcpy(&a, &r, 8);
-    return a;
-  }
-  if (std::isinf(da)) {
-    double r = INFINITY;
-    memcpy(&a, &r, 8);
-    return a;
-  }
-  if (std::isnan(da))
-    return a;  // NaN passthrough
-  int exp;
-  frexp(fabs(da), &exp);
-  double result = (double)(exp - 1);
-  memcpy(&a, &result, 8);
-  return a;
+  return getexp_fp<11, 52, double, u64>(a, mxcsr_state);
 }
 
 // VRCP14: approximate reciprocal (host FPU gives better than 14-bit precision)
@@ -1289,12 +1332,7 @@ static u64 getmant(u64 a, u64 imm, MXCSRState &state) {
     return dst_sign | (bias * leading);
   if (exp == 0) {
     state.pending_flags |= 2;
-    exp = 1;
-    while (!(frac & leading)) {
-      frac <<= 1;
-      exp--;
-    }
-    frac &= leading - 1;
+    exp = normalize_subnormal<FracBits>(frac);
   }
 
   // Start in [1,2). Halve the result for odd exponents in mode 1,

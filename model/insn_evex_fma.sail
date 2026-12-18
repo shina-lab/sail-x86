@@ -320,8 +320,9 @@ function dispatch_evex_fma(op, pfx) = {
     // VSCALEFPS xmm1/ymm1/zmm1, xmm2/ymm2/zmm2, xmm3/ymm3/zmm3/m128/m256/m512
     let vl = ll_to_vl(eff_ll);
     let eb = evex_elem(pfx);
-    evex_write(dst, evex_wmask(pfx, vl / eb), packed_binop(PB_FPScalef, eb, read_simd(vl, pfx.evex_vvvvv), evex_masked_src(vl, src, pfx, eb)));
-    evex_end_rc(saved_mxcsr)
+    evex_write(dst, evex_wmask(pfx, vl / eb), evex_packed_binop(PB_FPScalef, eb, read_simd(vl, pfx.evex_vvvvv), evex_masked_src(vl, src, pfx, eb), pfx));
+    evex_end_rc(saved_mxcsr);
+    evex_commit_fp_flags(pfx, src)
   },
 
   // 0F38 2D: VSCALEFSS (66,W0) / VSCALEFSD (66,W1) [T1S]
@@ -335,7 +336,8 @@ function dispatch_evex_fma(op, pfx) = {
     let 'eb = evex_elem(pfx);
     let lo : bits('eb) = fp_scalef(src1[('eb - 1)..0], evex_scalar_src(eb, src, pfx));
     evex_write_scalar_fp(dst, src1[127..'eb] @ lo, pfx, eb);
-    evex_end_rc(saved_mxcsr)
+    evex_end_rc(saved_mxcsr);
+    evex_commit_fp_flags(pfx, src)
   },
 
   // 0F38 42: VGETEXPPS (66,W0) / VGETEXPPD (66,W1) [F]
@@ -349,8 +351,9 @@ function dispatch_evex_fma(op, pfx) = {
     // VGETEXPPS xmm1/ymm1/zmm1, xmm2/ymm2/zmm2/m128/m256/m512
     let vl = ll_to_vl(eff_ll);
     let eb = evex_elem(pfx);
-    evex_write(dst, evex_wmask(pfx, vl / eb), packed_unop(PU_FPGetexp, eb, evex_masked_src(vl, src, pfx, eb)));
-    evex_end_rc(saved_mxcsr)
+    evex_write(dst, evex_wmask(pfx, vl / eb), evex_packed_unop(PU_FPGetexp, eb, evex_masked_src(vl, src, pfx, eb), pfx));
+    evex_end_rc(saved_mxcsr);
+    evex_commit_fp_flags(pfx, src)
   },
 
   // 0F38 43: VGETEXPSS (66,W0) / VGETEXPSD (66,W1) [T1S]
@@ -364,7 +367,8 @@ function dispatch_evex_fma(op, pfx) = {
     let 'eb = evex_elem(pfx);
     let lo : bits('eb) = fp_getexp(evex_scalar_src(eb, src, pfx));
     evex_write_scalar_fp(dst, src1[127..'eb] @ lo, pfx, eb);
-    evex_end_rc(saved_mxcsr)
+    evex_end_rc(saved_mxcsr);
+    evex_commit_fp_flags(pfx, src)
   },
 
   // 0F38 4C: VRCP14PS (66,W0) / VRCP14PD (66,W1) [F]

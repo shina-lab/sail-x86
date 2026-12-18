@@ -565,6 +565,28 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
     add_evex_rr_tests(tests, cat, "VSCALEFPD", e, s, 0x6, 0x55);
   }
 
+  {
+    // The first product is exactly 4 despite 2^128 overflowing in f32.
+    // Other lanes exercise an inexact tiny result, sNaN and overflow.
+    ArchState s;
+    s.xmm[1] = xmm_from_u64(0x0000000100800000, 0x7F7FFFFF7F800001);
+    s.xmm[2] = xmm_from_u64(0xBF80000043000000, 0x3F80000000000000);
+    for (bool daz : {false, true}) {
+      s.mxcsr = daz ? 0x1FC0 : 0x1F80;
+      for (int mask : {1, 2, 4, 8, 15}) {
+        s.kregs[1] = mask;
+        for (bool sae : {false, true}) {
+          Evex e{.mm = 2, .pp = 1, .LL = 2, .aaa = 1, .b = sae, .vvvv = 1,
+                 .rm = 2, .opcode = 0x2C};
+          auto desc = std::format(" DAZ={} k1={:#x} SAE={}", daz, mask, sae);
+          tests.push_back({"VSCALEFPS" + desc, cat, e.encode_rr(), s});
+          e.opcode = 0x42; e.vvvv = 0; e.rm = 1;
+          tests.push_back({"VGETEXPPS" + desc, cat, e.encode_rr(), s});
+        }
+      }
+    }
+  }
+
   // =====================================================================
   // VRCP14PS/PD: approximate reciprocal
   // EVEX.66.0F38.W0 4C /r (VRCP14PS)
