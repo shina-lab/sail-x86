@@ -1870,6 +1870,36 @@ void add_baseline_tests(std::vector<TestCase> &tests) {
   {
     cat = "String ops";
 
+    // With ECX zero, addr32 REP exposes which registers are written
+    // even when no element is processed. Seed all the high halves so
+    // both a missing and a spurious zero extension are observable.
+    struct StringOp { const char *name; u8 opcode; };
+    for (StringOp op : {StringOp{"movs", 0xA4}, {"cmps", 0xA6}, {"stos", 0xAA},
+                        {"lods", 0xAC}, {"scas", 0xAE}, {"ins", 0x6C}, {"outs", 0x6E}}) {
+      const bool io = op.opcode < 0xA0;
+      for (int size : {8, 16, 32, 64}) {
+        if (io && size == 64) continue;
+        for (int count : {0, 1}) {
+          if (io && count) continue;
+          ArchState s;
+          s.rax = 0x123456789ABCDEF0;
+          s.rcx = 0x1234567800000000 | count;
+          s.rdx = 0x3F8;
+          s.rsi = 0x234500000000 | DATA_ADDR;
+          s.rdi = 0x345600000000 | (DATA_ADDR + 64);
+          std::vector<u8> code = {0x67, 0xF3};
+          if (size == 16) code.push_back(0x66);
+          if (size == 64) code.push_back(0x48);
+          code.push_back(op.opcode + (size != 8));
+          add(std::format("addr32 rep {}{} count={}", op.name, size, count), code, s);
+          if (op.opcode == 0xA6 || op.opcode == 0xAE) {
+            code[1] = 0xF2;
+            add(std::format("addr32 repne {}{} count={}", op.name, size, count), code, s);
+          }
+        }
+      }
+    }
+
     // REP MOVSB: F3 A4 -- copy RCX bytes from [RSI] to [RDI]
     // Forward (DF=0), 8 bytes
     {

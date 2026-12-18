@@ -104,6 +104,13 @@ For example, converting binary32 0x00400000 with VCVTPS2PH and MXCSR
 (DE and UE), while Emerald Rapids reports 0x17b2 (also PE). The model
 uses the selected CPU vendor and the harness checks the entire value.
 
+The `String ops` tests use a 32-bit address size in 64-bit mode and
+set ECX to zero with nonzero upper halves in RCX, RSI and RDI. Zen 4
+preserves all three registers. Emerald Rapids clears the high half of
+RCX for every repeated string instruction, the high half of RDI for
+MOVS and STOS, and that of RSI for MOVS. The model selects this
+behavior by vendor. The tests compare all 64 bits on both hosts.
+
 With CR4.OSFXSR clear, the guest saves MXCSR with FXSAVE before the
 final HLT. On Emerald Rapids, KVM_GET_XSAVE2 can still report the old
 value when FXRSTOR has loaded 0x1f80. The harness logs that discrepancy

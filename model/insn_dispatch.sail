@@ -291,6 +291,16 @@ function exec_rep(prefix, op, os, asz, pfx) = {
       rep_trap_rf = true;
       return ()
     }
+  };
+  // With addr32 and an initial ECX of zero, Emerald Rapids clears
+  // the high half of RCX, also RDI for STOS and both indices for MOVS.
+  // Zen 4 leaves all three alone. Do this on count exhaustion so a
+  // faulting first iteration cannot change the registers. After any
+  // successful iteration the 32-bit writes have already done this.
+  if vendor == Vendor_Intel & cur_mode == LongMode & asz == 32 then {
+    v(RCX) = v(32, RCX);
+    if op == STR_movs then v(RSI) = v(32, RSI);
+    if op == STR_movs | op == STR_stos then v(RDI) = v(32, RDI)
   }
 }
 
