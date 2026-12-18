@@ -219,11 +219,19 @@ TEST(reciprocal_status) {
   _mm_setcsr(0x3F90);
   const u64 tiny = model.z__f32_rcp(0xFF000000);
   const u64 neg_zero = model.z__f32_rsqrt(0x80000001);
+  const u32 after_sse = _mm_getcsr();
+  // Enable DAZ and FTZ only on the host for the EVEX forms.
+  _mm_setcsr(0xBFD0);
+  const u64 subnormal = model.z__f64_rcp14(0x7FE0000000000000);
+  const u64 normal = model.z__f32_rsqrt14(0x00200000);
   const u32 after = _mm_getcsr();
   _mm_setcsr(saved);
-  ASSERT_EQ(after, 0x3F90);
+  ASSERT_EQ(after_sse, 0x3F90);
+  ASSERT_EQ(after, 0xBFD0);
   ASSERT_EQ(tiny, 0x80000000);
   ASSERT_EQ(neg_zero, 0xFF800000);
+  ASSERT_EQ(subnormal, 0x0008000000000000ULL);
+  ASSERT_EQ(normal, 0x5F800000);
   ASSERT_EQ(model.z__stmxcsr(UNIT), 0x6008);
   ASSERT_EQ(model.z__take_fp_flags(UNIT), 2);
   model.model_fini();

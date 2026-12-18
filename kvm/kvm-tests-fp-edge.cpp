@@ -1736,6 +1736,36 @@ void add_fp_edge_tests(std::vector<TestCase> &tests) {
     }
   }
 
+  // VRCP14 and VRSQRT14 honor DAZ and FTZ independently. Powers of
+  // two (even exponents for RSQRT) give exact results. Also run with
+  // exceptions unmasked and a sticky flag set.
+  cat = "AVX512 reciprocal";
+  if (host_has_avx512()) {
+    for (u32 mxcsr : {0x1F80, 0x1FC0, 0x9F80, 0xE048, 0x8008}) {
+      ArchState s;
+      s.mxcsr = mxcsr;
+      auto check = [&](const char *op, u8 opcode, bool dbl) {
+        Evex e{.mm = 2, .pp = 1, .W = dbl, .LL = (opcode & 1) ? 0 : 2,
+               .rm = 1, .opcode = opcode};
+        add_xmm(std::format("{} mxcsr={:#x}", op, mxcsr), e.encode_rr(), s, 3);
+      };
+      s.xmm[1] = xmm_from_u32(0x00400000, 0x80400000, 0x7F000000, 0xFF000000);
+      check("vrcp14ps", 0x4C, false);
+      check("vrcp14ss", 0x4D, false);
+      s.xmm[1] = xmm_from_u32(0x80200000, 0x00200000, 0x80000000, 0x7F800123);
+      check("vrsqrt14ps", 0x4E, false);
+      check("vrsqrt14ss", 0x4F, false);
+      s.xmm[1] = xmm_from_u64(0xFFE0000000000000, 0x7FE0000000000000);
+      s.xmm[1].q[2] = 0x0008000000000000;
+      s.xmm[1].q[3] = 0x8008000000000000;
+      check("vrcp14pd", 0x4C, true);
+      check("vrcp14sd", 0x4D, true);
+      s.xmm[1] = xmm_from_u64(0x0004000000000000, 0x8004000000000000);
+      check("vrsqrt14pd", 0x4E, true);
+      check("vrsqrt14sd", 0x4F, true);
+    }
+  }
+
   // Check guest-visible status as well as the final MXCSR. Keep a
   // pre-existing denormal flag set throughout each instruction.
   cat = "SIMD arithmetic flags";

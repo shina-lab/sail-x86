@@ -1318,40 +1318,31 @@ u64 Model::z__f64_getexp(u64 a) {
   return getexp_fp<11, 52, double, u64>(a, mxcsr_state);
 }
 
-// VRCP14: approximate reciprocal (host FPU gives better than 14-bit precision)
+// VRCP14 and VRSQRT14 use guest DAZ and FTZ even when underflow
+// exceptions are unmasked. Rounding control and exception masks do
+// not otherwise affect these approximations.
 u64 Model::z__f32_rcp14(u64 a) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  float result = 1.0f / fa;
-  u32 r;
-  memcpy(&r, &result, 4);
-  return r;
+  return approximate(mxcsr_state, mxcsr_state.mxcsr, [&] {
+    return z__f32_div(0x3F800000, a);
+  });
 }
 
 u64 Model::z__f64_rcp14(u64 a) {
-  double da;
-  memcpy(&da, &a, 8);
-  double result = 1.0 / da;
-  memcpy(&a, &result, 8);
-  return a;
+  return approximate(mxcsr_state, mxcsr_state.mxcsr, [&] {
+    return z__f64_div(0x3FF0000000000000, a);
+  });
 }
 
-// VRSQRT14: approximate reciprocal square root
 u64 Model::z__f32_rsqrt14(u64 a) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  float result = 1.0f / sqrtf(fa);
-  u32 r;
-  memcpy(&r, &result, 4);
-  return r;
+  return approximate(mxcsr_state, mxcsr_state.mxcsr, [&] {
+    return z__f32_div(0x3F800000, z__f32_sqrt(a));
+  });
 }
 
 u64 Model::z__f64_rsqrt14(u64 a) {
-  double da;
-  memcpy(&da, &a, 8);
-  double result = 1.0 / sqrt(da);
-  memcpy(&a, &result, 8);
-  return a;
+  return approximate(mxcsr_state, mxcsr_state.mxcsr, [&] {
+    return z__f64_div(0x3FF0000000000000, z__f64_sqrt(a));
+  });
 }
 
 // VRCP28: approximate reciprocal (28-bit precision, same as host FPU)
