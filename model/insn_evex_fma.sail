@@ -100,18 +100,37 @@ function avx_vpmadd52(vl, shift, dst, src1, src2) = {
   r
 }
 
-// EVEX scalar FMA: decode modrm, handle embedded rounding, dispatch.
-// The low element is written under the writemask: if k1[0] is clear it
-// keeps its value (merging) or becomes zero (zeroing); bits 127:eb are
-// DEST's (SDM VFMADD132SS etc., EVEX operation).
-val evex_fma_scalar_elem : forall 'eb, 'eb in {32, 64}.
+val evex_fma_elem : forall 'eb, 'eb in {16, 32, 64}.
   (PackedTernaryOp, FMAOrder, bits('eb), bits('eb), bits('eb)) -> bits('eb)
-function evex_fma_scalar_elem(op, order, d, src2, src3) = match order {
+function evex_fma_elem(op, order, d, src2, src3) = match order {
   FMA_132 => packed_ternary_elem(op, d, src3, src2),
   FMA_213 => packed_ternary_elem(op, src2, d, src3),
   FMA_231 => packed_ternary_elem(op, src2, src3, d),
 }
 
+// Select exception flags with the same mask as the destination.
+// FMADDSUB and FMSUBADD alternate the operation by lane.
+val evex_packed_fma : forall 'vl 'eb, 'vl in {128, 256, 512} & 'eb in {16, 32, 64}.
+  (int('eb), qword, PackedTernaryOp, PackedTernaryOp, FMAOrder,
+   bits('vl), bits('vl), bits('vl)) -> bits('vl)
+function evex_packed_fma(eb, active, even_op, odd_op, order, d, v, r) = {
+  var result : bits('vl) = zeros();
+  var flags : bits(6) = zeros();
+  foreach (i from 0 to ('vl / 'eb - 1)) {
+    let lo = i * 'eb;
+    let op = if i % 2 == 0 then even_op else odd_op;
+    result[(lo + 'eb - 1)..lo] =
+      evex_fma_elem(op, order, velem('eb, d, i), velem('eb, v, i), velem('eb, r, i));
+    flags = flags | evex_lane_flags(active[i])
+  };
+  __put_fp_flags(flags);
+  result
+}
+
+// EVEX scalar FMA: decode modrm, handle embedded rounding, dispatch.
+// The low element is written under the writemask: if k1[0] is clear it
+// keeps its value (merging) or becomes zero (zeroing); bits 127:eb are
+// DEST's (SDM VFMADD132SS etc., EVEX operation).
 val evex_exec_fma_scalar : (PackedTernaryOp, FMAOrder, Prefixes) -> unit
 function evex_exec_fma_scalar(op, order, pfx) = {
   let modrm = fetch(1);
@@ -122,14 +141,14 @@ function evex_exec_fma_scalar(op, order, pfx) = {
   let d : xmmword = read_simd(dst);
   let 'eb = evex_elem(pfx);
   let lo : bits('eb) =
-    evex_fma_scalar_elem(op, order, d[('eb - 1)..0], src2[('eb - 1)..0], evex_scalar_src(eb, src, pfx));
+    evex_fma_elem(op, order, d[('eb - 1)..0], src2[('eb - 1)..0], evex_scalar_src(eb, src, pfx));
   evex_write_scalar_fp(dst, d[127..'eb] @ lo, pfx, eb);
   evex_end_rc(saved_mxcsr)
 }
 
 // EVEX packed FMA: decode modrm, handle embedded rounding, apply packed ternary op
-val evex_exec_fma_packed : (PackedTernaryOp, FMAOrder, Prefixes) -> unit
-function evex_exec_fma_packed(op, order, pfx) = {
+val evex_exec_fma_lanes : (PackedTernaryOp, PackedTernaryOp, FMAOrder, Prefixes) -> unit
+function evex_exec_fma_lanes(even_op, odd_op, order, pfx) = {
   let modrm = fetch(1);
   let dst = evex_reg_idx(modrm, pfx);
   let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
@@ -140,34 +159,19 @@ function evex_exec_fma_packed(op, order, pfx) = {
   let v = read_simd(vl, pfx.evex_vvvvv);
   let r = evex_masked_src(vl, src, pfx, eb);
   let mask = evex_wmask(pfx, vl / eb);
-  match order {
-    FMA_132 => evex_write(dst, mask, packed_ternop(op, eb, d, r, v)),
-    FMA_213 => evex_write(dst, mask, packed_ternop(op, eb, v, d, r)),
-    FMA_231 => evex_write(dst, mask, packed_ternop(op, eb, v, r, d)),
-  };
+  evex_write(dst, mask, evex_packed_fma(eb, evex_kmask64(pfx), even_op, odd_op, order, d, v, r));
   evex_end_rc(saved_mxcsr)
 }
 
+val evex_exec_fma_packed : (PackedTernaryOp, FMAOrder, Prefixes) -> unit
+function evex_exec_fma_packed(op, order, pfx) =
+  evex_exec_fma_lanes(op, op, order, pfx)
+
 // EVEX packed FMADDSUB/FMSUBADD
 val evex_exec_fmaddsub_packed : (bool, FMAOrder, Prefixes) -> unit
-function evex_exec_fmaddsub_packed(is_addsub, order, pfx) = {
-  let modrm = fetch(1);
-  let dst = evex_reg_idx(modrm, pfx);
-  let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-  let (eff_ll, saved) = evex_begin_rc_xrm(pfx, src);
-  let vl = ll_to_vl(eff_ll);
-  let eb = evex_elem(pfx);
-  let d = read_simd(vl, dst);
-  let v = read_simd(vl, pfx.evex_vvvvv);
-  let r = evex_masked_src(vl, src, pfx, eb);
-  let mask = evex_wmask(pfx, vl / eb);
-  match order {
-    FMA_132 => evex_write(dst, mask, if is_addsub then avx_fmaddsub(eb, d, r, v) else avx_fmsubadd(eb, d, r, v)),
-    FMA_213 => evex_write(dst, mask, if is_addsub then avx_fmaddsub(eb, v, d, r) else avx_fmsubadd(eb, v, d, r)),
-    FMA_231 => evex_write(dst, mask, if is_addsub then avx_fmaddsub(eb, v, r, d) else avx_fmsubadd(eb, v, r, d)),
-  };
-  evex_end_rc(saved)
-}
+function evex_exec_fmaddsub_packed(is_addsub, order, pfx) =
+  if is_addsub then evex_exec_fma_lanes(PT_FMSub, PT_FMAdd, order, pfx)
+  else evex_exec_fma_lanes(PT_FMAdd, PT_FMSub, order, pfx)
 
 val dispatch_evex_fma : (range(0, 255), Prefixes) -> unit
 function dispatch_evex_fma(op, pfx) = {
