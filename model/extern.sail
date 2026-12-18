@@ -342,6 +342,7 @@ val __f80_yl2x : (fp80, fp80) -> fp80
 val __f80_yl2xp1 : (fp80, fp80) -> fp80
 val __f80_sin : fp80 -> fp80
 val __f80_cos : fp80 -> fp80
+val __f80_sincos : fp80 -> bits(160)
 val __f80_tan : fp80 -> fp80
 val __f80_atan2 : (fp80, fp80) -> fp80
 val __f80_2xm1 : fp80 -> fp80

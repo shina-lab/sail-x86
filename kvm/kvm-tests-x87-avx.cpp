@@ -1948,6 +1948,8 @@ void add_x87_avx_tests(std::vector<TestCase> &tests) {
               s, FL_ALL, f64b(-1.0), 0);
       add_mem("x87 FLDPI with round down", {0xD9, 0x2F, 0xD9, 0xEB},
               s, FL_ALL, i16b(0x077F), 0);
+      add_mem("x87 FSINCOS rounding", join({FLD_A, {0xD9, 0xFB}, FNSTSW_AX}),
+              s, FL_ALL, f64b(0.25), 0);
       add_mem("x87 FXTRACT of zero", {0xD9, 0xEE, 0xD9, 0xF4, 0xDF, 0xE0},
               s, FL_ALL, {}, 0);
       add_mem("x87 FBSTP invalid", join({FLD_A, {0xDF, 0x77, 0x10}, FNSTSW_AX}),

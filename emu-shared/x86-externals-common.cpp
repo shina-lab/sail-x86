@@ -634,6 +634,17 @@ void Model::z__f80_ln_2(lbits *rop, unit) { X87_CONST("fldln2"); }
 // outside the trigonometric instructions' range before calling us.
 void Model::z__f80_sin(lbits *rop, lbits a) { X87_UNARY("fsin"); }
 void Model::z__f80_cos(lbits *rop, lbits a) { X87_UNARY("fcos"); }
+
+// FSINCOS produces a single C1 which can differ from the combined
+// rounding indicators of FSIN and FCOS. Save both results together.
+void Model::z__f80_sincos(lbits *rop, lbits a) {
+  u8 x[10], r[20];
+  bits_to_bytes(a, x, 10);
+  X87_OP("fldt %[x]\n\tfsincos", "fstpt (%[r])\n\tfstpt 10(%[r])\n\t", r,
+         [x] "m"(x), [r] "r"(r));
+  bytes_to_bits(rop, r, 20, 160);
+}
+
 void Model::z__f80_2xm1(lbits *rop, lbits a) { X87_UNARY("f2xm1"); }
 void Model::z__f80_scale(lbits *rop, lbits a, lbits b) { X87_BINARY("fscale"); }
 

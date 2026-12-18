@@ -468,8 +468,9 @@ function dispatch_x87_d9(modrm, operand, pfx) = {
             // FSINCOS — sin in ST(0), push cos
             251 => match x87_trig_source(true) {
               Some(src) => {
-                x87_write_result(0, __f80_sin(src));
-                x87_push(if x87_stack_faulted then x87_indefinite else __f80_cos(src))
+                let result = __f80_sincos(src);
+                x87_write_result(0, result[159..80]);
+                x87_push(if x87_stack_faulted then x87_indefinite else result[79..0])
               },
               None() => (),
             },
