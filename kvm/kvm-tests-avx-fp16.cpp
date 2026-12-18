@@ -11,8 +11,7 @@
 // result is representable in binary16: the model computes FP16 arithmetic
 // in the host's float and rounds once at the end, which agrees with a
 // single rounding of the exact result only when no double rounding can
-// occur.  Approximate instructions (VRCPPH, VRSQRTPH) are left out because
-// the harness's tolerance comparison supports 32- and 64-bit elements only.
+// occur.
 
 namespace {
 
@@ -114,13 +113,17 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     sentinel(s.xmm[0]);
     std::vector<u8> mem = zmm_bytes(s.xmm[2]);
 
-    struct Op { const char *name; u8 op; } ops[] = {
-      {"VADDPH", 0x58}, {"VMULPH", 0x59}, {"VSUBPH", 0x5C},
-      {"VMINPH", 0x5D}, {"VDIVPH", 0x5E}, {"VMAXPH", 0x5F},
+    struct Op { const char *name, *scalar; u8 op; } ops[] = {
+      {"VADDPH", "VADDSH", 0x58}, {"VMULPH", "VMULSH", 0x59},
+      {"VSUBPH", "VSUBSH", 0x5C}, {"VMINPH", "VMINSH", 0x5D},
+      {"VDIVPH", "VDIVSH", 0x5E}, {"VMAXPH", "VMAXSH", 0x5F},
     };
     for (auto &o : ops) {
       Evex e; e.mm = 5; e.pp = 0; e.W = false; e.opcode = o.op;
       e.reg = 0; e.vvvv = 1; e.rm = 2;
+      add_evex_page_tests(tests, cat, o.name, e, GUEST_MEM_SIZE - 2, 1, 2);
+      Evex scalar = e; scalar.pp = 2;
+      add_evex_page_tests(tests, cat, o.scalar, scalar, GUEST_MEM_SIZE, 2, 1);
       add_evex_rr_tests(tests, cat, o.name, e, s, 0x6, 0xAAAA);
       add_evex_rm_tests(tests, cat, o.name, e, s, 0x2, mem, 0xAAAA);
       add_evex_bcast_tests(tests, cat, o.name, e, s, 0x2, half_bytes(4.0f));
@@ -157,6 +160,7 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     sentinel(s.xmm[0]);
     Evex e; e.mm = 5; e.pp = 0; e.W = false; e.opcode = 0x51;
     e.reg = 0; e.vvvv = 0; e.rm = 1;
+    add_evex_page_tests(tests, cat, "VSQRTPH", e, GUEST_MEM_SIZE - 2, 1, 2);
     add_evex_rr_tests(tests, cat, "VSQRTPH", e, s, 0x2, 0xAAAA);
     add_evex_rm_tests(tests, cat, "VSQRTPH", e, s, 0x0, zmm_bytes(s.xmm[1]), 0xAAAA);
   }
@@ -175,6 +179,7 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     e.opcode = 0x5F; add_scalar(tests, cat, "VMAXSH", e, s, 0x6);
     ArchState sq = make_sh_state(0.0f, 25.0f);
     e.opcode = 0x51; add_scalar(tests, cat, "VSQRTSH", e, sq, 0x6);
+    add_evex_page_tests(tests, cat, "VSQRTSH", e, GUEST_MEM_SIZE, 2, 1);
     ArchState neg = make_sh_state(-2.5f, 0.0f);
     e.opcode = 0x5E; add_scalar(tests, cat, "VDIVSH by zero", e, neg, 0x6);
   }
@@ -466,6 +471,21 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     e.opcode = 0xBB; add_scalar(tests, cat, "VFMSUB231SH", e, s, 0x7);
   }
   // @@END
+
+  // MAP6 arithmetic reads one half per enabled result.
+  {
+    Evex e; e.mm = 6; e.pp = 1;
+    auto check = [&](const char *ph, const char *sh, u8 opcode, int src1) {
+      e.opcode = opcode; e.vvvv = src1;
+      add_evex_page_tests(tests, cat, ph, e, GUEST_MEM_SIZE - 2, 1, 2);
+      e.opcode = opcode + 1; e.vvvv = 1;
+      add_evex_page_tests(tests, cat, sh, e, GUEST_MEM_SIZE, 2, 1);
+    };
+    check("VSCALEFPH", "VSCALEFSH", 0x2C, 1);
+    check("VGETEXPPH", "VGETEXPSH", 0x42, 0);
+    check("VRCPPH",    "VRCPSH",    0x4C, 0);
+    check("VRSQRTPH",  "VRSQRTSH",  0x4E, 0);
+  }
 
   // @@BLOCK getexp
   // VGETEXPPH EVEX.66.MAP6.W0 42 (unary).

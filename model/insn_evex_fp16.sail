@@ -3,33 +3,24 @@
 // Half-precision (16-bit) packed and scalar floating-point arithmetic,
 // conversions, and special operations.
 
-// EVEX FP16 binary arithmetic helper for PH/SH with {er} support.
-val evex_fp16_binop_er : (PackedBinOp, simd_idx, XRM, MandatoryPrefix, Prefixes) -> unit
-function evex_fp16_binop_er(op, dst, src, mp, pfx) = match mp {
-    MP_NONE => {
-      let (eff_ll, saved) = evex_begin_rc_xrm(pfx, src);
-      let vl = ll_to_vl(eff_ll);
-      evex_write(dst, evex_wmask(pfx, vl / 16), packed_binop(op, 16, read_simd(vl, pfx.evex_vvvvv), evex_bcast_src(src, pfx, 16)));
-      evex_end_rc(saved)
-    },
-    MP_F3 => {
-      let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-      evex_write_scalar(dst, src1[127..16] @ packed_elem_op(op, src1[15..0], decode_scalar_src(16, src)), pfx, 16)
-    },
-    _ => raise_UD(),
-  }
-
-// EVEX FP16 binary arithmetic helper for PH/SH without {er} (MIN/MAX,
-// which have {sae}: see evex_sae_ll).
+// Packed MIN/MAX support SAE. Other packed binary operations also
+// support embedded rounding. A scalar operation only tests mask bit 0.
 val evex_fp16_binop : (PackedBinOp, simd_idx, XRM, MandatoryPrefix, Prefixes) -> unit
 function evex_fp16_binop(op, dst, src, mp, pfx) = match mp {
   MP_NONE => {
-    let vl = ll_to_vl(evex_sae_ll(pfx, src));
-    evex_write(dst, evex_wmask(pfx, vl / 16), packed_binop(op, 16, read_simd(vl, pfx.evex_vvvvv), evex_bcast_src(src, pfx, 16)))
+    let sae_only = op == PB_FMin | op == PB_FMax;
+    let (eff_ll, saved) = if sae_only then (evex_sae_ll(pfx, src), __stmxcsr())
+                          else evex_begin_rc_xrm(pfx, src);
+    let vl = ll_to_vl(eff_ll);
+    let a = read_simd(vl, pfx.evex_vvvvv);
+    let b = evex_masked_src(vl, src, pfx, 16);
+    evex_write(dst, evex_wmask(pfx, vl / 16), packed_binop(op, 16, a, b));
+    if ~(sae_only) then evex_end_rc(saved)
   },
   MP_F3 => {
-    let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-    evex_write_scalar(dst, src1[127..16] @ packed_elem_op(op, src1[15..0], decode_scalar_src(16, src)), pfx, 16)
+    let a : xmmword = read_simd(pfx.evex_vvvvv);
+    let lo : word = packed_elem_op(op, a[15..0], evex_scalar_src(16, src, pfx));
+    evex_write_scalar(dst, a[127..16] @ lo, pfx, 16)
   },
   _ => raise_UD(),
 }
@@ -339,14 +330,13 @@ function dispatch_evex_map5(opcode, pfx) = {
           let (eff_ll, saved) = evex_begin_rc_xrm(pfx, src);
           let vl = ll_to_vl(eff_ll);
           evex_write(dst, evex_wmask(pfx, vl / 16),
-                     packed_unop(PU_FSqrt, 16, evex_bcast_src(vl, src, pfx, 16)));
+                     packed_unop(PU_FSqrt, 16, evex_masked_src(vl, src, pfx, 16)));
           evex_end_rc(saved)
         },
         MP_F3 => {
           // VSQRTSH: scalar FP16 square root (lowest 16 bits)
           let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-          let src2 : word = decode_scalar_src(src);
-          let r : word = fp_sqrt(src2);
+          let r : word = fp_sqrt(evex_scalar_src(16, src, pfx));
           evex_write_scalar(dst, src1[127..16] @ r, pfx, 16)
         },
         _ => raise_UD(),
@@ -358,7 +348,7 @@ function dispatch_evex_map5(opcode, pfx) = {
       let modrm = fetch(1);
       let dst = evex_reg_idx(modrm, pfx);
       let src = modrm_xrm_evex(modrm, pfx, evex_fp16_disp_n(mp, pfx));
-      evex_fp16_binop_er(PB_FAdd, dst, src, mp, pfx)
+      evex_fp16_binop(PB_FAdd, dst, src, mp, pfx)
     },
 
     // MAP5 0x59: VMULPH/VMULSH
@@ -366,7 +356,7 @@ function dispatch_evex_map5(opcode, pfx) = {
       let modrm = fetch(1);
       let dst = evex_reg_idx(modrm, pfx);
       let src = modrm_xrm_evex(modrm, pfx, evex_fp16_disp_n(mp, pfx));
-      evex_fp16_binop_er(PB_FMul, dst, src, mp, pfx)
+      evex_fp16_binop(PB_FMul, dst, src, mp, pfx)
     },
 
     // MAP5 0x5C: VSUBPH/VSUBSH
@@ -374,7 +364,7 @@ function dispatch_evex_map5(opcode, pfx) = {
       let modrm = fetch(1);
       let dst = evex_reg_idx(modrm, pfx);
       let src = modrm_xrm_evex(modrm, pfx, evex_fp16_disp_n(mp, pfx));
-      evex_fp16_binop_er(PB_FSub, dst, src, mp, pfx)
+      evex_fp16_binop(PB_FSub, dst, src, mp, pfx)
     },
 
     // MAP5 0x5D: VMINPH/VMINSH
@@ -390,7 +380,7 @@ function dispatch_evex_map5(opcode, pfx) = {
       let modrm = fetch(1);
       let dst = evex_reg_idx(modrm, pfx);
       let src = modrm_xrm_evex(modrm, pfx, evex_fp16_disp_n(mp, pfx));
-      evex_fp16_binop_er(PB_FDiv, dst, src, mp, pfx)
+      evex_fp16_binop(PB_FDiv, dst, src, mp, pfx)
     },
 
     // MAP5 0x5F: VMAXPH/VMAXSH
@@ -1044,7 +1034,7 @@ function dispatch_evex_map6(opcode, pfx) = {
       let (eff_ll, saved) = evex_begin_rc_xrm(pfx, src);
       let vl = ll_to_vl(eff_ll);
       evex_write(dst, evex_wmask(pfx, vl / 16),
-                 packed_binop(PB_FPScalef, 16, read_simd(vl, pfx.evex_vvvvv), evex_bcast_src(vl, src, pfx, 16)));
+                 packed_binop(PB_FPScalef, 16, read_simd(vl, pfx.evex_vvvvv), evex_masked_src(vl, src, pfx, 16)));
       evex_end_rc(saved)
     },
 
@@ -1055,8 +1045,7 @@ function dispatch_evex_map6(opcode, pfx) = {
       let dst = evex_reg_idx(modrm, pfx);
       let src = modrm_xrm_evex(modrm, pfx, 2);
       let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-      let src2 : word = decode_scalar_src(16, src);
-      let r : word = fp_scalef(src1[15..0], src2);
+      let r : word = fp_scalef(src1[15..0], evex_scalar_src(16, src, pfx));
       evex_write_scalar(dst, src1[127..16] @ r, pfx, 16)
     },
 
@@ -1068,7 +1057,7 @@ function dispatch_evex_map6(opcode, pfx) = {
       let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n_fp16(pfx));
       let vl = ll_to_vl(evex_sae_ll(pfx, src));  // {sae}
       evex_write(dst, evex_wmask(pfx, vl / 16),
-                 packed_unop(PU_FPGetexp, 16, evex_bcast_src(vl, src, pfx, 16)))
+                 packed_unop(PU_FPGetexp, 16, evex_masked_src(vl, src, pfx, 16)))
     },
 
     // MAP6 0x43: VGETEXPSH (66, W=0)
@@ -1078,8 +1067,7 @@ function dispatch_evex_map6(opcode, pfx) = {
       let dst = evex_reg_idx(modrm, pfx);
       let src = modrm_xrm_evex(modrm, pfx, 2);
       let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-      let src2 : word = decode_scalar_src(16, src);
-      let r : word = fp_getexp(src2);
+      let r : word = fp_getexp(evex_scalar_src(16, src, pfx));
       evex_write_scalar(dst, src1[127..16] @ r, pfx, 16)
     },
 
@@ -1091,7 +1079,7 @@ function dispatch_evex_map6(opcode, pfx) = {
       let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n_fp16(pfx));
       let vl = evex_vl(pfx);
       evex_write(dst, evex_wmask(pfx, vl / 16),
-                 packed_unop(PU_FRcp, 16, evex_bcast_src(vl, src, pfx, 16)))
+                 packed_unop(PU_FRcp, 16, evex_masked_src(vl, src, pfx, 16)))
     },
 
     // MAP6 0x4D: VRCPSH (66, W=0)
@@ -1101,8 +1089,7 @@ function dispatch_evex_map6(opcode, pfx) = {
       let dst = evex_reg_idx(modrm, pfx);
       let src = modrm_xrm_evex(modrm, pfx, 2);
       let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-      let src2 : word = decode_scalar_src(16, src);
-      let r : word = fp_rcp(src2);
+      let r : word = fp_rcp(evex_scalar_src(16, src, pfx));
       evex_write_scalar(dst, src1[127..16] @ r, pfx, 16)
     },
 
@@ -1114,7 +1101,7 @@ function dispatch_evex_map6(opcode, pfx) = {
       let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n_fp16(pfx));
       let vl = evex_vl(pfx);
       evex_write(dst, evex_wmask(pfx, vl / 16),
-                 packed_unop(PU_FRsqrt, 16, evex_bcast_src(vl, src, pfx, 16)))
+                 packed_unop(PU_FRsqrt, 16, evex_masked_src(vl, src, pfx, 16)))
     },
 
     // MAP6 0x4F: VRSQRTSH (66, W=0)
@@ -1124,8 +1111,7 @@ function dispatch_evex_map6(opcode, pfx) = {
       let dst = evex_reg_idx(modrm, pfx);
       let src = modrm_xrm_evex(modrm, pfx, 2);
       let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-      let src2 : word = decode_scalar_src(16, src);
-      let r : word = fp_rsqrt(src2);
+      let r : word = fp_rsqrt(evex_scalar_src(16, src, pfx));
       evex_write_scalar(dst, src1[127..16] @ r, pfx, 16)
     },
 
