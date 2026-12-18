@@ -243,4 +243,23 @@ void add_avx_fma_tests(std::vector<TestCase> &tests) {
     e.opcode = 0x99;
     status("vfmadd132ss ru-sae", e.encode_rr(), s);
   }
+
+  // A scalar FMA may read the last element of a mapped page. Moving
+  // the operand one byte farther must fault for both scalar widths.
+  if (host_has(feature::FMA)) {
+    for (bool w : {false, true}) {
+      Vex v{.mm = 2, .pp = 1, .W = w, .vvvv = 1, .opcode = 0x99};
+      for (bool fault : {false, true}) {
+        TestCase tc;
+        tc.name = std::format("vfmadd132s{} page end{}", w ? "d" : "s", fault ? " + 1" : "");
+        tc.category = "AVX FMA scalar load";
+        tc.code = v.encode_rm_mem();
+        tc.initial.rdi = GUEST_MEM_SIZE - (w ? 8 : 4) + fault;
+        tc.enable_paging = true;
+        tc.expect_fault = fault;
+        if (fault) tc.expected_vector = 14;
+        tests.push_back(std::move(tc));
+      }
+    }
+  }
 }

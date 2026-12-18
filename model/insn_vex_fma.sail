@@ -54,7 +54,7 @@ function vex_exec_fma_scalar(op, order, pfx) = {
   let dst = modrm_xreg(modrm, pfx);
   let src = modrm_xrm(modrm, pfx);
   let src2 : xmmword = read_simd(pfx.vex_vvvv);
-  let src3 = decode_vex_src(128, src);
+  let src3 : xmmword = zero_extend(decode_scalar_src(vex_elem(pfx), src));
   exec_vfma_scalar(op, order, pfx.vex_w, dst, src2, src3)
 }
 
