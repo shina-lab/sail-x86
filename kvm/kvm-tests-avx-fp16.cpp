@@ -94,6 +94,46 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
   std::string cat = "AVX-512 FP16";
 
   // @@BLOCK fp16_exceptions
+  // Unmasked underflow sets UE for exact as well as inexact tiny
+  // results. PE distinguishes the two even when the significand would
+  // fit in eleven bits with an unlimited exponent range.
+  for (u16 value : {0x0400, 0x0401, 0x07FF}) {
+    for (u8 op : {0x59, 0x5E, 0xB9, 0x2D}) {
+      ArchState s;
+      s.mxcsr = 0x1780;
+      s.xmm[0].set<u16>(0, 0); // zero addend for VFMADD231SH
+      s.xmm[1].set<u16>(0, value);
+      s.xmm[2].set<u16>(0, op == 0x5E ? 0x4000 : op == 0x2D ? 0xBC00 : 0x3800);
+      bool map5 = op == 0x59 || op == 0x5E;
+      Evex e{.mm = map5 ? 5 : 6, .pp = map5 ? 2 : 1, .vvvv = 1, .rm = 2, .opcode = op};
+      auto name = std::format("FP16 underflow op={:#x} value={:#x}", op, value);
+      TestCase tc{name, cat, e.encode_rr(), s};
+      tc.expect_fault = true;
+      tc.expected_vector = 19;
+      tests.push_back(std::move(tc));
+    }
+  }
+
+  // The same packing step narrows single and double precision.
+  for (bool dbl : {false, true}) {
+    for (bool scalar : {false, true}) {
+      for (int power : {24, 25}) {
+        ArchState s;
+        s.mxcsr = 0x1780;
+        s.xmm[2] = {};
+        if (dbl) s.xmm[2].q[0] = u64(1023 - power) << 52;
+        else s.xmm[2].set<u32>(0, u32(127 - power) << 23);
+        Evex e{.mm = 5, .pp = scalar ? (dbl ? 3 : 0) : 1, .W = dbl,
+               .vvvv = scalar ? 1 : 0, .rm = 2, .opcode = u8(dbl ? 0x5A : 0x1D)};
+        auto name = std::format("FP{} to FP16 scalar={} 2^-{}", dbl ? 64 : 32, scalar, power);
+        TestCase tc{name, cat, e.encode_rr(), s};
+        tc.expect_fault = true;
+        tc.expected_vector = 19;
+        tests.push_back(std::move(tc));
+      }
+    }
+  }
+
   // The complex operations update MXCSR status even with all exceptions
   // unmasked. Embedded rounding implies SAE and suppresses those updates.
   {

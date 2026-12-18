@@ -1595,17 +1595,13 @@ static u16 f16_pack(MXCSRState &env, bool negative, u64 sig, int exp) {
     bool to_inf = rc == 0 || (negative ? rc == 1 : rc == 2);
     return sign | (to_inf ? 0x7C00 : 0x7BFF);
   }
-  if (biased <= 0) {
-    bool lost = false;
-    u64 normal = f16_round(sig, msb - 10, negative, rc, lost);
-    if (biased < 0 || normal < 2048) {
-      if (!(env.mxcsr & 0x800)) {
-        env.pending_flags |= 0x10;
-        inexact = lost;
-      } else if (inexact) {
-        env.pending_flags |= 0x10;
-      }
-    }
+  if (biased <= 0 && (inexact || !(env.mxcsr & 0x800))) {
+    // Rounding to eleven bits determines whether a carry makes the
+    // result normal. PE still reflects the final binary16 rounding,
+    // including bits lost to gradual underflow, even with UM clear.
+    bool unused = false;
+    u64 normal = f16_round(sig, msb - 10, negative, rc, unused);
+    if (biased < 0 || normal < 2048) env.pending_flags |= 0x10;
   }
   if (inexact) env.pending_flags |= 0x20;
   return sign | magnitude;
