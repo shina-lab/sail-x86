@@ -1103,8 +1103,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         // XINUSE state-component bitmap" (SDM XGETBV; APM Vol.4 XGETBV
         // p.1763).  The SDM's "always sets EAX[1] to 1 if XCR0[1] = 1 and
         // MXCSR does not have its RESET value of 1F80H" (Vol.1 §13.6
-        // p.13-18) the APM does not have, so EAX[1] is undefined then
-        // (XINUSE[1] or 1), and the emulator takes the SDM's 1.  Any other
+        // p.13-18) also matches Zen 4. Any other
         // ECX is #GP(0), which "includes ECX = 1 if
         // CPUID.0DH.01H:EAX.XGETBV1[2] = 0".
         208 => {
@@ -1114,8 +1113,7 @@ function dispatch_2byte_gpr(op, pfx) = {
             var xcr : qword = XCR0;
             if ecx_val == 0x00000001 then {
               xcr = XCR0 & xinuse();
-              if XCR0[1] == bitone & __stmxcsr() != 0x00001F80 then
-                xcr[1] = if (undefined : bool) then xcr[1] else bitone
+              xcr[1] = xcr[1] | (XCR0[1] & is_ne(__stmxcsr(), 0x00001F80))
             };
             v(RAX) = xcr[31..0];
             v(RDX) = xcr[63..32]

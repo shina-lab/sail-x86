@@ -715,6 +715,10 @@ let EFER_NXE : int = 11  // No-Execute Enable
 register XCR0           : qword  // Extended Control Register 0 (OS-enabled state)
 register XCR0_SUPPORTED : qword  // Which XCR0 bits this "CPU" supports (silicon mask)
 
+// A component restored from an XSAVE image can remain in use even if
+// it holds only zeros. XRSTOR tracks this separately from its value.
+register XSTATE_RESTORED : qword = zeros()
+
 // XCR0 bit position constants (SDM Table 13-1)
 let XCR0_X87       : int = 0
 let XCR0_SSE       : int = 1

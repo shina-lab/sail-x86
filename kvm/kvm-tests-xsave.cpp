@@ -139,6 +139,35 @@ void add_xsave_tests(std::vector<TestCase> &tests) {
     tests.push_back(tc);
   }
 
+  // Restore the same initial values with the components present or
+  // absent in the image. XGETBV distinguishes tracking the restore
+  // bitmap from inspecting the register contents. A partial restore
+  // must leave the other components alone.
+  if (xsave && host_has(XGETBV1)) {
+    for (u64 mask : {u64(3), guest_xcr0()}) {
+      for (u64 present : {u64(0), mask}) {
+        TestCase tc;
+        tc.name = std::format("xrstor mask {:#x} XSTATE_BV {:#x}; xgetbv ecx=1", mask, present);
+        tc.category = cat;
+        tc.initial = {.rax = mask, .rcx = 1, .rdx = 0, .rdi = DATA_ADDR};
+        tc.code = {0x0F, 0xAE, 0x2F, 0x0F, 0x01, 0xD0};
+        tc.init_data.resize(4096);
+        tc.init_data[0] = 0x7F; // FCW 037F
+        tc.init_data[1] = 0x03;
+        tc.init_data[24] = 0x80; // MXCSR 1F80
+        tc.init_data[25] = 0x1F;
+        memcpy(tc.init_data.data() + 512, &present, 8);
+        tests.push_back(tc);
+        if (host_has(XSAVEC)) {
+          const u64 xcomp = (1ULL << 63) | mask;
+          memcpy(tc.init_data.data() + 520, &xcomp, 8);
+          tc.name = "compacted " + tc.name;
+          tests.push_back(std::move(tc));
+        }
+      }
+    }
+  }
+
   // XGETBV ECX=2: should #GP
   if (xsave) {
     ArchState s;

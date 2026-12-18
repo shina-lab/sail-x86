@@ -1266,6 +1266,9 @@ ArchState run_sail(const TestCase &tc, MemPages *pages_out, FaultInfo *fault_out
   // XCR0 as the guest starts every test; a test's override, below, may
   // add the AMX components.
   model.zXCR0 = guest_xcr0();
+  // Mirror the XSTATE_BV supplied to KVM_SET_XSAVE, including components
+  // restored from all-zero data. XGETBV and XSAVE can observe this.
+  model.zXSTATE_RESTORED = guest_xcr0();
   model.zcur_mode = tc.compat_mode ? x86::zCompatibilityMode : x86::zLongMode;
   model.zcur_cpl = 0;
 

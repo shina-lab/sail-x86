@@ -573,10 +573,10 @@ function xinit_component(i) = match i {
 // §13.6 p.13-18): "If XINUSE[i] = 0, state component i is known to be in
 // its initial configuration; otherwise XINUSE[i] = 1.  It is possible for
 // XINUSE[i] to be 1 even when state component i is in its initial
-// configuration."  So bit i is 1 for a component out of its initial
-// configuration and undefined for one in it; the APM leaves the same
-// choice "implementation-dependent" (Vol.4 XSAVE p.1774).  The initial
-// configurations, from §13.6: x87 with FCW 037FH, FSW 0000H, FTW FFFFH,
+// configuration." The APM leaves the same choice implementation dependent
+// (Vol.4 XSAVE p.1774). Emerald Rapids keeps restored components in use
+// even if they contain their initial values. Zen 4 detects those values.
+// The initial configurations, from §13.6: x87 with FCW 037FH, FSW 0000H, FTW FFFFH,
 // FCS, FDS, FIP and FDP 0 and ST0-ST7 0; SSE with the XMM registers 0
 // ("XINUSE[1] pertains only to the state of the XMM registers and not to
 // MXCSR"); AVX, ZMM_Hi256 and Hi16_ZMM with their parts of the vector
@@ -589,41 +589,41 @@ function xinit_component(i) = match i {
 val xinuse : unit -> qword
 function xinuse() = {
   let n = legacy_xmm_count();
-  var x87 : bool = x87_cw != 0x037F | x87_sw != 0x0000 | x87_tw != 0xFFFF |
-    x87_fcs != 0x0000 | x87_fds != 0x0000 | x87_fip != zeros() | x87_fdp != zeros();
-  var opmask : bool = false;
+  // OR each register bank before testing it. A symbolic register
+  // value must not fork execution on each iteration of the scan.
+  var st : fp80 = zeros();
+  var opmask : qword = zeros();
   foreach (i from 0 to 7) {
-    if x87_ST[i] != zeros() then x87 = true;
-    if KREG[i] != zeros() then opmask = true
+    st = st | x87_ST[i];
+    opmask = opmask | KREG[i]
   };
-  var sse : bool = false;
-  var avx : bool = false;
-  var zmm_hi256 : bool = false;
+  var lo : zmmword = zeros();
   foreach (i from 0 to n - 1) {
-    if ZMM[i][127..0] != zeros() then sse = true;
-    if ZMM[i][255..128] != zeros() then avx = true;
-    if ZMM[i][511..256] != zeros() then zmm_hi256 = true
+    lo = lo | ZMM[i]
   };
-  var hi16_zmm : bool = false;
+  var hi : zmmword = zeros();
   if cur_mode == LongMode then foreach (i from 16 to 31) {
-    if ZMM[i] != zeros() then hi16_zmm = true
+    hi = hi | ZMM[i]
   };
-  var amx : bool = tilecfg_palette != 0x00 | tilecfg_start_row != 0x00;
+  var cfg : bits(24) = zero_extend(tilecfg_palette @ tilecfg_start_row);
   foreach (j from 0 to 7) {
-    if tilecfg_colsb[j] != 0x0000 | tilecfg_rows[j] != 0x00 then amx = true
+    cfg = cfg | (tilecfg_colsb[j] @ tilecfg_rows[j])
   };
+  var tiles : zmmword = zeros();
   foreach (i from 0 to 127) {
-    if TMM[i] != zeros() then amx = true
+    tiles = tiles | TMM[i]
   };
-  var used : qword = undefined;
-  if x87 then used[0] = bitone;
-  if sse then used[1] = bitone;
-  if avx then used[2] = bitone;
-  if opmask then used[5] = bitone;
-  if zmm_hi256 then used[6] = bitone;
-  if hi16_zmm then used[7] = bitone;
-  if amx then { used[17] = bitone; used[18] = bitone };
-  used
+
+  var used : qword = zeros();
+  used[0] = is_ne((x87_cw & 0x1F3F) @ x87_sw @ x87_tw, 0x033F0000FFFF) |
+            is_nonzero(x87_fcs @ x87_fds @ x87_fip @ x87_fdp @ st);
+  used[1] = is_nonzero(lo[127..0]);
+  used[2] = is_nonzero(lo[255..128]);
+  used[5] = is_nonzero(opmask);
+  used[6] = is_nonzero(lo[511..256]);
+  used[7] = is_nonzero(hi);
+  used[18..17] = sign_extend(is_nonzero(cfg) | is_nonzero(tiles));
+  if vendor == Vendor_Intel then used | XSTATE_RESTORED else used
 }
 
 // What XSAVE* save XSTATE_BV from: a component XFD disables they save "as
@@ -684,8 +684,8 @@ function exec_xsaveopt(base, mask, w) = xsave_standard(base, mask, w, true)
 // XSTATE_BV = "the logical AND of the RFBM and XINUSE bitmaps" and no
 // such rule (Vol.4 XSAVEC p.1776), so with the XMM registers in their
 // initial configuration XSTATE_BV[1] is XINUSE[1], either value, there.
-// The bit is undefined then, and the emulator takes the SDM's 1.  With the
-// init optimization a component is saved only where XSTATE_BV is 1, the
+// Both the Zen 4 and Emerald Rapids profiles set it for non-reset MXCSR.
+// With the init optimization a component is saved only where XSTATE_BV is 1, the
 // SSE one with MXCSR and MXCSR_MASK, whatever RFBM[2] is.  Components are
 // packed from offset 576 in the order of XCOMP_BV, each in its place
 // whether saved or not (xsave_compacted_place).  A component XFD disables
@@ -697,8 +697,7 @@ val exec_xsavec : (qword, qword, bool) -> unit
 function exec_xsavec(base, mask, w) = {
   let rfbm : qword = mask & XCR0;
   var save : qword = rfbm & xinuse_saved();
-  if rfbm[1] == bitone & __stmxcsr() != 0x00001F80 then
-    save[1] = if (undefined : bool) then save[1] else bitone;
+  save[1] = save[1] | (rfbm[1] & is_ne(__stmxcsr(), 0x00001F80));
 
   // Save legacy region (same offsets as standard format)
   if save[0] == bitone then xsave_x87(base, w, false);
@@ -759,7 +758,8 @@ function xrstor_standard(base, rfbm, xstate_bv, w) = {
   if to_init[17] == bitone then amx_init_tilecfg();
 
   if to_restore[18] == bitone then xrstor_tiledata_at(base + xsave_std_offset(18));
-  if to_init[18] == bitone then amx_zero_all_tiles()
+  if to_init[18] == bitone then amx_zero_all_tiles();
+  XSTATE_RESTORED = (XSTATE_RESTORED & ~(rfbm)) | to_restore
 }
 
 // Compacted form XRSTOR
@@ -786,7 +786,8 @@ function xrstor_compacted(base, rfbm, xstate_bv, xcomp_bv, w) = {
       else xinit_component(i)
     };
     if xcomp_bv[i] == bitone then offset = offset + xsave_comp_bytes(i)
-  }
+  };
+  XSTATE_RESTORED = (XSTATE_RESTORED & ~(rfbm)) | (xstate_bv & rfbm)
 }
 
 // XFD (§13.14): restoring a component the MSR disables is #NM when the
