@@ -1898,6 +1898,61 @@ void add_x87_avx_tests(std::vector<TestCase> &tests) {
       tests.push_back(std::move(tc));
     };
 
+    // Native exception delivery (SDM Vol.1 §8.7.1). FDIVP sets ZE.
+    // With the mask clear it also sets ES, and the next waiting
+    // instruction faults at its own RIP without changing the stack.
+    for (bool masked : {false, true}) {
+      auto after_div = [&](const char *name, std::vector<u8> tail, bool waits) {
+        TestCase tc;
+        tc.category = "x87 pending exception";
+        tc.name = std::format("1/0 ({}) then {}", masked ? "masked" : "unmasked", name);
+        tc.enable_paging = true;
+        tc.initial.r11 = 0x80000031; // guest CR0 with NE set
+        tc.initial.rdi = DATA_ADDR;
+        tc.flags_mask = FL_DF; // MOV CR leaves arithmetic flags undefined
+        tc.init_data = i16b(masked ? 0x037F : 0x037B);
+        tc.code = {
+          0x41, 0x0F, 0x22, 0xC3,  // mov cr0,r11
+          0xD9, 0x2F,              // fldcw [rdi]
+          0xD9, 0xE8, 0xD9, 0xEE,  // fld1; fldz
+          0xDE, 0xF9,              // fdivp
+        };
+        tc.code.insert(tc.code.end(), tail.begin(), tail.end());
+        if (!masked && waits) {
+          tc.expect_fault = true;
+          tc.expected_vector = 16;
+        }
+        tests.push_back(std::move(tc));
+      };
+      after_div("fwait", {0x9B}, true);
+      after_div("fld1", {0xD9, 0xE8}, true);
+      after_div("fnop", {0xD9, 0xD0}, true);
+      after_div("fldcw", {0xD9, 0x2F}, true);
+      after_div("fnstsw ax", {0xDF, 0xE0}, false);
+      after_div("fnstsw [rdi]", {0xDD, 0x3F}, false);
+      after_div("fnstcw", {0xD9, 0x3F}, false);
+      after_div("fnclex; fwait", {0xDB, 0xE2, 0x9B}, false);
+      after_div("fninit; fwait", {0xDB, 0xE3, 0x9B}, false);
+      // The 14-byte environment has no reserved padding.
+      after_div("o16 fnstenv; fwait", {0x66, 0xD9, 0x37, 0x9B}, false);
+      after_div("o16 fnsave; fwait", {0x66, 0xDD, 0x37, 0x9B}, false);
+      after_div("feni; fdisi; fsetpm", {0xDB, 0xE0, 0xDB, 0xE1, 0xDB, 0xE4}, false);
+      after_div("emms", {0x0F, 0x77}, true);
+      after_div("paddb mm0,mm1", {0x0F, 0xFC, 0xC1}, true);
+      after_div("paddb xmm0,xmm1", {0x66, 0x0F, 0xFC, 0xC1}, false);
+      if (host_has(feature::SSSE3)) {
+        after_div("pshufb mm0,mm1", {0x0F, 0x38, 0, 0xC1}, true);
+        after_div("palignr mm0,mm1,1", {0x0F, 0x3A, 0x0F, 0xC1, 1}, true);
+      }
+      after_div("cvtpi2ps xmm0,mm1", {0x0F, 0x2A, 0xC1}, true);
+      after_div("cvtpi2ps xmm0,[rdi]", {0x0F, 0x2A, 0x07}, false);
+      after_div("cvtpi2pd xmm0,[rdi]", {0x66, 0x0F, 0x2A, 0x07}, false);
+      after_div("cvtps2pi mm0,xmm1", {0x0F, 0x2D, 0xC1}, true);
+      after_div("cvttpd2pi mm0,xmm1", {0x66, 0x0F, 0x2C, 0xC1}, true);
+      after_div("movq2dq xmm0,mm1", {0xF3, 0x0F, 0xD6, 0xC1}, true);
+      after_div("movdq2q mm0,xmm1", {0xF2, 0x0F, 0xD6, 0xC1}, true);
+    }
+
     cat = "x87 numerical status";
     {
       // An unmasked operand exception leaves the destination and TOP

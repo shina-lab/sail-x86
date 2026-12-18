@@ -2576,6 +2576,46 @@ TEST(x87_unmasked_precision_pointers) {
   model.model_fini();
 }
 
+TEST(x87_pending_exception) {
+  x86::Model model;
+  init_model(model);
+  model.zGPR.data[7] = 0x8000;
+  model.phys_mem.write16(0x8000, 0x037B); // unmask divide by zero
+  // Create ZE while masked, then unmask it. FLDCW must finish before
+  // the following instruction sees the pending exception.
+  const u8 setup[] = {
+    0xDB, 0xE3,              // fninit
+    0xD9, 0xE8, 0xD9, 0xEE,  // fld1; fldz
+    0xDE, 0xF9,              // fdivp
+    0xD9, 0x2F,              // fldcw [rdi]
+  };
+  ASSERT_EQ(run_code(model, 0x5000, setup, sizeof(setup), 5), RUN_OK);
+  ASSERT_EQ(model.zx87_sw & 0x8084, 0x8084u); // B, ES and ZE
+  const u64 sw = model.zx87_sw, tw = model.zx87_tw, fip = model.zx87_fip;
+  const struct { u8 code[2]; int vector; u64 cr0; } cases[] = {
+    {{0x9B},       16, 0},   // fwait
+    {{0xDD, 0x1F}, 16, 0},   // fstp must not pop or write
+    {{0xD9, 0xD1},  6, 0},   // reserved encoding
+    {{0x9B},        7, 0xA}, // MP and TS take priority over #MF
+  };
+  const u64 cr0 = model.zCR0;
+  for (const auto &c : cases) {
+    model.zCR0 = cr0 | c.cr0;
+    ASSERT_EQ(run_code(model, 0x6000, c.code, sizeof(c.code), 1), RUN_FAULTED);
+    ASSERT_EQ(model.zfault_vector, c.vector);
+    ASSERT_EQ(model.zRIP, 0x6000u);
+    ASSERT_EQ(model.zx87_sw, sw);
+    ASSERT_EQ(model.zx87_tw, tw);
+    ASSERT_EQ(model.zx87_fip, fip);
+    ASSERT_EQ(model.phys_mem.read16(0x8000), 0x037Bu);
+  }
+  model.zCR0 = cr0;
+  const u8 clear[] = {0xDB, 0xE2, 0x9B}; // fnclex; fwait
+  ASSERT_EQ(run_code(model, 0x6000, clear, sizeof(clear), 2), RUN_OK);
+  ASSERT_EQ(model.zx87_sw & 0x80FF, 0u);
+  model.model_fini();
+}
+
 TEST(x87_save_restore_large_memory_operand) {
   for (u64 save_addr : {0x8000UL, 0x8FE0UL}) {
     x86::Model model;
@@ -3863,6 +3903,7 @@ int main() {
   run_test_x87_host_environment();
   run_test_x87_numerical_status();
   run_test_x87_unmasked_precision_pointers();
+  run_test_x87_pending_exception();
   run_test_x87_save_restore_large_memory_operand();
   run_test_real_mode_iret_with_nt();
   run_test_real_mode_int_iret_preserves_regs();

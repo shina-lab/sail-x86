@@ -39,6 +39,7 @@ function mmx_exec_shift(op, eb, pfx) = {
 // =========================================================================
 
 function dispatch_mmx(op, pfx) = {
+  check_pending_x87();
   match op {
     // 0F 60-62: PUNPCKLBW/WD/DQ mm, mm/m32
     // MMX unpack low: interleave low elements from d and s
@@ -398,6 +399,7 @@ function mmx_pshufb(src, ctrl) = {
 }
 
 function dispatch_mmx_38(op, pfx) = {
+  check_pending_x87();
   let modrm = fetch(1);
   let dst = unsigned(modrm[5..3]);
   let s : qword = mmx_read_rm(modrm, modrm_rm(modrm, pfx));
@@ -431,6 +433,7 @@ function dispatch_mmx_38(op, pfx) = {
 // PALIGNR mm1, mm2/m64, imm8: temp1[127:0] := CONCATENATE(DEST, SRC) >>
 // (imm8 * 8); DEST[63:0] := temp1[63:0].  A count above 16 leaves 0.
 function mmx_palignr(pfx) = {
+  check_pending_x87();
   let modrm = fetch(1);
   let dst = unsigned(modrm[5..3]);
   let src = modrm_rm(modrm, pfx);

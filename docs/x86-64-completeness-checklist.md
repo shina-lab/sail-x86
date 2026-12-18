@@ -951,7 +951,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [N/A] #SS (12) — stack-segment fault; stack segment limits not enforced in 64-bit mode (canonical check covers this)
 - [x] #GP (13) — general protection — verified: raised for privilege violations, bad MSR, etc. with error code
 - [x] #PF (14) — page fault (error code: P, W/R, U/S, RSVD, I/D) — verified in paging.sail, tested
-- [N/A] #MF (16) — x87 FPU floating-point error; x87 exceptions always masked, no #MF delivery
+- [x] #MF (16) — with CR0.NE set, pending unmasked x87 exceptions fault at the next waiting x87 instruction, WAIT/FWAIT or MMX instruction. See the KVM x87 pending exception tests.
 - [N/A] #AC (17) — alignment check; not modeled (see 4.5)
 - [x] #MC (18) — machine check — used as triple fault signal
 - [x] #XM (19) — report_simd_exceptions raises a fault for unmasked SIMD exceptions. KVM tests check the saved instruction pointer, MXCSR and destination.
@@ -1028,7 +1028,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [x] x87 uses 80-bit internal precision — verified: x87_ST stores 80-bit extended precision values
 - [x] SSE uses operand precision (32 or 64-bit) — verified: SSE ops use f32/f64 via C++ externals
 - [x] SSE exceptions via #XM or #UD — see section 7.2
-- [N/A] x87 exception delivery via #MF remains unimplemented
+- [x] x87 exceptions via #MF — deferred until a waiting instruction. External FERR#/IGNNE# signaling with CR0.NE clear is outside the model.
 - [x] x87 condition codes (C0-C3) vs SSE EFLAGS setting — verified: FCOM sets C0/C2/C3 in SW, COMISS sets EFLAGS
 
 ---

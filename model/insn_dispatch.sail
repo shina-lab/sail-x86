@@ -542,7 +542,16 @@ function check_legacy_simd(map, op, pfx) = {
     RMF_Mem  => if is_reg then raise_UD(),
     RMF_Any  => (),
   };
-  check_cr0_sse()
+  check_cr0_sse();
+  // Mixed MMX/XMM forms also wait for pending x87 exceptions. With
+  // a memory source CVTPI2PS/PD has no MMX operand and does not wait.
+  if map == 1 then match op {
+    42 => if is_reg & (mp == MP_NONE | mp == MP_66) then check_pending_x87(),
+    op if op == 44 | op == 45 =>   // CVT(T)PS/PD2PI
+      if mp == MP_NONE | mp == MP_66 then check_pending_x87(),
+    214 => if mp == MP_F2 | mp == MP_F3 then check_pending_x87(), // MOVDQ2Q, MOVQ2DQ
+    _ => (),
+  }
 }
 
 val dispatch_opcode_2byte : (byte, Prefixes) -> unit
@@ -1539,6 +1548,7 @@ function decode_execute() = {
       // CR0.EM (SDM Vol.3A §2.5, Table 2-2)
       155 => {
         if CR0[1] == 0b1 & CR0[3] == 0b1 then raise_NM();
+        check_pending_x87();
         __wait()
       },
 

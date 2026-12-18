@@ -825,21 +825,23 @@ function dispatch_x87_df(modrm, operand, _) = {
   }
 }
 
-// The x87 control instructions, which leave the last-instruction pointers
-// and opcode alone in both manuals: FLDENV, FLDCW, FNSTENV, FNSTCW,
-// FRSTOR, FNSAVE, FNSTSW, FNCLEX and FNINIT (SDM Vol.1 §8.1.8, §8.3.11;
-// APM Vol.1 §6.2.5, §6.4.9), and the obsolete FENI, FDISI and FSETPM, for
-// which "no internal states are affected" (SDM Vol.3B §25.18.9 p.25-14).
-val x87_control : (byte, byte) -> bool
-function x87_control(opcode, modrm) = {
+// All control instructions preserve the last-instruction pointers and
+// opcode (SDM Vol.1 §8.1.8, §8.3.11). Only the non-waiting ones may
+// execute with #MF pending. The obsolete FENI, FDISI and FSETPM are
+// non-waiting NOPs on both Zen 4 and Emerald Rapids. FNOP does wait.
+enum X87Class = { X87_Operation, X87_Control, X87_NoWait }
+val x87_class : (byte, byte) -> X87Class
+function x87_class(opcode, modrm) = {
   let mem = modrm[7..6] != 0b11;
   let reg : range(0, 7) = unsigned(modrm[5..3]);
-  match unsigned(opcode) {
-    217 => mem & reg >= 4,                        // D9 /4-/7
-    221 => mem & (reg == 4 | reg >= 6),           // DD /4, /6, /7
-    219 => modrm >=_u 0xE0 & modrm <=_u 0xE4,     // DB E0-E4
-    223 => modrm == 0xE0,                         // FNSTSW AX
-    _ => false,
+  match opcode {
+    0xD9 if mem & reg >= 6 => X87_NoWait,       // FNSTENV, FNSTCW
+    0xDD if mem & reg >= 6 => X87_NoWait,       // FNSAVE, FNSTSW
+    0xDB if modrm >=_u 0xE0 & modrm <=_u 0xE4 => X87_NoWait, // FNCLEX, FNINIT, NOPs
+    0xDF if modrm == 0xE0 => X87_NoWait,        // FNSTSW AX
+    0xD9 if mem & reg >= 4 => X87_Control,      // FLDENV, FLDCW
+    0xDD if mem & reg == 4 => X87_Control,      // FRSTOR
+    _ => X87_Operation,
   }
 }
 
@@ -961,6 +963,8 @@ function dispatch_x87(encoded_opcode, pfx) = {
   // the main decoder. An invalid form still raises #UD if EM and TS are clear.
   check_cr0_x87();
   if x87_undefined(opcode, modrm) then raise_UD();
+  let kind = x87_class(encoded_opcode, encoded_modrm);
+  if kind != X87_NoWait then check_pending_x87();
   // A fault leaves the status word as it was: the stack-fault flags an
   // operand read may have set before a store faults are undone.  An
   // unmasked operand fault ends the instruction with its flags set and no
@@ -997,7 +1001,7 @@ function dispatch_x87(encoded_opcode, pfx) = {
     x87_sw = x87_sw | flags | summary
   };
   if x87_stack_control(encoded_opcode, encoded_modrm) then x87_forget_last()
-  else if ~(x87_control(encoded_opcode, encoded_modrm)) then {
+  else if kind == X87_Operation then {
     // Some unmasked exceptions, including precision, commit a result.
     // They still record the opcode and operand address.
     let unmasked = ~(completed) | (~(x87_stack_faulted) & unmasked_flags == bitone);

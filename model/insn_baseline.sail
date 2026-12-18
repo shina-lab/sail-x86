@@ -1739,6 +1739,7 @@ function dispatch_2byte_gpr(op, pfx) = {
     119 => {
       if get_mandatory_prefix(pfx) != MP_NONE then raise_UD();
       check_cr0_sse();
+      check_pending_x87();
       // Zen 4 and Emerald Rapids also clear TOP when EMMS is the
       // first MMX instruction after using the x87 stack.
       x87_set_top(0);

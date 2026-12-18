@@ -134,3 +134,11 @@ function check_cr0_ts() = if CR0[3] == 0b1 then raise_NM()
 // Vol.2 §3.1.1). WAIT/FWAIT has a rule of its own (opcode 9B).
 val check_cr0_x87 : unit -> unit
 function check_cr0_x87() = if CR0[2] == 0b1 | CR0[3] == 0b1 then raise_NM()
+
+// Native x87 exception delivery (SDM Vol.1 §8.7.1). The instruction
+// that sets FSW.ES has finished. Fault at the next waiting instruction
+// before it can touch the x87 stack or its memory operand. With NE clear
+// the external FERR#/IGNNE# protocol is outside the CPU model.
+val check_pending_x87 : unit -> unit
+function check_pending_x87() =
+  if (CR0[5] & x87_sw[7]) == bitone then throw Fault(EXN_MF, 0x00000000)
