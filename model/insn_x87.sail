@@ -155,6 +155,12 @@ function x87_fcmov(sti, cond) = {
 // C2: trigonometric source out of range, partial remainder
 // =========================================================================
 
+// Arithmetic results are canonical. An all-ones exponent and a nonzero
+// fraction distinguish a NaN from infinity, excluding the integer bit.
+val x87_nan_result : fp80 -> bit
+function x87_nan_result(v) =
+  is_zero(~(v[78..64])) & is_nonzero(v[62..0])
+
 // The source of FSIN, FCOS, FSINCOS and FPTAN (pushes: the last two, which
 // check ST(7) for their second result), or None if it is out of range:
 // "If the source operand is outside the acceptable range [-2^63 to
@@ -168,23 +174,22 @@ function x87_fcmov(sti, cond) = {
 // operand instead: "Return the QNaN floating-point indefinite; clear
 // condition code flag C2 to 0" (SDM Vol.1 Table 8-10, p.8-27; APM Vol.1
 // Table 6-21, p.335), and so is an unsupported format (#IA), whatever its
-// exponent.  The Operation pushes only in range, so an out-of-range
-// FSINCOS or FPTAN loads no register and has no stack overflow, a load
-// into a non-empty register (Vol.1 §8.5.1.1).  An empty ST(0) is a stack
-// underflow, with no source to range-check.  The manuals give no C2 for a
-// NaN or unsupported-format source, nor after a stack fault; the model
-// clears it first, so also when an unmasked stack fault ends the
-// instruction.
+// exponent. On both tested CPUs FPTAN and FSINCOS check for a vacant
+// stack slot before checking the source range. Even an out-of-range
+// source faults if ST(7) is occupied. Clear C2 first so that a stack
+// fault leaves it clear.
 val x87_trig_source : bool -> option(fp80)
 function x87_trig_source(pushes) = {
   x87_sw[10] = 0b0;
   let x = x87_operand(0);
+  if pushes then x87_check_second_result();
   let exp = unsigned(x[78..64]);
-  if ~(x87_stack_faulted) & exp >= 16446 & exp < 32767 & x[63] == bitone then {  // 403EH, 7FFFH
+  if x87_stack_faulted then {
+    Some(x87_indefinite)
+  } else if exp >= 16446 & exp < 32767 & x[63] == bitone then {  // 403EH, 7FFFH
     x87_sw[10] = 0b1;
     None()
   } else {
-    if pushes then x87_check_second_result();
     Some(x)
   }
 }
@@ -378,11 +383,14 @@ function dispatch_x87_d9(modrm, operand, pfx) = {
               let _ = x87_pop();
               x87_write_result(0, result)
             },
-            // FPTAN — tan(ST(0)), push 1.0
+            // FPTAN normally pushes 1.0. A NaN result, including the
+            // indefinite, is placed in both result registers.
             242 => match x87_trig_source(true) {
               Some(x) => {
-                x87_write_result(0, __f80_tan(x));
-                x87_push(if x87_stack_faulted then x87_indefinite else __f80_one())
+                let result = __f80_tan(x);
+                x87_write_result(0, result);
+                x87_push(if x87_stack_faulted then x87_indefinite
+                         else blend(__f80_one(), result, x87_nan_result(result)))
               },
               None() => (),
             },

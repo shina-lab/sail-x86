@@ -128,6 +128,7 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
       {"+inf", {INT_BIT, 0x7FFF}},
       {"-inf", {INT_BIT, 0xFFFF}},
       {"QNaN", {0xC000000000000001ull, 0x7FFF}},
+      {"-SNaN", {0x8000000000000003ull, 0xFFFF}},
       {"unnormal, exponent 403EH", {1, 0x403E}},
     };
     for (const Op &op : ops) {
@@ -138,17 +139,11 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
         }
       }
     }
-    // Stack faults.  FSINCOS and FPTAN push only in range ("IF ST(0) <
-    // 2^63 THEN ... TOP := TOP - 1; ... ELSE ... C2 := 1;", SDM Vol.2A
-    // FPTAN and FSINCOS, Operation; "does not change the value in ST(0)",
-    // APM Vol.5), so an out-of-range source with ST(7) full loads no
-    // register and is no stack overflow: C2 = 1 and nothing else changes,
-    // with the invalid operation masked or not.  An in-range source with
-    // ST(7) full is a stack overflow, and an empty ST(0) a stack underflow
-    // for all four.  Masked, the result is the indefinite; FSINCOS and
-    // FPTAN have two, and the manuals do not say which gets it. Unmasked,
-    // only the status changes. C1 is the fault's (Vol.1 §8.5.1.1). C0 and C3 are
-    // undefined, and C2 after a stack fault the manuals do not give.
+    // FSINCOS and FPTAN need a free register even if the source is
+    // out of range. Check stack overflow before and after the 2^63
+    // boundary, and stack underflow for an empty ST(0) on all four
+    // instructions. Masked faults supply the indefinite to both results.
+    // Unmasked faults leave the registers and TOP intact.
     const F80 big = {INT_BIT, 0x403E}, zero = {0, 0x0000};
     for (const Op &op : ops) {
       for (u16 cw : {0x037F, 0x037E}) {
