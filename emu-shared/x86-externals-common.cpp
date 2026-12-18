@@ -1680,79 +1680,53 @@ u64 Model::z__f64_rndscale(u64 a, u64 imm) {
   return a;
 }
 
-// VGETMANT: extract normalized mantissa
-// imm8[1:0] = normalization interval: 0=[1,2), 1=[1/2,2), 2=[1/2,1), 3=[3/4,3/2)
-// imm8[3:2] = sign control: sc[0]=0 preserve src sign, sc[0]=1 force positive
-u64 Model::z__f32_getmant(u64 a, u64 imm) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  if (std::isnan(fa) || std::isinf(fa) || fa == 0.0f) {
-    // Simplified: return input for special cases
-    u32 r;
-    memcpy(&r, &fa, 4);
-    return r;
-  }
-  int exp;
-  float mantissa = frexpf(fabsf(fa), &exp);
-  // frexp returns [0.5, 1.0), we want [1.0, 2.0) for interval=0 (default)
-  int interval = imm & 3;
-  // Adjust for normalization interval
-  // interval=0: [1,2) — multiply by 2
-  // interval=1: [1/2,2) — if odd exponent, keep [0.5,1); else multiply by 2
-  // interval=2: [1/2,1) — keep as-is
-  // interval=3: [3/4,3/2) — if mantissa MSB set, keep; else multiply by 2
-  if (interval == 0) {
-    mantissa *= 2.0f;
-  } else if (interval == 1) {
-    int unbiased = exp - 1;  // frexp exponent is 1-based
-    if ((unbiased & 1) == 0) mantissa *= 2.0f;
-  } else if (interval == 2) {
-    // Already [0.5, 1.0) from frexp — correct
-  } else {
-    // interval=3: [3/4, 3/2)
-    // If significand bit set (mantissa >= 0.5 in frexp), check position
-    if (mantissa >= 0.75f) {
-      // Already in [3/4, 3/2)
-    } else {
-      mantissa *= 2.0f;
+// VGETMANT (SDM Vol. 2C). Work on the encoded fields so that quieting
+// a NaN leaves its sign and payload intact and no host rounding applies.
+template <int ExpBits, int FracBits>
+static u64 getmant(u64 a, u64 imm, bool daz) {
+  constexpr int max_exp = (1 << ExpBits) - 1;
+  constexpr int bias = max_exp / 2;
+  constexpr u64 leading = 1ULL << FracBits;
+  constexpr u64 sign = leading << ExpBits;
+  constexpr u64 quiet = leading >> 1;
+
+  u64 frac = a & (leading - 1);
+  int exp = (a >> FracBits) & max_exp;
+  u64 dst_sign = (imm & 4) ? 0 : a & sign;
+  if (exp == max_exp && frac)
+    return (a & sign) | (max_exp * leading) | quiet | frac;
+  if (exp == 0 && (!frac || daz))
+    return dst_sign | (bias * leading);
+  if ((a & sign) && (imm & 8))
+    return sign | (max_exp * leading) | quiet;
+  if (exp == max_exp)
+    return dst_sign | (bias * leading);
+  if (exp == 0) {
+    exp = 1;
+    while (!(frac & leading)) {
+      frac <<= 1;
+      exp--;
     }
+    frac &= leading - 1;
   }
-  // Sign control: imm8[3:2], sc[0] (bit 2 of imm) = 0: preserve, 1: force positive
-  int sc = (imm >> 2) & 3;
-  if (!(sc & 1) && fa < 0)
-    mantissa = -mantissa;
-  u32 r;
-  memcpy(&r, &mantissa, 4);
-  return r;
+
+  // Start in [1,2). Halve the result for odd exponents in mode 1,
+  // always in mode 2, and at significands >= 1.5 in mode 3.
+  int dst_exp = bias;
+  switch (imm & 3) {
+  case 1: dst_exp -= (exp - bias) & 1; break;
+  case 2: dst_exp--; break;
+  case 3: dst_exp -= (frac & quiet) != 0; break;
+  }
+  return dst_sign | (dst_exp * leading) | frac;
+}
+
+u64 Model::z__f32_getmant(u64 a, u64 imm) {
+  return getmant<8, 23>(a, imm, mxcsr_state.mxcsr & 0x40);
 }
 
 u64 Model::z__f64_getmant(u64 a, u64 imm) {
-  double da;
-  memcpy(&da, &a, 8);
-  if (std::isnan(da) || std::isinf(da) || da == 0.0)
-    return a;
-  int exp;
-  double mantissa = frexp(fabs(da), &exp);
-  int interval = imm & 3;
-  if (interval == 0) {
-    mantissa *= 2.0;
-  } else if (interval == 1) {
-    int unbiased = exp - 1;
-    if ((unbiased & 1) == 0) mantissa *= 2.0;
-  } else if (interval == 2) {
-    // Already [0.5, 1.0) from frexp
-  } else {
-    if (mantissa >= 0.75) {
-      // Already in [3/4, 3/2)
-    } else {
-      mantissa *= 2.0;
-    }
-  }
-  int sc = (imm >> 2) & 3;
-  if (!(sc & 1) && da < 0)
-    mantissa = -mantissa;
-  memcpy(&a, &mantissa, 8);
-  return a;
+  return getmant<11, 52>(a, imm, mxcsr_state.mxcsr & 0x40);
 }
 
 // VREDUCE: reduce = src - round(src) * 2^(-M)
@@ -2310,48 +2284,9 @@ u64 Model::z__f16_rndscale(u64 a, u64 imm) {
   u16 r; memcpy(&r, &hr, 2); return r;
 }
 
-// VGETMANTPH, following the SDM's getmant_fp16 pseudocode (Vol. 2C):
-// sign from sign_control[0]; zero and infinity give +/-1.0; a negative
-// source with sign_control[1] set gives QNaN_Indefinite; the exponent is
-// then set to the bias, or to bias-1 by the normalization interval
-// (01: odd unbiased exponent, 10: always, 11: fraction MSB set).
 u64 Model::z__f16_getmant(u64 a, u64 imm) {
-  const int bias = 15;
-  u16 ua = (u16)a;
-  unsigned sign = (ua >> 15) & 1;
-  int exp = (ua >> 10) & 0x1F;
-  unsigned frac = ua & 0x3FF;
-  unsigned sign_control = (unsigned)((imm >> 2) & 3);
-  unsigned interval = (unsigned)(imm & 3);
-  unsigned dst_sign = (sign_control & 1) ? 0 : sign;
-  bool zero_operand = (exp == 0) && (frac == 0);
-  bool denorm_operand = (exp == 0) && (frac != 0);
-  bool inf_operand = (exp == 0x1F) && (frac == 0);
-  bool nan_operand = (exp == 0x1F) && (frac != 0);
-  if (nan_operand) return ua | 0x0200;  // QNaN(src)
-  if (zero_operand || inf_operand) return (u16)((dst_sign << 15) | (bias << 10));
-  if (sign && (sign_control & 2)) return 0xFE00;  // QNaN_Indefinite
-  if (denorm_operand) {
-    if (mxcsr_state.mxcsr & 0x40) {  // DAZ: treat as zero
-      frac = 0;
-    } else {
-      exp = 1;
-      while ((frac & 0x200) == 0) { frac <<= 1; exp--; }
-      frac = (frac << 1) & 0x3FF;  // drop the leading one into the implicit bit
-      exp--;
-    }
-  }
-  int unbiased = exp - bias;
-  bool odd_exp = (unbiased & 1) != 0;
-  bool msb = (frac & 0x200) != 0;
-  int dst_exp;
-  switch (interval) {
-  case 0: dst_exp = bias; break;
-  case 1: dst_exp = odd_exp ? bias - 1 : bias; break;
-  case 2: dst_exp = bias - 1; break;
-  default: dst_exp = msb ? bias - 1 : bias; break;
-  }
-  return (u16)((dst_sign << 15) | ((unsigned)dst_exp << 10) | frac);
+  // VGETMANTPH/SH normalize subnormals even with MXCSR.DAZ set.
+  return getmant<5, 10>(a, imm, false);
 }
 
 // VREDUCEPH (SDM Vol. 2C): m := imm8[7:4], rc := imm8[1:0], rc_source :=

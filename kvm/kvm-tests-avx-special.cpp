@@ -655,6 +655,35 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
     }
   }
 
+  // VGETMANT must preserve a NaN payload and distinguish negative
+  // zero, negative infinity and negative finite inputs.
+  {
+    auto check = [&]<typename T>(const char *name, T sign, T inf, T one, T quiet) {
+      Evex e; e.mm = 3; e.pp = sizeof(T) == 2 ? 0 : 1; e.W = sizeof(T) == 8;
+      e.opcode = 0x26; e.LL = 2; e.rm = 1;
+      T vals[] = {0, sign, inf, T(sign | inf), T(inf | quiet | 5),
+                  T(sign | inf | 3), 3, T(sign | 3)};
+      T nums[] = {one, T(sign | one), T(one | quiet), T(sign | one | quiet),
+                  T(one + 2 * quiet), T(one - 2 * quiet), T(2 * quiet - 1), 1};
+      for (bool daz : {false, true}) {
+        for (bool special : {false, true}) {
+          ArchState s;
+          s.mxcsr = 0x1F80 | (daz ? 0x40 : 0);
+          for (unsigned i = 0; i < 64 / sizeof(T); i++)
+            s.xmm[1].set<T>(i, (special ? vals : nums)[i % 8]);
+          for (int imm = 0; imm < 16; imm++)
+            tests.push_back({std::format("{} {} DAZ={} imm={}", name,
+                                         special ? "special" : "finite", daz, imm),
+                             cat, e.encode_rr_imm(imm), s, FL_ALL, 0x3, false});
+        }
+      }
+    };
+    check("VGETMANTPH", u16(0x8000), u16(0x7C00), u16(0x3C00), u16(0x0200));
+    check("VGETMANTPS", 0x80000000U, 0x7F800000U, 0x3F800000U, 0x00400000U);
+    check("VGETMANTPD", 0x8000000000000000ULL, 0x7FF0000000000000ULL,
+          0x3FF0000000000000ULL, 0x0008000000000000ULL);
+  }
+
   // VGETMANTPS: EVEX.66.0F3A.W0 26 /r ib
   // VGETMANTPD: EVEX.66.0F3A.W1 26 /r ib
   {
