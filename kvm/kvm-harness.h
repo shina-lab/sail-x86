@@ -770,33 +770,6 @@ bool host_has_avx512();
 // 21-67.
 bool host_has_amx();
 
-// A known difference between a test host and the manuals.  A case's
-// expected outcome is the one the SDM (or, where the two manuals define
-// different behaviour, the APM for AMD) gives, the same on every host; a
-// host whose hardware does something else is listed here, with the reason,
-// instead of changing the expectation.  See kvm-deviations.cpp.
-static constexpr int ANY_OUTCOME = -2;
-static constexpr int HOST_CANNOT_RUN = -3;
-
-struct KnownDeviation {
-  bool amd;            // the host vendor it applies to: AMD (true) or Intel
-  const char *name;    // the case name; a '*' matches any characters
-  const char *reason;  // what the hardware does and what the manuals say
-  // Where the deviation is in the outcome, the model's and the host's as
-  // far as the entry fixes them: an exception vector, or -1 for completing.
-  // The entry then covers only a run whose two outcomes differ (in the
-  // vector, or in the RIP of the fault) and are these; any other mismatch
-  // fails as usual.  Neither fixed (ANY_OUTCOME) where the deviation is in
-  // the state a run leaves.  HOST_CANNOT_RUN as the host's where KVM on the
-  // host cannot run the case at all (an exit other than at HLT or in the
-  // handlers); nothing is compared then.
-  int model_outcome = ANY_OUTCOME;
-  int host_outcome = ANY_OUTCOME;
-};
-
-// The entry for `case_name` on this host, or nullptr.
-const KnownDeviation *known_deviation(const std::string &case_name);
-
 // The data page's initial contents for a test: init_data, then zeros.
 void fill_data_page(const TestCase &tc, u8 *page);
 

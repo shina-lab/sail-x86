@@ -36,7 +36,6 @@
 //     are not valid in 32-bit modes" (Vol.3 Table 1-21).
 // Where the SDM defines an outcome and the APM has no rule (EVEX.V'̄ and
 // P[14] where EVEX.vvvv names a register), the case expects the SDM's.
-// The hosts' known differences are in kvm-deviations.cpp.
 void add_compat_avx_tests(std::vector<TestCase> &tests) {
   std::string cat;
   enum Outcome { DONE, UD, EITHER };

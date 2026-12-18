@@ -2105,7 +2105,7 @@ void fxsave_x87_undefined(TestCase &tc, u16 off, unsigned open, bool w) {
     undefined_bytes(tc, off + 0x10, w ? 8 : 4);  // FDP
 }
 
-enum class CaseResult { Pass, Deviation, Fail, Skip };
+enum class CaseResult { Pass, Fail, Skip };
 
 // The case without state in the vector components the guest's XCR0 lacks
 // (bits 255:128 of YMM0-15 without AVX; bits 511:256, ZMM16-31 and the
@@ -2128,12 +2128,9 @@ static const TestCase &without_absent_state(const TestCase &tc, TestCase &copy) 
 
 // Runs one case on both sides and compares the outcome: the exception for
 // a run that faults, the architectural state for one that completes, and
-// in either case the memory the run may have written.  A mismatch is a
-// known deviation if `dev`, the case's entry for this host, covers it
-// (KnownDeviation::model_outcome and host_outcome), and a failure
-// otherwise; a harness or model error is always a failure.  A case whose
-// state KVM rejects is skipped: the host cannot run it.
-static CaseResult run_case(KvmVm &vm, const TestCase &orig, const KnownDeviation *dev) {
+// in either case the memory the run may have written. A case whose
+// initial state KVM rejects is skipped before either side executes.
+static CaseResult run_case(KvmVm &vm, const TestCase &orig) {
   TestCase copy;
   const TestCase &tc = without_absent_state(orig, copy);
   if (std::string why = vm.load_test(tc); !why.empty()) {
@@ -2150,10 +2147,8 @@ static CaseResult run_case(KvmVm &vm, const TestCase &orig, const KnownDeviation
   bool fault_allowed = tc.expect_fault || tc.may_fault || !tc.allowed_outcomes.empty();
 
   if (!vm.run_test_any(&kvm_state, &kvm_fault, &err)) {
-    bool covered = dev && dev->host_outcome == HOST_CANNOT_RUN;
-    fprintf(stderr, "%s%s: %s\n", err.c_str(), covered ? "KNOWN DEVIATION" : "FAIL",
-            tc.name.c_str());
-    return covered ? CaseResult::Deviation : CaseResult::Fail;
+    fprintf(stderr, "%sFAIL: %s\n", err.c_str(), tc.name.c_str());
+    return CaseResult::Fail;
   }
   vm.read_pages(&kvm_mem);
   sail_state = run_sail(tc, &sail_mem, fault_allowed ? &sail_fault : nullptr, &err,
@@ -2204,16 +2199,6 @@ static CaseResult run_case(KvmVm &vm, const TestCase &orig, const KnownDeviation
   if (!err.empty())
     fprintf(stderr, "%s", err.c_str());
 
-  bool differ = kvm_out != sail_out ||
-                (kvm_fault.faulted && kvm_fault.faulting_rip != sail_fault.faulting_rip);
-  auto fixed = [](int want, int got) { return want == ANY_OUTCOME || want == got; };
-  bool covered = dev && err.empty() &&
-                 ((dev->model_outcome == ANY_OUTCOME && dev->host_outcome == ANY_OUTCOME) ||
-                  (differ && fixed(dev->model_outcome, sail_out) &&
-                   fixed(dev->host_outcome, kvm_out)));
-  const char *verdict = covered ? "KNOWN DEVIATION" : "FAIL";
-  CaseResult mismatch = covered ? CaseResult::Deviation : CaseResult::Fail;
-
   if (ok && kvm_fault.faulted) {
     // The tile state a faulting tile load or store leaves behind.
     ok = compare_faults(tc, vm, kvm_fault, sail_fault);
@@ -2226,11 +2211,11 @@ static CaseResult run_case(KvmVm &vm, const TestCase &orig, const KnownDeviation
     if (!compare_page("data", kvm_mem.data, sail_mem.data)) ok = false;
     if (!compare_page("stack", kvm_mem.stack, sail_mem.stack)) ok = false;
     if (!ok)
-      fprintf(stderr, "%s: %s (kvm: #%d err=0x%lx rip=0x%lx, sail: #%d err=0x%lx rip=0x%lx)\n",
-              verdict, tc.name.c_str(),
+      fprintf(stderr, "FAIL: %s (kvm: #%d err=0x%lx rip=0x%lx, sail: #%d err=0x%lx rip=0x%lx)\n",
+              tc.name.c_str(),
               kvm_fault.vector, kvm_fault.error_code, kvm_fault.faulting_rip,
               sail_fault.vector, sail_fault.error_code, sail_fault.faulting_rip);
-    return ok ? CaseResult::Pass : mismatch;
+    return ok ? CaseResult::Pass : CaseResult::Fail;
   }
 
   if (ok) {
@@ -2245,7 +2230,7 @@ static CaseResult run_case(KvmVm &vm, const TestCase &orig, const KnownDeviation
   const std::vector<u64> &sail_io = x86::x86_externals_port_io();
   bool io_ok = vm.io_log == sail_io;
   if (!ok || !io_ok) {
-    fprintf(stderr, "%s: %s\n", verdict, tc.name.c_str());
+    fprintf(stderr, "FAIL: %s\n", tc.name.c_str());
     kvm_state.print("KVM");
     sail_state.print("Sail");
     if (!io_ok) {
@@ -2253,7 +2238,7 @@ static CaseResult run_case(KvmVm &vm, const TestCase &orig, const KnownDeviation
       print_port_io("KVM ", vm.io_log);
       print_port_io("Sail", sail_io);
     }
-    return mismatch;
+    return CaseResult::Fail;
   }
   return CaseResult::Pass;
 }
@@ -2327,7 +2312,6 @@ int main(int argc, char **argv) {
 
   Suite suite = build_suite();
   int passed = 0;
-  int deviations = 0;
   int failed = 0;
   int skipped = 0;
   std::string last_cat;
@@ -2346,13 +2330,9 @@ int main(int argc, char **argv) {
     // address space).
     if (getenv("KVM_VERBOSE"))
       fprintf(stderr, "  case: %s\n", tc.name.c_str());
-    const KnownDeviation *dev = known_deviation(tc.name);
-    CaseResult result = run_case(*vm, tc, dev);
+    CaseResult result = run_case(*vm, tc);
     if (result == CaseResult::Pass) {
       passed++;
-    } else if (result == CaseResult::Deviation) {
-      fprintf(stderr, "  (%s)\n", dev->reason);
-      deviations++;
     } else if (result == CaseResult::Skip) {
       skipped++;
     } else {
@@ -2375,12 +2355,12 @@ int main(int argc, char **argv) {
   if (vm_lost)
     return 1;
 
-  fprintf(stderr, "%d passed, %d known deviations, %d failed out of %d tests",
-          passed, deviations, failed, passed + deviations + failed);
+  fprintf(stderr, "%d passed, %d failed out of %d tests",
+          passed, failed, passed + failed);
   if (skipped)
     fprintf(stderr, "; %d the host cannot run", skipped);
   fprintf(stderr, "\n");
   if (failed > 0)
     return 1;
-  return passed + deviations == 0 ? EXIT_SKIP : 0;
+  return passed == 0 ? EXIT_SKIP : 0;
 }

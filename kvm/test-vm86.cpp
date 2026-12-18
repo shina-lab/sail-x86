@@ -2,11 +2,8 @@
 // system model and KVM. Both enter through IRETD, then stop in an IDT handler
 // at HLT. Compare the registers, saved exception frame and application memory.
 // --model-only also runs without /dev/kvm, checking the expected exit vector.
-// --slice=K/N runs every Nth test from the Kth on.  Where a host differs from
-// the manuals, the case is listed in kvm-deviations.cpp as "vm86: <name>
-// [fill=...]" and its mismatch is reported as a known deviation.
+// --slice=K/N runs every Nth test from the Kth on.
 
-#include "kvm-harness.h"  // known_deviation
 #include "sail_x86_model.h"
 #include "x86-helpers.h"
 #include <algorithm>
@@ -321,7 +318,7 @@ static std::vector<Test> tests() {
   // stack: ESP0, all 32 bits, in both manuals ("SS := NewSS; ESP :=
   // NewESP", SDM Vol.2A INT n 3-476; "RSP = temp_RSP", APM Vol.3 INT
   // p.199), the pushes moving SP alone.  The test hosts keep the
-  // interrupted ESP's bits 31:16 instead (kvm-deviations.cpp).  The cases
+  // interrupted ESP's bits 31:16 instead.  The cases
   // of 16-bit monitor stacks give ESP0 those bits, so that they compare
   // the rest; "16-bit monitor stack: ESP[31:16] from ESP0" gives it others.
   auto esp0_high_as_esp = [](Test &t) { t.kernel_sp |= t.sp & 0xffff0000; };
@@ -622,7 +619,7 @@ int main(int argc, char **argv) {
     }
   }
   if (!model_only && access("/dev/kvm", R_OK | W_OK)) return 77;
-  unsigned passed = 0, deviations = 0, failed = 0, index = 0;
+  unsigned passed = 0, failed = 0, index = 0;
   for (const auto &t : tests()) {
     if (index++ % slices != slice) continue;
     for (u32 fill : {0U, ~0U}) {
@@ -677,14 +674,6 @@ int main(int argc, char **argv) {
             memcpy(&b, hw.mem.data() + monitor_stack_addr(t, hw) + i * 4, 4);
             fprintf(stderr, "  frame[%d]=%x/%x\n", i, a, b);
           }
-          // A host's difference from the manuals, where the model's own
-          // checks above hold.
-          const std::string name = "vm86: " + t.name + (fill ? " [fill=ones]" : " [fill=zeros]");
-          if (const KnownDeviation *d = ok ? known_deviation(name) : nullptr) {
-            printf("KNOWN DEVIATION: %s\n  (%s)\n", name.c_str(), d->reason);
-            deviations++;
-            continue;
-          }
         }
         ok &= same;
       }
@@ -692,6 +681,6 @@ int main(int argc, char **argv) {
       ok ? passed++ : failed++;
     }
   }
-  printf("vm86: %u passed, %u known deviations, %u failed\n", passed, deviations, failed);
+  printf("vm86: %u passed, %u failed\n", passed, failed);
   return failed != 0;
 }

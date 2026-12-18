@@ -193,8 +193,7 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   // DR6 is not modified (SDM Vol.2A INT n/INTO/INT3/INT1; APM Vol.2 §8.2.2:
   // for #DB other than an instruction breakpoint or general detect, "the
   // saved instruction pointer points to the instruction after the one that
-  // caused the #DB").  KVM on AMD pushes the INT1's own RIP
-  // (kvm-deviations.cpp).
+  // caused the #DB").  KVM on AMD pushes the INT1's own RIP.
   add_fault("int1 (F1) trap, RIP past the instruction", {0xF1, 0xF4}, {}, 1);
 
   // Single-step (RFLAGS.TF = 0x100): TF is sampled before each instruction
@@ -284,7 +283,7 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   // Vol.3A §7.8.3); the processor "does not allow external interrupts or
   // debug exceptions to occur until the instruction immediately following
   // the MOV SS or POP SS instruction completes execution" (APM Vol.2
-  // §8.1.4).  An AMD host takes the breakpoint (kvm-deviations.cpp).  The
+  // §8.1.4).  An AMD host takes the breakpoint.  The
   // instruction after that is not exempt.
   {
     ArchState s = bp_state(0, CODE_ADDR + 2, 0x1); s.rax = 0x10;

@@ -1070,8 +1070,7 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
       // compared, and stay as they were: the Operation clears them only
       // after the last element ("k1[MAX_KL-1:KL] := 0", "DEST[MAXVL-1:VL]
       // := 0", p.5-549), and the description lets a fault leave only the
-      // gathered elements.  kvm-deviations.cpp lists the Xeon, which
-      // clears the destination's.
+      // gathered elements.  Xeon clears the bits above VL.
       struct Vsib { const char *name; u8 op; bool W; bool qidx; };
       static const Vsib vsibs[] = {
         {"VPGATHERDD", 0x90, false, false}, {"VPGATHERDQ", 0x90, true, false},

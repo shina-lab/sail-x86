@@ -1184,8 +1184,8 @@ void add_avx_vex_only_tests(std::vector<TestCase> &tests) {
       // destination above VL as it was (the Operation clears it after the
       // last element), and the signs of mask elements 0 to f, clear below
       // f ("have their mask bits set to zero", p.5-551) and still set at
-      // f.  kvm-deviations.cpp lists the Xeon, which clears the
-      // destination above VL after a fault on a middle element.
+      // f.  On Xeon a fault on a middle element clears the
+      // destination above VL.
       auto gather_fault_undefined = [](TestCase &tc, int n, int f, int iw, int ew) {
         for (int b = (f + 1) * ew; b < (iw > ew ? 512 : n * ew); b++)
           tc.undefined.zmm[0][b / 64] |= 1ULL << (b % 64);

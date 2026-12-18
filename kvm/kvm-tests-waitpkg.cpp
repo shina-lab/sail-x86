@@ -135,7 +135,7 @@ void add_waitpkg_tests(std::vector<TestCase> &tests) {
   add_fault("lock umonitor #UD", {0xF0, 0xF3, 0x0F, 0xAE, 0xF7}, 6);
   // UMONITOR is "subject to the permission checking and faults associated
   // with a byte load" (SDM Vol.2B UMONITOR p.4-736): #GP(0) for a
-  // non-canonical address, #PF for an unmapped one (kvm-deviations.cpp).
+  // non-canonical address, #PF for an unmapped one.
   {
     ArchState r = regs; r.rdi = 0x8000000000000000;
     add_fault("umonitor rdi (non-canonical) #GP", UMONITOR_RDI, 13, &r);
