@@ -266,11 +266,12 @@ function dispatch_vex_0f3a(opcode, pfx) = {
     let (src, dest, imm) = vex_fetch_xrm_imm(pfx);
     let rc : bits(2) = if imm[2] == 0b0 then imm[1..0] else __stmxcsr()[14..13];
     let vl = vex_vl(pfx);
-    let res = avx_vcvtps2ph(read_simd(vl, src), rc);
+    let (res, flags) = avx_vcvtps2ph(read_simd(vl, src), rc, ones());
     match dest {
       XRM_reg(xi) => write_simd(128, xi, zero_extend(res)),
       XRM_mem(m)  => write_mem(m, res),
-    }
+    };
+    __ldmxcsr(__stmxcsr() | zero_extend(flags))
   },
 
   // 0F3A 20/22: VPINSRB / VPINSRD/Q — VEX.128.  Outside 64-bit mode the SDM

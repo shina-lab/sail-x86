@@ -645,30 +645,10 @@ function dispatch_evex_imm(op, pfx) = {
     let dest = modrm_xrm_evex(modrm, pfx, n);
     let imm = fetch(1);
     let rc : bits(2) = if imm[2] == 0b0 then imm[1..0] else __stmxcsr()[14..13];
-    match evex_sae_ll(pfx, dest) {
-      0 => {
-        let res = avx_vcvtps2ph(read_simd(128, src), rc);
-        match dest {
-          XRM_reg(xi) => evex_write(xi, evex_wmask(pfx, 4), res),
-          XRM_mem(m) => evex_masked_mem_store(m, zero_extend(res), pfx.evex_aaa, 8, 2)
-        }
-      },
-      1 => {
-        let res = avx_vcvtps2ph(read_simd(256, src), rc);
-        match dest {
-          XRM_reg(xi) => evex_write(xi, evex_wmask(pfx, 8), res),
-          XRM_mem(m) => evex_masked_mem_store(m, zero_extend(res), pfx.evex_aaa, 16, 2)
-        }
-      },
-      2 => {
-        let res = avx_vcvtps2ph(ZMM[src], rc);
-        match dest {
-          XRM_reg(xi) => evex_write(xi, evex_wmask(pfx, 16), res),
-          XRM_mem(m) => evex_masked_mem_store(m, zero_extend(res), pfx.evex_aaa, 32, 2)
-        }
-      },
-      3 => raise_UD(),
-    }
+    let vl = ll_to_vl(evex_sae_ll(pfx, dest));
+    let (res, flags) = avx_vcvtps2ph(read_simd(vl, src), rc, evex_kmask64(pfx));
+    evex_write_rm(dest, pfx, evex_wmask(pfx, vl / 32), res);
+    if ~(pfx.evex_b) then __ldmxcsr(__stmxcsr() | zero_extend(flags))
   },
 
   // 0F3A 1E/1F: VPCMP[U]D/Q, 3E/3F: VPCMP[U]B/W.

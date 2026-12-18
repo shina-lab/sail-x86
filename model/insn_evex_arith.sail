@@ -304,7 +304,10 @@ function dispatch_evex_arith(op, pfx) = {
       let src = modrm_xrm_evex(modrm, pfx, n);
       let vl = ll_to_vl(evex_sae_ll(pfx, src));
       let mask = evex_wmask(pfx, vl / 32);
-      evex_write(dst, mask, avx_vcvtph2ps(evex_masked_src(vl / 2, src, pfx, 16)))
+      let input = evex_masked_src(vl / 2, src, pfx, 16);
+      let (res, flags) = avx_vcvtph2ps(input, evex_kmask64(pfx));
+      evex_write(dst, mask, res);
+      if ~(pfx.evex_b) then __ldmxcsr(__stmxcsr() | zero_extend(flags))
     } else if mp == MP_F3 then {
       // VPMOVUSDW: dword->word, unsigned saturation
       let modrm = fetch(1);

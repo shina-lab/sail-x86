@@ -446,24 +446,33 @@ function packed_ternop(op, eb, a, b, c) = {
 // FP16 <-> FP32 packed conversion
 // =========================================================================
 
-val avx_vcvtph2ps : forall 'n, 'n in {64, 128, 256}. bits('n) -> bits('n * 2)
-function avx_vcvtph2ps(src) = {
+val avx_vcvtph2ps : forall 'n, 'n in {64, 128, 256}.
+  (bits('n), qword) -> (bits('n * 2), bits(6))
+function avx_vcvtph2ps(src, mask) = {
   var r : bits('n * 2) = zeros();
+  var flags : bits(6) = zeros();
   foreach (i from 0 to ('n / 16 - 1)) {
     let lo = i * 32;
-    r[(lo + 31)..lo] = fp16_to_fp32(velem(16, src, i));
+    let (value, status) = fp16_to_fp32(velem(16, src, i));
+    r[(lo + 31)..lo] = value & sign_extend(mask[i]);
+    flags = flags | (status & sign_extend(mask[i]))
   };
-  r
+  (r, flags)
 }
 
-val avx_vcvtps2ph : forall 'n, 'n in {128, 256, 512}. (bits('n), bits(2)) -> bits(div('n, 2))
-function avx_vcvtps2ph(src, rc) = {
+val avx_vcvtps2ph : forall 'n, 'n in {128, 256, 512}.
+  (bits('n), bits(2), qword) -> (bits(div('n, 2)), bits(6))
+function avx_vcvtps2ph(src, rc, mask) = {
   var r : bits(div('n, 2)) = zeros();
+  var flags : bits(6) = zeros();
+  let daz = __stmxcsr()[6];
   foreach (i from 0 to ('n / 32 - 1)) {
     let lo = i * 16;
-    r[(lo + 15)..lo] = fp32_to_fp16(velem(32, src, i), rc);
+    let (value, status) = fp32_to_fp16(velem(32, src, i), rc, daz);
+    r[(lo + 15)..lo] = value & sign_extend(mask[i]);
+    flags = flags | (status & sign_extend(mask[i]))
   };
-  r
+  (r, flags)
 }
 
 // =========================================================================

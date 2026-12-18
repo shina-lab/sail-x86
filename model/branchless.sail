@@ -294,8 +294,10 @@ function psadbw(a, b) =
     abs_diff(a[31..24], b[31..24]) + abs_diff(a[23..16], b[23..16]) +
     abs_diff(a[15..8],  b[15..8])  + abs_diff(a[7..0],   b[7..0]), 0))
 
-// FP16 <-> FP32 conversion.
-val fp16_to_fp32 : bits(16) -> bits(32)
+// F16C conversions return the result and its MXCSR status bits. Widening
+// a half subnormal is exact and ignores DAZ. Quiet signaling NaNs in both
+// directions, including when narrowing discards the entire payload.
+val fp16_to_fp32 : bits(16) -> (bits(32), bits(6))
 function fp16_to_fp32(h) = {
   let sign : bits(1) = h[15..15];
   let exp5 : bits(5) = h[14..10];
@@ -307,15 +309,16 @@ function fp16_to_fp32(h) = {
   let lz = clz(frac10);
   let denorm_body : bits(31) =
     to_bits(8, 112 - lz) @ (frac10 << (lz + 1)) @ 0b0000000000000;
-  let infnan_body : bits(31) = 0xFF @ frac10 @ 0b0000000000000;
+  let infnan_body : bits(31) = 0xFF @ (frac10[9] | frac_nz) @ frac10[8..0] @ zeros(13);
   let body : bits(31) = blend(normal_body, denorm_body, zero_exp & frac_nz);
   let body : bits(31) = blend(body, zeros(), zero_exp & ~(frac_nz));
   let body : bits(31) = blend(body, infnan_body, inf_nan);
-  sign @ body
+  let invalid = inf_nan & frac_nz & ~(frac10[9]);
+  (sign @ body, 0b00000 @ invalid)
 }
 
-val fp32_to_fp16 : (bits(32), bits(2)) -> bits(16)
-function fp32_to_fp16(f, rc) = {
+val fp32_to_fp16 : (bits(32), bits(2), bit) -> (bits(16), bits(6))
+function fp32_to_fp16(f, rc, daz) = {
   let sign : bits(1) = f[31..31];
   let exp8 : bits(8) = f[30..23];
   let frac23 : bits(23) = f[22..0];
@@ -326,7 +329,8 @@ function fp32_to_fp16(f, rc) = {
   // to denormals. MXCSR.FTZ is ignored."; Vol.1 §4.8.4).  Values below
   // 2^-25, half the smallest half-precision denormal, including zero and
   // single-precision denormals, are handled through the sticky bit alone.
-  let input_zero : bit = is_zero(exp8) & ~(is_nonzero(frac23));
+  let denormal = is_zero(exp8) & is_nonzero(frac23) & ~(daz);
+  let input_zero : bit = is_zero(exp8) & ~(denormal);
   let is_tiny : bit = is_lt_u(exp8, 0x66) & ~(input_zero);
   let is_denorm_out : bit = is_lt_u(exp8, 0x71) & is_ge_u(exp8, 0x66);
   let norm_top15 : bits(15) = (exp8 - 0x70)[4..0] @ frac23[22..13];
@@ -355,8 +359,20 @@ function fp32_to_fp16(f, rc) = {
   let saturate : bit = is_eq(rc, 0b11) | (is_eq(rc, 0b01) & ~(sign[0])) | (is_eq(rc, 0b10) & sign[0]);
   let overflow15 : bits(15) = blend(0b11111 @ zeros(10), 0b11110 @ ones(10), saturate);
   let body : bits(15) = blend(result15, overflow15, is_overflow);
-  let body : bits(15) = blend(body, 0b11111 @ frac23[22..13], is_inf_nan);
-  sign @ body
+  let nan = is_inf_nan & is_nonzero(frac23);
+  let body : bits(15) = blend(body, 0b11111 @ nan @ frac23[21..13], is_inf_nan);
+
+  // Detect tininess after rounding to eleven significant bits with an
+  // unbounded exponent. Just below the smallest normal, this rounding
+  // can carry into the normal range before the denormal shift.
+  let nearest = norm_round & (norm_sticky | frac23[13]);
+  let up = (is_eq(rc, 0b00) & nearest) | (~(saturate) & is_nonzero(rc));
+  let carry = is_eq(frac23[22..13], ones(10)) & up & (norm_round | norm_sticky);
+  let tiny = is_lt_u(exp8, 0x71) & ~(is_eq(exp8, 0x70) & carry);
+  let overflow = is_overflow | (is_eq(exp8, 0x8E) & carry);
+  let inexact = (rs | overflow) & ~(is_inf_nan);
+  let invalid = nan & ~(frac23[22]);
+  (sign @ body, inexact @ (tiny & inexact) @ overflow @ 0b0 @ denormal @ invalid)
 }
 
 // Multiply high with rounding and scale: ((a*b) >> (n-2) + 1) >> 1

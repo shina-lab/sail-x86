@@ -1513,13 +1513,31 @@ void add_sse_tests(std::vector<TestCase> &tests) {
 
     // VCVTPS2PH XMM0, XMM1, 0x03: VEX.128.66.0F3A.WIG 1D /r ib
     // C4 E3 79 1D C8 03: imm8=0x03 → truncation mode (imm8[2]=0, imm8[1:0]=11)
-    // XMM1 = [1.6, 2.5, 3.7, 4.9] → truncated to [1.0, 2.0, 3.0, 4.0] as FP16
+    // Round each value toward zero at half precision.
     {
       ArchState s = {};
       s.xmm[1] = xmm_from_u32(0x3FCCCCCD, 0x40200000, 0x406CCCCD, 0x409CCCCD);
       // C4 E3 79 1D C8 03: VEX.128.66.0F3A W=0 vvvv=1111, 1D, modrm=C8(reg=xmm1,rm=xmm0), imm=03
       tests.push_back({"vcvtps2ph xmm0,xmm1,trunc", cat,
         {0xC4, 0xE3, 0x79, 0x1D, 0xC8, 0x03}, s, FL_ALL, 0x1});
+    }
+    for (u32 mxcsr : {0x1F84, 0x1FC4, 0x9F84}) {
+      ArchState s;
+      s.mxcsr = mxcsr;
+      auto add = [&](const char *name, u32 bits) {
+        s.xmm[1] = xmm_from_u32(bits, 0, 0, 0);
+        tests.push_back({std::format("vcvtps2ph {} mxcsr={:x}", name, mxcsr),
+                         "F16C status", {0xC4, 0xE3, 0x79, 0x1D, 0xC8, 0x00}, s});
+      };
+      add("subnormal input", 1);
+      add("exact half subnormal", 0x33800000);
+      add("inexact tiny result", 0x387FE000);
+      add("tiny rounded to normal", 0x387FF000);
+      add("overflow from rounding", 0x477FF000);
+      add("SNaN with low payload", 0x7F800001);
+      s.xmm[1] = xmm_from_u64(0x80017C017E000001, 0);
+      tests.push_back({std::format("vcvtph2ps SNaN and subnormals mxcsr={:x}", mxcsr),
+                       "F16C status", {0xC4, 0xE2, 0x79, 0x13, 0xC1}, s});
     }
     // VCVTPH2PS: VEX.128.66.0F38 13 — no alignment
     // C4 E2 79 13 07: 3-byte VEX, mm=2(0F38), pp=01(66), reg=0, [rdi]

@@ -161,14 +161,11 @@ function dispatch_vex_0f38_arith(op, pfx) = {
     let modrm = fetch(1);
     let dst = modrm_xreg(modrm, pfx);
     let src2 = modrm_xrm(modrm, pfx);
-    if pfx.vex_l then {
-      // 256-bit: 8 FP16 -> 8 FP32
-      let src : xmmword = decode_vex_src(128, src2);
-      write_simd(256, dst, avx_vcvtph2ps(src))
-    } else {
-      // 128-bit: 4 FP16 -> 4 FP32
-      write_simd(128, dst, avx_vcvtph2ps(decode_xmm_partial_src(64, src2)))
-    }
+    let vl = vex_vl(pfx);
+    let src = decode_vex_half_src(pfx, src2)[(vl / 2 - 1)..0];
+    let (res, flags) = avx_vcvtph2ps(src, ones());
+    write_simd(vl, dst, res);
+    __ldmxcsr(__stmxcsr() | zero_extend(flags))
   },
 
   // 0F38 1C: VPABSB xmm/ymm, xmm/ymm/m (66 prefix)
