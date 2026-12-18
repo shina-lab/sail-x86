@@ -20,8 +20,8 @@
 // shows.
 //
 // Each case expects what the manuals give for it, on every host: that it
-// completes, or #UD.  Where they leave the outcome open, a case accepts
-// either (EITHER):
+// completes, or #UD. EITHER requires agreement on which of these occurs
+// where the manuals leave the outcome open:
 //   - the SDM contradicts itself: VPINSRQ is "#UD" in non-64-bit mode on
 //     its page, but "VEX.W/EVEX.W in non-64 bit is ignored" in its table
 //     notes;
@@ -53,7 +53,8 @@ void add_compat_avx_tests(std::vector<TestCase> &tests) {
       tc.expect_fault = true;
       tc.expected_vector = 6;
     } else if (outcome == EITHER) {
-      tc.allowed_outcomes = {6, -1};
+      tc.may_fault = true;
+      tc.expected_vector = 6;
     }
     tests.push_back(std::move(tc));
   };

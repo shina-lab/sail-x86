@@ -10,6 +10,26 @@ static void expect(bool result, const char *name) {
 
 int main() {
   expect(TestCase{}.flags_mask == FL_ALL, "default flag comparison");
+  {
+    const FaultInfo done, ud{.faulted = true, .vector = 6}, nm{.faulted = true, .vector = 7};
+    TestCase tc;
+    expect(tc.outcomes_match(done, done), "both complete");
+    expect(!tc.outcomes_match(ud, ud), "both fault unexpectedly");
+    tc.may_fault = true;
+    expect(tc.outcomes_match(done, done), "variant completes on both");
+    expect(tc.outcomes_match(ud, ud), "variant takes the same fault");
+    expect(!tc.outcomes_match(ud, nm), "different exceptions always fail");
+    expect(!tc.outcomes_match(done, ud), "only the model faults");
+    expect(!tc.outcomes_match(ud, done), "only KVM faults");
+    tc.expected_vector = 6;
+    expect(!tc.outcomes_match(nm, nm), "both take the wrong fault");
+    tc.may_fault = false;
+    tc.expect_fault = true;
+    expect(!tc.outcomes_match(done, done), "both miss a required fault");
+    expect(tc.outcomes_match(ud, ud), "both take the required fault");
+    expect(!tc.outcomes_match(nm, ud), "fault expected but vectors differ");
+  }
+
   for (u64 fill : {u64(0), ~u64(0)}) {
     initial_register_fill = fill;
     ArchState background;

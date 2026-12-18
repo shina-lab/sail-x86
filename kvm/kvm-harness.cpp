@@ -1960,11 +1960,6 @@ static bool compare_faults(const TestCase &tc, KvmVm &vm, const FaultInfo &kvm_f
       ok = false;
     }
   }
-  if (kvm_fault.vector != sail_fault.vector) {
-    fprintf(stderr, "  MISMATCH vector: kvm=%d sail=%d\n",
-            kvm_fault.vector, sail_fault.vector);
-    ok = false;
-  }
   if ((kvm_fault.error_code ^ sail_fault.error_code) & ~tc.error_code_undefined) {
     fprintf(stderr, "  MISMATCH error_code: kvm=0x%lx sail=0x%lx\n",
             kvm_fault.error_code, sail_fault.error_code);
@@ -1999,11 +1994,6 @@ static bool compare_faults(const TestCase &tc, KvmVm &vm, const FaultInfo &kvm_f
   if (kvm_fault.cr2 != sail_fault.cr2) {
     fprintf(stderr, "  MISMATCH CR2: kvm=0x%lx sail=0x%lx\n",
             kvm_fault.cr2, sail_fault.cr2);
-    ok = false;
-  }
-  if (tc.expected_vector >= 0 && kvm_fault.vector != tc.expected_vector) {
-    fprintf(stderr, "  UNEXPECTED vector: got %d expected %d\n",
-            kvm_fault.vector, tc.expected_vector);
     ok = false;
   }
   return ok;
@@ -2144,7 +2134,7 @@ static CaseResult run_case(KvmVm &vm, const TestCase &orig) {
   MemPages kvm_mem, sail_mem;
   AmxState sail_amx;
   bool amx = test_has_amx(tc);
-  bool fault_allowed = tc.expect_fault || tc.may_fault || !tc.allowed_outcomes.empty();
+  bool fault_allowed = tc.expect_fault || tc.may_fault;
 
   if (!vm.run_test_any(&kvm_state, &kvm_fault, &err)) {
     fprintf(stderr, "%sFAIL: %s\n", err.c_str(), tc.name.c_str());
@@ -2158,48 +2148,24 @@ static CaseResult run_case(KvmVm &vm, const TestCase &orig) {
     sail_mem.data[offset] &= ~bits;
   }
 
-  bool ok = err.empty();
-  if (kvm_fault.faulted && !fault_allowed) {
-    fprintf(stderr, "  KVM: unexpected fault #%d (error %#lx) at RIP=%#lx\n",
-            kvm_fault.vector, kvm_fault.error_code, kvm_fault.faulting_rip);
-    ok = false;
+  if (!err.empty()) {
+    fprintf(stderr, "%sFAIL: %s\n", err.c_str(), tc.name.c_str());
+    return CaseResult::Fail;
   }
-  if (tc.expect_fault && !kvm_fault.faulted) {
-    fprintf(stderr, "  KVM: expected fault but none occurred\n");
-    ok = false;
+  if (!tc.outcomes_match(kvm_fault, sail_fault)) {
+    auto outcome = [](const FaultInfo &f) {
+      return f.faulted ? std::format("#{} err={:#x} rip={:#x}", f.vector, f.error_code, f.faulting_rip)
+                       : std::string("completed");
+    };
+    fprintf(stderr, "FAIL: %s (kvm: %s, sail: %s)\n", tc.name.c_str(),
+            outcome(kvm_fault).c_str(), outcome(sail_fault).c_str());
+    if (tc.expected_vector >= 0)
+      fprintf(stderr, "  Expected %s#%d\n", tc.may_fault ? "completion or " : "", tc.expected_vector);
+    return CaseResult::Fail;
   }
-  if (tc.expect_fault && !sail_fault.faulted && err.empty()) {
-    fprintf(stderr, "  Sail: expected fault but none occurred\n");
-    ok = false;
-  }
-  // A variant (may_fault) inherits its case's allowed outcomes, but its
-  // encoding is another one, which may take an outcome outside them (an
-  // undefined opcode under a prefix may be a defined instruction): there
-  // the model's outcome is the expected one as for any variant, and the
-  // allowed outcomes only let the two sides differ within them.
-  auto outcome = [](const FaultInfo &f) { return f.faulted ? f.vector : -1; };
-  auto allowed = [&](int o) { return std::ranges::count(tc.allowed_outcomes, o) > 0; };
-  int kvm_out = outcome(kvm_fault), sail_out = outcome(sail_fault);
-  bool open = !tc.allowed_outcomes.empty() && allowed(kvm_out) && allowed(sail_out);
-  if (tc.may_fault && kvm_fault.faulted != sail_fault.faulted && !open && err.empty()) {
-    fprintf(stderr, "  MISMATCH outcome: kvm %s, sail %s\n",
-            kvm_fault.faulted ? "faulted" : "completed",
-            sail_fault.faulted ? "faulted" : "completed");
-    ok = false;
-  }
-  if (!tc.allowed_outcomes.empty() && err.empty()) {
-    if (!open && !tc.may_fault) {
-      fprintf(stderr, "  OUTCOME not allowed: kvm %d, sail %d (-1: completed)\n",
-              kvm_out, sail_out);
-      ok = false;
-    } else if (open && kvm_out != sail_out) {
-      return CaseResult::Pass;
-    }
-  }
-  if (!err.empty())
-    fprintf(stderr, "%s", err.c_str());
 
-  if (ok && kvm_fault.faulted) {
+  bool ok;
+  if (kvm_fault.faulted) {
     // The tile state a faulting tile load or store leaves behind.
     ok = compare_faults(tc, vm, kvm_fault, sail_fault);
     if (amx && !vm.read_amx().compare(sail_amx)) ok = false;
@@ -2218,15 +2184,13 @@ static CaseResult run_case(KvmVm &vm, const TestCase &orig) {
     return ok ? CaseResult::Pass : CaseResult::Fail;
   }
 
-  if (ok) {
-    clear_undefined(kvm_state, tc.undefined, tc.compat_mode);
-    clear_undefined(sail_state, tc.undefined, tc.compat_mode);
-    ok = kvm_state.compare(sail_state, tc.flags_mask, tc.approx_rel_tol,
-                           tc.approx_elem_bits, tc.approx_result_bits, tc.approx_reg);
-    if (amx && !vm.read_amx().compare(sail_amx)) ok = false;
-    if (!compare_page("data", kvm_mem.data, sail_mem.data)) ok = false;
-    if (!compare_page("stack", kvm_mem.stack, sail_mem.stack)) ok = false;
-  }
+  clear_undefined(kvm_state, tc.undefined, tc.compat_mode);
+  clear_undefined(sail_state, tc.undefined, tc.compat_mode);
+  ok = kvm_state.compare(sail_state, tc.flags_mask, tc.approx_rel_tol,
+                         tc.approx_elem_bits, tc.approx_result_bits, tc.approx_reg);
+  if (amx && !vm.read_amx().compare(sail_amx)) ok = false;
+  if (!compare_page("data", kvm_mem.data, sail_mem.data)) ok = false;
+  if (!compare_page("stack", kvm_mem.stack, sail_mem.stack)) ok = false;
   const std::vector<u64> &sail_io = x86::x86_externals_port_io();
   bool io_ok = vm.io_log == sail_io;
   if (!ok || !io_ok) {

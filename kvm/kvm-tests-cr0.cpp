@@ -13,9 +13,9 @@
 //   - EM = 1: #NM for x87 and FXSAVE/FXRSTOR.  #UD for MMX, legacy SSE,
 //     LDMXCSR/STMXCSR and EMMS, whatever TS in the SDM ("If the EM flag is
 //     set, the setting of the TS flag has no effect", Vol.3A §2.5), while
-//     the APM gives EM its #UD and TS its #NM in no order, so with TS a
-//     case accepts either.  The XSAVE family ignores EM.  The SDM's VEX and
-//     EVEX classes ignore it; the APM's #UD for AVX-512 (Vol.4 §3.2.1) and
+//     the APM gives EM its #UD and TS its #NM in no order, so with TS we
+//     check which takes priority. The XSAVE family and the SDM's VEX
+//     and EVEX classes ignore EM; the APM's #UD for AVX-512 (Vol.4 §3.2.1) and
 //     for "any SSE instruction (uses ZMM/YMM/XMM registers)" (Vol.2 §8.2.7)
 //     is a fault of one manual only, which the model does not raise
 //     (check_cr0_ts, model/exceptions.sail), and which has no case.
@@ -24,8 +24,7 @@
 //     class whose internal order the manuals leave open (SDM Vol.3A §7.9,
 //     Table 7-2, class 9; APM Vol.2 §8.5, Table 8-9, group 6), ahead of
 //     the faults of its memory operands.  The model raises the #UD of the
-//     encoding first; a case of an encoding that is #UD accepts either
-//     fault when TS (or, where it applies, EM) is set.
+//     encoding first. Check that the host takes the same fault.
 //
 // rdi points to the data page, rsi to an unmapped page (the harness maps
 // nothing below CODE_ADDR).
@@ -77,23 +76,13 @@ void add_cr0_tests(std::vector<TestCase> &tests) {
     }
     tests.push_back(std::move(tc));
   };
-  // Where the manuals leave the outcome open, the last case accepts any of
-  // the outcomes they allow instead of the one add() gave.
-  auto allow = [&](std::vector<int> outcomes) {
-    TestCase &tc = tests.back();
-    tc.expect_fault = false;
-    tc.expected_vector = -1;
-    tc.allowed_outcomes = std::move(outcomes);
-  };
-  const std::vector<int> UD_OR_NM = {UD, NM};
   // An encoding that is #UD, run with TS set (or EM, for an opcode EM
   // gives #NM): the #UD and the #NM are in one class, in no order (SDM
   // Vol.3A Table 7-2, class 9; APM Vol.2 Table 8-9, group 6).  The model
-  // raises the #UD; the case accepts either.
+  // raises #UD first.
   auto add_ud = [&](const std::string &cat, u64 bits, const std::string &name,
                     std::vector<u8> insn, ArchState init = {}) {
     add(cat, bits, name, std::move(insn), UD, init);
-    allow(UD_OR_NM);
   };
   // ANDN leaves AF and PF undefined: "AF and PF flags are undefined" (SDM
   // Vol.2A ANDN), "AF U PF U" (APM Vol.3 ANDN).
@@ -350,7 +339,6 @@ void add_cr0_tests(std::vector<TestCase> &tests) {
     // 6): either.
     auto add_media = [&](const std::string &n, std::vector<u8> insn, ArchState init = {}) {
       add(cat, bits, name(n), std::move(insn), UD, init);
-      if (bits & TS) allow(UD_OR_NM);
     };
     add_media("addps xmm0,xmm1", {0x0F, 0x58, 0xC1});
     add_media("movups xmm0,[rsi] (unmapped)", {0x0F, 0x10, 0x06}, unmapped);

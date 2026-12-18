@@ -554,23 +554,23 @@ struct TestCase {
   bool system_mode = false;      // the model delivers exceptions through a mirror of the
                                  // guest's IDT; SYSCALL/SYSRET/SYSENTER/SYSEXIT need the
                                  // model's system-mode paths
-  bool may_fault = false;        // the case does not state whether the run faults: the
-                                 // model's outcome, from the manuals, is the expected
-                                 // one, and the host must agree (variants, below)
-  // Where the manuals leave the outcome open (which of two exceptions is
-  // raised first, or whether an encoding faults at all), the outcomes they
-  // allow: exception vectors, and -1 for completing.  Each side must take
-  // one of them; when the two take different ones, nothing more is
-  // compared.  A variant, whose encoding is another, may take any outcome,
-  // the model's being the expected one; its two sides may differ only
-  // within these.
-  std::vector<int> allowed_outcomes;
+  // The encoding may fault or complete, but both executions must agree.
+  bool may_fault = false;
   // Bits of the data page that the instruction sequence leaves undefined,
   // as (offset, bits of that byte): the memory counterpart of flags_mask.
   std::vector<std::pair<u16, u8>> data_undefined;
   // Bits of the exception's error code that the manuals leave open.
   u64 error_code_undefined = 0;
   UndefinedState undefined;
+
+  // Case expectations can only narrow the set of matching outcomes.
+  // On a match the caller still has to compare the resulting state.
+  bool outcomes_match(const FaultInfo &kvm, const FaultInfo &sail) const {
+    if (kvm.faulted != sail.faulted) return false;
+    if (!kvm.faulted) return !expect_fault;
+    return (expect_fault || may_fault) && kvm.vector == sail.vector &&
+           (expected_vector < 0 || kvm.vector == expected_vector);
+  }
 };
 
 // What ran before a case saves an x87 state image, for the fields of the

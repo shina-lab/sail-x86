@@ -150,8 +150,7 @@ void add_exception_tests(std::vector<TestCase> &tests) {
       add_fault(name, std::move(code), {}, 6);
       if (!fred) {
         tests.back().expect_fault = false;
-        tests.back().expected_vector = -1;
-        tests.back().allowed_outcomes = {6, -1};
+        tests.back().may_fault = true;
       }
     };
     add_fred("erets (F2 0F 01 CA → #UD, or CLAC without FRED)", {0xF2, 0x0F, 0x01, 0xCA});

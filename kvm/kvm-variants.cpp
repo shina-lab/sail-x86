@@ -1368,22 +1368,6 @@ bool evex_scalar(const Insn &in) {
   return false;
 }
 
-// Whether the manuals leave open if a change of one field is #UD:
-//   - EVEX.L'L = 11b of a scalar form, which Table 2-38 of the SDM reserves
-//     ("11b: Reserved (#UD)") and the APM makes #UD for all instructions
-//     (Vol.4 §3.2.4, "EVEX.L'L == 11b | Memory instructions | #UD | #UD"),
-//     but of which the SDM also says "When EVEX is used to encode scalar
-//     instructions, L'L is generally ignored" (Vol.2A §2.7.10);
-//   - VEX.W0 of VPERMQ and VPERMPD (VEX.256.66.0F3A 00 and 01), whose rows
-//     are W1 in both manuals, where the APM says "Undefined cases of a
-//     value of VEX.W" "may cause a #UD" (Vol.4 §3.2.5).
-// The model raises #UD for both.
-bool open_encoding(const Insn &orig, const Insn &in) {
-  if (in.enc == Enc::Evex)
-    return in.L == 3 && orig.L != 3 && evex_scalar(in);
-  return in.map == 3 && in.pp == 1 && (in.op == 0x00 || in.op == 0x01) && !in.W && orig.W;
-}
-
 // Whether the host has Intel AVX10 of version 2 or later: CPUID.(07H,1):
 // EDX[19] and the version in CPUID.24H.00H:EBX[7:0] (SDM Vol.1 Table 16-1).
 // The SDM describes version 1, which is the AVX-512 instructions.  Version
@@ -1402,9 +1386,7 @@ bool host_has_avx10_2() {
 
 // The fields of VEX and EVEX prefixes, one at a time: W, vvvv and V' (1111b
 // and 1 where there is no such operand), L or L'L, pp, EVEX.b, z and aaa,
-// and the bits EVEX fixes (P0[3] = 0, P1[2] = 1).  The result is another
-// instruction, or #UD, or where the manuals leave that open (open_encoding)
-// either.
+// and the bits EVEX fixes (P0[3] = 0, P1[2] = 1).
 void make_fields(const Base &b, const Emit &emit) {
   if (!b.movable) return;
   for (size_t i = 0; i < b.insns.size(); i++) {
@@ -1437,10 +1419,7 @@ void make_fields(const Base &b, const Emit &emit) {
     }
     for (auto &[detail, in] : flips) {
       if (!claim(b, orig, detail)) continue;
-      TestCase v = replace_insn(b, i, in);
-      if (open_encoding(orig, in))
-        v.allowed_outcomes = {6, b.tc.expect_fault ? b.tc.expected_vector : -1};
-      emit(b, detail, std::move(v));
+      emit(b, detail, replace_insn(b, i, in));
     }
   }
 }

@@ -352,9 +352,9 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
     // 4-51): a #PF or #GP(0) on the source, also on its second page, comes
     // before a destination that is non-canonical or unmapped.  Where the
     // misaligned destination's #GP(0) falls (it is the register offset's
-    // alignment, 4-52) the exception lists leave open, so a case that
-    // pairs it with a #PF allows both.  No case has an ES base or limit:
-    // the guest's GDT has no data segment with either.
+    // alignment, 4-52) the exception lists leave open. Check alignment
+    // after the source read and before translating the destination.
+    // The guest GDT has no data segment with an ES base or limit.
     if (host_has(feature::MOVDIR64B)) {
       cat = "MOVDIR64B";
       const std::vector<u8> MOVDIR64B = {0x66, 0x0F, 0x38, 0xF8, 0x07};
@@ -382,12 +382,6 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
         tc.expected_vector = vec;
         tests.push_back(std::move(tc));
       };
-      // A misaligned destination with a #PF elsewhere: #GP(0) or #PF.
-      auto add_md_open = [&](const std::string &name, ArchState s) {
-        add_md(name, MOVDIR64B, s, -1);
-        tests.back().expect_fault = false;
-        tests.back().allowed_outcomes = {13, 14};
-      };
       add_md("movdir64b rax,[rdi]: stores at ES:rax", MOVDIR64B, {.rax = dst, .rdi = DATA_ADDR}, -1);
       // The upper halves would make both addresses non-canonical.
       add_md("movdir64b eax,[edi] (67h): 32-bit addresses", {0x67, 0x66, 0x0F, 0x38, 0xF8, 0x07},
@@ -409,12 +403,12 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
              {.rax = noncanonical, .rdi = DATA_ADDR}, 13);
       add_md("movdir64b destination unmapped → #PF (write)", MOVDIR64B,
              {.rax = unmapped, .rdi = DATA_ADDR}, 14);
-      add_md_open("movdir64b destination misaligned and unmapped → #GP(0) or #PF",
-                  {.rax = unmapped + 8, .rdi = DATA_ADDR});
+      add_md("movdir64b destination misaligned and unmapped → #GP(0)", MOVDIR64B,
+             {.rax = unmapped + 8, .rdi = DATA_ADDR}, 13);
       add_md("movdir64b source unmapped → #PF (read)", MOVDIR64B,
              {.rax = dst, .rdi = unmapped}, 14);
-      add_md_open("movdir64b source unmapped, destination misaligned → #PF or #GP(0)",
-                  {.rax = dst + 8, .rdi = unmapped});
+      add_md("movdir64b source unmapped, destination misaligned → #PF", MOVDIR64B,
+             {.rax = dst + 8, .rdi = unmapped}, 14);
       add_md("movdir64b source unmapped, destination not canonical → #PF (source first)", MOVDIR64B,
              {.rax = noncanonical, .rdi = unmapped}, 14);
       add_md("movdir64b source and destination unmapped → #PF at the source", MOVDIR64B,
@@ -451,9 +445,9 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
     // faults come before those of the enqueue store (a write's #PF at the
     // destination), "after loading the instruction's source operand from
     // memory ... before the actual enqueue store" (SDM Vol.3C §28.3).  The
-    // exception lists leave the rest open: where the source's bits or the
-    // destination's alignment, both #GP(0), meet a #PF, a case allows
-    // both, and whether the dropped store hits a data breakpoint on writes
+    // exception lists leave the rest open. Check source access, command
+    // bits, destination alignment and translation in that order, as in
+    // exec_enqcmd. Whether a dropped store hits a write breakpoint
     // is open too.  rdi is the source, rax the destination, as in
     // MOVDIR64B.
     if (host_has(feature::ENQCMD)) {
@@ -500,21 +494,12 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
       add_enq("enqcmds destination not 64-byte aligned → #GP(0)", ENQCMDS, DATA_ADDR, dst + 8, cmd, 13);
       add_enq("enqcmds destination unmapped → #PF (write)", ENQCMDS, DATA_ADDR, unmapped, cmd, 14);
       add_enq("enqcmds source unmapped → #PF", ENQCMDS, unmapped, dst, cmd, 14);
-      // Each side may take either outcome.
-      auto allow = [&](std::vector<int> outcomes) {
-        tests.back().expect_fault = false;
-        tests.back().expected_vector = -1;
-        tests.back().allowed_outcomes = std::move(outcomes);
-      };
-      add_enq("enqcmds source unmapped, destination misaligned → #PF or #GP(0)",
-              ENQCMDS, unmapped, dst + 8, cmd, -1);
-      allow({13, 14});
-      add_enq("enqcmds source bits 30:20 not zero, destination unmapped → #GP(0) or #PF",
-              ENQCMDS, DATA_ADDR, unmapped, bad_bits, -1);
-      allow({13, 14});
-      add_enq("enqcmds destination misaligned and unmapped → #GP(0) or #PF",
-              ENQCMDS, DATA_ADDR, unmapped + 8, cmd, -1);
-      allow({13, 14});
+      add_enq("enqcmds source unmapped, destination misaligned → #PF",
+              ENQCMDS, unmapped, dst + 8, cmd, 14);
+      add_enq("enqcmds source bits 30:20 not zero, destination unmapped → #GP(0)",
+              ENQCMDS, DATA_ADDR, unmapped, bad_bits, 13);
+      add_enq("enqcmds destination misaligned and unmapped → #GP(0)",
+              ENQCMDS, DATA_ADDR, unmapped + 8, cmd, 13);
       {
         // Data breakpoints: on writes at the destination, where the store
         // is dropped, and on reads in the source.
@@ -523,7 +508,8 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
         s.dr7 = 0x400 | 0x1 | (1ull << 16) | (3ull << 18);  // L0, R/W0 = 01, LEN0 = 4 bytes
         add_enq("enqcmds data bp on writes at the destination → #DB or none",
                 {0xF3, 0x0F, 0x38, 0xF8, 0x07, 0x90, 0xF4}, DATA_ADDR, dst, cmd, -1, s);
-        allow({1, -1});
+        tests.back().may_fault = true;
+        tests.back().expected_vector = 1;
         s.dr[0] = DATA_ADDR + 8;
         s.dr7 = 0x400 | 0x1 | (3ull << 16) | (3ull << 18);  // L0, R/W0 = 11, LEN0 = 4 bytes
         add_enq("enqcmds data bp on reads in the source → #DB",
