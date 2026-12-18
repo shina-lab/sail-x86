@@ -6,22 +6,39 @@
 // SSE FP dispatch helpers — all-prefix binop/unop (PS/PD/SS/SD)
 // =========================================================================
 
+// Discard flags from unrelated evaluations before the first lane. Only
+// the arithmetic lanes actually evaluated here contribute sticky bits.
+// Masking exceptions suppresses their delivery, not these status updates.
+val commit_sse_fp_flags : unit -> unit
+function commit_sse_fp_flags() = {
+  let flags = __take_fp_flags();
+  __ldmxcsr(__stmxcsr() | zero_extend(flags))
+}
+
 // SSE FP binary: MP_NONE=PS(32), MP_66=PD(64), MP_F3=SS, MP_F2=SD
 val sse_exec_fp_binop : (PackedBinOp, simd_idx, xmmword, MandatoryPrefix) -> unit
-function sse_exec_fp_binop(op, xreg, src_xmm, mp) = match mp {
-  MP_NONE => ZMM[xreg][127..0] = packed_binop(op, 32, read_simd(xreg), src_xmm),
-  MP_66   => ZMM[xreg][127..0] = packed_binop(op, 64, read_simd(xreg), src_xmm),
-  MP_F3   => ZMM[xreg][31..0]  = packed_elem_op(op, ZMM[xreg][31..0], src_xmm[31..0]),
-  MP_F2   => ZMM[xreg][63..0]  = packed_elem_op(op, ZMM[xreg][63..0], src_xmm[63..0]),
+function sse_exec_fp_binop(op, xreg, src_xmm, mp) = {
+  let _ = __take_fp_flags();
+  match mp {
+    MP_NONE => ZMM[xreg][127..0] = packed_binop(op, 32, read_simd(xreg), src_xmm),
+    MP_66   => ZMM[xreg][127..0] = packed_binop(op, 64, read_simd(xreg), src_xmm),
+    MP_F3   => ZMM[xreg][31..0]  = packed_elem_op(op, ZMM[xreg][31..0], src_xmm[31..0]),
+    MP_F2   => ZMM[xreg][63..0]  = packed_elem_op(op, ZMM[xreg][63..0], src_xmm[63..0]),
+  };
+  commit_sse_fp_flags()
 }
 
 // SSE FP unary: MP_NONE=PS(32), MP_66=PD(64), MP_F3=SS, MP_F2=SD
 val sse_exec_fp_unop : (PackedUnaryOp, simd_idx, xmmword, MandatoryPrefix) -> unit
-function sse_exec_fp_unop(op, xreg, src_xmm, mp) = match mp {
-  MP_NONE => ZMM[xreg][127..0] = packed_unop(op, 32, src_xmm),
-  MP_66   => ZMM[xreg][127..0] = packed_unop(op, 64, src_xmm),
-  MP_F3   => ZMM[xreg][31..0]  = packed_unary_elem(op, src_xmm[31..0]),
-  MP_F2   => ZMM[xreg][63..0]  = packed_unary_elem(op, src_xmm[63..0]),
+function sse_exec_fp_unop(op, xreg, src_xmm, mp) = {
+  let _ = __take_fp_flags();
+  match mp {
+    MP_NONE => ZMM[xreg][127..0] = packed_unop(op, 32, src_xmm),
+    MP_66   => ZMM[xreg][127..0] = packed_unop(op, 64, src_xmm),
+    MP_F3   => ZMM[xreg][31..0]  = packed_unary_elem(op, src_xmm[31..0]),
+    MP_F2   => ZMM[xreg][63..0]  = packed_unary_elem(op, src_xmm[63..0]),
+  };
+  commit_sse_fp_flags()
 }
 
 // =========================================================================

@@ -7,6 +7,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <xmmintrin.h>
 
 static void init_model(x86::Model &model, u64 ram_size = 4 * 1024 * 1024) {
   model.model_init();
@@ -177,6 +178,35 @@ TEST(phys_mem_bulk) {
   u8 out[8] = {};
   mem.read_bytes(100, out, sizeof(out));
   ASSERT_EQ(memcmp(data, out, 8), 0);
+}
+
+TEST(sse_exception_status) {
+  x86::Model model;
+  init_model(model);
+  // Seed a different rounding mode and status on the host. The guest's
+  // divide must preserve both, including the host's clear ZE bit.
+  const u32 saved = _mm_getcsr();
+  _mm_setcsr(0x5F90);
+  const u64 one = 0x3FF0000000000000;
+  const u64 inf = model.z__f64_div(one, 0);
+  const u32 after = _mm_getcsr();
+  _mm_setcsr(saved);
+  ASSERT_EQ(after, 0x5F90);
+  ASSERT_EQ(inf, 0x7FF0000000000000ULL);
+
+  // A previous external evaluation must not leak into an exact ADD.
+  const u64 a[8] = {one};
+  const u64 b[8] = {};
+  x86::bytes_to_bits(&model.zZMM.data[0], reinterpret_cast<const u8 *>(a), sizeof(a), 512);
+  x86::bytes_to_bits(&model.zZMM.data[1], reinterpret_cast<const u8 *>(b), sizeof(b), 512);
+  const u8 add[] = {0xF2, 0x0F, 0x58, 0xC1};
+  const u8 div[] = {0xF2, 0x0F, 0x5E, 0xC1};
+  model.z__ldmxcsr(0x1F82);
+  ASSERT_EQ(run_code(model, 0x100000, add, sizeof(add), 1), RUN_OK);
+  ASSERT_EQ(model.z__stmxcsr(UNIT), 0x1F82);
+  ASSERT_EQ(run_code(model, 0x100000, div, sizeof(div), 1), RUN_OK);
+  ASSERT_EQ(model.z__stmxcsr(UNIT), 0x1F86);
+  model.model_fini();
 }
 
 TEST(mov_eax_imm32_hlt) {
@@ -3347,6 +3377,7 @@ int main() {
   run_test_phys_mem_read_write();
   run_test_phys_mem_bulk();
   run_test_mov_eax_imm32_hlt();
+  run_test_sse_exception_status();
   run_test_mov_rax_imm64_hlt();
   run_test_add_rax_rbx_hlt();
   run_test_mem_store_load_hlt();

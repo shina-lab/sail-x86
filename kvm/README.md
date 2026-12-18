@@ -58,21 +58,22 @@ operand initialization to disappear in optimized builds.
 After a run that completes, the harness compares the general-purpose
 registers, RIP, RFLAGS (less a test's undefined arithmetic flags), all 32 ZMM
 registers, the opmask registers, DR6 and DR7, MXCSR, the x87 state, the whole
-data page, and the whole stack page. After a run that faults, it compares the
-exception (vector, error code, RIP, CR2, DR6, DR7, the pushed RFLAGS) and the
-same two pages: the guest's exception handlers run on a stack of their own
-(IST1), so delivery does not write the test's memory, nor depend on its RSP.
+data page, and the whole stack page. After a run that faults, it compares
+the vector, error code, saved RIP and RSP, CR2, DR6, DR7, pushed RFLAGS and
+the same two pages. The guest's exception handlers use a separate stack
+(IST1), so delivery neither writes the test's memory nor depends on its RSP.
 A test cannot narrow these comparisons except by declaring what its
 instructions leave undefined: `flags_mask` for RFLAGS, and `data_undefined`
 for bits it stores to the data page, such as an x87 status word with
 undefined condition codes in an FSAVE image.
 
-Two parts of the state are left out because the Sail model does not define
-them. Floating-point arithmetic is supplied by externs, so the MXCSR exception
-flags (bits 5:0) are not compared. For the x87 state, the harness compares the
-control word, TOP, the tags, and the contents of the valid registers; the rest
-of the status word holds the externs' exception flags and condition codes that
-many instructions leave undefined.
+The general MXCSR comparison excludes exception flags (bits 5:0) because
+only some instructions model them. The SSE/SSE2 arithmetic tests use
+STMXCSR to save those bits to the data page and compare all six.
+For the x87 state, the harness compares the control word, TOP, the tags,
+and the contents of the valid registers. The rest of the status word holds
+the externs' exception flags and condition codes that many instructions
+leave undefined.
 
 # Variants
 

@@ -214,125 +214,53 @@ static bool f64_nan_prop(u64 a, u64 b, u64 *out) {
   return true;
 }
 
-u64 Model::z__f32_add(u64 a, u64 b) {
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  u64 nr;
-  if (f32_nan_prop(a, b, &nr))
-    return nr;
-  float fa;
-  float fb;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  SYNC_MXCSR_RC();
-  float fr = f32_ftz(fa + fb, mxcsr_state.mxcsr);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+// Evaluate a lane under the guest's rounding, DAZ and FTZ controls.
+// Mask every host exception, clear the six status bits and collect the
+// flags before restoring the caller's MXCSR. Keep these steps in one
+// asm block so the compiler cannot reorder the operation or fold it.
+// Using the original bit patterns also preserves SNaN and denormal
+// inputs until the operation that reports them.
+#define SSE_LANE(insn, type)                                               \
+  const u32 control = (mxcsr_state.mxcsr & 0xE040) | 0x1F80;              \
+  u32 saved, result;                                                       \
+  asm volatile("stmxcsr %[saved]\n\t"                                      \
+               "ldmxcsr %[control]\n\t"                                    \
+               insn " %[b], %[a]\n\t"                                     \
+               "stmxcsr %[result]\n\t"                                     \
+               "ldmxcsr %[saved]"                                         \
+               : [saved] "=&m"(saved), [result] "=m"(result), [a] "+x"(a) \
+               : [control] "m"(control), [b] "x"(b));                      \
+  mxcsr_state.pending_flags |= result & 0x3F;                              \
+  return type(a)
+
+u64 Model::z__f32_add(u64 a, u64 b) { SSE_LANE("addss", u32); }
+u64 Model::z__f32_sub(u64 a, u64 b) { SSE_LANE("subss", u32); }
+u64 Model::z__f32_mul(u64 a, u64 b) { SSE_LANE("mulss", u32); }
+u64 Model::z__f32_div(u64 a, u64 b) { SSE_LANE("divss", u32); }
+u64 Model::z__f32_min(u64 a, u64 b) { SSE_LANE("minss", u32); }
+u64 Model::z__f32_max(u64 a, u64 b) { SSE_LANE("maxss", u32); }
+u64 Model::z__f32_sqrt(u64 b) {
+  u64 a = b;
+  SSE_LANE("sqrtss", u32);
 }
 
-u64 Model::z__f32_sub(u64 a, u64 b) {
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  u64 nr;
-  if (f32_nan_prop(a, b, &nr))
-    return nr;
-  float fa;
-  float fb;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  SYNC_MXCSR_RC();
-  float fr = f32_ftz(fa - fb, mxcsr_state.mxcsr);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+u64 Model::z__f64_add(u64 a, u64 b) { SSE_LANE("addsd", u64); }
+u64 Model::z__f64_sub(u64 a, u64 b) { SSE_LANE("subsd", u64); }
+u64 Model::z__f64_mul(u64 a, u64 b) { SSE_LANE("mulsd", u64); }
+u64 Model::z__f64_div(u64 a, u64 b) { SSE_LANE("divsd", u64); }
+u64 Model::z__f64_min(u64 a, u64 b) { SSE_LANE("minsd", u64); }
+u64 Model::z__f64_max(u64 a, u64 b) { SSE_LANE("maxsd", u64); }
+u64 Model::z__f64_sqrt(u64 b) {
+  u64 a = b;
+  SSE_LANE("sqrtsd", u64);
 }
 
-u64 Model::z__f32_mul(u64 a, u64 b) {
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  u64 nr;
-  if (f32_nan_prop(a, b, &nr))
-    return nr;
-  float fa;
-  float fb;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  SYNC_MXCSR_RC();
-  float fr = f32_ftz(fa * fb, mxcsr_state.mxcsr);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
-}
+#undef SSE_LANE
 
-u64 Model::z__f32_div(u64 a, u64 b) {
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  u64 nr;
-  if (f32_nan_prop(a, b, &nr))
-    return nr;
-  float fa;
-  float fb;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  SYNC_MXCSR_RC();
-  float fr = f32_ftz(fa / fb, mxcsr_state.mxcsr);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
-}
-
-u64 Model::z__f32_sqrt(u64 a) {
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  float fa;
-  memcpy(&fa, &a, 4);
-  SYNC_MXCSR_RC();
-  float fr = f32_ftz(sqrtf(fa), mxcsr_state.mxcsr);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
-}
-
-u64 Model::z__f32_min(u64 a, u64 b) {
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  float fa;
-  float fb;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  float fr;
-  // Per Intel SDM: if either source is NaN or both are zero, return SRC2 (b)
-  if (__builtin_isnan(fa) || __builtin_isnan(fb)) {
-    fr = fb;
-  } else if (fa == 0.0f && fb == 0.0f) {
-    fr = fb;
-  } else {
-    fr = fa < fb ? fa : fb;
-  }
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
-}
-
-u64 Model::z__f32_max(u64 a, u64 b) {
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  float fa;
-  float fb;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  float fr;
-  // Per Intel SDM: if either source is NaN or both are zero, return SRC2 (b)
-  if (__builtin_isnan(fa) || __builtin_isnan(fb)) {
-    fr = fb;
-  } else if (fa == 0.0f && fb == 0.0f) {
-    fr = fb;
-  } else {
-    fr = fa > fb ? fa : fb;
-  }
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+u64 Model::z__take_fp_flags(unit) {
+  u32 flags = mxcsr_state.pending_flags;
+  mxcsr_state.pending_flags = 0;
+  return flags;
 }
 
 u64 Model::z__f32_rcp(u64 a) {
@@ -368,127 +296,6 @@ u64 Model::z__f32_round(u64 a, u64 imm8) {
 // =========================================================================
 // IEEE 754 double-precision (f64) operations
 // =========================================================================
-
-u64 Model::z__f64_add(u64 a, u64 b) {
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  u64 nr;
-  if (f64_nan_prop(a, b, &nr))
-    return nr;
-  double fa;
-  double fb;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  SYNC_MXCSR_RC();
-  double fr = f64_ftz(fa + fb, mxcsr_state.mxcsr);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
-}
-
-u64 Model::z__f64_sub(u64 a, u64 b) {
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  u64 nr;
-  if (f64_nan_prop(a, b, &nr))
-    return nr;
-  double fa;
-  double fb;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  SYNC_MXCSR_RC();
-  double fr = f64_ftz(fa - fb, mxcsr_state.mxcsr);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
-}
-
-u64 Model::z__f64_mul(u64 a, u64 b) {
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  u64 nr;
-  if (f64_nan_prop(a, b, &nr))
-    return nr;
-  double fa;
-  double fb;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  SYNC_MXCSR_RC();
-  double fr = f64_ftz(fa * fb, mxcsr_state.mxcsr);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
-}
-
-u64 Model::z__f64_div(u64 a, u64 b) {
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  u64 nr;
-  if (f64_nan_prop(a, b, &nr))
-    return nr;
-  double fa;
-  double fb;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  SYNC_MXCSR_RC();
-  double fr = f64_ftz(fa / fb, mxcsr_state.mxcsr);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
-}
-
-u64 Model::z__f64_sqrt(u64 a) {
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  double fa;
-  memcpy(&fa, &a, 8);
-  SYNC_MXCSR_RC();
-  double fr = f64_ftz(sqrt(fa), mxcsr_state.mxcsr);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
-}
-
-u64 Model::z__f64_min(u64 a, u64 b) {
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  double fa;
-  double fb;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  double fr;
-  // Per Intel SDM: if either source is NaN or both are zero, return SRC2 (b)
-  if (__builtin_isnan(fa) || __builtin_isnan(fb)) {
-    fr = fb;
-  } else if (fa == 0.0 && fb == 0.0) {
-    fr = fb;
-  } else {
-    fr = fa < fb ? fa : fb;
-  }
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
-}
-
-u64 Model::z__f64_max(u64 a, u64 b) {
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  double fa;
-  double fb;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  double fr;
-  // Per Intel SDM: if either source is NaN or both are zero, return SRC2 (b)
-  if (__builtin_isnan(fa) || __builtin_isnan(fb)) {
-    fr = fb;
-  } else if (fa == 0.0 && fb == 0.0) {
-    fr = fb;
-  } else {
-    fr = fa > fb ? fa : fb;
-  }
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
-}
 
 u64 Model::z__f64_round(u64 a, u64 imm8) {
   a = f64_daz_bits(a, mxcsr_state.mxcsr);

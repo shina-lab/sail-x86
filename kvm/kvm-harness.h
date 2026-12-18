@@ -357,9 +357,8 @@ struct ArchState {
         ok = false;
       }
     }
-    // MXCSR except the exception flags (bits 5:0).  The flags are produced
-    // by floating-point arithmetic, which the Sail model leaves to its
-    // externs; the model itself never sets them.
+    // Not all FP instructions model exception flags. The SSE arithmetic
+    // cases compare bits 5:0 through STMXCSR on the data page.
     if ((mxcsr ^ other.mxcsr) & ~0x3Fu) {
       fprintf(stderr, "  MISMATCH MXCSR: kvm=%08x sail=%08x\n", mxcsr, other.mxcsr);
       ok = false;

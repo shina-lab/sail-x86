@@ -95,6 +95,51 @@ void add_sse_tests(std::vector<TestCase> &tests) {
   // =====================================================================
   cat = "SSE";
 
+  // Save the guest-visible status to the data page. The generic MXCSR
+  // comparison omits bits 5:0, which other FP instructions still lack.
+  {
+    auto status = [&](const char *name, std::vector<u8> code, ZmmVal a, ZmmVal b,
+                      u32 mxcsr = 0x1F80) {
+      TestCase tc;
+      tc.name = std::format("{}; stmxcsr [rdi]", name);
+      tc.category = cat;
+      tc.code = std::move(code);
+      tc.code.insert(tc.code.end(), {0x0F, 0xAE, 0x1F});
+      tc.initial.rdi = DATA_ADDR;
+      tc.initial.mxcsr = mxcsr;
+      tc.initial.xmm[0] = a;
+      tc.initial.xmm[1] = b;
+      tc.flags_mask = FL_ALL;
+      tc.compare_data_len = 4;
+      tests.push_back(std::move(tc));
+    };
+    const auto one = xmm_from_u64(0x3FF0000000000000, 0);
+    const auto tiny = xmm_from_u64(0x0010000000000000, 0);
+    const auto subnormal = xmm_from_u64(1, 0);
+    const auto two = xmm_from_u64(0x4000000000000000, 0);
+    const auto inf = xmm_from_u64(0x7FF0000000000000, 0);
+    const auto nan = xmm_from_u64(0x7FF8000000000001, 0);
+    status("divsd 1/0 ZE", {0xF2, 0x0F, 0x5E, 0xC1}, one, {});
+    status("divsd 0/0 IE", {0xF2, 0x0F, 0x5E, 0xC1}, {}, {});
+    status("subsd inf-inf IE", {0xF2, 0x0F, 0x5C, 0xC1}, inf, inf);
+    status("addsd halfway PE", {0xF2, 0x0F, 0x58, 0xC1}, one, xmm_from_u64(0x3CA0000000000000, 0));
+    status("mulsd overflow OE PE", {0xF2, 0x0F, 0x59, 0xC1}, xmm_from_u64(0x7FEFFFFFFFFFFFFF, 0), two);
+    status("mulsd underflow UE PE", {0xF2, 0x0F, 0x59, 0xC1}, tiny, xmm_from_u64(0x3FE0000000000001, 0));
+    status("addsd subnormal DE", {0xF2, 0x0F, 0x58, 0xC1}, subnormal, {});
+    status("addsd DAZ", {0xF2, 0x0F, 0x58, 0xC1}, subnormal, {}, 0x1FC0);
+    status("divsd FTZ", {0xF2, 0x0F, 0x5E, 0xC1}, tiny, two, 0x9F80);
+    status("minsd QNaN IE", {0xF2, 0x0F, 0x5D, 0xC1}, nan, one);
+    status("maxpd QNaN IE", {0x66, 0x0F, 0x5F, 0xC1}, one, nan);
+    status("sqrtss -1 IE", {0xF3, 0x0F, 0x51, 0xC1}, {}, xmm_from_u64(0xBF800000, 0));
+    status("sqrtpd 2 PE", {0x66, 0x0F, 0x51, 0xC1}, {}, two);
+    // 1/0, 0/0, 1/3 and 1/1: combine ZE, IE and PE, preserving DE.
+    const auto a = xmm_from_u32(0x3F800000, 0, 0x3F800000, 0x3F800000);
+    const auto b = xmm_from_u32(0, 0, 0x40400000, 0x3F800000);
+    status("divps sticky flags across lanes", {0x0F, 0x5E, 0xC1}, a, b, 0x1F82);
+    status("divss ignores high lanes", {0xF3, 0x0F, 0x5E, 0xC1}, a, b);
+    status("divsd then addsd preserves ZE", {0xF2, 0x0F, 0x5E, 0xC1, 0xF2, 0x0F, 0x58, 0xC1}, one, {});
+  }
+
   {
     ArchState s;
     s.xmm[0] = xmm_from_f32(1.0f, 2.0f, 3.0f, 4.0f);

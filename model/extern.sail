@@ -67,6 +67,11 @@ val __port_out32 : (word, dword) -> unit
 val __ldmxcsr : dword -> unit
 val __stmxcsr : unit -> dword
 
+// Return and clear the exception flags accumulated by the f32/f64
+// arithmetic externs since the previous call. The instruction decides
+// which evaluations contribute to the architectural MXCSR.
+val __take_fp_flags : unit -> bits(6)
+
 // =========================================================================
 // FP enums
 // =========================================================================
