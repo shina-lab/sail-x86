@@ -642,6 +642,10 @@ TEST(legacy_interrupt_segmented_stacks) {
       if (gate32) ASSERT_EQ(model.phys_mem.read32(base + sp + slot * 3), 0x11220800U);
     }
     ASSERT_EQ(model.phys_mem.read16(sp), 0); // No erroneous flat stack write.
+    // Give the handler's ESP high half a distinct value before IRET.
+    model.zGPR.data[4] = 0x33440000 | sp;
+    model.zload_segment_register(x86::SEG_DS, 0x20 | level);
+    model.zload_segment_register(x86::SEG_ES, 0x1b);
     const u8 iret[] = {0x66, 0xcf};
     model.phys_mem.write_bytes(0x20300, gate32 ? iret : iret + 1, gate32 ? 2 : 1);
     model.zstep(UNIT);
@@ -650,6 +654,10 @@ TEST(legacy_interrupt_segmented_stacks) {
     ASSERT_EQ((u64)model.zcur_cpl, 3UL);
     ASSERT_EQ((u64)model.zSegReg.data[x86::SEG_SS], 0x1bUL);
     ASSERT_EQ((u64)model.zSegCache.data[x86::SEG_SS].zseg_base, 0x30000UL);
+    ASSERT_EQ((u64)model.zGPR.data[4], 0x33440800UL);
+    ASSERT_EQ((u64)model.zSegReg.data[x86::SEG_DS], inward ? 0UL : 0x23UL);
+    ASSERT_EQ((u64)model.zSegReg.data[x86::SEG_ES], 0x1bUL);
+    if (inward) ASSERT_EQ((u64)model.zSegCache.data[x86::SEG_DS].zseg_present, 0UL);
     model.model_fini();
   }
 }

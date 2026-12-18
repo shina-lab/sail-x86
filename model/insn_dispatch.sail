@@ -778,6 +778,23 @@ function restore_iret_flags(os, image, old_cpl, protected_return) = {
   }
 }
 
+// A protected-mode return to an outer privilege level clears data
+// segments and nonconforming code segments inaccessible at the new CPL.
+val clear_outer_data_segments : cpl_t -> unit
+function clear_outer_data_segments(rpl) = {
+  foreach (seg from 0 to 5) {
+    if seg != CS & seg != SS then {
+      let desc = SegCache[seg];
+      if read_segreg(seg)[15..2] == zeros() |
+         (desc.seg_dpl < rpl &
+          (desc.seg_type[3] == 0b0 | desc.seg_type[2] == 0b0)) then {
+        write_segreg(seg, 0x0000);
+        SegCache[seg] = {default_seg_desc_cache() with seg_present = bitzero, seg_limit = zeros()}
+      }
+    }
+  }
+}
+
 // Legacy protected-mode RETF. SDM Vol.2B RET, Protected Mode and
 // RETURN-TO-SAME/OUTER-PRIVILEGE-LEVEL, pp.4-571--4-575. In particular,
 // a not-present return CS must fault before its descriptor is installed.
@@ -817,19 +834,10 @@ function exec_legacy_retf(os, maybe_imm) = {
     let accessed_stack = access_segment_descriptor(ss, stack);
     write_segreg(SS, ss);
     SegCache[SS] = accessed_stack;
-    v(RSP) = sp;
     cur_cpl = rpl;
-    foreach (seg from 0 to 5) {
-      if seg != CS & seg != SS then {
-        let desc = SegCache[seg];
-        if read_segreg(seg)[15..2] == zeros() |
-           (desc.seg_dpl < rpl &
-            (desc.seg_type[3] == 0b0 | desc.seg_type[2] == 0b0)) then
-          write_segreg(seg, 0x0000)
-      }
-    };
+    clear_outer_data_segments(rpl);
     let new_sas = stack_addr_size();
-    v(new_sas, RSP) = v(new_sas, RSP) + zero_extend(adjustment)
+    v(RSP) = sp[new_sas - 1 .. 0] + zero_extend(adjustment)
   } else {
     if unsigned(ip) > unsigned(code.seg_limit) then raise_GP0();
     accessed_code = access_segment_descriptor(cs, code);
@@ -1980,8 +1988,12 @@ function decode_execute() = {
           next_rip = Some(zero_extend(new_ip));
           load_segment_register(CS, new_cs[15..0]);
           if outer_return then {
-            v(RSP) = outer_sp;
-            load_segment_register(SS, outer_ss)
+            load_segment_register(SS, outer_ss);
+            if cur_mode == ProtectedMode then {
+              let new_sas = stack_addr_size();
+              v(RSP) = outer_sp[new_sas - 1 .. 0];
+              clear_outer_data_segments(return_rpl)
+            } else v(RSP) = outer_sp
           };
 
           // In real mode, CPL is always 0 (no privilege levels).

@@ -1826,13 +1826,14 @@ TEST(legacy_retf_outer_parameters_and_faults) {
     model.phys_mem.write_bytes(0x20300, ret + !wide, wide ? 4 : 3);
     model.zload_segment_register(x86::SEG_DS, wide ? 0x21 : 0x20);
     model.zload_segment_register(x86::SEG_ES, 0x1b);
+    if (variant == 0) model.zGPR.data[4] |= 0x33440000; // High half before RETF
     if (variant == 1) model.phys_mem.write8(0x101d, 0x73); // Outer SS not present
     if (variant == 2) model.phys_mem.write8(0x101d, 0xd3); // Outer SS DPL2
     model.zstep(UNIT);
     if (variant == 0) {
       ASSERT_EQ(model.zfault_pending, false);
       ASSERT_EQ((u64)model.zRIP, 0x105UL);
-      ASSERT_EQ((u64)model.zGPR.data[4], 0x800UL + 2 * slot);
+      ASSERT_EQ((u64)model.zGPR.data[4], 0x33440800UL + 2 * slot);
       ASSERT_EQ((u64)model.zcur_cpl, 3UL);
       ASSERT_EQ((u64)model.zSegReg.data[x86::SEG_CS], 0xbUL);
       ASSERT_EQ((u64)model.zSegReg.data[x86::SEG_SS], 0x1bUL);
