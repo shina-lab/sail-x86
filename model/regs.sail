@@ -86,13 +86,15 @@ overload v = {read_gpr, write_gpr, read_gpr_ref, write_gpr_ref}
 // mode (to protected mode or compatibility mode)" (SDM Vol.1 §3.4.1.1,
 // p.3-13); "The processor does not preserve the upper 32 bits of the
 // 64-bit GPRs across changes from 64-bit mode to compatibility or legacy
-// modes" (APM Vol.1 §3.4.5, p.74).  Those of RAX-RDI become undefined.
+// modes" (APM Vol.1 §3.4.5, p.74). While no value is guaranteed, both
+// modeled CPUs leave RAX-RDI intact on entry to compatibility mode.
+// Subsequent writes still follow the operand-size rules in write_gpr.
 // R8-R15, which a 32-bit mode cannot reach, "are preserved across
 // transitions from 64-bit mode into compatibility mode then back into
 // 64-bit mode" (SDM, ibid.).
 val set_mode : ProcessorMode -> unit
 function set_mode(m) = {
-  if cur_mode == LongMode & m != LongMode then {
+  if cur_mode == LongMode & m != LongMode & m != CompatibilityMode then {
     foreach (i from 0 to 7) {
       GPR[i] = (undefined : dword) @ GPR[i][31..0]
     }

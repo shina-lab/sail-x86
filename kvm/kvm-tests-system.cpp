@@ -298,10 +298,6 @@ void add_system_tests(std::vector<TestCase> &tests) {
     // The model runs in system mode here, delivering exceptions through a
     // mirror of the guest's IDT, so a return to CPL 3 can end in a fault
     // there whose vector, RIP and pushed RFLAGS are the observed outcome.
-    // Only 64-bit mode is the guest's here, where both manuals define
-    // SYSCALL and SYSRET; outside it the SDM makes them #UD (Vol.2B
-    // SYSCALL 4-698, SYSRET 4-709) and the APM executes them (Vol.3
-    // SYSCALL p.487, SYSRET p.494), and the cases leave them out.
     const u32 MSR_EFER = 0xC0000080, MSR_STAR = 0xC0000081, MSR_LSTAR = 0xC0000082,
               MSR_FMASK = 0xC0000084;
     const u64 EFER_SCE = 0x501;                      // LME + LMA + SCE
@@ -357,6 +353,11 @@ void add_system_tests(std::vector<TestCase> &tests) {
       ArchState f = {.rcx = TARGET, .r11 = 0x2 | FL_ARITH | (1ULL << 16) | (1ULL << 17)};
       sys("sysretq with RF and VM in R11 (masked)", layout(sysretq, ud2), f, to_cpl3, 6);
       sys("sysret to compatibility mode CPL 3 (ud2 there)", layout({0x0F, 0x07}, ud2), s, to_cpl3, 6);
+      // Only ECX supplies EIP. Check the full RCX and the untouched
+      // bits of RAX after a byte write in compatibility mode.
+      ArchState high = {.rax = 0xFEDCBA9876543210ULL, .rcx = (0x1234ULL << 32) | TARGET, .r11 = 0x202};
+      sys("sysret to compatibility mode, mov al,1; ud2", layout({0x0F, 0x07}, {0xB0, 1, 0x0F, 0x0B}),
+          high, to_cpl3, 6);
       // A non-canonical RCX has no case: the SDM raises the #GP(0) in
       // SYSRET at CPL 0 (Vol.2B SYSRET 4-710), the APM's processor at the
       // fetch at CPL 3 (Vol.3 SYSRET p.494; Vol.2 §8.2.14, Table 8-6).
