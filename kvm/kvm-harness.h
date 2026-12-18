@@ -626,6 +626,9 @@ void x87_env_undefined(TestCase &tc, u16 off, unsigned open, bool o16 = false);
 // FXSAVE, Field Definitions; APM Vol.2 Figures 11-9 and 11-10).
 void fxsave_x87_undefined(TestCase &tc, u16 off, unsigned open, bool w = false);
 
+// Use the same vendor for the model and for vendor-specific expectations.
+bool amd_host();
+
 // A CPUID feature bit of the test host as its guest has it: set where both
 // the host's CPUID and the CPUID that KVM supports for a guest
 // (KVM_GET_SUPPORTED_CPUID, which the harness installs) set it.  Which

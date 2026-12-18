@@ -20,7 +20,6 @@
 // where a store cannot overwrite the code).
 
 #include "kvm-harness.h"
-#include <cpuid.h>
 #include <unordered_set>
 
 namespace {
@@ -1162,15 +1161,6 @@ int free_gpr(const std::vector<Insn> &insns) {
 // a variant there would change how the guest delivers exceptions.
 bool system_group(const Insn &in) {
   return in.enc == Enc::Legacy && in.map == 1 && in.op <= 0x01;
-}
-
-bool amd_host() {
-  static const bool amd = [] {
-    u32 a, b, c, d;
-    __get_cpuid(0, &a, &b, &c, &d);
-    return b == 0x68747541;  // "Auth" of AuthenticAMD
-  }();
-  return amd;
 }
 
 // LSS, LFS and LGS (0F B2, B4, B5) with REX.W on an AMD host.  The SDM has

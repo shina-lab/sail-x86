@@ -164,6 +164,11 @@ std::array<u32, 4> guest_cpuid(u32 leaf, u32 subleaf) {
   return {e->eax, e->ebx, e->ecx, e->edx};
 }
 
+bool amd_host() {
+  static const bool amd = host_cpuid(0, 0)[CPUID_EBX] == 0x68747541;  // "Auth" of AuthenticAMD
+  return amd;
+}
+
 bool host_has(u32 leaf, u32 subleaf, CpuidReg reg, unsigned bit) {
   return (host_cpuid(leaf, subleaf)[reg] >> bit & 1) &&
          (guest_cpuid(leaf, subleaf)[reg] >> bit & 1);
@@ -342,15 +347,6 @@ u32 host_mxcsr_mask() {
 // its tile state is then compared as well.
 static bool test_has_amx(const TestCase &tc) {
   return (tc.xcr0_override & (3ULL << 17)) == (3ULL << 17);
-}
-
-// The model's vendor register selects the manual whose rule the model
-// follows where the SDM and the APM define different behaviour
-// (model/regs.sail).  The host's is the guest's.
-static x86::zVendor host_vendor() {
-  u32 a, b, c, d;
-  __get_cpuid(0, &a, &b, &c, &d);
-  return b == 0x68747541 ? x86::zVendor_AMD : x86::zVendor_Intel;  // "Auth"
 }
 
 // Exception handlers for vectors 0-31 at handler_addr (16-byte stubs, then a
@@ -1182,7 +1178,7 @@ static AmxState sail_amx_state(x86::Model &model) {
 static void set_model_profile(x86::Model &m) {
   using namespace feature;
   m.zenable_features_v1(UNIT);  // every feature off
-  m.zvendor = host_vendor();
+  m.zvendor = amd_host() ? x86::zVendor_AMD : x86::zVendor_Intel;
   m.zhas_sse3 = host_has(SSE3);
   m.zhas_ssse3 = host_has(SSSE3);
   m.zhas_sse4_1 = host_has(SSE4_1);
