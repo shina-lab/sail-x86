@@ -494,6 +494,32 @@ TEST(cr0_decode_fault_priority) {
   model.model_fini();
 }
 
+TEST(debug_fault_and_trap_state) {
+  // A general-detect fault restarts at MOV DR. INT1 is a trap and
+  // resumes after the instruction. Check saved state in both profiles.
+  for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
+    x86::Model model;
+    init_model(model);
+    model.zvendor = vendor;
+    const u8 mov_dr[] = {0x0F, 0x21, 0xC0};  // mov rax, dr0
+    model.zDR7 = 0x2400;
+    model.zDR6 = 0;
+    ASSERT_EQ(run_code(model, 0x100000, mov_dr, sizeof(mov_dr), 1), RUN_FAULTED);
+    ASSERT_EQ(model.zfault_vector, 1);
+    ASSERT_EQ(model.zRIP, 0x100000);
+    ASSERT_EQ(model.zRF, 1);
+    ASSERT_EQ(model.zDR6 & 0x2000, 0x2000);
+    ASSERT_EQ(model.zDR7 & 0x2000, 0);
+
+    const u8 int1[] = {0xF1};
+    ASSERT_EQ(run_code(model, 0x100000, int1, sizeof(int1), 1), RUN_FAULTED);
+    ASSERT_EQ(model.zfault_vector, 1);
+    ASSERT_EQ(model.zRIP, 0x100001);
+    ASSERT_EQ(model.zRF, 0);
+    model.model_fini();
+  }
+}
+
 TEST(prefixed_clac) {
   x86::Model model;
   init_model(model);
@@ -3617,6 +3643,7 @@ int main() {
   printf("\nPrivileged instruction tests:\n");
   run_test_mov_cr0_read_write();
   run_test_cr0_decode_fault_priority();
+  run_test_debug_fault_and_trap_state();
   run_test_prefixed_clac();
   run_test_sysret_compatibility_mode();
   run_test_invalid_system_register_encodings();
