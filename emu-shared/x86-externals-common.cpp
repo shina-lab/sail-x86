@@ -466,59 +466,56 @@ u64 Model::z__f64_to_uint64_trunc(u64 a) { return fp_to_integer<double, u64>(mxc
 // x87 80-bit FP arithmetic (using host long double)
 // =========================================================================
 
-static void sync_rounding_mode(u64 cw);
+// Execute on a clean x87 stack with the guest's precision and rounding
+// controls. Mask all host exceptions. Save the operation's status before
+// any auxiliary FSTP, which would overwrite C1, and restore the host's
+// entire x87 environment including any live stack registers. Keep the
+// sequence in a single asm block to prevent compiler-generated operations
+// from contributing flags or moving across the control-word change.
+#define X87_OP(op, finish, dst, ...)                                          \
+  do {                                                                         \
+    u8 saved[108];                                                             \
+    u16 control = 0x007F | (zx87_cw & 0x0F00);                                 \
+    u16 status;                                                                \
+    asm volatile("fnsave %[saved]\n\t"                                         \
+                 "fldcw %[cw]\n\t"                                             \
+                 op "\n\t"                                                     \
+                 "fnstsw %[sw]\n\t"                                            \
+                 finish                                                        \
+                 "frstor %[saved]"                                             \
+                 : [saved] "=&m"(saved), [result] "=m"(dst), [sw] "=m"(status) \
+                 : [cw] "m"(control) __VA_OPT__(,) __VA_ARGS__);               \
+    pending_x87_status |= status & 0x023F;                                     \
+  } while (0)
 
-// The precision-control field of the x87 control word (SDM Vol.1 §8.1.5.2,
-// Table 8-2) reduces the significand of FADD, FSUB, FMUL, FDIV and FSQRT
-// results to 24 or 53 bits, and the RC field selects the rounding direction
-// (Vol.1 §4.8.4).  The host's x87 unit applies both when its control word
-// carries the guest's PC and RC bits, so the operation runs between two
-// loads of the control word; the volatile accesses keep the compiler from
-// moving it outside that window.
-static inline u16 host_x87_cw() {
-  u16 cw;
-  asm volatile("fnstcw %0" : "=m"(cw));
-  return cw;
+u64 Model::z__take_x87_flags(unit) {
+  u16 flags = pending_x87_status;
+  pending_x87_status = 0;
+  return flags;
 }
 
-static inline void host_x87_set_cw(u16 cw) {
-  asm volatile("fldcw %0" : : "m"(cw) : "memory");
-}
+// Pass the original bits to FLD. In particular, no intermediate C++
+// floating-point expression may quiet a signaling NaN.
+#define X87_UNARY(op)                                                         \
+  u8 x[10], r[10];                                                            \
+  bits_to_bytes(a, x, 10);                                                    \
+  X87_OP("fldt %[x]\n\t" op, "fstpt %[result]\n\t", r, [x] "m"(x));         \
+  bytes_to_bits(rop, r, 10, 80)
 
-template <class Op>
-static long double f80_arith(u64 guest_cw, long double a, long double b, Op op) {
-  u16 saved = host_x87_cw();
-  host_x87_set_cw((saved & ~0x0F00) | (guest_cw & 0x0F00));  // PC (9:8) and RC (11:10)
-  volatile long double va = a, vb = b;
-  volatile long double r = op(va, vb);
-  host_x87_set_cw(saved);
-  return r;
-}
+// ST(0) = a, ST(1) = b.
+#define X87_BINARY(op)                                                        \
+  u8 x[10], y[10], r[10];                                                     \
+  bits_to_bytes(a, x, 10);                                                    \
+  bits_to_bytes(b, y, 10);                                                    \
+  X87_OP("fldt %[y]\n\tfldt %[x]\n\t" op, "fstpt %[result]\n\t", r,          \
+         [x] "m"(x), [y] "m"(y));                                             \
+  bytes_to_bits(rop, r, 10, 80)
 
-void Model::z__f80_add(lbits *rop, lbits a, lbits b) {
-  f80_to_lbits(rop, f80_arith(zx87_cw, lbits_to_f80(a), lbits_to_f80(b),
-                              [](long double x, long double y) { return x + y; }));
-}
-
-void Model::z__f80_sub(lbits *rop, lbits a, lbits b) {
-  f80_to_lbits(rop, f80_arith(zx87_cw, lbits_to_f80(a), lbits_to_f80(b),
-                              [](long double x, long double y) { return x - y; }));
-}
-
-void Model::z__f80_mul(lbits *rop, lbits a, lbits b) {
-  f80_to_lbits(rop, f80_arith(zx87_cw, lbits_to_f80(a), lbits_to_f80(b),
-                              [](long double x, long double y) { return x * y; }));
-}
-
-void Model::z__f80_div(lbits *rop, lbits a, lbits b) {
-  f80_to_lbits(rop, f80_arith(zx87_cw, lbits_to_f80(a), lbits_to_f80(b),
-                              [](long double x, long double y) { return x / y; }));
-}
-
-void Model::z__f80_sqrt(lbits *rop, lbits a) {
-  f80_to_lbits(rop, f80_arith(zx87_cw, lbits_to_f80(a), 0.0L,
-                              [](long double x, long double) { return sqrtl(x); }));
-}
+void Model::z__f80_add(lbits *rop, lbits a, lbits b) { X87_BINARY("fadd %%st(1), %%st"); }
+void Model::z__f80_sub(lbits *rop, lbits a, lbits b) { X87_BINARY("fsub %%st(1), %%st"); }
+void Model::z__f80_mul(lbits *rop, lbits a, lbits b) { X87_BINARY("fmul %%st(1), %%st"); }
+void Model::z__f80_div(lbits *rop, lbits a, lbits b) { X87_BINARY("fdiv %%st(1), %%st"); }
+void Model::z__f80_sqrt(lbits *rop, lbits a) { X87_UNARY("fsqrt"); }
 
 void Model::z__f80_abs(lbits *rop, lbits a) {
   f80_to_lbits(rop, fabsl(lbits_to_f80(a)));
@@ -539,38 +536,34 @@ enum zFPCompareResult Model::z__f80_compare(lbits a, lbits b) {
   return zFP_EQ;
 }
 
-// x87 conversions
-void Model::z__f80_from_f32(lbits *rop, u64 a) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  f80_to_lbits(rop, (long double)fa);
-}
+// FLD m32fp/m64fp, FST(P) and FIST(P)/FISTTP report exceptions at
+// the source or destination precision. A masked invalid conversion to
+// integer stores that destination's indefinite value.
+#define X87_LOAD(op)                                                           \
+  u8 r[10];                                                                    \
+  X87_OP(op " %[x]", "fstpt %[result]\n\t", r, [x] "m"(a));                    \
+  bytes_to_bits(rop, r, 10, 80)
 
-void Model::z__f80_from_f64(lbits *rop, u64 a) {
-  double fa;
-  memcpy(&fa, &a, 8);
-  f80_to_lbits(rop, (long double)fa);
-}
+#define X87_STORE(op, type)                                                    \
+  u8 x[10];                                                                    \
+  type r;                                                                      \
+  bits_to_bytes(a, x, 10);                                                     \
+  X87_OP("fldt %[x]\n\t" op " %[result]", "", r, [x] "m"(x));                  \
+  return r
 
-// FST/FSTP m32fp and m64fp: "the significand of the value being stored is
-// rounded to the width of the destination (according to the rounding mode
-// specified by the RC field of the FPU control word)" (SDM Vol.2A FST/FSTP,
-// Description).
-u64 Model::z__f80_to_f32(lbits a) {
-  sync_rounding_mode(zx87_cw);
-  float fr = (float)lbits_to_f80(a);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
-}
+void Model::z__f80_from_f32(lbits *rop, u64 a) { X87_LOAD("flds"); }
+void Model::z__f80_from_f64(lbits *rop, u64 a) { X87_LOAD("fldl"); }
+u64 Model::z__f80_to_f32(lbits a) { X87_STORE("fstps", u32); }
+u64 Model::z__f80_to_f64(lbits a) { X87_STORE("fstpl", u64); }
+u64 Model::z__f80_to_int16(lbits a) { X87_STORE("fistps", u16); }
+u64 Model::z__f80_to_int32(lbits a) { X87_STORE("fistpl", u32); }
+u64 Model::z__f80_to_int64(lbits a) { X87_STORE("fistpll", u64); }
+u64 Model::z__f80_to_int16_trunc(lbits a) { X87_STORE("fisttps", u16); }
+u64 Model::z__f80_to_int32_trunc(lbits a) { X87_STORE("fisttpl", u32); }
+u64 Model::z__f80_to_int64_trunc(lbits a) { X87_STORE("fisttpll", u64); }
 
-u64 Model::z__f80_to_f64(lbits a) {
-  sync_rounding_mode(zx87_cw);
-  double fr = (double)lbits_to_f80(a);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
-}
+#undef X87_LOAD
+#undef X87_STORE
 
 void Model::z__f80_from_int32(lbits *rop, u64 a) {
   f80_to_lbits(rop, (long double)(i32)a);
@@ -583,32 +576,6 @@ void Model::z__f80_from_int64(lbits *rop, u64 a) {
 void Model::z__f80_from_int16(lbits *rop, u64 a) {
   f80_to_lbits(rop, (long double)(i16)a);
 }
-
-// Set the host FPU rounding mode based on the x87 control word RC field.
-static void sync_rounding_mode(u64 cw) {
-  set_rounding((cw >> 10) & 3);
-}
-
-// FIST/FISTP round per the RC field, FISTTP truncates.  A value too large
-// for the destination, an infinity or a NaN is an invalid operation; with
-// #IA masked the integer indefinite 100..00B is stored (SDM Vol.2A
-// FIST/FISTP and FISTTP, Description; Vol.1 §8.2.1).
-static u64 f80_to_int(long double v, int bits, bool trunc, u64 cw) {
-  if (!trunc) sync_rounding_mode(cw);
-  long double r = trunc ? truncl(v) : rintl(v);
-  long double lim = ldexpl(1.0L, bits - 1);
-  u64 mask = bits == 64 ? ~0ULL : (1ULL << bits) - 1;
-  if (__builtin_isnan(v) || !(r >= -lim && r < lim))
-    return (1ULL << (bits - 1)) & mask;
-  return (u64)(i64)r & mask;
-}
-
-u64 Model::z__f80_to_int32(lbits a) { return f80_to_int(lbits_to_f80(a), 32, false, zx87_cw); }
-u64 Model::z__f80_to_int64(lbits a) { return f80_to_int(lbits_to_f80(a), 64, false, zx87_cw); }
-u64 Model::z__f80_to_int32_trunc(lbits a) { return f80_to_int(lbits_to_f80(a), 32, true, zx87_cw); }
-u64 Model::z__f80_to_int64_trunc(lbits a) { return f80_to_int(lbits_to_f80(a), 64, true, zx87_cw); }
-u64 Model::z__f80_to_int16(lbits a) { return f80_to_int(lbits_to_f80(a), 16, false, zx87_cw); }
-u64 Model::z__f80_to_int16_trunc(lbits a) { return f80_to_int(lbits_to_f80(a), 16, true, zx87_cw); }
 
 // x87 constants
 void Model::z__f80_zzero(lbits *rop, unit) {
@@ -835,12 +802,11 @@ void Model::z__f80_prem(lbits *rop, lbits a, lbits b) { f80_prem(rop, a, b, fals
 
 void Model::z__f80_prem1(lbits *rop, lbits a, lbits b) { f80_prem(rop, a, b, true); }
 
-void Model::z__f80_round(lbits *rop, lbits a) {
-  // FRNDINT rounds "depending on the current rounding mode (setting of the
-  // RC field of the FPU control word)" (SDM Vol.2A FRNDINT, Description).
-  sync_rounding_mode(zx87_cw);
-  f80_to_lbits(rop, rintl(lbits_to_f80(a)));
-}
+void Model::z__f80_round(lbits *rop, lbits a) { X87_UNARY("frndint"); }
+
+#undef X87_BINARY
+#undef X87_UNARY
+#undef X87_OP
 
 void Model::z__f80_yl2x(lbits *rop, lbits y, lbits x) {
   f80_to_lbits(rop, lbits_to_f80(y) * log2l(lbits_to_f80(x)));

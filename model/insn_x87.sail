@@ -24,7 +24,7 @@ function x87_finish_cc(opcode, modrm) = {
   // C1 reports a stack fault, as x87_stack_fault set it.  Otherwise it is
   // 0 after the loads, the stores, the arithmetic and the comparisons, FXCH,
   // FCHS, FABS, FINCSTP and FDECSTP, which clear it or set it only for a
-  // result the externs rounded up, which they do not report (SDM Vol.2A,
+  // result rounded up (applied by dispatch_x87 below, SDM Vol.2A,
   // each "FPU Flags Affected").  The control instructions, FCMOVcc and FNOP
   // leave it, FXAM and FPREM/FPREM1 set it to a sign or quotient bit, and
   // FFREE and FFREEP preserve it on both tested CPUs. Compatibility
@@ -926,6 +926,8 @@ function dispatch_x87(encoded_opcode, pfx) = {
   // operand read may have set before a store faults are undone.  An
   // unmasked stack fault ends the instruction with its flags set and no
   // register changed.
+  // An earlier faulting store may have evaluated its conversion.
+  let _ = __take_x87_flags();
   let saved_sw = x87_sw;
   x87_stack_faulted = false;
   let completed : bool = try {
@@ -946,6 +948,15 @@ function dispatch_x87(encoded_opcode, pfx) = {
     e => { x87_sw = saved_sw; throw e },
   };
   if completed then x87_finish_cc(opcode, modrm);
+  // Numerical exceptions are sticky. A stack fault takes priority and
+  // supplies its own C1, even if an extern evaluated an indefinite value.
+  let flags = __take_x87_flags();
+  let unmasked_flags = is_nonzero(flags[5..0] & ~(x87_cw[5..0]));
+  if completed & ~(x87_stack_faulted) then {
+    // ES and B are sticky along with the exceptions that set them.
+    let summary : word = sign_extend(unmasked_flags) & 0x8080;
+    x87_sw = x87_sw | flags | summary
+  };
   if x87_stack_control(encoded_opcode, encoded_modrm) then x87_forget_last()
   else if ~(x87_control(encoded_opcode, encoded_modrm)) then
     x87_record_last(encoded_opcode, encoded_modrm, operand, ~(completed));

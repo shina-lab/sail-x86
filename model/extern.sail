@@ -291,6 +291,9 @@ val __f64_exp2 : qword -> qword
 // x87 extended precision (f80)
 // =========================================================================
 
+// Return and clear the numerical exception flags and C1 from x87 arithmetic.
+val __take_x87_flags : unit -> word
+
 // Arithmetic
 val __f80_add : (fp80, fp80) -> fp80
 val __f80_sub : (fp80, fp80) -> fp80

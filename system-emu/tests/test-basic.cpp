@@ -2194,6 +2194,31 @@ TEST(lmsw_preserves_pe_and_long_mode) {
 // Legacy state and interrupt returns
 // =========================================================================
 
+TEST(x87_numerical_status) {
+  x86::Model model;
+  init_model(model);
+  model.zGPR.data[7] = 0x8000;
+  model.phys_mem.write64(0x8000, 0x3FF8000000000000ULL);  // 1.5
+  model.phys_mem.write32(0x8008, 1);                      // smallest positive binary32
+  const u8 code[] = {
+    0xDB, 0xE3,        // FNINIT
+    0xDD, 0x07,        // FLD qword [RDI]
+    0xDB, 0x57, 0x10,  // FIST dword [RDI+16], rounds up to 2
+    0xDF, 0xE0,        // FNSTSW AX
+    0xDD, 0x5F, 0x18,  // FSTP qword [RDI+24], exact
+    0xDD, 0x7F, 0x20,  // FNSTSW [RDI+32]
+    0xD9, 0x47, 0x08,  // FLD dword [RDI+8], denormal
+    0xDB, 0x5F, 0x28,  // FISTP dword [RDI+40]
+    0xF4,
+  };
+  ASSERT_EQ(run_code(model, 0x5000, code, sizeof(code)), RUN_HALTED);
+  ASSERT_EQ(model.phys_mem.read32(0x8010), 2u);
+  ASSERT_EQ(model.zGPR.data[0], 0x3A20u);            // TOP=7, C1 and PE
+  ASSERT_EQ(model.phys_mem.read16(0x8020), 0x20u);   // PE remains set
+  ASSERT_EQ(model.zx87_sw, 0x22u);                    // DE and PE
+  model.model_fini();
+}
+
 TEST(x87_save_restore_large_memory_operand) {
   for (u64 save_addr : {0x8000UL, 0x8FE0UL}) {
     x86::Model model;
@@ -3467,6 +3492,7 @@ int main() {
 
   printf("\nIRET tests:\n");
   run_test_real_mode_iret_no_pop_sp_ss();
+  run_test_x87_numerical_status();
   run_test_x87_save_restore_large_memory_operand();
   run_test_real_mode_iret_with_nt();
   run_test_real_mode_int_iret_preserves_regs();

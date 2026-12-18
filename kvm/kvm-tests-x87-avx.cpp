@@ -1898,6 +1898,27 @@ void add_x87_avx_tests(std::vector<TestCase> &tests) {
       tests.push_back(std::move(tc));
     };
 
+    cat = "x87 numerical status";
+    {
+      // Consume the status in the guest too. An exact store following a
+      // rounded one clears C1 while leaving PE set.
+      add_mem("x87 rounded FIST followed by exact FST", join({
+                FLD_A, {0xDB, 0x57, 0x10}, FNSTSW_AX, FSTP_24}),
+              s, FL_ALL, f64b(1.5), 32);
+      add_mem("x87 denormal load then inexact integer conversion", join({
+                {0xD9, 0x07}, {0xDB, 0x5F, 0x10}, FNSTSW_AX}),
+              s, FL_ALL, i32b(1), 20);
+      add_mem("x87 divide by zero", join({
+                FLD_A, FLD1, {0xD8, 0xF1}, FNSTSW_AX}),
+              s, FL_ALL, f64b(0.0), 0);
+      add_mem("x87 invalid square root", join({FLD_A, {0xD9, 0xFA}, FNSTSW_AX}),
+              s, FL_ALL, f64b(-1.0), 0);
+      for (double v : {0x1p200, 0x1p-200})
+        add_mem(v > 1 ? "x87 narrowing overflow" : "x87 narrowing underflow",
+                join({FLD_A, {0xD9, 0x5F, 0x10}, FNSTSW_AX}),
+                s, FL_ALL, f64b(v), 20);
+    }
+
     cat = "x87 reg";
     {
       // D8 C0+i..F8+i: ST(0) := ST(0) op ST(i)
