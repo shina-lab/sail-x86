@@ -211,10 +211,13 @@ val x87_class_tag : fp80 -> bits(2)
 function x87_class_tag(v) = {
   let exp : bits(15) = v[78..64];
   let mant : qword = v[63..0];
-  if exp == zeros() then (if mant == zeros() then 0b01 else 0b10)
-  else if exp == ones() then 0b10
-  else if mant[63] == bitzero then 0b10
-  else 0b00
+  // A borrow on subtracting one identifies zero, a carry on
+  // adding one identifies the all-ones exponent.
+  let exp_zero = ((0b0 @ exp) - 1)[15];
+  let exp_full = ((0b0 @ exp) + 1)[15];
+  let zero = exp_zero & ((0b0 @ mant) - 1)[64];
+  let valid = ~(exp_zero | exp_full) & mant[63];
+  ~(valid | zero) @ zero
 }
 
 // The tag word as FSTENV and FSAVE store it: registers tagged empty stay
@@ -223,11 +226,8 @@ val x87_tag_word : unit -> word
 function x87_tag_word() = {
   var tw : word = x87_tw;
   foreach (i from 0 to 7) {
-    let tag : bits(2) = (tw >> (2 * i))[1..0];
-    if tag != 0b11 then {
-      let cleared : word = tw & ~(0x0003 << (2 * i));
-      tw = cleared | (zero_extend(x87_class_tag(x87_ST[i])) << (2 * i))
-    }
+    let empty = x87_tw[2 * i] & x87_tw[2 * i + 1];
+    tw[2 * i + 1 .. 2 * i] = x87_class_tag(x87_ST[i]) | sign_extend(empty)
   };
   tw
 }

@@ -87,7 +87,7 @@ val ftw_full_to_abridged : word -> byte
 function ftw_full_to_abridged(tw) = {
   var result : byte = 0x00;
   foreach (i from 0 to 7) {
-    if tw[2 * i + 1 .. 2 * i] != 0b11 then result[i] = bitone
+    result[i] = ~(tw[2 * i] & tw[2 * i + 1])
   };
   result
 }
@@ -98,7 +98,7 @@ function ftw_abridged_to_full(ab) = {
   foreach (i from 0 to 7) {
     // A nonempty register is tagged valid (00); FNSTENV and FNSAVE
     // classify its contents (x87_tag_word).
-    if ab[i] == bitzero then tw[2 * i + 1 .. 2 * i] = 0b11
+    tw[2 * i + 1 .. 2 * i] = sign_extend(~(ab[i]))
   };
   tw
 }
