@@ -13,6 +13,13 @@ function kreg_width_mask(mp, w) = match (mp, w) {
   (_, _)           => 0x000000000000FFFF,  // default: W
 }
 
+// KMOV with a GPR and VEX.W1 is KMOVD outside 64-bit mode on Intel
+// (SDM Vol.2A KMOV). The APM lists KMOVQ only in 64-bit mode (Vol.4
+// KMOVQ), but Zen 4 moves all 64 bits in both directions even in
+// compatibility mode. A round trip through a GPR exposes the high half.
+val kmov_gpr_qword : Prefixes -> bool
+function kmov_gpr_qword(pfx) = pfx.vex_w & (cur_mode == LongMode | vendor == Vendor_AMD)
+
 val dispatch_vex_0f_int : (range(0, 255), Prefixes) -> unit
 function dispatch_vex_0f_int(op, pfx) = {
   let mp = get_mandatory_prefix(pfx);
@@ -316,15 +323,8 @@ function dispatch_vex_0f_int(op, pfx) = {
     let src = modrm_rm(modrm, pfx);
     match src {
       RM_reg(r) => {
-        // KMOVQ with a GPR is 64-bit mode only ("V/I"): "VEX.W can only be
-        // used to modify the size of the GPR operand in 64b mode" (SDM
-        // Vol.2A KMOV), so VEX.W1 is KMOVD outside it.  The APM has the
-        // W1 rows for 64-bit mode only ("These encodings are only
-        // available in 64-bit mode", Vol.4 KMOVQ) and makes another W an
-        // "Undefined case of a value of VEX.W" that "may cause a #UD"
-        // (§3.2.5); the model follows the SDM on both vendors.
         if mp == MP_F2 then {
-          if vex_gpr_size(pfx) == 64 then write_kreg(k1, v(64, r))     // KMOVQ
+          if kmov_gpr_qword(pfx) then write_kreg(k1, v(64, r))         // KMOVQ
           else write_kreg(k1, zero_extend(v(32, r)))                   // KMOVD
         } else if mp == MP_66 then {
           write_kreg(k1, zero_extend(v(32, r)[7..0]))                  // KMOVB
@@ -342,7 +342,7 @@ function dispatch_vex_0f_int(op, pfx) = {
     let dst_gpr = modrm_reg(modrm, pfx);
     let k1 : range(0, 7) = unsigned(modrm[2..0]);
     if mp == MP_F2 then {
-      if vex_gpr_size(pfx) == 64 then v(dst_gpr) = read_kreg(k1)         // KMOVQ (as for 92)
+      if kmov_gpr_qword(pfx) then v(dst_gpr) = read_kreg(k1)             // KMOVQ
       else v(dst_gpr) = read_kreg(k1)[31..0]                             // KMOVD
     } else if mp == MP_66 then {
       v(dst_gpr) = zero_extend(32, read_kreg(k1)[7..0])                  // KMOVB

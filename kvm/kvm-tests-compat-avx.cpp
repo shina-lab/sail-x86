@@ -20,15 +20,15 @@
 // shows.
 //
 // The rules above follow Intel. Zen 4 ignores EVEX.V'̄ in compatibility
-// mode, even when vvvv names nothing. EITHER requires agreement where
-// the manuals leave the outcome open:
+// mode, even when vvvv names nothing. It also treats VEX.W1 differently
+// on VPEXTRQ, VPINSRQ and KMOVQ with a GPR, as tested below.
+// EITHER requires agreement where the manuals leave the outcome open:
 //   - the SDM contradicts itself: VPINSRQ is "#UD" in non-64-bit mode on
 //     its page, but "VEX.W/EVEX.W in non-64 bit is ignored" in its table
 //     notes;
 //   - the APM does not define the encoding: VEX.W1 where its rows outside
 //     64-bit mode have W0 (VCVTSI2SS) or disagree (VMOVD, whose store row
-//     there has W1 and the opcode of the load, 6E), KMOVQ with a GPR,
-//     whose rows are "only available in 64-bit mode", and EVEX.W1 of
+//     there has W1 and the opcode of the load, 6E), and EVEX.W1 of
 //     VPINSRD, whose row there is W0: "Undefined cases of a value of
 //     VEX.W" (and EVEX.W) "may cause a #UD" (Vol.4 §3.2.4, §3.2.5);
 //   - the top bit of a VEX.vvvv that names a register, which the SDM
@@ -258,7 +258,7 @@ void add_compat_avx_tests(std::vector<TestCase> &tests) {
     // vvvv = 0xxxb | None"; EITHER here, as for VPADDD), and KMOVQ with a
     // GPR, "V/I" (64-bit only) on its page: "VEX.W can only be used to
     // modify the size of the GPR operand in 64b mode", so W1 is KMOVD
-    // (EITHER, the APM's rows being "only available in 64-bit mode").
+    // in the SDM. Zen 4 moves all 64 bits even in compatibility mode.
     {
       ArchState s = g;
       for (int k = 0; k < 8; k++) s.kregs[k] = 0x0123456789ABCDEFULL * (k + 1);
@@ -267,9 +267,12 @@ void add_compat_avx_tests(std::vector<TestCase> &tests) {
       std::vector<u8> code = {0xC4, 0xE1, 0x2C, 0x41, 0xCB};  // vvvv = ~0101b
       add("kandw k1,k2,k3 vvvv bit 3", code, s, FL_ALL, {}, EITHER);
       add("kmovd k1,eax", {0xC5, 0xFB, 0x92, 0xC8}, s);
-      add("kmovq k1,eax W1", {0xC4, 0xE1, 0xFB, 0x92, 0xC8}, s, FL_ALL, {}, EITHER);
+      add("kmovq k1,eax W1", {0xC4, 0xE1, 0xFB, 0x92, 0xC8}, s);
       add("kmovd eax,k1", {0xC5, 0xFB, 0x93, 0xC1}, s);
-      add("kmovq eax,k1 W1", {0xC4, 0xE1, 0xFB, 0x93, 0xC1}, s, FL_ALL, {}, EITHER);
+      add("kmovq eax,k1 W1", {0xC4, 0xE1, 0xFB, 0x93, 0xC1}, s);
+      // The return move observes the high half of the GPR on Zen 4.
+      add("kmovq eax,k1 then kmovq k2,eax W1",
+          {0xC4, 0xE1, 0xFB, 0x93, 0xC1, 0xC4, 0xE1, 0xFB, 0x92, 0xD0}, s);
     }
 
     // C4h/C5h with bits 7:6 of the next byte other than 11b are LES/LDS
