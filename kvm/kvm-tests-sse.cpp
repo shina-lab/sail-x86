@@ -2224,11 +2224,19 @@ void add_sse_tests(std::vector<TestCase> &tests) {
     add_field("extrq xmm1,0,0 (length 64)", {0x66, 0x0F, 0x78, 0xC1, 0x00, 0x00}, src);
     add_field("extrq xmm1,xmm2 (length 8, index 4)", {0x66, 0x0F, 0x79, 0xCA},
               xmm_from_u64(0xFFFFFFFFFFFF0408, 0xFFFFFFFFFFFFFFFF));
+    add_field("extrq xmm1,xmm2 (length 0, index 0)", {0x66, 0x0F, 0x79, 0xCA},
+              xmm_from_u64(0xFFFFFFFFFFFFC0C0, 0));
+    add_field("extrq xmm1,xmm2 (length 1, index 63)", {0x66, 0x0F, 0x79, 0xCA},
+              xmm_from_u64(0xFFFFFFFFFFFFFFC1, 0));
     add_field("insertq xmm1,xmm2,16,8", {0xF2, 0x0F, 0x78, 0xCA, 0x10, 0x08}, src);
     add_field("insertq xmm1,xmm2,1,63", {0xF2, 0x0F, 0x78, 0xCA, 0x01, 0x3F}, src);
     add_field("insertq xmm1,xmm2,0,0 (length 64)", {0xF2, 0x0F, 0x78, 0xCA, 0x00, 0x00}, src);
     add_field("insertq xmm1,xmm2 (length 16, index 12)", {0xF2, 0x0F, 0x79, 0xCA},
               xmm_from_u64(0x000000000000BEEF, 0xFFFFFFFFFFFF0C10));
+    add_field("insertq xmm1,xmm2 (length 0, index 0)", {0xF2, 0x0F, 0x79, 0xCA},
+              xmm_from_u64(0xA0B1C2D3E4F50617, 0xFFFFFFFFFFFFC0C0));
+    add_field("insertq xmm1,xmm2 (length 63, index 1)", {0xF2, 0x0F, 0x79, 0xCA},
+              xmm_from_u64(0xA0B1C2D3E4F50617, 0xFFFFFFFFFFFFC1FF));
     ArchState m = with_vector_inputs(s, 0x2);
     m.rdi = DATA_ADDR + 3;  // no alignment requirement
     tests.push_back({"movntss [rdi],xmm1", cat, {0xF3, 0x0F, 0x2B, 0x0F}, m, FL_ALL});

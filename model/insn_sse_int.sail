@@ -812,12 +812,6 @@ function dispatch_2byte_sse_int(op, pfx) = {
 // model writes `undefined` there.
 // =========================================================================
 
-val sse4a_field_mask : bits(6) -> qword
-function sse4a_field_mask(len) = {
-  let n : range(0, 63) = unsigned(len);
-  if n == 0 then ones() else ones(64) >> (64 - n)
-}
-
 val exec_sse4a : (range(0, 255), Prefixes) -> unit
 function exec_sse4a(op, pfx) = {
   let is_insertq : bool = get_mandatory_prefix(pfx) == MP_F2;
@@ -838,19 +832,22 @@ function exec_sse4a(op, pfx) = {
       let s : xmmword = read_simd(xrm);
       (s[5..0], s[13..8])
     };
-  let mask = sse4a_field_mask(len);
+  // The last valid index is 64 minus the field width. Six-bit
+  // subtraction gives zero for a length of zero, which encodes 64.
+  let last_idx : bits(6) = 0b000000 - len;
+  let mask : qword = ones(64) >> unsigned(last_idx);
   let sh : range(0, 63) = unsigned(idx);
-  let in_range : bool = if len == 0b000000 then sh == 0 else sh + unsigned(len) <= 64;
+  let invalid : bit = is_gt_u(idx, last_idx);
   if is_insertq then {
     let d : qword = read_simd(128, xreg)[63..0];
     let s : qword = read_simd(128, xrm)[63..0];
-    let lo : qword = if in_range then (d & ~(mask << sh)) | ((s & mask) << sh) else undefined;
+    let lo : qword = blend((d & ~(mask << sh)) | ((s & mask) << sh), undefined, invalid);
     ZMM[xreg][127..0] = (undefined : qword) @ lo
   } else {
     // EXTRQ xmm1, imm8, imm8 names its operand in ModR/M.rm
     let dst : simd_idx = if op == 120 then xrm else xreg;
     let d : qword = read_simd(128, dst)[63..0];
-    let lo : qword = if in_range then (d >> sh) & mask else undefined;
+    let lo : qword = blend((d >> sh) & mask, undefined, invalid);
     ZMM[dst][127..0] = (undefined : qword) @ lo
   }
 }
