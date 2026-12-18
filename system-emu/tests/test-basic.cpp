@@ -210,6 +210,25 @@ TEST(sse_exception_status) {
   model.model_fini();
 }
 
+TEST(reciprocal_status) {
+  x86::Model model;
+  init_model(model);
+  model.z__ldmxcsr(0x6008);
+  model.z__put_fp_flags(2);
+  const u32 saved = _mm_getcsr();
+  _mm_setcsr(0x3F90);
+  const u64 tiny = model.z__f32_rcp(0xFF000000);
+  const u64 neg_zero = model.z__f32_rsqrt(0x80000001);
+  const u32 after = _mm_getcsr();
+  _mm_setcsr(saved);
+  ASSERT_EQ(after, 0x3F90);
+  ASSERT_EQ(tiny, 0x80000000);
+  ASSERT_EQ(neg_zero, 0xFF800000);
+  ASSERT_EQ(model.z__stmxcsr(UNIT), 0x6008);
+  ASSERT_EQ(model.z__take_fp_flags(UNIT), 2);
+  model.model_fini();
+}
+
 TEST(simd_unmasked_exceptions) {
   x86::Model model;
   init_model(model);
@@ -3800,6 +3819,7 @@ int main() {
   run_test_phys_mem_bulk();
   run_test_mov_eax_imm32_hlt();
   run_test_sse_exception_status();
+  run_test_reciprocal_status();
   run_test_simd_unmasked_exceptions();
   run_test_fp16_conversion_status();
   run_test_fp16_arithmetic_status();

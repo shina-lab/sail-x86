@@ -1710,6 +1710,32 @@ void add_fp_edge_tests(std::vector<TestCase> &tests) {
     }
   }
 
+  // RCP and RSQRT treat subnormal inputs as signed zeros even with DAZ
+  // clear. RCP also flushes tiny results even with FTZ clear. These
+  // special results and the unchanged MXCSR must match bit for bit.
+  cat = "SSE reciprocal";
+  for (u32 mxcsr : {0x1F80, 0x0008, 0xFFC8}) {
+    ArchState s;
+    s.mxcsr = mxcsr;
+    auto check = [&](const char *op, std::vector<u8> code) {
+      add_xmm(std::format("{} mxcsr={:#x}", op, mxcsr), code, s, 3);
+    };
+    s.xmm[1] = xmm_from_u32(0x00400000, 0x80400000, 0x7F000000, 0xFF000000);
+    check("rcpps", {0x0F, 0x53, 0xC1});
+    check("rcpss", {0xF3, 0x0F, 0x53, 0xC1});
+    if (host_has(feature::AVX)) {
+      check("vrcpps", {0xC5, 0xF8, 0x53, 0xC1});
+      check("vrcpss", {0xC5, 0xFA, 0x53, 0xC1});
+    }
+    s.xmm[1] = xmm_from_u32(0x80000001, 0x007FFFFF, 0xBF800000, 0x7F800123);
+    check("rsqrtps", {0x0F, 0x52, 0xC1});
+    check("rsqrtss", {0xF3, 0x0F, 0x52, 0xC1});
+    if (host_has(feature::AVX)) {
+      check("vrsqrtps", {0xC5, 0xF8, 0x52, 0xC1});
+      check("vrsqrtss", {0xC5, 0xFA, 0x52, 0xC1});
+    }
+  }
+
   // Check guest-visible status as well as the final MXCSR. Keep a
   // pre-existing denormal flag set throughout each instruction.
   cat = "SIMD arithmetic flags";

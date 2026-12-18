@@ -369,24 +369,28 @@ u64 Model::z__take_fp_flags(unit) {
   return flags;
 }
 
+// Use full-precision arithmetic for approximations, with fixed rounding
+// and no exception reporting. The lane helpers preserve the host MXCSR.
+// Discard their flags without disturbing any pending guest flags.
+static u64 approximate(MXCSRState &state, u32 modes, auto operation) {
+  const MXCSRState saved = state;
+  state = {.mxcsr = 0x1F80 | (modes & 0x8040)};
+  const u64 result = operation();
+  state = saved;
+  return result;
+}
+
+// SSE and VEX RCP/RSQRT always use DAZ and FTZ.
 u64 Model::z__f32_rcp(u64 a) {
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  float fa;
-  memcpy(&fa, &a, 4);
-  float fr = 1.0f / fa;
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+  return approximate(mxcsr_state, 0x8040, [&] {
+    return z__f32_div(0x3F800000, a);
+  });
 }
 
 u64 Model::z__f32_rsqrt(u64 a) {
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  float fa;
-  memcpy(&fa, &a, 4);
-  float fr = 1.0f / sqrtf(fa);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+  return approximate(mxcsr_state, 0x8040, [&] {
+    return z__f32_div(0x3F800000, z__f32_sqrt(a));
+  });
 }
 
 u64 Model::z__f32_round(u64 a, u64 imm) {
