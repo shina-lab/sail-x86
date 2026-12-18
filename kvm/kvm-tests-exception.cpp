@@ -118,6 +118,22 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   add_fault("vaesenc zmm {k1} (no opmask → #UD)",
             {0x62, 0xF2, 0x75, 0x49, 0xDC, 0xC2}, {}, 6);
 
+  // Intel rejects ERETS and ERETU with CR4.FRED clear (SDM Vol.2A
+  // pp.3-300, 3-304). On AMD these prefixes leave CLAC unchanged
+  // (APM Vol.3 Table A-8). Start with AC set to observe the clear.
+  for (u8 prefix : {0xF2, 0xF3}) {
+    const bool clac = amd_host() && host_has(feature::SMAP);
+    TestCase tc;
+    tc.name = std::format("{} ({:X} 0F 01 CA → {})", prefix == 0xF2 ? "erets" : "eretu",
+                          prefix, clac ? "CLAC" : "#UD");
+    tc.category = cat;
+    tc.code = {prefix, 0x0F, 0x01, 0xCA};
+    tc.initial.rflags |= 1ULL << 18;
+    tc.expect_fault = !clac;
+    if (!clac) tc.expected_vector = 6;
+    tests.push_back(std::move(tc));
+  }
+
   // Prefixed forms of 0F 01, 0F AE and 0F C7 encodings that are distinct
   // instructions of features neither the model nor the guest has: #UD,
   // not the unprefixed instruction they once executed as.  In the SDM a
@@ -134,28 +150,12 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   //     0 as well.
   //   - F2 on the NFx opcodes of RDRAND and RDSEED, empty cells of both
   //     maps.
-  //   - FRED: ERETS and ERETU (F2 and F3 0F 01 CA), "#UD If CR4.FRED = 0"
-  //     (SDM Vol.2A ERETS p.3-300, ERETU p.3-304), where the host has FRED
-  //     (CPUID.(7,1):EAX[17]).  Without it, the APM's map has no F2 or F3
-  //     row for 0F 01 /1, so the encoding may also run as CLAC.
   //   - WAITPKG: TPAUSE, UMONITOR and UMWAIT (66/F3/F2 0F AE /6 with
   //     mod=11), on hosts without the feature.
   add_fault("clui (F3 0F 01 EE → #UD, not RDPKRU)", {0xF3, 0x0F, 0x01, 0xEE}, {}, 6);
   add_fault("stui (F3 0F 01 EF → #UD, not WRPKRU)", {0xF3, 0x0F, 0x01, 0xEF}, {}, 6);
   add_fault("testui (F3 0F 01 ED → #UD)", {0xF3, 0x0F, 0x01, 0xED}, {}, 6);
   add_fault("uiret (F3 0F 01 EC → #UD)", {0xF3, 0x0F, 0x01, 0xEC}, {}, 6);
-  {
-    bool fred = host_has(7, 1, CPUID_EAX, 17);
-    auto add_fred = [&](const std::string &name, std::vector<u8> code) {
-      add_fault(name, std::move(code), {}, 6);
-      if (!fred) {
-        tests.back().expect_fault = false;
-        tests.back().may_fault = true;
-      }
-    };
-    add_fred("erets (F2 0F 01 CA → #UD, or CLAC without FRED)", {0xF2, 0x0F, 0x01, 0xCA});
-    add_fred("eretu (F3 0F 01 CA → #UD, or CLAC without FRED)", {0xF3, 0x0F, 0x01, 0xCA});
-  }
   add_fault("senduipi rbx (F3 0F C7 /6 → #UD, not RDRAND)", {0xF3, 0x0F, 0xC7, 0xF3}, {}, 6);
   add_fault("rdrand rbx with F2 (NFx → #UD)", {0xF2, 0x0F, 0xC7, 0xF3}, {}, 6);
   add_fault("rdseed rbx with F2 (NFx → #UD)", {0xF2, 0x0F, 0xC7, 0xFB}, {}, 6);

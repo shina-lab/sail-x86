@@ -1122,9 +1122,9 @@ function dispatch_2byte_gpr(op, pfx) = {
           }
         },
 
-        // 0F 01 CA: CLAC — Clear AC flag (SMAP).  With F2 the encoding is
-        // ERETS and with F3 ERETU (SDM Vol.2A: FRED event returns), which
-        // the model does not implement: #UD, as on a processor without FRED.
+        // 0F 01 CA: CLAC — Clear AC flag (SMAP). Intel reserves F2 and F3
+        // for ERETS and ERETU, both #UD with FRED disabled. AMD ignores
+        // these prefixes on CLAC (APM Vol.3 Table A-8, 0F 01 /1).
         // CLAC and STAC are #UD "If the CPL > 0", "If
         // CPUID.07H.00H:EBX.SMAP[20] = 0", and in virtual-8086 mode, "not
         // recognized" there (SDM Vol.2A CLAC 3-139, Vol.2B STAC 4-670); the
@@ -1132,7 +1132,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         // not supported by CPUID", "Instruction is not supported in virtual
         // mode", "CPL was not 0").
         202 => {
-          if pfx.has_rep | pfx.has_repne then raise_UD();
+          if vendor == Vendor_Intel & (pfx.has_rep | pfx.has_repne) then raise_UD();
           if ~(has_smap) | cur_mode == Virtual8086Mode | cur_cpl != 0 then raise_UD();
           AC_flag = 0b0
         },
