@@ -94,6 +94,30 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
   std::string cat = "AVX-512 FP16";
 
   // @@BLOCK fp16_exceptions
+  // VSCALEF checks denormals only in the multiplicand. A negative
+  // subnormal exponent still rounds down to -1 when DAZ is set.
+  for (bool scalar : {false, true}) {
+    for (u16 exponent : {0x0001, 0x8001, 0x7E00}) {
+      for (u16 value : {0x3C00, 0x0200}) {
+        for (u32 csr : {0x1F80, 0x1E80, 0x9FC0}) {
+          ArchState s;
+          s.mxcsr = csr;
+          s.xmm[1].set<u16>(0, value);
+          s.xmm[2].set<u16>(0, exponent);
+          Evex e{.mm = 6, .pp = 1, .vvvv = 1, .rm = 2, .opcode = u8(scalar ? 0x2D : 0x2C)};
+          auto name = std::format("vscalef{} {:04x} {:04x} mxcsr={:04x}",
+                                  scalar ? "sh" : "ph", value, exponent, csr);
+          TestCase tc{name, cat, e.encode_rr(), s};
+          if (csr == 0x1E80 && value == 0x0200 && exponent != 0x7E00) {
+            tc.expect_fault = true;
+            tc.expected_vector = 19;
+          }
+          tests.push_back(std::move(tc));
+        }
+      }
+    }
+  }
+
   // Unmasked underflow sets UE for exact as well as inexact tiny
   // results. PE distinguishes the two even when the significand would
   // fit in eleven bits with an unlimited exponent range.

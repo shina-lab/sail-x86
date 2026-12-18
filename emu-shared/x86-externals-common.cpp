@@ -1876,7 +1876,9 @@ u64 Model::z__f16_scalef(u64 x, u64 y) {
   if (b.inf() && a.nan() && !a.snan()) return b.negative() ? 0 : 0x7C00;
   if (a.nan() || b.nan()) return f16_nan(mxcsr_state, a, b);
   if (b.inf() && (b.negative() ? a.inf() : a.zero())) return f16_invalid(mxcsr_state);
-  if (a.denormal() || b.denormal()) mxcsr_state.pending_flags |= 2;
+  // VSCALEFPH/SH check only the first operand for a denormal exception.
+  // The exponent still participates in floor, even if subnormal.
+  if (a.denormal()) mxcsr_state.pending_flags |= 2;
   if (b.inf()) return (x & 0x8000) | (b.negative() ? 0 : 0x7C00);
   if (a.zero() || a.inf()) return a.bits;
   bool inexact = false;
