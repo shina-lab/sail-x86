@@ -597,7 +597,7 @@ function xinuse() = {
   };
 
   var used : qword = zeros();
-  used[0] = is_ne((x87_cw & 0x1F3F) @ x87_sw @ x87_tw, 0x033F0000FFFF) |
+  used[0] = is_ne(x87_cw @ x87_sw @ x87_tw, 0x037F0000FFFF) |
             is_nonzero(x87_fcs @ x87_fds @ x87_fip @ x87_fdp @ st);
   used[1] = is_nonzero(lo[127..0]);
   used[2] = is_nonzero(lo[255..128]);

@@ -2384,6 +2384,12 @@ void add_x87_avx_tests(std::vector<TestCase> &tests) {
       }
     }
 
+    cat = "x87 control word";
+    // Read back all 16 bits, including the reserved fields.
+    for (u16 cw : {0x0000, 0xFFFF})
+      add_mem(std::format("fldcw {:#06x}; fnstcw [rdi+2]", cw),
+              {0xD9, 0x2F, 0xD9, 0x7F, 0x02}, s, FL_ALL, i16b((int16_t)cw), 4);
+
     // Reserved x87 encodings outside the compatibility forms raise #UD.
     // The aliases specified by SDM Vol.3B, "Obsolete Instructions and
     // Undefined Opcodes", are exercised in kvm-tests-x87-compat.cpp.

@@ -293,14 +293,12 @@ function x87_update_es() = {
   x87_sw[15] = pending
 }
 
-// FCW bits 15:13 and 7:6 are reserved (SDM Vol.1 Figure 8-6 p.8-7; APM
-// Vol.1 Figure 6-4 p.293, §6.2.3: "All bits, except reserved bits, can be
-// read and written"), and neither manual says what they read after a
-// load, so a load leaves them undefined.  FNINIT and FNSAVE set the whole
-// word to 037FH (SDM §8.1.5; x87_init).
+// FCW bits 15:13 and 7:6 are reserved (SDM Vol.1 Figure 8-6 and APM
+// Vol.1 Figure 6-4). On both modeled processors they read back with
+// their FNINIT values after a load, with only bit 6 set.
 val x87_set_cw : word -> unit
 function x87_set_cw(cw) = {
-  x87_cw = (cw & 0x1F3F) | ((undefined : word) & 0xE0C0);
+  x87_cw = (cw & 0x1F3F) | 0x0040;
   x87_update_es()
 }
 
