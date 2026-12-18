@@ -1260,140 +1260,90 @@ unit Model::z__syscall(u64 rip, u64 rflags) {
 // FMA (fused multiply-add) primitives
 // =========================================================================
 
-u64 Model::z__f32_fmadd(u64 a, u64 b, u64 c) {
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  c = f32_daz_bits(c, mxcsr_state.mxcsr);
+// Propagate a NaN in multiplicand, multiplier, addend order before
+// applying the signs of the operation. An arithmetic negation would
+// also flip the sign of the selected NaN.
+enum class FmaOp { Add, Sub, NegAdd, NegSub };
+
+template <typename T>
+static T fma_with_signs(FmaOp op, T a, T b, T c) {
+  if (op == FmaOp::NegAdd || op == FmaOp::NegSub)
+    a = -a;
+  if (op == FmaOp::Sub || op == FmaOp::NegSub)
+    c = -c;
+  return std::fma(a, b, c);
+}
+
+static u64 f32_fma(FmaOp op, u64 a, u64 b, u64 c, u32 mxcsr) {
+  u64 nan;
+  if (f32_nan_prop(a, b, &nan) || f32_nan_prop(c, 0, &nan))
+    return nan;
+  a = f32_daz_bits(a, mxcsr);
+  b = f32_daz_bits(b, mxcsr);
+  c = f32_daz_bits(c, mxcsr);
   float fa;
   float fb;
   float fc;
   memcpy(&fa, &a, 4);
   memcpy(&fb, &b, 4);
   memcpy(&fc, &c, 4);
-  SYNC_MXCSR_RC();
-  float fr = f32_ftz(fmaf(fa, fb, fc), mxcsr_state.mxcsr);
+  set_rounding((mxcsr >> 13) & 3);
+  float fr = f32_ftz(fma_with_signs(op, fa, fb, fc), mxcsr);
   u32 r;
   memcpy(&r, &fr, 4);
   return r;
+}
+
+u64 Model::z__f32_fmadd(u64 a, u64 b, u64 c) {
+  return f32_fma(FmaOp::Add, a, b, c, mxcsr_state.mxcsr);
 }
 
 u64 Model::z__f32_fmsub(u64 a, u64 b, u64 c) {
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  c = f32_daz_bits(c, mxcsr_state.mxcsr);
-  float fa;
-  float fb;
-  float fc;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  memcpy(&fc, &c, 4);
-  SYNC_MXCSR_RC();
-  float fr = f32_ftz(fmaf(fa, fb, -fc), mxcsr_state.mxcsr);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+  return f32_fma(FmaOp::Sub, a, b, c, mxcsr_state.mxcsr);
 }
 
 u64 Model::z__f32_fnmadd(u64 a, u64 b, u64 c) {
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  c = f32_daz_bits(c, mxcsr_state.mxcsr);
-  float fa;
-  float fb;
-  float fc;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  memcpy(&fc, &c, 4);
-  SYNC_MXCSR_RC();
-  float fr = f32_ftz(fmaf(-fa, fb, fc), mxcsr_state.mxcsr);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+  return f32_fma(FmaOp::NegAdd, a, b, c, mxcsr_state.mxcsr);
 }
 
 u64 Model::z__f32_fnmsub(u64 a, u64 b, u64 c) {
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  c = f32_daz_bits(c, mxcsr_state.mxcsr);
-  float fa;
-  float fb;
-  float fc;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  memcpy(&fc, &c, 4);
-  SYNC_MXCSR_RC();
-  float fr = f32_ftz(fmaf(-fa, fb, -fc), mxcsr_state.mxcsr);
-  u32 r;
-  memcpy(&r, &fr, 4);
+  return f32_fma(FmaOp::NegSub, a, b, c, mxcsr_state.mxcsr);
+}
+
+static u64 f64_fma(FmaOp op, u64 a, u64 b, u64 c, u32 mxcsr) {
+  u64 nan;
+  if (f64_nan_prop(a, b, &nan) || f64_nan_prop(c, 0, &nan))
+    return nan;
+  a = f64_daz_bits(a, mxcsr);
+  b = f64_daz_bits(b, mxcsr);
+  c = f64_daz_bits(c, mxcsr);
+  double fa;
+  double fb;
+  double fc;
+  memcpy(&fa, &a, 8);
+  memcpy(&fb, &b, 8);
+  memcpy(&fc, &c, 8);
+  set_rounding((mxcsr >> 13) & 3);
+  double fr = f64_ftz(fma_with_signs(op, fa, fb, fc), mxcsr);
+  u64 r;
+  memcpy(&r, &fr, 8);
   return r;
 }
 
 u64 Model::z__f64_fmadd(u64 a, u64 b, u64 c) {
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  c = f64_daz_bits(c, mxcsr_state.mxcsr);
-  double fa;
-  double fb;
-  double fc;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  memcpy(&fc, &c, 8);
-  SYNC_MXCSR_RC();
-  double fr = f64_ftz(fma(fa, fb, fc), mxcsr_state.mxcsr);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+  return f64_fma(FmaOp::Add, a, b, c, mxcsr_state.mxcsr);
 }
 
 u64 Model::z__f64_fmsub(u64 a, u64 b, u64 c) {
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  c = f64_daz_bits(c, mxcsr_state.mxcsr);
-  double fa;
-  double fb;
-  double fc;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  memcpy(&fc, &c, 8);
-  SYNC_MXCSR_RC();
-  double fr = f64_ftz(fma(fa, fb, -fc), mxcsr_state.mxcsr);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+  return f64_fma(FmaOp::Sub, a, b, c, mxcsr_state.mxcsr);
 }
 
 u64 Model::z__f64_fnmadd(u64 a, u64 b, u64 c) {
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  c = f64_daz_bits(c, mxcsr_state.mxcsr);
-  double fa;
-  double fb;
-  double fc;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  memcpy(&fc, &c, 8);
-  SYNC_MXCSR_RC();
-  double fr = f64_ftz(fma(-fa, fb, fc), mxcsr_state.mxcsr);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+  return f64_fma(FmaOp::NegAdd, a, b, c, mxcsr_state.mxcsr);
 }
 
 u64 Model::z__f64_fnmsub(u64 a, u64 b, u64 c) {
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  c = f64_daz_bits(c, mxcsr_state.mxcsr);
-  double fa;
-  double fb;
-  double fc;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  memcpy(&fc, &c, 8);
-  SYNC_MXCSR_RC();
-  double fr = f64_ftz(fma(-fa, fb, -fc), mxcsr_state.mxcsr);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+  return f64_fma(FmaOp::NegSub, a, b, c, mxcsr_state.mxcsr);
 }
 
 // =========================================================================
@@ -2065,56 +2015,36 @@ u64 Model::z__f16_max(u64 a, u64 b) {
 }
 
 // FP16 FMA
-u64 Model::z__f16_fmadd(u64 a, u64 b, u64 c) {
-  a = f16_daz_bits(a, mxcsr_state.mxcsr);
-  b = f16_daz_bits(b, mxcsr_state.mxcsr);
-  c = f16_daz_bits(c, mxcsr_state.mxcsr);
+static u64 f16_fma(FmaOp op, u64 a, u64 b, u64 c, u32 mxcsr) {
+  u64 nan;
+  if (f16_nan_prop(a, b, &nan) || f16_nan_prop(c, 0, &nan))
+    return nan;
+  a = f16_daz_bits(a, mxcsr);
+  b = f16_daz_bits(b, mxcsr);
+  c = f16_daz_bits(c, mxcsr);
   _Float16 ha, hb, hc;
   u16 ua = (u16)a, ub = (u16)b, uc = (u16)c;
   memcpy(&ha, &ua, 2); memcpy(&hb, &ub, 2); memcpy(&hc, &uc, 2);
-  SYNC_MXCSR_RC();
-  float fr = fmaf((float)ha, (float)hb, (float)hc);
-  _Float16 hr = f16_ftz((_Float16)fr, mxcsr_state.mxcsr);
+  set_rounding((mxcsr >> 13) & 3);
+  float fr = fma_with_signs(op, (float)ha, (float)hb, (float)hc);
+  _Float16 hr = f16_ftz((_Float16)fr, mxcsr);
   u16 r; memcpy(&r, &hr, 2); return r;
+}
+
+u64 Model::z__f16_fmadd(u64 a, u64 b, u64 c) {
+  return f16_fma(FmaOp::Add, a, b, c, mxcsr_state.mxcsr);
 }
 
 u64 Model::z__f16_fmsub(u64 a, u64 b, u64 c) {
-  a = f16_daz_bits(a, mxcsr_state.mxcsr);
-  b = f16_daz_bits(b, mxcsr_state.mxcsr);
-  c = f16_daz_bits(c, mxcsr_state.mxcsr);
-  _Float16 ha, hb, hc;
-  u16 ua = (u16)a, ub = (u16)b, uc = (u16)c;
-  memcpy(&ha, &ua, 2); memcpy(&hb, &ub, 2); memcpy(&hc, &uc, 2);
-  SYNC_MXCSR_RC();
-  float fr = fmaf((float)ha, (float)hb, -(float)hc);
-  _Float16 hr = f16_ftz((_Float16)fr, mxcsr_state.mxcsr);
-  u16 r; memcpy(&r, &hr, 2); return r;
+  return f16_fma(FmaOp::Sub, a, b, c, mxcsr_state.mxcsr);
 }
 
 u64 Model::z__f16_fnmadd(u64 a, u64 b, u64 c) {
-  a = f16_daz_bits(a, mxcsr_state.mxcsr);
-  b = f16_daz_bits(b, mxcsr_state.mxcsr);
-  c = f16_daz_bits(c, mxcsr_state.mxcsr);
-  _Float16 ha, hb, hc;
-  u16 ua = (u16)a, ub = (u16)b, uc = (u16)c;
-  memcpy(&ha, &ua, 2); memcpy(&hb, &ub, 2); memcpy(&hc, &uc, 2);
-  SYNC_MXCSR_RC();
-  float fr = fmaf(-(float)ha, (float)hb, (float)hc);
-  _Float16 hr = f16_ftz((_Float16)fr, mxcsr_state.mxcsr);
-  u16 r; memcpy(&r, &hr, 2); return r;
+  return f16_fma(FmaOp::NegAdd, a, b, c, mxcsr_state.mxcsr);
 }
 
 u64 Model::z__f16_fnmsub(u64 a, u64 b, u64 c) {
-  a = f16_daz_bits(a, mxcsr_state.mxcsr);
-  b = f16_daz_bits(b, mxcsr_state.mxcsr);
-  c = f16_daz_bits(c, mxcsr_state.mxcsr);
-  _Float16 ha, hb, hc;
-  u16 ua = (u16)a, ub = (u16)b, uc = (u16)c;
-  memcpy(&ha, &ua, 2); memcpy(&hb, &ub, 2); memcpy(&hc, &uc, 2);
-  SYNC_MXCSR_RC();
-  float fr = fmaf(-(float)ha, (float)hb, -(float)hc);
-  _Float16 hr = f16_ftz((_Float16)fr, mxcsr_state.mxcsr);
-  u16 r; memcpy(&r, &hr, 2); return r;
+  return f16_fma(FmaOp::NegSub, a, b, c, mxcsr_state.mxcsr);
 }
 
 u64 Model::z__f16_to_f64(u64 a) {

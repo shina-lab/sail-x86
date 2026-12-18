@@ -71,11 +71,38 @@ void add_avx_fma_tests(std::vector<TestCase> &tests) {
     tests.push_back(std::move(tc));
   };
 
+  // Eight adjacent lanes cover every subset of NaN inputs. Distinct
+  // signs and payloads identify which input is propagated. The second
+  // register holds a signaling NaN, which must be quieted.
+  auto nan_inputs = []<typename T>(T one, T qnan, T snan) {
+    ArchState s;
+    for (int reg = 0; reg < 3; reg++) {
+      T nan = reg == 1 ? snan : qnan + reg;
+      for (unsigned i = 0; i < 64 / sizeof(T); i++)
+        s.xmm[reg].set<T>(i, i & (1 << reg) ? nan : one);
+    }
+    return s;
+  };
+  ArchState nph = nan_inputs(u16(0x3C00), u16(0xFE01), u16(0x7C02));
+  ArchState nps = nan_inputs(0x3F800000U, 0xFFC00001U, 0x7F800002U);
+  ArchState npd = nan_inputs(0x3FF0000000000000ULL, 0xFFF8000000000001ULL,
+                             0x7FF0000000000002ULL);
+
   for (const auto &op : ops) {
     u8 opcodes[] = {op.opc_132, op.opc_213, op.opc_231};
 
     for (const auto &ord : orderings) {
       u8 opc = opcodes[ord.opc_offset];
+
+      {
+        Evex e; e.mm = 2; e.pp = 1; e.opcode = opc; e.LL = 2; e.vvvv = 1; e.rm = 2;
+        std::string name = std::string(op.name) + ord.suffix;
+        tests.push_back({name + "PS NaN inputs", cat, e.encode_rr(), nps, FL_ALL, 0x7, false});
+        e.W = true;
+        tests.push_back({name + "PD NaN inputs", cat, e.encode_rr(), npd, FL_ALL, 0x7, false});
+        e.mm = 6; e.W = false;
+        tests.push_back({name + "PH NaN inputs", cat, e.encode_rr(), nph, FL_ALL, 0x7, false});
+      }
 
       // PS variant
       {
