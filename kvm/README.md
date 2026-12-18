@@ -53,6 +53,16 @@ Use `ZmmVal::set<T>` or `memcpy` for element-sized writes. Casting the qword
 storage to a word or dword pointer violates C++ aliasing rules and has caused
 operand initialization to disappear in optimized builds.
 
+# Starting the guest
+
+Every new VM first takes a checked #UD from UD2. This exercises the
+exception tables and the handler stack before any selected case. On
+Zen 4, an INT1 that delivers the first exception in a new VM saved the
+address of INT1 itself. After a prior exception it saved the following
+RIP. Running ordinary arithmetic first did not help. Checking setup
+separately keeps the expected RIP independent of test selection and
+order. A failed setup fails the run.
+
 # What a run compares
 
 KVM and Sail must both complete or take the same exception. The harness

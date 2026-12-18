@@ -2093,6 +2093,22 @@ static CaseResult run_case(KvmVm &vm, const TestCase &orig) {
   return CaseResult::Pass;
 }
 
+// Exercise the IDT and the handler's stack before any selected case.
+// On Zen 4, INT1 as the first exception in a fresh VM saves the address
+// of INT1 itself. After an exception it saves the following RIP, even
+// with the same initial registers. A preceding NOP is insufficient.
+// Check the setup exception on both sides, including its saved frame.
+static bool start_vm(KvmVm &vm) {
+  if (!vm.init()) return false;
+  TestCase tc;
+  tc.name = "initial exception delivery";
+  tc.code = {0x0f, 0x0b};  // ud2
+  tc.system_mode = true;
+  tc.expect_fault = true;
+  tc.expected_vector = 6;
+  return run_case(vm, tc) == CaseResult::Pass;
+}
+
 // Exit status of a run that has nothing to compare: no KVM, or no case
 // selected or runnable on this host.  ctest reports it as skipped
 // (SKIP_RETURN_CODE in write_ctest_file).
@@ -2153,7 +2169,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   auto vm = std::make_unique<KvmVm>();
-  if (!vm->init()) {
+  if (!start_vm(*vm)) {
     fprintf(stderr, "environment error: KVM rejects the harness's VM setup\n");
     return 1;
   }
@@ -2193,7 +2209,7 @@ int main(int argc, char **argv) {
     // continue from; rebuild the VM so later tests start clean.
     if (vm->poisoned) {
       vm = std::make_unique<KvmVm>();
-      if (!vm->init()) {
+      if (!start_vm(*vm)) {
         fprintf(stderr, "Failed to re-initialize KVM VM after poisoned run\n");
         vm_lost = true;
       }

@@ -192,8 +192,10 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   // DR6 is not modified (SDM Vol.2A INT n/INTO/INT3/INT1; APM Vol.2 §8.2.2:
   // for #DB other than an instruction breakpoint or general detect, "the
   // saved instruction pointer points to the instruction after the one that
-  // caused the #DB").  KVM on AMD pushes the INT1's own RIP.
+  // caused the #DB").
   add_fault("int1 (F1) trap, RIP past the instruction", {0xF1, 0xF4}, {}, 1);
+  add_fault("nop; int1 through the IDT", {0x90, 0xF1, 0xF4}, {}, 1);
+  tests.back().system_mode = true;
 
   // Single-step (RFLAGS.TF = 0x100): TF is sampled before each instruction
   // and the trap is taken after it, with the next RIP pushed and DR6.BS set
