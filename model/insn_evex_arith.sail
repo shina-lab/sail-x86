@@ -628,10 +628,9 @@ function dispatch_evex_arith(op, pfx) = {
     let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
     let vl = evex_vl(pfx);
     let src1 = read_simd(vl, pfx.evex_vvvvv);
-    if pfx.rex_w then
-      write_simd(vl, dst, apply_writemask(evex_wmask(pfx, vl / 16), evex_src(src), src1))
-    else
-      write_simd(vl, dst, apply_writemask(evex_wmask(pfx, vl / 8), evex_src(src), src1))
+    let eb = evex_elem_bw(pfx);
+    let src2 = evex_masked_src(vl, src, pfx, eb);
+    write_simd(vl, dst, apply_writemask(evex_wmask(pfx, vl / eb), src2, src1))
   },
 
   // 0F38 68: VP2INTERSECTD (F2,W0) / VP2INTERSECTQ (F2,W1) [VP2INTERSECT]

@@ -392,7 +392,9 @@ function dispatch_evex_perm(op, pfx) = {
     let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
     let eb = evex_elem(pfx);
     let vl = evex_vl(pfx);
-    write_simd(vl, dst, apply_writemask(evex_wmask(pfx, vl / eb), evex_bcast_src(vl, src, pfx, eb), read_simd(vl, pfx.evex_vvvvv)))
+    let src1 = read_simd(vl, pfx.evex_vvvvv);
+    let src2 = evex_masked_src(vl, src, pfx, eb);
+    write_simd(vl, dst, apply_writemask(evex_wmask(pfx, vl / eb), src2, src1))
   },
 
   _ => raise_UD(),
