@@ -275,30 +275,15 @@ function dispatch_evex_fma(op, pfx) = {
   174 => { if mp != MP_66 then raise_UD(); evex_exec_fma_packed(PT_FNMSub, FMA_213, pfx) },
   175 => { if mp != MP_66 then raise_UD(); evex_exec_fma_scalar(PT_FNMSub, FMA_213, pfx) },
 
-  // 0F38 B4: VPMADD52LUQ (66,W1) [IFMA]
-  180 => {
+  // 0F38 B4/B5: VPMADD52LUQ / VPMADD52HUQ (66,W1) [IFMA]
+  op if op == 180 | op == 181 => {
     if mp != MP_66 | ~(pfx.rex_w) then raise_UD();
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
+    let (dst, src) = fetch_modrm_evex(pfx, evex_full_disp_n(pfx));
     let vl = evex_vl(pfx);
-    let mask = evex_wmask(pfx, vl / 64);
-    match vl {
-      _ => evex_write(dst, mask, avx_vpmadd52(0, read_simd(vl, dst), read_simd(vl, pfx.evex_vvvvv), evex_bcast_src(vl, src, pfx, 64))),
-    }
-  },
-
-  // 0F38 B5: VPMADD52HUQ (66,W1) [IFMA]
-  181 => {
-    if mp != MP_66 | ~(pfx.rex_w) then raise_UD();
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-    let vl = evex_vl(pfx);
-    let mask = evex_wmask(pfx, vl / 64);
-    match vl {
-      _ => evex_write(dst, mask, avx_vpmadd52(52, read_simd(vl, dst), read_simd(vl, pfx.evex_vvvvv), evex_bcast_src(vl, src, pfx, 64))),
-    }
+    let a = read_simd(vl, pfx.evex_vvvvv);
+    let b = evex_masked_src(vl, src, pfx, 64);
+    let shift : {0, 52} = if op == 180 then 0 else 52;
+    evex_write(dst, evex_wmask(pfx, vl / 64), avx_vpmadd52(shift, read_simd(vl, dst), a, b))
   },
 
   // =====================================================================

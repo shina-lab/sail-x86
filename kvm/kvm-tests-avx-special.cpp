@@ -4,6 +4,15 @@
 void add_avx_special_tests(std::vector<TestCase> &tests) {
   std::string cat = "AVX special";
 
+  // VPMADD52 reads a qword for every selected accumulator.
+  {
+    Evex e; e.mm = 2; e.pp = 1; e.W = true; e.vvvv = 1;
+    e.opcode = 0xB4;
+    add_evex_page_tests(tests, cat, "VPMADD52LUQ", e, GUEST_MEM_SIZE - 8, 1, 2);
+    e.opcode = 0xB5;
+    add_evex_page_tests(tests, cat, "VPMADD52HUQ", e, GUEST_MEM_SIZE - 8, 1, 2);
+  }
+
   // =====================================================================
   // VPTERNLOGD/Q: ternary logic with immediate truth table
   // EVEX.66.0F3A.W0 25 /r ib (VPTERNLOGD)
