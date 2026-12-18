@@ -375,10 +375,21 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
       {"VPEXPANDB",  0x62, false, 0xAAAAAAAA},
       {"VPEXPANDW",  0x62, true,  0x55555555},
     };
+    std::vector<u8> data(64);
+    for (int i = 0; i < 64; i++) data[i] = i + 1;
     for (const auto &x : expand) {
       Evex e; e.mm = 2; e.pp = 1; e.W = x.W; e.opcode = x.opcode;
       e.reg = 0; e.vvvv = 0; e.rm = 1;
       add_evex_rr_tests(tests, cat, x.name, e, s, 0x2, x.kmask);
+      add_evex_rm_tests(tests, cat, x.name, e, {.rdi = DATA_ADDR}, 0, data, x.kmask);
+
+      // One element fits. Even the highest destination lane reads it
+      // from the base address. Selecting a second lane crosses the page.
+      e.LL = 2;
+      int bytes = (x.opcode == 0x62 ? 1 : 4) << x.W;
+      u64 high = 1ULL << (64 / bytes - 1);
+      add_evex_page_tests(tests, cat, x.name, e, GUEST_MEM_SIZE - bytes, high, high | 1);
+      add_evex_page_tests(tests, cat, x.name, e, GUEST_MEM_SIZE, 0, 1);
     }
   }
 

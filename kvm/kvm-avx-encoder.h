@@ -345,6 +345,27 @@ static inline void add_evex_rm_tests(
   }
 }
 
+// Two masks for the same memory operand. Only the second selects data
+// on an unmapped page, so it must fault even if the first load succeeds.
+static inline void add_evex_page_tests(std::vector<TestCase> &tests,
+    const std::string &cat, const std::string &name, Evex e, u64 addr,
+    u64 mask, u64 fault_mask) {
+  e.aaa = 1;
+  for (bool fault : {false, true}) {
+    TestCase tc;
+    tc.category = cat;
+    tc.code = e.encode_rm_mem();
+    tc.initial.rdi = addr;
+    tc.initial.kregs[1] = fault ? fault_mask : mask;
+    tc.name = std::format("{} [{:#x}] k1={:#x}{}", name, addr, tc.initial.kregs[1],
+                          fault ? " → #PF" : "");
+    tc.enable_paging = true;
+    tc.expect_fault = fault;
+    if (fault) tc.expected_vector = 14;
+    tests.push_back(std::move(tc));
+  }
+}
+
 // Add broadcast-from-memory tests at all three VLs.
 static inline void add_evex_bcast_tests(
     std::vector<TestCase> &tests,

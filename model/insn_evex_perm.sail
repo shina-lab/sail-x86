@@ -270,15 +270,23 @@ function dispatch_evex_perm(op, pfx) = {
   },
 
   // 0F38 62: VPEXPANDB (66,W0) / VPEXPANDW (66,W1) [VBMI2]
-  // Tuple1 Scalar: disp8*N with N = the element size, 1 or 2.
-  98 => {
+  // 0F38 88: VEXPANDPS (66,W0) / VEXPANDPD (66,W1) [F]
+  // 0F38 89: VPEXPANDD (66,W0) / VPEXPANDQ (66,W1) [F]
+  op if op == 98 | op == 136 | op == 137 => {
     if mp != MP_66 then raise_UD();
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let eb = evex_elem_bw(pfx);
-    let src = modrm_xrm_evex(modrm, pfx, eb / 8);
-    let vl = evex_vl(pfx);
-    evex_write(dst, evex_wmask(pfx, vl / eb), packed_expand(eb, evex_src(vl, src), evex_kmask64(pfx)))
+    let eb : {8, 16, 32, 64} = if op == 98 then evex_elem_bw(pfx) else evex_elem(pfx);
+    let (dst, src) = fetch_modrm_evex(pfx, eb / 8);
+    let 'vl = evex_vl(pfx);
+    // Read the same contiguous prefix that COMPRESS would write, then
+    // distribute those elements to the positions selected by the writemask.
+    let data : bits('vl) = match src {
+      XRM_mem(m) if pfx.evex_aaa != 0 => {
+        let packed = evex_compress_wmask(pfx, vl / eb);
+        simd_masked_load(vl, m, zero_extend(packed.bits), eb)
+      },
+      _ => evex_src(vl, src),
+    };
+    evex_write(dst, evex_wmask(pfx, vl / eb), packed_expand(eb, data, evex_kmask64(pfx)))
   },
 
   // 0F38 63: VPCOMPRESSB (66,W0) / VPCOMPRESSW (66,W1) [VBMI2]
@@ -349,22 +357,6 @@ function dispatch_evex_perm(op, pfx) = {
     let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
     let vl = evex_vl(pfx);
     write_kreg(dst_k, avx_vpshufbitqmb(evex_src(vl, src), read_simd(vl, pfx.evex_vvvvv)) & evex_kmask64(pfx))
-  },
-
-  // =====================================================================
-  // Gather (0x90-0x93) — VSIB addressing
-  // =====================================================================
-
-  // 0F38 88: VEXPANDPS (66,W0) / VEXPANDPD (66,W1) [F]
-  // 0F38 89: VPEXPANDD (66,W0) / VPEXPANDQ (66,W1) [F]
-  op if op == 136 | op == 137 => {
-    if mp != MP_66 then raise_UD();
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, if pfx.rex_w then 8 else 4);
-    let eb = evex_elem(pfx);
-    let vl = evex_vl(pfx);
-    evex_write(dst, evex_wmask(pfx, vl / eb), packed_expand(eb, evex_src(vl, src), evex_kmask64(pfx)))
   },
 
   // 0F38 8A: VCOMPRESSPS (66,W0) / VCOMPRESSPD (66,W1) [F]
