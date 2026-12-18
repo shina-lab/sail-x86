@@ -120,13 +120,10 @@ function evex_exec_fma_scalar(op, order, pfx) = {
   let (_, saved_mxcsr) = evex_begin_rc_xrm(pfx, src);
   let src2 : xmmword = read_simd(pfx.evex_vvvvv);
   let d : xmmword = read_simd(dst);
-  if pfx.rex_w then {
-    let r = evex_fma_scalar_elem(op, order, d[63..0], src2[63..0], decode_scalar_src(64, src));
-    evex_write_scalar(dst, d[127..64] @ r, pfx, 64)
-  } else {
-    let r = evex_fma_scalar_elem(op, order, d[31..0], src2[31..0], decode_scalar_src(32, src));
-    evex_write_scalar(dst, d[127..32] @ r, pfx, 32)
-  };
+  let 'eb = evex_elem(pfx);
+  let lo : bits('eb) =
+    evex_fma_scalar_elem(op, order, d[('eb - 1)..0], src2[('eb - 1)..0], evex_scalar_src(eb, src, pfx));
+  evex_write_scalar(dst, d[127..'eb] @ lo, pfx, eb);
   evex_end_rc(saved_mxcsr)
 }
 
@@ -141,7 +138,7 @@ function evex_exec_fma_packed(op, order, pfx) = {
   let eb = evex_elem(pfx);
   let d = read_simd(vl, dst);
   let v = read_simd(vl, pfx.evex_vvvvv);
-  let r = evex_bcast_src(vl, src, pfx, eb);
+  let r = evex_masked_src(vl, src, pfx, eb);
   let mask = evex_wmask(pfx, vl / eb);
   match order {
     FMA_132 => evex_write(dst, mask, packed_ternop(op, eb, d, r, v)),
@@ -162,7 +159,7 @@ function evex_exec_fmaddsub_packed(is_addsub, order, pfx) = {
   let eb = evex_elem(pfx);
   let d = read_simd(vl, dst);
   let v = read_simd(vl, pfx.evex_vvvvv);
-  let r = evex_bcast_src(vl, src, pfx, eb);
+  let r = evex_masked_src(vl, src, pfx, eb);
   let mask = evex_wmask(pfx, vl / eb);
   match order {
     FMA_132 => evex_write(dst, mask, if is_addsub then avx_fmaddsub(eb, d, r, v) else avx_fmsubadd(eb, d, r, v)),

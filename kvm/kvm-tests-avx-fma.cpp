@@ -110,6 +110,7 @@ void add_avx_fma_tests(std::vector<TestCase> &tests) {
         Evex e;
         e.mm = 2; e.pp = 1; e.W = false; e.opcode = opc;
         e.reg = 0; e.vvvv = 1; e.rm = 2;
+        add_evex_page_tests(tests, cat, name, e, GUEST_MEM_SIZE - 4, 1, 2);
         add_evex_rr_tests(tests, cat, name.c_str(), e, sps, 0x7, 0x5555);
         // VEX misaligned — no alignment required
         Vex v; v.mm = 2; v.pp = 1; v.W = false; v.opcode = opc;
@@ -123,6 +124,7 @@ void add_avx_fma_tests(std::vector<TestCase> &tests) {
         Evex e;
         e.mm = 2; e.pp = 1; e.W = true; e.opcode = opc;
         e.reg = 0; e.vvvv = 1; e.rm = 2;
+        add_evex_page_tests(tests, cat, name, e, GUEST_MEM_SIZE - 8, 1, 2);
         add_evex_rr_tests(tests, cat, name.c_str(), e, spd, 0x7, 0x55);
         Vex v; v.mm = 2; v.pp = 1; v.W = true; v.opcode = opc;
         v.reg = 0; v.vvvv = 1; v.L = false;
@@ -174,6 +176,7 @@ void add_avx_fma_tests(std::vector<TestCase> &tests) {
         e.mm = 2; e.pp = 1; e.W = false; e.opcode = opc;
         e.reg = 0; e.vvvv = 1; e.rm = 2;
         // Scalar: only test VL128 (LIG), no mask and with mask
+        add_evex_page_tests(tests, cat, name, e, GUEST_MEM_SIZE, 2, 1);
         e.LL = 0; e.aaa = 0; e.z = false;
         tests.push_back({name + " xmm", cat, e.encode_rr(), sss, FL_ALL, 0x7, false});
         e.aaa = 1; e.z = true;
@@ -190,6 +193,7 @@ void add_avx_fma_tests(std::vector<TestCase> &tests) {
         Evex e;
         e.mm = 2; e.pp = 1; e.W = true; e.opcode = opc;
         e.reg = 0; e.vvvv = 1; e.rm = 2;
+        add_evex_page_tests(tests, cat, name, e, GUEST_MEM_SIZE, 2, 1);
         e.LL = 0; e.aaa = 0; e.z = false;
         tests.push_back({name + " xmm", cat, e.encode_rr(), ssd, FL_ALL, 0x7, false});
         e.aaa = 1; e.z = true;
