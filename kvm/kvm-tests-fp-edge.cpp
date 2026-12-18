@@ -1812,4 +1812,25 @@ void add_fp_edge_tests(std::vector<TestCase> &tests) {
     cmp.b = true;
     add_xmm("vcmpsh SAE denormal vs zero", cmp.encode_rr_imm(0), s, 0);
   }
+
+  // VCMPSS/SD access a scalar operand even though the first source
+  // supplies the rest of the XMM result.
+  if (host_has(feature::AVX)) {
+    for (int width : {4, 8}) {
+      Vex cmp{.pp = width == 4 ? 2 : 3, .vvvv = 1, .opcode = 0xC2};
+      for (bool crosses : {false, true}) {
+        auto name = std::format("{} {} page", width == 4 ? "vcmpss" : "vcmpsd",
+                                crosses ? "crosses" : "ends at");
+        TestCase tc = {name, "FP compare memory", cmp.encode_rm_mem_imm(0)};
+        tc.initial.rdi = GUEST_MEM_SIZE - width + crosses;
+        tc.initial.xmm[1] = xmm_from_u64(0, 0x0123456789ABCDEF);
+        tc.enable_paging = true;
+        if (crosses) {
+          tc.expect_fault = true;
+          tc.expected_vector = 14;
+        }
+        tests.push_back(std::move(tc));
+      }
+    }
+  }
 }

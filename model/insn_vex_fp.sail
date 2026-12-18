@@ -573,14 +573,14 @@ function dispatch_vex_0f_fp(op, pfx) = {
       // VCMPSS (scalar, VEX.L ignored)
       MP_F3 => {
         let src1 : xmmword = read_simd(pfx.vex_vvvv);
-        let src2 : xmmword = decode_vex_src(128, src);
-        write_simd(128, dst, src1[127..32] @ cmp_pred(src1[31..0], src2[31..0], pred))
+        let src2 : dword = decode_scalar_src(src);
+        write_simd(128, dst, src1[127..32] @ cmp_pred(src1[31..0], src2, pred))
       },
       // VCMPSD (scalar, VEX.L ignored)
       MP_F2 => {
         let src1 : xmmword = read_simd(pfx.vex_vvvv);
-        let src2 : xmmword = decode_vex_src(128, src);
-        write_simd(128, dst, src1[127..64] @ cmp_pred(src1[63..0], src2[63..0], pred))
+        let src2 : qword = decode_scalar_src(src);
+        write_simd(128, dst, src1[127..64] @ cmp_pred(src1[63..0], src2, pred))
       },
     }
   },
