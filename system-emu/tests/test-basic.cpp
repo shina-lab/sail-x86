@@ -520,6 +520,24 @@ TEST(debug_fault_and_trap_state) {
   }
 }
 
+TEST(umonitor_byte_access) {
+  x86::Model model;
+  init_model(model);
+  model.zvendor = x86::zVendor_Intel;
+  model.zhas_waitpkg = true;
+  const u8 code[] = {0xF3, 0x0F, 0xAE, 0xF7};  // umonitor rdi
+  // The monitor is armed only after a successful byte access.
+  for (u64 address : {0x8000000000000000ULL, 0x400000ULL, 0x3FFFFFULL}) {
+    model.zGPR.data[7] = address;
+    model.zumonitor_armed = false;
+    const bool mapped = address == 0x3FFFFF;
+    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code), 1), mapped ? RUN_OK : RUN_FAULTED);
+    ASSERT_EQ(model.zumonitor_armed, mapped);
+    if (!mapped) ASSERT_EQ(model.zfault_vector, address == 0x400000 ? 14 : 13);
+  }
+  model.model_fini();
+}
+
 TEST(prefixed_clac) {
   x86::Model model;
   init_model(model);
@@ -3644,6 +3662,7 @@ int main() {
   run_test_mov_cr0_read_write();
   run_test_cr0_decode_fault_priority();
   run_test_debug_fault_and_trap_state();
+  run_test_umonitor_byte_access();
   run_test_prefixed_clac();
   run_test_sysret_compatibility_mode();
   run_test_invalid_system_register_encodings();
