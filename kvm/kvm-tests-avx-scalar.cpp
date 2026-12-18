@@ -269,21 +269,24 @@ void add_avx_scalar_tests(std::vector<TestCase> &tests) {
 
   // =====================================================================
   // VRCP14SS/SD (EVEX.66.0F38.W0/W1 4D), VRSQRT14SS/SD (4F): the result is
-  // an approximation with relative error below 2^-14, so only the low
-  // element gets a tolerance; the upper elements are copied from the first
-  // source and must match exactly.
+  // an approximation with relative error below 2^-14. Only an active
+  // low element can use a tolerance. Both operations are exact on the
+  // powers of four in this input set.
   // VFIXUPIMMSS/SD (EVEX.66.0F3A.W0/W1 55): scalar fixup with the response
   // table in the low element of the second source.
   // =====================================================================
   {
-    auto add_approx = [&](const std::string &name, Evex e, ArchState s, int bits) {
+    auto add_approx = [&](const std::string &name, Evex e, ArchState s, double input) {
+      const bool exact = input == 1.0 || input == 0.0625;
       ArchState merge = s;
       s = with_vector_inputs(s, 0x6);
       e.LL = 0;
       auto push = [&](const std::string &n, ArchState st) {
         TestCase tc = {n, cat, e.encode_rr(), st, FL_ALL, 0x7, false};
-        tc.approx_rel_tol = 6.2e-5; tc.approx_elem_bits = bits;
-        tc.approx_result_bits = bits; tc.approx_reg = 0;
+        if (!exact && (!e.aaa || (st.kregs[e.aaa] & 1))) {
+          tc.approx_rel_tol = 6.2e-5;
+          tc.approx_elem_bits = tc.approx_result_bits = e.W ? 64 : 32;
+        }
         tests.push_back(std::move(tc));
       };
       e.aaa = 0; e.z = false; push(name + " xmm", s);
@@ -295,13 +298,13 @@ void add_avx_scalar_tests(std::vector<TestCase> &tests) {
     };
     for (float b : {3.0f, 0.0625f, 1e10f, 7.5f, 1.0f}) {
       Evex e; e.mm = 2; e.pp = 1; e.W = false; e.reg = 0; e.vvvv = 1; e.rm = 2;
-      e.opcode = 0x4D; add_approx(std::format("VRCP14SS ({})", b), e, make_ss_state(2.0f, b), 32);
-      e.opcode = 0x4F; add_approx(std::format("VRSQRT14SS ({})", b), e, make_ss_state(2.0f, b), 32);
+      e.opcode = 0x4D; add_approx(std::format("VRCP14SS ({})", b), e, make_ss_state(2.0f, b), b);
+      e.opcode = 0x4F; add_approx(std::format("VRSQRT14SS ({})", b), e, make_ss_state(2.0f, b), b);
     }
     for (double b : {3.0, 0.0625, 1e10, 7.5, 1.0}) {
       Evex e; e.mm = 2; e.pp = 1; e.W = true; e.reg = 0; e.vvvv = 1; e.rm = 2;
-      e.opcode = 0x4D; add_approx(std::format("VRCP14SD ({})", b), e, make_sd_state(2.0, b), 64);
-      e.opcode = 0x4F; add_approx(std::format("VRSQRT14SD ({})", b), e, make_sd_state(2.0, b), 64);
+      e.opcode = 0x4D; add_approx(std::format("VRCP14SD ({})", b), e, make_sd_state(2.0, b), b);
+      e.opcode = 0x4F; add_approx(std::format("VRSQRT14SD ({})", b), e, make_sd_state(2.0, b), b);
     }
     // memory source
     {

@@ -615,7 +615,7 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
 
     Evex e; e.mm = 2; e.pp = 1; e.reg = 0; e.vvvv = 0; e.rm = 1;
     e.W = true; e.opcode = 0x4C;
-    add_evex_rr_approx_tests(tests, cat, "VRCP14PD", e, s, 0x2, 64);
+    add_evex_rr_tests(tests, cat, "VRCP14PD", e, s, 0x2, 0xAA);
     e.W = true; e.opcode = 0x4E;
     add_evex_rr_approx_tests(tests, cat, "VRSQRT14PD", e, s, 0x2, 64);
   }
