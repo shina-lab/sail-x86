@@ -558,12 +558,10 @@ function dispatch_evex_arith(op, pfx) = {
         if pfx.rex_w then raise_UD();
         let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
         let vl = evex_vl(pfx);
-        let res = packed_narrow_unop(PN_FP32toBF16, 32, 16, evex_bcast_src(vl, src, pfx, 32));
-        match vl {
-          128 => evex_write(dst, evex_wmask(pfx, 8), zero_extend(128, res)),
-          256 => evex_write(dst, evex_wmask(pfx, 8), res),
-          512 => evex_write(dst, evex_wmask(pfx, 16), res),
-        }
+        // The 128-bit form produces four words. Even a merging mask
+        // clears the upper half of XMM.
+        let res = packed_narrow_unop(PN_FP32toBF16, 32, 16, evex_masked_src(vl, src, pfx, 32));
+        evex_write(dst, evex_wmask(pfx, vl / 32), res)
       },
       _ => raise_UD(),
     }
@@ -607,7 +605,7 @@ function dispatch_evex_arith(op, pfx) = {
         if pfx.rex_w then raise_UD();
         let vl = evex_vl(pfx);
         let mask = evex_wmask(pfx, vl / 32);
-        evex_write(dst, mask, avx_vdpbf16ps(read_simd(vl, dst), read_simd(vl, pfx.evex_vvvvv), evex_bcast_src(src, pfx, 32)))
+        evex_write(dst, mask, avx_vdpbf16ps(read_simd(vl, dst), read_simd(vl, pfx.evex_vvvvv), evex_masked_src(vl, src, pfx, 32)))
       },
       _ => raise_UD(),
     }

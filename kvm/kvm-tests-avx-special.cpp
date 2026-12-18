@@ -97,6 +97,8 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
     Evex e; e.mm = 2; e.pp = 2; e.W = false; e.opcode = 0x52;
     e.reg = 0; e.vvvv = 1; e.rm = 2;
     add_evex_rr_tests(tests, cat, "VDPBF16PS", e, s, 0x7, 0xAAAA);
+    e.LL = 2;
+    add_evex_page_tests(tests, cat, "VDPBF16PS", e, GUEST_MEM_SIZE - 4, 1, 2);
   }
   {
     ArchState s = {};
@@ -107,12 +109,10 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
     // VCVTNEPS2BF16: narrowing, per VL
     Evex e; e.mm = 2; e.pp = 2; e.W = false; e.opcode = 0x72;
     e.reg = 0; e.vvvv = 0; e.rm = 1;
-    for (int ll = 0; ll <= 2; ll++) {
-      const char *vl[] = {"xmm", "ymm", "zmm"};
-      e.LL = ll; e.aaa = 0; e.z = false;
-      tests.push_back({std::string("VCVTNEPS2BF16 ") + vl[ll],
-                       cat, e.encode_rr(), s, FL_ALL, 0x3, false});
-    }
+    // Merging into a nonzero destination must still clear bits 127:64
+    // when the four input floats produce only four BF16 words.
+    add_evex_rr_tests(tests, cat, "VCVTNEPS2BF16", e, s, 0x2, 0x5555);
+    add_evex_page_tests(tests, cat, "VCVTNEPS2BF16", e, GUEST_MEM_SIZE - 4, 1, 2);
   }
   {
     ArchState s = {};
