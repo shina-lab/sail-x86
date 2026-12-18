@@ -1762,6 +1762,12 @@ function dispatch_2byte_gpr(op, pfx) = {
       // (SDM Vol.2B PTWRITE).  Not implemented: F3 /5 reg INCSSP (CET
       // shadow stacks, #UD while CR4.CET = 0).
       let is_reg : bool = match dest { RM_reg(_) => true, RM_mem(_) => false };
+      // With EM or TS set, Emerald Rapids recognizes the FXSAVE and
+      // FXRSTOR opcodes by their memory form, before checking mandatory
+      // prefixes. Zen 4 recognizes even a register operand, except with
+      // F3 (the prefix that selects FSGSBASE). LOCK was rejected earlier.
+      if reg_field <= 1 & (if vendor == Vendor_AMD then ~(pfx.has_rep) else ~(is_reg)) then
+        check_cr0_x87();
       let ptwrite : bool = reg_field == 4 & has_ptwrite & ~(pfx.has_opsize);
       let defined : bool = match (get_mandatory_prefix(pfx), is_reg) {
         // FXSAVE ... CLFLUSH m8
@@ -1816,7 +1822,6 @@ function dispatch_2byte_gpr(op, pfx) = {
         // a 16-byte boundary.
         0 => match dest {
           RM_mem(m) => {
-            check_cr0_x87();
             check_alignment(m, 16);
             exec_fxsave(seg_linear(m, 512), pfx.rex_w)
           },
@@ -1828,7 +1833,6 @@ function dispatch_2byte_gpr(op, pfx) = {
         // whose MXCSR sets a reserved bit (exec_fxrstor).
         1 => match dest {
           RM_mem(m) => {
-            check_cr0_x87();
             check_alignment(m, 16);
             exec_fxrstor(seg_linear(m, 512), pfx.rex_w)
           },

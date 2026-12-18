@@ -84,7 +84,8 @@ function raise_NM() = {
 // (APM Vol.2 §8.5, Table 8-9, group 6). The checks generally follow
 // encoding validation (insn_dispatch.sail, vex_check_form,
 // evex_check_form). For x87 the D8-DF escape checks EM and TS before
-// validating its subopcode (dispatch_x87).
+// validating its subopcode (dispatch_x87). Group 15 opcodes /0 and /1
+// also perform this check early, depending on the vendor and encoding.
 // Both come before the instruction touches its operands: Table 7-2 "does
 // not specify the prioritization of faults that arise during instruction
 // execution" (#GP, #SS, #PF, #AC), which follow the decoding, and the
@@ -129,9 +130,6 @@ function check_cr0_ts() = if CR0[3] == 0b1 then raise_NM()
 // execute any of the 64-bit or 128-bit media instructions except the
 // FXSAVE and FXRSTOR instructions.  Attempting to execute these
 // instructions when EM is set results in an #NM exception instead" (APM
-// Vol.2 §3.1.1).  That is the rule of the two instructions, NP 0F AE /0
-// and /1 with a memory operand; their opcode under a 66, F2 or F3 prefix,
-// or VEX- or EVEX-encoded, is no instruction and takes the #UD of the
-// decoder.  WAIT/FWAIT has a rule of its own (opcode 9B).
+// Vol.2 §3.1.1). WAIT/FWAIT has a rule of its own (opcode 9B).
 val check_cr0_x87 : unit -> unit
 function check_cr0_x87() = if CR0[2] == 0b1 | CR0[3] == 0b1 then raise_NM()

@@ -548,6 +548,18 @@ function vex_peek_modrm() = {
   modrm
 }
 
+// Emerald Rapids checks TS and EM on 0F AE /0 and /1 with a memory
+// operand even for VEX and EVEX encodings. They have no such forms,
+// so Zen 4 and an Intel guest with both bits clear get the usual #UD.
+// No other digit, including /2 and /3 for V(LD/ST)MXCSR, is affected.
+val check_vector_fxsave : (range(0, 31), byte) -> unit
+function check_vector_fxsave(map, opcode) = {
+  if vendor == Vendor_Intel & map == 1 & opcode == 0xAE then {
+    let modrm = peek_modrm();
+    if modrm[7..6] != 0b11 & modrm[5..4] == 0b00 then check_cr0_x87()
+  }
+}
+
 // Whether the encoding is one of its opcode's forms.  VZEROUPPER and
 // VZEROALL (0F 77) have no ModR/M byte; their forms are register forms.
 val vex_form_valid : (range(0, 31), byte, Prefixes) -> bool
@@ -750,6 +762,7 @@ function dispatch_vex_with_byte2(first_byte, b1, lpfx) = {
   let pfx = { pfx with seg_override = lpfx.seg_override, has_adsize = lpfx.has_adsize };
 
   let opcode = fetch(1);
+  check_vector_fxsave(map, opcode);
   let pfx = vex_check_form(map, opcode, pfx);
   // The VEX-encoded general-purpose instructions, BMI1 and BMI2 (0F38
   // F2-F3, F5-F7; 0F3A F0: exception class 13, SDM Vol.2A Table 2-29),

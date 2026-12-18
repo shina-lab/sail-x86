@@ -45,6 +45,9 @@ constexpr int NONE = -1, UD = 6, NM = 7;
 
 void add_cr0_tests(std::vector<TestCase> &tests) {
   const u64 AMX_XCR0 = guest_xcr0() | 3ULL << 17;
+  // With TS or EM set, Emerald Rapids takes #NM on the FXSAVE/FXRSTOR
+  // memory opcodes even under VEX, EVEX or F3. Zen 4 takes #UD there.
+  const int fx_vector = amd_host() ? UD : NM;
   // A case of an instruction the guest lacks is left out: its #UD and the
   // #NM are in one class, in no order (as for add_ud below), and the
   // model has no switch for AVX2.
@@ -257,7 +260,10 @@ void add_cr0_tests(std::vector<TestCase> &tests) {
     add_ud(cat, bits, "66 0F 3A FF (undefined) #UD", {0x66, 0x0F, 0x3A, 0xFF, 0xC1, 0x00});
     add_ud(cat, bits, "66 0F 77 (emms with 66) #UD", {0x66, 0x0F, 0x77});
     add_ud(cat, bits, "0F AE /2 reg (ldmxcsr, register form) #UD", {0x0F, 0xAE, 0xD0});
-    add_ud(cat, bits, "0F AE /0 reg (fxsave, register form) #UD", {0x0F, 0xAE, 0xC0});
+    // Zen 4 checks TS even on the reserved register forms of FXSAVE
+    // and FXRSTOR. Emerald Rapids recognizes only the memory forms.
+    add(cat, bits, "0F AE /0 reg (fxsave, register form)", {0x0F, 0xAE, 0xC0}, amd_host() ? NM : UD);
+    add(cat, bits, "0F AE /1 reg (fxrstor, register form)", {0x0F, 0xAE, 0xC8}, amd_host() ? NM : UD);
     add_ud(cat, bits, "0F C7 /4 reg (xsavec, register form) #UD", {0x0F, 0xC7, 0xE0});
     add_ud(cat, bits, "lock fld1 #UD", {0xF0, 0xD9, 0xE8});
     add_ud(cat, bits, "vmovd xmm0,eax with vvvv = 1110b #UD", {0xC5, 0xF1, 0x6E, 0xC0});
@@ -303,11 +309,12 @@ void add_cr0_tests(std::vector<TestCase> &tests) {
     // 0F AE /0 and /1 with a memory operand encode FXSAVE and FXRSTOR
     // without a prefix only (SDM "NP 0F AE /0", APM Vol.3 Table A-7).
     // Test mandatory prefixes and VEX and EVEX encodings as well.
-    add_ud(cat, bits, "66 0F AE /0 (fxsave with 66)", {0x66, 0x0F, 0xAE, 0x07}, mem);
-    add_ud(cat, bits, "F3 0F AE /1 (fxrstor with F3)", {0xF3, 0x0F, 0xAE, 0x0F}, mem);
-    add_ud(cat, bits, "VEX.0F AE /0", {0xC5, 0xF8, 0xAE, 0x07}, mem);
-    add_ud(cat, bits, "VEX.256.66.0F AE /1", {0xC5, 0xFD, 0xAE, 0x0F}, mem);
-    add_ud(cat, bits, "EVEX.0F AE /0", {0x62, 0xF1, 0x7C, 0x48, 0xAE, 0x07}, mem);
+    add(cat, bits, "66 0F AE /0 (fxsave with 66)", {0x66, 0x0F, 0xAE, 0x07}, NM, mem);
+    add(cat, bits, "F2 0F AE /1 (fxrstor with F2)", {0xF2, 0x0F, 0xAE, 0x0F}, NM, mem);
+    add(cat, bits, "F3 0F AE /1 (fxrstor with F3)", {0xF3, 0x0F, 0xAE, 0x0F}, fx_vector, mem);
+    add(cat, bits, "VEX.0F AE /0", {0xC5, 0xF8, 0xAE, 0x07}, fx_vector, mem);
+    add(cat, bits, "VEX.256.66.0F AE /1", {0xC5, 0xFD, 0xAE, 0x0F}, fx_vector, mem);
+    add(cat, bits, "EVEX.0F AE /0", {0x62, 0xF1, 0x7C, 0x48, 0xAE, 0x07}, fx_vector, mem);
     add_ud(cat, bits, "lock fxsave #UD", {0xF0, 0x0F, 0xAE, 0x07}, mem);
   }
   for (const auto &[name, insn] : std::vector<std::pair<std::string, std::vector<u8>>>{
@@ -356,9 +363,9 @@ void add_cr0_tests(std::vector<TestCase> &tests) {
     add(cat, bits, name("fxrstor [rsi] (unmapped)"), {0x0F, 0xAE, 0x0E}, NM, unmapped);
     add(cat, bits, name("D9 D1 (undefined x87)"), {0xD9, 0xD1}, NM);
     add(cat, bits, name("D9 /1 (undefined x87 memory form)"), {0xD9, 0x0F}, NM, mem);
-    add_ud(cat, bits, name("66 0F AE /0 (fxsave with 66)"), {0x66, 0x0F, 0xAE, 0x07}, mem);
-    add_ud(cat, bits, name("VEX.0F AE /0"), {0xC5, 0xF8, 0xAE, 0x07}, mem);
-    add_ud(cat, bits, name("EVEX.0F AE /1"), {0x62, 0xF1, 0x7C, 0x48, 0xAE, 0x0F}, mem);
+    add(cat, bits, name("66 0F AE /0 (fxsave with 66)"), {0x66, 0x0F, 0xAE, 0x07}, NM, mem);
+    add(cat, bits, name("VEX.0F AE /0"), {0xC5, 0xF8, 0xAE, 0x07}, fx_vector, mem);
+    add(cat, bits, name("EVEX.0F AE /1"), {0x62, 0xF1, 0x7C, 0x48, 0xAE, 0x0F}, fx_vector, mem);
 
     // The XSAVE family ignores EM; TS still applies.
     int ts = bits & TS ? NM : NONE;

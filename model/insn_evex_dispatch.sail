@@ -132,6 +132,7 @@ function dispatch_evex_with_p0(p0, lpfx) = {
   let (pfx, mmm) = decode_evex_with_p0(p0);
   let pfx = { pfx with seg_override = lpfx.seg_override, has_adsize = lpfx.has_adsize };
   let opcode = fetch(1);
+  check_vector_fxsave(mmm, opcode);
   if ~(avx512_enabled()) then raise_UD();
   let pfx = evex_check_form(mmm, opcode, pfx);
   // #NM if CR0.TS = 1, after the #UD of its encoding (check_cr0_ts).
