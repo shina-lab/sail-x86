@@ -27,6 +27,15 @@ void add_mmx_tests(std::vector<TestCase> &tests) {
     tests.push_back({name, cat, std::move(code), init, FL_ALL, 0, false});
   };
 
+  // A preceding MMX instruction would already have cleared TOP.
+  // Start with a nonempty x87 stack and read the status after EMMS.
+  cat = "MMX EMMS";
+  add("fld1; emms; fnstsw ax", {0xD9, 0xE8, 0x0F, 0x77, 0xDF, 0xE0}, {});
+  add("emms preserves masked divide-by-zero", {
+    0xD9, 0xE8, 0xD9, 0xEE, 0xDE, 0xF9,  // fld1; fldz; fdivp
+    0x0F, 0x77, 0xDF, 0xE0,              // emms; fnstsw ax
+  }, {});
+
   // =====================================================================
   // MMX Arithmetic
   // =====================================================================
