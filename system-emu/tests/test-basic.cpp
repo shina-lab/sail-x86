@@ -329,6 +329,32 @@ TEST(system_regs_initial_values) {
 // Privileged instruction tests
 // =========================================================================
 
+TEST(invalid_system_register_encodings) {
+  x86::Model model;
+  init_model(model);
+  model.zCR0 &= ~(1ULL << 31); // isolate decoding from page permissions
+  model.zGPR.data[0] = 0x1234;
+  model.zDR0 = 0x5678;
+  for (int cpl : {0, 3}) {
+    model.zcur_cpl = cpl;
+    for (u8 opcode : {0x21, 0x23}) {
+      const u8 code[] = {0x44, 0x0F, opcode, 0xC0}; // REX.R would select DR8
+      ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code), 1), RUN_FAULTED);
+      ASSERT_EQ(model.zfault_vector, 6);
+      ASSERT_EQ(model.zGPR.data[0], 0x1234);
+      ASSERT_EQ(model.zDR0, 0x5678);
+    }
+    // Group 7 register forms with no instruction in this model. Some
+    // select extensions on other CPUs, so test the model in isolation.
+    for (u8 modrm : {0xD2, 0xDA, 0xFE}) {
+      const u8 code[] = {0x0F, 0x01, modrm};
+      ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code), 1), RUN_FAULTED);
+      ASSERT_EQ(model.zfault_vector, 6);
+    }
+  }
+  model.model_fini();
+}
+
 TEST(mov_cr0_read_write) {
   x86::Model model;
   init_model(model);
@@ -3311,6 +3337,7 @@ int main() {
 
   printf("\nPrivileged instruction tests:\n");
   run_test_mov_cr0_read_write();
+  run_test_invalid_system_register_encodings();
   run_test_mov_cr3_write();
   run_test_lgdt_sgdt();
   run_test_lidt_sidt();

@@ -378,6 +378,27 @@ void add_system_tests(std::vector<TestCase> &tests) {
       sys("sysretq then swapgs at CPL 3 (#GP)", layout(sysretq, {0x0F, 0x01, 0xF8}), s, to_cpl3, 13);
       sys("sysretq then clac at CPL 3 (#UD)", layout(sysretq, {0x0F, 0x01, 0xCA}), s, to_cpl3, 6);
       sys("sysretq then stac at CPL 3 (#UD)", layout(sysretq, {0x0F, 0x01, 0xCB}), s, to_cpl3, 6);
+
+      // At CPL 3 an invalid encoding still raises #UD. A valid encoding
+      // of a privileged instruction reaches the privilege check instead.
+      auto user_fault = [&](const char *name, std::vector<u8> code, int vec) {
+        sys(std::format("sysretq then {} at CPL 3", name), layout(sysretq, code), s, to_cpl3, vec);
+      };
+      user_fault("mov rax,cr1", {0x0F, 0x20, 0xC8}, 6);
+      user_fault("mov cr1,rax", {0x0F, 0x22, 0xC8}, 6);
+      user_fault("mov rax,cr5", {0x0F, 0x20, 0xE8}, 6);
+      user_fault("mov cr9,rax", {0x44, 0x0F, 0x22, 0xC8}, 6);
+      user_fault("mov rax,cr0", {0x0F, 0x20, 0xC0}, 13);
+      user_fault("mov cr8,rax", {0x44, 0x0F, 0x22, 0xC0}, 13);
+      user_fault("mov rax,dr0 with REX.R", {0x44, 0x0F, 0x21, 0xC0}, 6);
+      user_fault("mov dr0,rax with REX.R", {0x44, 0x0F, 0x23, 0xC0}, 6);
+      user_fault("mov r8,dr0 with REX.B", {0x41, 0x0F, 0x21, 0xC0}, 13);
+      user_fault("0f 01 d2", {0x0F, 0x01, 0xD2}, 6);
+      user_fault("f2 0f 01 d3", {0xF2, 0x0F, 0x01, 0xD3}, 6);
+      user_fault("lgdt [rax]", {0x0F, 0x01, 0x10}, 13);
+      user_fault("lidt [rax]", {0x0F, 0x01, 0x18}, 13);
+      user_fault("invlpg [rax]", {0x0F, 0x01, 0x38}, 13);
+
       // SYSRET in compatibility mode at CPL 3, where the manuals give
       // different vectors: "#UD The SYSRET instruction is not recognized in
       // compatibility mode" (SDM Vol.2B SYSRET 4-710); the APM's #GP(0) for

@@ -870,6 +870,29 @@ function exec_sysexit(pfx) = {
   }
 }
 
+// MOV CR and MOV DR ignore ModRM.mod. Decode the register number
+// before checking CPL: a reserved number raises #UD even at CPL 3.
+val decode_mov_cr : Prefixes -> (range(0, 15), gpr_idx)
+function decode_mov_cr(pfx) = {
+  let modrm = fetch(1);
+  let cr = unsigned(pfx.rex_r @ modrm[5..3]);
+  if cr == 1 | (cr >= 5 & cr != 8) then raise_UD();
+  if cur_cpl != 0 then raise_GP0();
+  (cr, unsigned(pfx.rex_b @ modrm[2..0]))
+}
+
+val decode_mov_dr : Prefixes -> (range(0, 7), gpr_idx)
+function decode_mov_dr(pfx) = {
+  let modrm = fetch(1);
+  let dr = unsigned(modrm[5..3]);
+  if pfx.rex_r == bitone then raise_UD();
+  if (dr == 4 | dr == 5) & CR4[3] == bitone then raise_UD();
+  if cur_cpl != 0 then raise_GP0();
+  general_detect_check();
+  vmx_exit_if_dr_access();
+  (dr, unsigned(pfx.rex_b @ modrm[2..0]))
+}
+
 val dispatch_2byte_gpr : (range(0, 255), Prefixes) -> unit
 function dispatch_2byte_gpr(op, pfx) = {
   // Descriptor-query/task-register instructions are not recognized in
@@ -1044,7 +1067,6 @@ function dispatch_2byte_gpr(op, pfx) = {
       let modrm = fetch(1);
       let modrm_val : range(0, 255) = unsigned(modrm);
       let reg_field : range(0, 7) = unsigned(modrm[5..3]);
-      let mod_field : range(0, 3) = unsigned(modrm[7..6]);
 
       match modrm_val {
         // 0F 01 D1: XSETBV — Write XCR (ECX selects register, EDX:EAX = value)
@@ -1218,9 +1240,9 @@ function dispatch_2byte_gpr(op, pfx) = {
             // regardless of REX.W (SDM: "In 64-bit mode, the instruction's
             // operand size is fixed at 8+2 bytes").
             2 => {
-              if cur_cpl != 0 then raise_GP0();
               match dest {
                 RM_mem(m) => {
+                  if cur_cpl != 0 then raise_GP0();
                   if cur_mode == LongMode then {
                     let d : bits(80) = read_mem(m);
                     GDTR_base = d[79..16];
@@ -1240,9 +1262,9 @@ function dispatch_2byte_gpr(op, pfx) = {
             // 0F 01 /3: LIDT m — Load IDTR (memory only, requires CPL=0)
             // Same operand-size semantics as LGDT.
             3 => {
-              if cur_cpl != 0 then raise_GP0();
               match dest {
                 RM_mem(m) => {
+                  if cur_cpl != 0 then raise_GP0();
                   if cur_mode == LongMode then {
                     let d : bits(80) = read_mem(m);
                     IDTR_base = d[79..16];
@@ -1298,9 +1320,9 @@ function dispatch_2byte_gpr(op, pfx) = {
 
             // 0F 01 /7: INVLPG m — Invalidate TLB Entry (memory only, requires CPL=0)
             7 => {
-              if cur_cpl != 0 then raise_GP0();
               match dest {
                 RM_mem(m) => {
+                  if cur_cpl != 0 then raise_GP0();
                   vmx_exit_if_invlpg(seg_linear(m, 1));
                   __tlb_flush()
                 },
@@ -1415,11 +1437,7 @@ function dispatch_2byte_gpr(op, pfx) = {
     // 0F 20: MOV reg, CRn — Read control register (requires CPL=0)
     // REX.R extends reg field to access CR8
     32 => {
-      if cur_cpl != 0 then raise_GP0();
-      let modrm = fetch(1);
-      let rex_r_eff : bit = if pfx.has_rex then pfx.rex_r else 0b0;
-      let cr_idx : range(0, 15) = unsigned(rex_r_eff @ modrm[5..3]);
-      let rm_idx : gpr_idx = unsigned(pfx.rex_b @ modrm[2..0]);
+      let (cr_idx, rm_idx) = decode_mov_cr(pfx);
       let cr_val : qword = match vmx_cr_read_shadow(cr_idx) {
         Some(shadow_val) => shadow_val,
         None() => match cr_idx {
@@ -1438,11 +1456,7 @@ function dispatch_2byte_gpr(op, pfx) = {
     // 0F 22: MOV CRn, reg — Write control register (requires CPL=0)
     // REX.R extends reg field to access CR8
     34 => {
-      if cur_cpl != 0 then raise_GP0();
-      let modrm = fetch(1);
-      let rex_r_eff : bit = if pfx.has_rex then pfx.rex_r else 0b0;
-      let cr_idx : range(0, 15) = unsigned(rex_r_eff @ modrm[5..3]);
-      let rm_idx : gpr_idx = unsigned(pfx.rex_b @ modrm[2..0]);
+      let (cr_idx, rm_idx) = decode_mov_cr(pfx);
       let cr_val : qword = v(rm_idx);
       vmx_exit_if_cr_write(cr_idx, cr_val);
       match cr_idx {
@@ -1504,13 +1518,7 @@ function dispatch_2byte_gpr(op, pfx) = {
     // CPL > 0 → #GP(0); DR7.GD → #DB before the access (§20.3.1.3).
     // Outside 64-bit mode the read returns the low 32 bits (§20.2.6).
     33 => {
-      let modrm = fetch(1);
-      let dr_idx : range(0, 7) = unsigned(modrm[5..3]);
-      if (dr_idx == 4 | dr_idx == 5) & CR4[3] == 0b1 then raise_UD();
-      if cur_cpl != 0 then raise_GP0();
-      general_detect_check();
-      vmx_exit_if_dr_access();
-      let rm_idx : gpr_idx = unsigned(pfx.rex_b @ modrm[2..0]);
+      let (dr_idx, rm_idx) = decode_mov_dr(pfx);
       let dr_val : qword = match dr_idx {
         0 => DR0,
         1 => DR1,
@@ -1533,13 +1541,7 @@ function dispatch_2byte_gpr(op, pfx) = {
     // BD, BS, BT) over fixed reserved bits; DR7 keeps its enable and
     // condition fields, bit 10 reads as 1 and the other reserved bits as 0.
     35 => {
-      let modrm = fetch(1);
-      let dr_idx : range(0, 7) = unsigned(modrm[5..3]);
-      if (dr_idx == 4 | dr_idx == 5) & CR4[3] == 0b1 then raise_UD();
-      if cur_cpl != 0 then raise_GP0();
-      general_detect_check();
-      vmx_exit_if_dr_access();
-      let rm_idx : gpr_idx = unsigned(pfx.rex_b @ modrm[2..0]);
+      let (dr_idx, rm_idx) = decode_mov_dr(pfx);
       let dr_val : qword = if cur_mode == LongMode then v(rm_idx) else zero_extend(v(32, rm_idx));
       let status_reg : bool = dr_idx >= 4;
       if status_reg & dr_val[63..32] != zeros() then raise_GP0();
