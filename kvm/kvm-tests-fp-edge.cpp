@@ -1,4 +1,4 @@
-#include "kvm-harness.h"
+#include "kvm-avx-encoder.h"
 
 void add_fp_edge_tests(std::vector<TestCase> &tests) {
   std::string cat;
@@ -1710,5 +1710,63 @@ void add_fp_edge_tests(std::vector<TestCase> &tests) {
         tests.push_back({"xchg ax,cx 16b", cat, {0x66, 0x91}, s, FL_ALL, 0x0, false});
       }
     }
+  }
+
+  // Check guest-visible status as well as the final MXCSR. Keep a
+  // pre-existing denormal flag set throughout each instruction.
+  cat = "SIMD arithmetic flags";
+  auto status = [&](const char *name, std::vector<u8> code, ArchState s) {
+    s.rdi = DATA_ADDR;
+    s.mxcsr = 0x1F82;
+    code.insert(code.end(), {0x0F, 0xAE, 0x1F});  // stmxcsr [rdi]
+    tests.push_back({name, cat, std::move(code), s});
+  };
+  {
+    ArchState s;
+    s.xmm[0] = xmm_from_u32(0x7F800000, 0xFF800000, 0, 0);
+    s.xmm[1] = xmm_from_f32(0, 1, 1, 1);
+    if (host_has(feature::SSE3))
+      status("haddps opposing infinities", {0xF2, 0x0F, 0x7C, 0xC1}, s);
+    if (host_has(feature::SSE4_1)) {
+      status("dpps skip inf times zero", {0x66, 0x0F, 0x3A, 0x40, 0xC1, 0x21}, s);
+      status("dpps compute inf times zero, no outputs", {0x66, 0x0F, 0x3A, 0x40, 0xC1, 0x10}, s);
+    }
+    if (host_has(feature::AVX)) {
+      status("vhaddps opposing infinities", {0xC5, 0xFB, 0x7C, 0xD1}, s);
+      status("vdpps skip inf times zero", {0xC4, 0xE3, 0x79, 0x40, 0xD1, 0x21}, s);
+      status("vdpps compute inf times zero, no outputs", {0xC4, 0xE3, 0x79, 0x40, 0xD1, 0x10}, s);
+    }
+  }
+  {
+    ArchState s;
+    s.xmm[1] = xmm_from_f32(1, 0, 1, 1);
+    s.xmm[2] = xmm_from_f32(0, 0, 1, 1);
+    if (host_has(feature::AVX))
+      status("vdivps invalid and divide by zero", {0xC5, 0xF0, 0x5E, 0xC2}, s);
+
+    Evex div{.LL = 2, .aaa = 1, .vvvv = 1, .rm = 2, .opcode = 0x5E};
+    s.kregs[1] = 1;
+    status("vdivps mask out invalid", div.encode_rr(), s);
+    s.kregs[1] = 2;
+    status("vdivps mask out divide by zero", div.encode_rr(), s);
+    s.kregs[1] = 3;
+    div.b = true;
+    status("vdivps embedded rounding suppresses both flags", div.encode_rr(), s);
+    // With a memory source the same bit broadcasts the zero at [rdi].
+    status("vdivps broadcast raises both flags", div.encode_rm_mem(), s);
+
+    Evex sqrt{.LL = 2, .aaa = 1, .z = true, .rm = 2, .opcode = 0x51};
+    s.xmm[2] = xmm_from_f32(-1, 2, 1, 1);
+    s.kregs[1] = 2;
+    status("vsqrtps inexact with negative lane disabled", sqrt.encode_rr(), s);
+  }
+  {
+    ArchState s;
+    s.xmm[1] = xmm_from_f64(1, 2);
+    s.xmm[2] = xmm_from_u64(0x7FF8000000000001, 0);
+    Evex min{.pp = 1, .W = true, .LL = 2, .vvvv = 1, .rm = 2, .opcode = 0x5D};
+    status("vminpd quiet NaN raises invalid", min.encode_rr(), s);
+    min.b = true;
+    status("vminpd SAE suppresses invalid", min.encode_rr(), s);
   }
 }
