@@ -252,6 +252,40 @@ TEST(fp16_conversion_status) {
   model.model_fini();
 }
 
+TEST(fp16_arithmetic_status) {
+  x86::Model model;
+  init_model(model);
+  model.zCR4 |= 1ULL << 18;  // OSXSAVE
+  model.zXCR0 = 0xE7;
+  const u16 a[32] = {0x3C00, 0, 0x3C00};
+  const u16 b[32] = {0x4000, 0, 0};
+  x86::bytes_to_bits(&model.zZMM.data[1], reinterpret_cast<const u8 *>(a), sizeof(a), 512);
+  x86::bytes_to_bits(&model.zZMM.data[2], reinterpret_cast<const u8 *>(b), sizeof(b), 512);
+
+  // VDIVPH xmm0{k1}, xmm1, xmm2. Select 1/2 alone, then 0/0 and 1/0.
+  const u8 div[] = {0x62, 0xF5, 0x74, 0x09, 0x5E, 0xC2};
+  model.z__ldmxcsr(0x1FA0);
+  model.zKREG.data[1] = 1;
+  ASSERT_EQ(run_code(model, 0x100000, div, sizeof(div), 1), RUN_OK);
+  ASSERT_EQ(model.z__stmxcsr(UNIT), 0x1FA0);
+  model.zKREG.data[1] = 6;
+  ASSERT_EQ(run_code(model, 0x100000, div, sizeof(div), 1), RUN_OK);
+  ASSERT_EQ(model.z__stmxcsr(UNIT), 0x1FA5);
+
+  // EVEX.b suppresses exceptions for VDIVPH zmm0, zmm1, zmm2, {rn-sae},
+  // but broadcasts the divisor for VDIVPH zmm0, zmm1, [rax]{1to32}.
+  const u8 sae[] = {0x62, 0xF5, 0x74, 0x18, 0x5E, 0xC2};
+  const u8 bcast[] = {0x62, 0xF5, 0x74, 0x58, 0x5E, 0x00};
+  model.z__ldmxcsr(0x1F80);
+  ASSERT_EQ(run_code(model, 0x100000, sae, sizeof(sae), 1), RUN_OK);
+  ASSERT_EQ(model.z__stmxcsr(UNIT), 0x1F80);
+  model.zGPR.data[0] = 0x110000;
+  model.phys_mem.write16(0x110000, 0);
+  ASSERT_EQ(run_code(model, 0x100000, bcast, sizeof(bcast), 1), RUN_OK);
+  ASSERT_EQ(model.z__stmxcsr(UNIT), 0x1F85);
+  model.model_fini();
+}
+
 TEST(mov_eax_imm32_hlt) {
   x86::Model model;
   init_model(model);
@@ -3481,6 +3515,7 @@ int main() {
   run_test_mov_eax_imm32_hlt();
   run_test_sse_exception_status();
   run_test_fp16_conversion_status();
+  run_test_fp16_arithmetic_status();
   run_test_mov_rax_imm64_hlt();
   run_test_add_rax_rbx_hlt();
   run_test_mem_store_load_hlt();

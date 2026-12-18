@@ -17,23 +17,28 @@ function evex_fp16_cvt_src(vl, src, pfx, eb) = {
 // Packed MIN/MAX support SAE. Other packed binary operations also
 // support embedded rounding. A scalar operation only tests mask bit 0.
 val evex_fp16_binop : (PackedBinOp, simd_idx, XRM, MandatoryPrefix, Prefixes) -> unit
-function evex_fp16_binop(op, dst, src, mp, pfx) = match mp {
-  MP_NONE => {
-    let sae_only = op == PB_FMin | op == PB_FMax;
-    let (eff_ll, saved) = if sae_only then (evex_sae_ll(pfx, src), __stmxcsr())
-                          else evex_begin_rc_xrm(pfx, src);
-    let vl = ll_to_vl(eff_ll);
-    let a = read_simd(vl, pfx.evex_vvvvv);
-    let b = evex_masked_src(vl, src, pfx, 16);
-    evex_write(dst, evex_wmask(pfx, vl / 16), packed_binop(op, 16, a, b));
-    if ~(sae_only) then evex_end_rc(saved)
-  },
-  MP_F3 => {
-    let a : xmmword = read_simd(pfx.evex_vvvvv);
-    let lo : word = packed_elem_op(op, a[15..0], evex_scalar_src(16, src, pfx));
-    evex_write_scalar_fp(dst, a[127..16] @ lo, pfx, 16)
-  },
-  _ => raise_UD(),
+function evex_fp16_binop(op, dst, src, mp, pfx) = {
+  let sae_only = op == PB_FMin | op == PB_FMax;
+  let (eff_ll, saved) = if sae_only then {
+    let _ = __take_fp_flags();
+    (evex_sae_ll(pfx, src), __stmxcsr())
+  } else evex_begin_rc_xrm(pfx, src);
+  match mp {
+    MP_NONE => {
+      let vl = ll_to_vl(eff_ll);
+      let a = read_simd(vl, pfx.evex_vvvvv);
+      let b = evex_masked_src(vl, src, pfx, 16);
+      evex_write(dst, evex_wmask(pfx, vl / 16), evex_packed_binop(op, 16, a, b, pfx))
+    },
+    MP_F3 => {
+      let a : xmmword = read_simd(pfx.evex_vvvvv);
+      let lo : word = packed_elem_op(op, a[15..0], evex_scalar_src(16, src, pfx));
+      evex_write_scalar_fp(dst, a[127..16] @ lo, pfx, 16)
+    },
+    _ => raise_UD(),
+  };
+  evex_end_rc(saved);
+  evex_commit_fp_flags(pfx, src)
 }
 
 // =========================================================================
@@ -231,15 +236,18 @@ function cfmaddcph_pair(s1_re, s1_im, s2_re, s2_im, a_re, a_im, conj) = {
     (fp_fnmadd(s1_im, s2_im, tmp_re), fp_fmadd(s1_re, s2_im, tmp_im))
 }
 
-val cfmaddcph : forall 'vl, 'vl in {128, 256, 512}. (bits('vl), bits('vl), bits('vl), bool) -> bits('vl)
-function cfmaddcph(src1, src2, acc, conj) = {
+val cfmaddcph : forall 'vl, 'vl in {128, 256, 512}. (bits('vl), bits('vl), bits('vl), bool, qword) -> bits('vl)
+function cfmaddcph(src1, src2, acc, conj, active) = {
   var r : bits('vl) = zeros();
+  var flags : bits(6) = zeros();
   foreach (i from 0 to ('vl / 32 - 1)) {
     let lo = i * 32;
     let (re, im) = cfmaddcph_pair(velem(16, src1, i*2), velem(16, src1, i*2+1), velem(16, src2, i*2), velem(16, src2, i*2+1), velem(16, acc, i*2), velem(16, acc, i*2+1), conj);
     r[(lo + 15)..lo] = re;
     r[(lo + 31)..(lo + 16)] = im;
+    flags = flags | evex_lane_flags(active[i])
   };
+  __put_fp_flags(flags);
   r
 }
 
@@ -254,15 +262,18 @@ function cfmulcph_pair(s1_re, s1_im, s2_re, s2_im, conj) = {
     (fp_fnmadd(s1_im, s2_im, tmp_re), fp_fmadd(s1_re, s2_im, tmp_im))
 }
 
-val cfmulcph : forall 'vl, 'vl in {128, 256, 512}. (bits('vl), bits('vl), bool) -> bits('vl)
-function cfmulcph(src1, src2, conj) = {
+val cfmulcph : forall 'vl, 'vl in {128, 256, 512}. (bits('vl), bits('vl), bool, qword) -> bits('vl)
+function cfmulcph(src1, src2, conj, active) = {
   var r : bits('vl) = zeros();
+  var flags : bits(6) = zeros();
   foreach (i from 0 to ('vl / 32 - 1)) {
     let lo = i * 32;
     let (re, im) = cfmulcph_pair(velem(16, src1, i*2), velem(16, src1, i*2+1), velem(16, src2, i*2), velem(16, src2, i*2+1), conj);
     r[(lo + 15)..lo] = re;
     r[(lo + 31)..(lo + 16)] = im;
+    flags = flags | evex_lane_flags(active[i])
   };
+  __put_fp_flags(flags);
   r
 }
 
@@ -301,13 +312,12 @@ function dispatch_evex_map5(opcode, pfx) = {
       let modrm = fetch(1);
       let dst = evex_reg_idx(modrm, pfx);
       let src = modrm_xrm_evex(modrm, pfx, evex_fp16_disp_n(mp, pfx));
+      let (eff_ll, saved) = evex_begin_rc_xrm(pfx, src);
       match mp {
         MP_NONE => {
-          let (eff_ll, saved) = evex_begin_rc_xrm(pfx, src);
           let vl = ll_to_vl(eff_ll);
           evex_write(dst, evex_wmask(pfx, vl / 16),
-                     packed_unop(PU_FSqrt, 16, evex_masked_src(vl, src, pfx, 16)));
-          evex_end_rc(saved)
+                     evex_packed_unop(PU_FSqrt, 16, evex_masked_src(vl, src, pfx, 16), pfx))
         },
         MP_F3 => {
           // VSQRTSH: scalar FP16 square root (lowest 16 bits)
@@ -316,7 +326,9 @@ function dispatch_evex_map5(opcode, pfx) = {
           evex_write_scalar_fp(dst, src1[127..16] @ r, pfx, 16)
         },
         _ => raise_UD(),
-      }
+      };
+      evex_end_rc(saved);
+      evex_commit_fp_flags(pfx, src)
     },
 
     // MAP5 0x58: VADDPH/VADDSH
@@ -847,66 +859,40 @@ function dispatch_evex_map5(opcode, pfx) = {
 // EVEX MAP6 dispatch — FP16 FMA and special operations (66 prefix, W=0)
 // =========================================================================
 
-// FP16 FMA element-wise helpers
-// EVEX FP16 packed FMADDSUB/FMSUBADD helper
-val evex_exec_fmaddsub16_packed : (bool, FMAOrder, Prefixes) -> unit
-function evex_exec_fmaddsub16_packed(is_addsub, order, pfx) = {
-  let modrm = fetch(1);
-  let dst = evex_reg_idx(modrm, pfx);
-  let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n_fp16(pfx));
+val evex_exec_fma16_lanes : (PackedTernaryOp, PackedTernaryOp, FMAOrder, Prefixes) -> unit
+function evex_exec_fma16_lanes(even_op, odd_op, order, pfx) = {
+  let (dst, src) = fetch_modrm_evex(pfx, evex_full_disp_n_fp16(pfx));
   let (eff_ll, saved) = evex_begin_rc_xrm(pfx, src);
   let vl = ll_to_vl(eff_ll);
   let d = read_simd(vl, dst);
   let v = read_simd(vl, pfx.evex_vvvvv);
   let r = evex_masked_src(vl, src, pfx, 16);
   let mask = evex_wmask(pfx, vl / 16);
-  match order {
-    FMA_132 => evex_write(dst, mask, if is_addsub then avx_fmaddsub(16, d, r, v) else avx_fmsubadd(16, d, r, v)),
-    FMA_213 => evex_write(dst, mask, if is_addsub then avx_fmaddsub(16, v, d, r) else avx_fmsubadd(16, v, d, r)),
-    FMA_231 => evex_write(dst, mask, if is_addsub then avx_fmaddsub(16, v, r, d) else avx_fmsubadd(16, v, r, d)),
-  };
-  evex_end_rc(saved)
+  evex_write(dst, mask, evex_packed_fma(16, evex_kmask64(pfx), even_op, odd_op, order, d, v, r));
+  evex_end_rc(saved);
+  evex_commit_fp_flags(pfx, src)
 }
 
-// EVEX FP16 scalar FMA helper
+val evex_exec_fmaddsub16_packed : (bool, FMAOrder, Prefixes) -> unit
+function evex_exec_fmaddsub16_packed(is_addsub, order, pfx) =
+  if is_addsub then evex_exec_fma16_lanes(PT_FMSub, PT_FMAdd, order, pfx)
+  else evex_exec_fma16_lanes(PT_FMAdd, PT_FMSub, order, pfx)
+
+val evex_exec_fma16_packed : (PackedTernaryOp, FMAOrder, Prefixes) -> unit
+function evex_exec_fma16_packed(op, order, pfx) =
+  evex_exec_fma16_lanes(op, op, order, pfx)
+
+// Scalar FMA keeps DEST[127:16] unlike the two-source scalar operations.
 val evex_exec_fma16_scalar : (PackedTernaryOp, FMAOrder, Prefixes) -> unit
 function evex_exec_fma16_scalar(op, order, pfx) = {
-  let modrm = fetch(1);
-  let dst = evex_reg_idx(modrm, pfx);
-  let src = modrm_xrm_evex(modrm, pfx, 2);
-  let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-  let d : word = read_simd(128, dst)[15..0];
-  let result : word = {
-    let r : word = evex_scalar_src(16, src, pfx);
-    match order {
-      FMA_132 => packed_ternary_elem(op, d, r, src1[15..0]),
-      FMA_213 => packed_ternary_elem(op, src1[15..0], d, r),
-      FMA_231 => packed_ternary_elem(op, src1[15..0], r, d),
-    }
-  };
-  // Scalar FMA keeps DEST[127:16] (unlike the two-source scalar ops,
-  // which take the upper bits from src1).
-  evex_write_scalar_fp(dst, read_simd(128, dst)[127..16] @ result, pfx, 16)
-}
-
-// EVEX FP16 packed FMA helper: decode, apply packed ternary op with {er}
-val evex_exec_fma16_packed : (PackedTernaryOp, FMAOrder, Prefixes) -> unit
-function evex_exec_fma16_packed(op, order, pfx) = {
-  let modrm = fetch(1);
-  let dst = evex_reg_idx(modrm, pfx);
-  let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n_fp16(pfx));
-  let (eff_ll, saved) = evex_begin_rc_xrm(pfx, src);
-  let vl = ll_to_vl(eff_ll);
-  let d = read_simd(vl, dst);
-  let v = read_simd(vl, pfx.evex_vvvvv);
-  let r = evex_masked_src(vl, src, pfx, 16);
-  let mask = evex_wmask(pfx, vl / 16);
-  match order {
-    FMA_132 => evex_write(dst, mask, packed_ternop(op, 16, d, r, v)),
-    FMA_213 => evex_write(dst, mask, packed_ternop(op, 16, v, d, r)),
-    FMA_231 => evex_write(dst, mask, packed_ternop(op, 16, v, r, d)),
-  };
-  evex_end_rc(saved)
+  let (dst, src) = fetch_modrm_evex(pfx, 2);
+  let (_, saved) = evex_begin_rc_xrm(pfx, src);
+  let v : xmmword = read_simd(pfx.evex_vvvvv);
+  let d : xmmword = read_simd(dst);
+  let result : word = evex_fma_elem(op, order, d[15..0], v[15..0], evex_scalar_src(16, src, pfx));
+  evex_write_scalar_fp(dst, d[127..16] @ result, pfx, 16);
+  evex_end_rc(saved);
+  evex_commit_fp_flags(pfx, src)
 }
 
 val dispatch_evex_map6 : (byte, Prefixes) -> unit
@@ -992,8 +978,10 @@ function dispatch_evex_map6(opcode, pfx) = {
       let (eff_ll, saved) = evex_begin_rc_xrm(pfx, src);
       let vl = ll_to_vl(eff_ll);
       evex_write(dst, evex_wmask(pfx, vl / 16),
-                 packed_binop(PB_FPScalef, 16, read_simd(vl, pfx.evex_vvvvv), evex_masked_src(vl, src, pfx, 16)));
-      evex_end_rc(saved)
+                 evex_packed_binop(PB_FPScalef, 16, read_simd(vl, pfx.evex_vvvvv),
+                                   evex_masked_src(vl, src, pfx, 16), pfx));
+      evex_end_rc(saved);
+      evex_commit_fp_flags(pfx, src)
     },
 
     // MAP6 0x2D: VSCALEFSH (66, W=0)
@@ -1003,8 +991,11 @@ function dispatch_evex_map6(opcode, pfx) = {
       let dst = evex_reg_idx(modrm, pfx);
       let src = modrm_xrm_evex(modrm, pfx, 2);
       let src1 : xmmword = read_simd(pfx.evex_vvvvv);
+      let (_, saved) = evex_begin_rc_xrm(pfx, src);
       let r : word = fp_scalef(src1[15..0], evex_scalar_src(16, src, pfx));
-      evex_write_scalar_fp(dst, src1[127..16] @ r, pfx, 16)
+      evex_write_scalar_fp(dst, src1[127..16] @ r, pfx, 16);
+      evex_end_rc(saved);
+      evex_commit_fp_flags(pfx, src)
     },
 
     // MAP6 0x42: VGETEXPPH (66, W=0)
@@ -1013,9 +1004,11 @@ function dispatch_evex_map6(opcode, pfx) = {
       let modrm = fetch(1);
       let dst = evex_reg_idx(modrm, pfx);
       let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n_fp16(pfx));
+      let _ = __take_fp_flags();
       let vl = ll_to_vl(evex_sae_ll(pfx, src));  // {sae}
       evex_write(dst, evex_wmask(pfx, vl / 16),
-                 packed_unop(PU_FPGetexp, 16, evex_masked_src(vl, src, pfx, 16)))
+                 evex_packed_unop(PU_FPGetexp, 16, evex_masked_src(vl, src, pfx, 16), pfx));
+      evex_commit_fp_flags(pfx, src)
     },
 
     // MAP6 0x43: VGETEXPSH (66, W=0)
@@ -1025,8 +1018,10 @@ function dispatch_evex_map6(opcode, pfx) = {
       let dst = evex_reg_idx(modrm, pfx);
       let src = modrm_xrm_evex(modrm, pfx, 2);
       let src1 : xmmword = read_simd(pfx.evex_vvvvv);
+      let _ = __take_fp_flags();
       let r : word = fp_getexp(evex_scalar_src(16, src, pfx));
-      evex_write_scalar_fp(dst, src1[127..16] @ r, pfx, 16)
+      evex_write_scalar_fp(dst, src1[127..16] @ r, pfx, 16);
+      evex_commit_fp_flags(pfx, src)
     },
 
     // MAP6 0x4C: VRCPPH (66, W=0)
@@ -1137,16 +1132,19 @@ function dispatch_evex_map6(opcode, pfx) = {
       let a = read_simd(vl, pfx.evex_vvvvv);
       let b = evex_masked_src(vl, src, pfx, 32);
       let conj = mp == MP_F2;
-      let r = if op == 86 then cfmaddcph(a, b, read_simd(vl, dst), conj)
-              else cfmulcph(a, b, conj);
+      let active = evex_kmask64(pfx);
+      let r = if op == 86 then cfmaddcph(a, b, read_simd(vl, dst), conj, active)
+              else cfmulcph(a, b, conj, active);
       evex_write(dst, evex_wmask(pfx, vl / 32), r);
-      evex_end_rc(saved)
+      evex_end_rc(saved);
+      evex_commit_fp_flags(pfx, src)
     },
 
     // MAP6 57/D7: VFMADDCSH / VFMULCSH and their conjugates.
     op if op == 87 | op == 215 => {
       if pfx.vex_w | (mp != MP_F2 & mp != MP_F3) then raise_UD();
       let (dst, src) = fetch_modrm_evex(pfx, 4);
+      let (_, saved) = evex_begin_rc_xrm(pfx, src);
       let a : xmmword = read_simd(pfx.evex_vvvvv);
       let lo : dword = {
         let b : dword = evex_scalar_src(32, src, pfx);
@@ -1157,7 +1155,9 @@ function dispatch_evex_map6(opcode, pfx) = {
         } else cfmulcph_pair(a[15..0], a[31..16], b[15..0], b[31..16], conj);
         im @ re
       };
-      evex_write_scalar_fp(dst, a[127..32] @ lo, pfx, 32)
+      evex_write_scalar_fp(dst, a[127..32] @ lo, pfx, 32);
+      evex_end_rc(saved);
+      evex_commit_fp_flags(pfx, src)
     },
 
     _ => raise_UD(),

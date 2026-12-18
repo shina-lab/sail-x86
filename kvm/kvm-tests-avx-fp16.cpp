@@ -7,11 +7,7 @@
 //
 // The AMD development host has no FP16, so the harness skips this category
 // there (CPUID.(7,0):EDX[23]); the templates were run against an Intel Xeon
-// Platinum 8562Y+ (Emerald Rapids).  Inputs are chosen so that the exact
-// result is representable in binary16: the model computes FP16 arithmetic
-// in the host's float and rounds once at the end, which agrees with a
-// single rounding of the exact result only when no double rounding can
-// occur.
+// Platinum 8562Y+ (Emerald Rapids).
 
 namespace {
 
@@ -96,6 +92,52 @@ const char *const vl_name[] = {"xmm", "ymm", "zmm"};
 
 void add_avx_fp16_tests(std::vector<TestCase> &tests) {
   std::string cat = "AVX-512 FP16";
+
+  // @@BLOCK fp16_exceptions
+  // Select 1/2 alone, 0/0 and 1/0, or tiny operands and results.
+  // The FP16 subnormals must survive both DAZ and FTZ.
+  {
+    ArchState s;
+    s.mxcsr = 0x9FC0;
+    const u16 a[] = {0x3C00, 0, 0x3C00, 1, 0x0400, 0x0400, 0x7BFF, 1};
+    const u16 b[] = {0x4000, 0, 0, 0x4000, 0x4000, 0x4200, 0x3800, 0};
+    memcpy(s.xmm[1].q, a, sizeof(a));
+    memcpy(s.xmm[2].q, b, sizeof(b));
+    Evex e; e.mm = 5; e.opcode = 0x5E; e.vvvv = 1; e.rm = 2; e.aaa = 1;
+    for (u32 mask : {1, 6, 8, 16, 32, 64, 128}) {
+      auto name = std::format("VDIVPH exceptions mask={:#x}", mask);
+      tests.push_back({name, cat, concat(set_kmask(mask), e.encode_rr()), s, FL_ALL, 0x7, false});
+    }
+    e.b = true; e.aaa = 0;
+    tests.push_back({"VDIVPH exceptions {rn-sae}", cat, e.encode_rr(), s, FL_ALL, 0x7, false});
+  }
+
+  // Exercise the two sides of a binary16 rounding midpoint. Converting
+  // through binary32 would lose the low bit and produce a tie.
+  for (u32 rc = 0; rc < 4; ++rc) {
+    ArchState s;
+    s.mxcsr = 0x1F80 | (rc << 13);
+    s.xmm[1].q[0] = 0x3FF0020000000001ULL;
+    s.xmm[1].q[1] = 0xBFF005FFFFFFFFFFULL;
+    Evex e; e.mm = 5; e.pp = 1; e.opcode = 0x5A; e.W = true; e.rm = 1;
+    auto name = std::format("VCVTPD2PH near ties RC={}", rc);
+    tests.push_back({name, cat, e.encode_rr(), s, FL_ALL, 0x3, false});
+
+    // In the first lane, RN produces 0xC373. A binary32 FMA followed
+    // by conversion to binary16 would yield 0xC372. Also check the
+    // sign of zero after cancellation and a finite overflowing product.
+    const u16 a[] = {0x1992, 0x3C00, 0x7BFF, 0x0400};
+    const u16 b[] = {0xE559, 0x3C00, 0x4000, 0x0400};
+    const u16 c[] = {0x87C2, 0xBC00, 0, 0};
+    s.xmm[1] = {};
+    memcpy(s.xmm[0].q, a, sizeof(a));
+    memcpy(s.xmm[1].q, b, sizeof(b));
+    memcpy(s.xmm[2].q, c, sizeof(c));
+    e.mm = 6; e.opcode = 0xA8; e.W = false; e.vvvv = 1; e.rm = 2;
+    name = std::format("VFMADD213PH single rounding RC={}", rc);
+    tests.push_back({name, cat, e.encode_rr(), s, FL_ALL, 0x7, false});
+  }
+  // @@END
 
   // @@BLOCK packed_arith
   // Packed binary arithmetic, EVEX.NP.MAP5.W0: VADDPH 58, VMULPH 59,

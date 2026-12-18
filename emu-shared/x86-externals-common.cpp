@@ -1456,154 +1456,6 @@ u64 Model::z__f64_fixupimm(u64 dst, u64 src1, u64 src2, u64 imm) {
 // IEEE 754 half-precision (f16) operations — AVX-512 FP16
 // =========================================================================
 
-// FP16 DAZ: flush denormal FP16 inputs to ±0
-static inline u64 f16_daz_bits(u64 a, u32 mxcsr) {
-  if (!(mxcsr & 0x0040))
-    return a;
-  u16 bits = (u16)a;
-  if ((bits & 0x7C00) == 0 && (bits & 0x03FF) != 0)
-    return bits & 0x8000;
-  return a;
-}
-
-// FP16 FTZ: flush denormal FP16 result to ±0
-static inline _Float16 f16_ftz(_Float16 f, u32 mxcsr) {
-  if (!(mxcsr & 0x8000))
-    return f;
-  u16 bits;
-  memcpy(&bits, &f, 2);
-  if ((bits & 0x7C00) == 0 && (bits & 0x03FF) != 0) {
-    bits &= 0x8000;
-    memcpy(&f, &bits, 2);
-  }
-  return f;
-}
-
-// Intel NaN propagation for f16: SRC1 (a) priority
-static bool f16_nan_prop(u64 a, u64 b, u64 *out) {
-  u16 ua = (u16)a;
-  u16 ub = (u16)b;
-  bool a_nan = ((ua & 0x7C00) == 0x7C00) && ((ua & 0x03FF) != 0);
-  bool b_nan = ((ub & 0x7C00) == 0x7C00) && ((ub & 0x03FF) != 0);
-  if (!a_nan && !b_nan)
-    return false;
-  *out = a_nan ? (ua | 0x0200) : (ub | 0x0200);  // quiet NaN bit
-  return true;
-}
-
-static inline u16 f16_arith(u64 a_bits, u64 b_bits, u32 mxcsr,
-                             float (*op)(float, float)) {
-  a_bits = f16_daz_bits(a_bits, mxcsr);
-  b_bits = f16_daz_bits(b_bits, mxcsr);
-  // Convert FP16 to float
-  _Float16 ha, hb;
-  u16 ua = (u16)a_bits, ub = (u16)b_bits;
-  memcpy(&ha, &ua, 2);
-  memcpy(&hb, &ub, 2);
-  float fa = (float)ha, fb = (float)hb;
-  set_rounding((mxcsr >> 13) & 3);
-  float fr = op(fa, fb);
-  // Convert back to FP16
-  _Float16 hr = (_Float16)fr;
-  hr = f16_ftz(hr, mxcsr);
-  u16 r;
-  memcpy(&r, &hr, 2);
-  return r;
-}
-
-u64 Model::z__f16_add(u64 a, u64 b) {
-  u64 nr;
-  if (f16_nan_prop(a, b, &nr)) return nr;
-  return f16_arith(a, b, mxcsr_state.mxcsr,
-                   [](float a, float b) { return a + b; });
-}
-
-u64 Model::z__f16_sub(u64 a, u64 b) {
-  u64 nr;
-  if (f16_nan_prop(a, b, &nr)) return nr;
-  return f16_arith(a, b, mxcsr_state.mxcsr,
-                   [](float a, float b) { return a - b; });
-}
-
-u64 Model::z__f16_mul(u64 a, u64 b) {
-  u64 nr;
-  if (f16_nan_prop(a, b, &nr)) return nr;
-  return f16_arith(a, b, mxcsr_state.mxcsr,
-                   [](float a, float b) { return a * b; });
-}
-
-u64 Model::z__f16_div(u64 a, u64 b) {
-  u64 nr;
-  if (f16_nan_prop(a, b, &nr)) return nr;
-  return f16_arith(a, b, mxcsr_state.mxcsr,
-                   [](float a, float b) { return a / b; });
-}
-
-u64 Model::z__f16_sqrt(u64 a) {
-  a = f16_daz_bits(a, mxcsr_state.mxcsr);
-  _Float16 ha;
-  u16 ua = (u16)a;
-  memcpy(&ha, &ua, 2);
-  float fa = (float)ha;
-  SYNC_MXCSR_RC();
-  float fr = sqrtf(fa);
-  _Float16 hr = (_Float16)fr;
-  hr = f16_ftz(hr, mxcsr_state.mxcsr);
-  u16 r;
-  memcpy(&r, &hr, 2);
-  return r;
-}
-
-// A strict comparison selects the second operand on equality or NaN.
-// Return its original bits so that even a signaling NaN is unchanged.
-static u16 f16_minmax(u16 a, u16 b, bool maximum) {
-  _Float16 ha, hb;
-  memcpy(&ha, &a, 2);
-  memcpy(&hb, &b, 2);
-  return (maximum ? ha > hb : ha < hb) ? a : b;
-}
-
-u64 Model::z__f16_min(u64 a, u64 b) {
-  return f16_minmax(a, b, false);
-}
-
-u64 Model::z__f16_max(u64 a, u64 b) {
-  return f16_minmax(a, b, true);
-}
-
-// FP16 FMA
-static u64 f16_fma(FmaOp op, u64 a, u64 b, u64 c, u32 mxcsr) {
-  u64 nan;
-  if (f16_nan_prop(a, b, &nan) || f16_nan_prop(c, 0, &nan))
-    return nan;
-  a = f16_daz_bits(a, mxcsr);
-  b = f16_daz_bits(b, mxcsr);
-  c = f16_daz_bits(c, mxcsr);
-  _Float16 ha, hb, hc;
-  u16 ua = (u16)a, ub = (u16)b, uc = (u16)c;
-  memcpy(&ha, &ua, 2); memcpy(&hb, &ub, 2); memcpy(&hc, &uc, 2);
-  set_rounding((mxcsr >> 13) & 3);
-  float fr = fma_with_signs(op, (float)ha, (float)hb, (float)hc);
-  _Float16 hr = f16_ftz((_Float16)fr, mxcsr);
-  u16 r; memcpy(&r, &hr, 2); return r;
-}
-
-u64 Model::z__f16_fmadd(u64 a, u64 b, u64 c) {
-  return f16_fma(FmaOp::Add, a, b, c, mxcsr_state.mxcsr);
-}
-
-u64 Model::z__f16_fmsub(u64 a, u64 b, u64 c) {
-  return f16_fma(FmaOp::Sub, a, b, c, mxcsr_state.mxcsr);
-}
-
-u64 Model::z__f16_fnmadd(u64 a, u64 b, u64 c) {
-  return f16_fma(FmaOp::NegAdd, a, b, c, mxcsr_state.mxcsr);
-}
-
-u64 Model::z__f16_fnmsub(u64 a, u64 b, u64 c) {
-  return f16_fma(FmaOp::NegSub, a, b, c, mxcsr_state.mxcsr);
-}
-
 // Round sig * 2^-shift to an integral magnitude. A conversion to a
 // smaller format rounds exactly once, even for 64-bit integer operands.
 static u64 f16_round(u64 sig, int shift, bool negative, int rc, bool &inexact) {
@@ -1773,33 +1625,166 @@ u64 Model::z__f16_to_f64(u64 a) { return widen_f16<11, 52>(mxcsr_state, a); }
 u64 Model::z__f32_to_f16(u64 a) { return narrow_to_f16<8, 23>(mxcsr_state, a); }
 u64 Model::z__f64_to_f16(u64 a) { return narrow_to_f16<11, 52>(mxcsr_state, a); }
 
-// FP16 special operations
-u64 Model::z__f16_scalef(u64 a, u64 b) {
-  _Float16 ha, hb; u16 ua = (u16)a, ub = (u16)b;
-  memcpy(&ha, &ua, 2); memcpy(&hb, &ub, 2);
-  float fa = (float)ha, fb = (float)hb;
-  SYNC_MXCSR_RC();
-  // SDM VSCALEFPH: DEST := SRC1 * POW(2, Floor(SRC2)).
-  float fr = fa * exp2f(floorf(fb));
-  _Float16 hr = f16_ftz((_Float16)fr, mxcsr_state.mxcsr);
-  u16 r; memcpy(&r, &hr, 2); return r;
+// FP16 operands and results are independent of MXCSR.DAZ and FTZ.
+// A finite operand is (-1)^negative * sig * 2^exp. Keeping this exact
+// avoids the double rounding of a half result via binary32.
+struct Half {
+  u16 bits;
+  explicit Half(u64 x) : bits(x) {}
+  bool negative() const { return bits >> 15; }
+  u16 abs() const { return bits & 0x7FFF; }
+  bool zero() const { return abs() == 0; }
+  bool denormal() const { return abs() > 0 && abs() < 0x400; }
+  bool inf() const { return abs() == 0x7C00; }
+  bool nan() const { return abs() > 0x7C00; }
+  bool snan() const { return nan() && !(bits & 0x200); }
+  u64 sig() const { return (bits & 1023) | (abs() >= 1024 ? 1024 : 0); }
+  int exp() const { return std::max(1, abs() >> 10) - 25; }
+};
+
+static u16 f16_invalid(MXCSRState &env) {
+  env.pending_flags |= 1;
+  return 0xFE00;
 }
 
-u64 Model::z__f16_getexp(u64 a) {
-  u16 ua = (u16)a;
-  _Float16 ha; memcpy(&ha, &ua, 2);
-  float fa = (float)ha;
-  if (__builtin_isnan(fa) || __builtin_isinf(fa)) {
-    u16 r;
-    if (__builtin_isnan(fa)) r = ua | 0x0200;  // QNaN
-    else { r = 0x7C00; }  // +Inf
-    return r;
+// Quiet the first NaN, but detect signaling NaNs in any position.
+static u16 f16_nan(MXCSRState &env, Half a, Half b = Half(0), Half c = Half(0)) {
+  if (a.snan() || b.snan() || c.snan()) env.pending_flags |= 1;
+  return (a.nan() ? a : b.nan() ? b : c).bits | 0x200;
+}
+
+static u16 f16_fma(MXCSRState &env, FmaOp op, Half a, Half b, Half c) {
+  if (a.nan() || b.nan() || c.nan()) return f16_nan(env, a, b, c);
+  bool negative = a.negative() != b.negative();
+  negative ^= op == FmaOp::NegAdd || op == FmaOp::NegSub;
+  bool sub = c.negative() ^ (op == FmaOp::Sub || op == FmaOp::NegSub);
+  if ((a.inf() && b.zero()) || (b.inf() && a.zero()) ||
+      ((a.inf() || b.inf()) && c.inf() && negative != sub))
+    return f16_invalid(env);
+  if (a.denormal() || b.denormal() || c.denormal()) env.pending_flags |= 2;
+  if (a.inf() || b.inf()) return negative ? 0xFC00 : 0x7C00;
+  if (c.inf()) return sub ? 0xFC00 : 0x7C00;
+
+  // Product and addend together fit 64 bits. At the widest separation
+  // c is at most 2047 * 2^5 and the product has 22 bits at exponent -48.
+  int prod_exp = a.exp() + b.exp();
+  int exp = std::min(prod_exp, c.exp());
+  u64 product = (a.sig() * b.sig()) << (prod_exp - exp);
+  u64 addend = c.sig() << (c.exp() - exp);
+  if (negative == sub) return f16_pack(env, negative, product + addend, exp);
+  if (product == addend) return (env.mxcsr & 0x6000) == 0x2000 ? 0x8000 : 0;
+  if (product > addend) return f16_pack(env, negative, product - addend, exp);
+  return f16_pack(env, sub, addend - product, exp);
+}
+
+u64 Model::z__f16_fmadd(u64 a, u64 b, u64 c) {
+  return f16_fma(mxcsr_state, FmaOp::Add, Half(a), Half(b), Half(c));
+}
+
+u64 Model::z__f16_fmsub(u64 a, u64 b, u64 c) {
+  return f16_fma(mxcsr_state, FmaOp::Sub, Half(a), Half(b), Half(c));
+}
+
+u64 Model::z__f16_fnmadd(u64 a, u64 b, u64 c) {
+  return f16_fma(mxcsr_state, FmaOp::NegAdd, Half(a), Half(b), Half(c));
+}
+
+u64 Model::z__f16_fnmsub(u64 a, u64 b, u64 c) {
+  return f16_fma(mxcsr_state, FmaOp::NegSub, Half(a), Half(b), Half(c));
+}
+
+u64 Model::z__f16_add(u64 a, u64 b) {
+  return z__f16_fmadd(a, 0x3C00, b);
+}
+
+u64 Model::z__f16_sub(u64 a, u64 b) {
+  return z__f16_fmsub(a, 0x3C00, b);
+}
+
+u64 Model::z__f16_mul(u64 a, u64 b) {
+  // A zero addend with the product's sign preserves signed zero.
+  return z__f16_fmadd(a, b, (a ^ b) & 0x8000);
+}
+
+u64 Model::z__f16_div(u64 x, u64 y) {
+  Half a(x), b(y);
+  if (a.nan() || b.nan()) return f16_nan(mxcsr_state, a, b);
+  if ((a.zero() && b.zero()) || (a.inf() && b.inf())) return f16_invalid(mxcsr_state);
+  u16 sign = (x ^ y) & 0x8000;
+  if (b.zero()) {
+    if (!a.inf()) mxcsr_state.pending_flags |= 4;
+    return sign | 0x7C00;
   }
-  if (fa == 0.0f) return ua & 0x8000 ? 0xFC00 : 0xFC00;  // -Inf
-  int exp;
-  frexpf(fa, &exp);
-  _Float16 hr = (_Float16)(exp - 1);
-  u16 r; memcpy(&r, &hr, 2); return r;
+  if (a.denormal() || b.denormal()) mxcsr_state.pending_flags |= 2;
+  if (a.inf()) return sign | 0x7C00;
+  if (b.inf() || a.zero()) return sign;
+  // Keep at least 21 quotient bits. Fold any further nonzero bits into
+  // the low bit so that even an exact halfway case rounds correctly.
+  u64 num = a.sig() << 32;
+  u64 q = num / b.sig() | (num % b.sig() != 0);
+  return f16_pack(mxcsr_state, sign != 0, q, a.exp() - b.exp() - 32);
+}
+
+u64 Model::z__f16_sqrt(u64 x) {
+  Half a(x);
+  if (a.nan()) return f16_nan(mxcsr_state, a);
+  if (a.zero()) return a.bits;
+  if (a.negative()) return f16_invalid(mxcsr_state);
+  if (a.inf()) return a.bits;
+  if (a.denormal()) mxcsr_state.pending_flags |= 2;
+  // Use an even exponent and a 44-bit radicand. The exact integer
+  // square root and a remainder bit suffice for all rounding modes.
+  int shift = 32 + (a.exp() & 1);
+  u64 n = a.sig() << shift;
+  u64 root = 0;
+  for (u64 bit = 1ULL << 21; bit; bit >>= 1) {
+    u64 next = root | bit;
+    if (next * next <= n) root = next;
+  }
+  root |= root * root != n;
+  return f16_pack(mxcsr_state, false, root, (a.exp() - shift) / 2);
+}
+
+static u16 f16_minmax(MXCSRState &env, Half a, Half b, bool maximum) {
+  if (a.nan() || b.nan()) {
+    env.pending_flags |= 1;
+    return b.bits;  // Preserve even a signaling NaN in operand two.
+  }
+  if (a.denormal() || b.denormal()) env.pending_flags |= 2;
+  int x = a.negative() ? -a.abs() : a.abs();
+  int y = b.negative() ? -b.abs() : b.abs();
+  return (maximum ? x > y : x < y) ? a.bits : b.bits;
+}
+
+u64 Model::z__f16_min(u64 a, u64 b) {
+  return f16_minmax(mxcsr_state, Half(a), Half(b), false);
+}
+
+u64 Model::z__f16_max(u64 a, u64 b) {
+  return f16_minmax(mxcsr_state, Half(a), Half(b), true);
+}
+
+u64 Model::z__f16_scalef(u64 x, u64 y) {
+  Half a(x), b(y);
+  if (b.inf() && a.nan() && !a.snan()) return b.negative() ? 0 : 0x7C00;
+  if (a.nan() || b.nan()) return f16_nan(mxcsr_state, a, b);
+  if (b.inf() && (b.negative() ? a.inf() : a.zero())) return f16_invalid(mxcsr_state);
+  if (a.denormal() || b.denormal()) mxcsr_state.pending_flags |= 2;
+  if (b.inf()) return (x & 0x8000) | (b.negative() ? 0 : 0x7C00);
+  if (a.zero() || a.inf()) return a.bits;
+  bool inexact = false;
+  int scale = f16_round(b.sig(), -b.exp(), b.negative(), 1, inexact);  // floor
+  if (b.negative()) scale = -scale;
+  return f16_pack(mxcsr_state, a.negative(), a.sig(), a.exp() + scale);
+}
+
+u64 Model::z__f16_getexp(u64 x) {
+  Half a(x);
+  if (a.nan()) return f16_nan(mxcsr_state, a);
+  if (a.zero()) return 0xFC00;
+  if (a.inf()) return 0x7C00;
+  if (a.denormal()) mxcsr_state.pending_flags |= 2;
+  return integer_to_f16(mxcsr_state, a.exp() + int(std::bit_width(a.sig())) - 1);
 }
 
 u64 Model::z__f16_rcp(u64 a) {
