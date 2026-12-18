@@ -299,25 +299,24 @@ function dispatch_vex_0f_fp(op, pfx) = {
       MP_F3 => {
         if vex_gpr_size(pfx) == 64 then {
           let x : qword = v(src);
-          write_simd(128, dst, src1[127..32] @ __int64_to_f32(x));
+          write_vex_fp(128, dst, src1[127..32] @ __int64_to_f32(x));
         } else {
           let x : dword = v(src);
-          write_simd(128, dst, src1[127..32] @ __int32_to_f32(x));
+          write_vex_fp(128, dst, src1[127..32] @ __int32_to_f32(x));
         }
       },
       // VCVTSI2SD xmm1, xmm2, r/m32
       MP_F2 => {
         if vex_gpr_size(pfx) == 64 then {
           let x : qword = v(src);
-          write_simd(128, dst, src1[127..64] @ __int64_to_f64(x));
+          write_vex_fp(128, dst, src1[127..64] @ __int64_to_f64(x));
         } else {
           let x : dword = v(src);
-          write_simd(128, dst, src1[127..64] @ __int32_to_f64(x));
+          write_vex_fp(128, dst, src1[127..64] @ __int32_to_f64(x));
         }
       },
       _ => raise_UD(),
-    };
-    commit_sse_fp_flags()
+    }
   },
 
   // 0F 2B: VMOVNTPS/VMOVNTPD m, xmm/ymm (non-temporal store; we treat as regular store)
@@ -349,14 +348,13 @@ function dispatch_vex_0f_fp(op, pfx) = {
     let _ = __take_fp_flags();
     match mp {
       MP_F3 => { let src : dword = decode_scalar_src(src2);
-                  if vex_gpr_size(pfx) == 64 then v(dst_gpr) = __f32_to_int64_trunc(src)
-                  else v(dst_gpr) = __f32_to_int32_trunc(src) },
+                  if vex_gpr_size(pfx) == 64 then v(dst_gpr) = sse_fp_result(__f32_to_int64_trunc(src))
+                  else v(dst_gpr) = sse_fp_result(__f32_to_int32_trunc(src)) },
       MP_F2 => { let src : qword = decode_scalar_src(src2);
-                  if vex_gpr_size(pfx) == 64 then v(dst_gpr) = __f64_to_int64_trunc(src)
-                  else v(dst_gpr) = __f64_to_int32_trunc(src) },
+                  if vex_gpr_size(pfx) == 64 then v(dst_gpr) = sse_fp_result(__f64_to_int64_trunc(src))
+                  else v(dst_gpr) = sse_fp_result(__f64_to_int32_trunc(src)) },
       _ => raise_UD(),
-    };
-    commit_sse_fp_flags()
+    }
   },
 
   // 0F 2D: VCVTSS2SI (F3) / VCVTSD2SI (F2) — scalar FP to int with rounding
@@ -367,14 +365,13 @@ function dispatch_vex_0f_fp(op, pfx) = {
     let _ = __take_fp_flags();
     match mp {
       MP_F3 => { let src : dword = decode_scalar_src(src2);
-                  if vex_gpr_size(pfx) == 64 then v(reg) = __f32_to_int64(src)
-                  else v(reg) = __f32_to_int32(src) },
+                  if vex_gpr_size(pfx) == 64 then v(reg) = sse_fp_result(__f32_to_int64(src))
+                  else v(reg) = sse_fp_result(__f32_to_int32(src)) },
       MP_F2 => { let src : qword = decode_scalar_src(src2);
-                  if vex_gpr_size(pfx) == 64 then v(reg) = __f64_to_int64(src)
-                  else v(reg) = __f64_to_int32(src) },
+                  if vex_gpr_size(pfx) == 64 then v(reg) = sse_fp_result(__f64_to_int64(src))
+                  else v(reg) = sse_fp_result(__f64_to_int32(src)) },
       _ => raise_UD(),
-    };
-    commit_sse_fp_flags()
+    }
   },
 
   // 0F 2E/2F: VUCOMISS/VUCOMISD and VCOMISS/VCOMISD
@@ -443,10 +440,10 @@ function dispatch_vex_0f_fp(op, pfx) = {
     match col {
       // VSQRTPS/VSQRTPD/VSQRTSS/VSQRTSD
       1 => match mp {
-        MP_NONE => { if pfx.vex_vvvv != 0 then raise_UD(); write_simd(vl, dst, packed_unop(PU_FSqrt, 32, src2[(vl-1)..0])) },
-        MP_66   => { if pfx.vex_vvvv != 0 then raise_UD(); write_simd(vl, dst, packed_unop(PU_FSqrt, 64, src2[(vl-1)..0])) },
-        MP_F3   => write_simd(128, dst, src1[127..32] @ fp_sqrt(src2[31..0])),
-        MP_F2   => write_simd(128, dst, src1[127..64] @ fp_sqrt(src2[63..0])),
+        MP_NONE => { if pfx.vex_vvvv != 0 then raise_UD(); write_vex_fp(vl, dst, packed_unop(PU_FSqrt, 32, src2[(vl-1)..0])) },
+        MP_66   => { if pfx.vex_vvvv != 0 then raise_UD(); write_vex_fp(vl, dst, packed_unop(PU_FSqrt, 64, src2[(vl-1)..0])) },
+        MP_F3   => write_vex_fp(128, dst, src1[127..32] @ fp_sqrt(src2[31..0])),
+        MP_F2   => write_vex_fp(128, dst, src1[127..64] @ fp_sqrt(src2[63..0])),
       },
       // VRSQRTPS (NP) / VRSQRTSS (F3)
       2 => match mp {
@@ -470,17 +467,17 @@ function dispatch_vex_0f_fp(op, pfx) = {
       7 => write_simd(vl, dst, src1[(vl-1)..0] ^ src2[(vl-1)..0]),
       // VADDPS/VADDPD/VADDSS/VADDSD
       8 => match mp {
-        MP_NONE => write_simd(vl, dst, packed_binop(PB_FAdd, 32, src1[(vl-1)..0], src2[(vl-1)..0])),
-        MP_66   => write_simd(vl, dst, packed_binop(PB_FAdd, 64, src1[(vl-1)..0], src2[(vl-1)..0])),
-        MP_F3   => write_simd(128, dst, src1[127..32] @ fp_add(src1[31..0], src2[31..0])),
-        MP_F2   => write_simd(128, dst, src1[127..64] @ fp_add(src1[63..0], src2[63..0])),
+        MP_NONE => write_vex_fp(vl, dst, packed_binop(PB_FAdd, 32, src1[(vl-1)..0], src2[(vl-1)..0])),
+        MP_66   => write_vex_fp(vl, dst, packed_binop(PB_FAdd, 64, src1[(vl-1)..0], src2[(vl-1)..0])),
+        MP_F3   => write_vex_fp(128, dst, src1[127..32] @ fp_add(src1[31..0], src2[31..0])),
+        MP_F2   => write_vex_fp(128, dst, src1[127..64] @ fp_add(src1[63..0], src2[63..0])),
       },
       // VMULPS/VMULPD/VMULSS/VMULSD
       9 => match mp {
-        MP_NONE => write_simd(vl, dst, packed_binop(PB_FMul, 32, src1[(vl-1)..0], src2[(vl-1)..0])),
-        MP_66   => write_simd(vl, dst, packed_binop(PB_FMul, 64, src1[(vl-1)..0], src2[(vl-1)..0])),
-        MP_F3   => write_simd(128, dst, src1[127..32] @ fp_mul(src1[31..0], src2[31..0])),
-        MP_F2   => write_simd(128, dst, src1[127..64] @ fp_mul(src1[63..0], src2[63..0])),
+        MP_NONE => write_vex_fp(vl, dst, packed_binop(PB_FMul, 32, src1[(vl-1)..0], src2[(vl-1)..0])),
+        MP_66   => write_vex_fp(vl, dst, packed_binop(PB_FMul, 64, src1[(vl-1)..0], src2[(vl-1)..0])),
+        MP_F3   => write_vex_fp(128, dst, src1[127..32] @ fp_mul(src1[31..0], src2[31..0])),
+        MP_F2   => write_vex_fp(128, dst, src1[127..64] @ fp_mul(src1[63..0], src2[63..0])),
       },
       // VCVTPS2PD/VCVTPD2PS/VCVTSS2SD/VCVTSD2SS
       10 => match mp {
@@ -492,7 +489,7 @@ function dispatch_vex_0f_fp(op, pfx) = {
           foreach (i from 0 to (n - 1)) {
             r[(i * 64 + 63)..(i * 64)] = __f32_to_f64(src2[(i * 32 + 31)..(i * 32)])
           };
-          write_simd(vl, dst, r[(vl - 1)..0])
+          write_vex_fp(vl, dst, r[(vl - 1)..0])
         },
         // VCVTPD2PS: N doubles -> N floats (vvvv reserved)
         MP_66 => {
@@ -502,54 +499,53 @@ function dispatch_vex_0f_fp(op, pfx) = {
           foreach (i from 0 to (n - 1)) {
             r[(i * 32 + 31)..(i * 32)] = __f64_to_f32(src2[(i * 64 + 63)..(i * 64)])
           };
-          write_simd(128, dst, r)
+          write_vex_fp(128, dst, r)
         },
         // VCVTSS2SD: scalar float -> double
-        MP_F3 => write_simd(128, dst, src1[127..64] @ __f32_to_f64(src2[31..0])),
+        MP_F3 => write_vex_fp(128, dst, src1[127..64] @ __f32_to_f64(src2[31..0])),
         // VCVTSD2SS: scalar double -> float
-        MP_F2 => write_simd(128, dst, src1[127..32] @ __f64_to_f32(src2[63..0])),
+        MP_F2 => write_vex_fp(128, dst, src1[127..32] @ __f64_to_f32(src2[63..0])),
       },
       // VCVTDQ2PS/VCVTPS2DQ/VCVTTPS2DQ
       11 => {
         if pfx.vex_vvvv != 0 then raise_UD();
         match mp {
-          MP_NONE => write_simd(vl, dst, packed_unop(PU_CvtDQ2PS,  32, src2[(vl-1)..0])),
-          MP_66   => write_simd(vl, dst, packed_unop(PU_CvtPS2DQ,  32, src2[(vl-1)..0])),
-          MP_F3   => write_simd(vl, dst, packed_unop(PU_CvtTPS2DQ, 32, src2[(vl-1)..0])),
+          MP_NONE => write_vex_fp(vl, dst, packed_unop(PU_CvtDQ2PS,  32, src2[(vl-1)..0])),
+          MP_66   => write_vex_fp(vl, dst, packed_unop(PU_CvtPS2DQ,  32, src2[(vl-1)..0])),
+          MP_F3   => write_vex_fp(vl, dst, packed_unop(PU_CvtTPS2DQ, 32, src2[(vl-1)..0])),
           _       => raise_UD(),
         }
       },
       // VSUBPS/VSUBPD/VSUBSS/VSUBSD
       12 => match mp {
-        MP_NONE => write_simd(vl, dst, packed_binop(PB_FSub, 32, src1[(vl-1)..0], src2[(vl-1)..0])),
-        MP_66   => write_simd(vl, dst, packed_binop(PB_FSub, 64, src1[(vl-1)..0], src2[(vl-1)..0])),
-        MP_F3   => write_simd(128, dst, src1[127..32] @ fp_sub(src1[31..0], src2[31..0])),
-        MP_F2   => write_simd(128, dst, src1[127..64] @ fp_sub(src1[63..0], src2[63..0])),
+        MP_NONE => write_vex_fp(vl, dst, packed_binop(PB_FSub, 32, src1[(vl-1)..0], src2[(vl-1)..0])),
+        MP_66   => write_vex_fp(vl, dst, packed_binop(PB_FSub, 64, src1[(vl-1)..0], src2[(vl-1)..0])),
+        MP_F3   => write_vex_fp(128, dst, src1[127..32] @ fp_sub(src1[31..0], src2[31..0])),
+        MP_F2   => write_vex_fp(128, dst, src1[127..64] @ fp_sub(src1[63..0], src2[63..0])),
       },
       // VMINPS/VMINPD/VMINSS/VMINSD
       13 => match mp {
-        MP_NONE => write_simd(vl, dst, packed_binop(PB_FMin, 32, src1[(vl-1)..0], src2[(vl-1)..0])),
-        MP_66   => write_simd(vl, dst, packed_binop(PB_FMin, 64, src1[(vl-1)..0], src2[(vl-1)..0])),
-        MP_F3   => write_simd(128, dst, src1[127..32] @ fp_min(src1[31..0], src2[31..0])),
-        MP_F2   => write_simd(128, dst, src1[127..64] @ fp_min(src1[63..0], src2[63..0])),
+        MP_NONE => write_vex_fp(vl, dst, packed_binop(PB_FMin, 32, src1[(vl-1)..0], src2[(vl-1)..0])),
+        MP_66   => write_vex_fp(vl, dst, packed_binop(PB_FMin, 64, src1[(vl-1)..0], src2[(vl-1)..0])),
+        MP_F3   => write_vex_fp(128, dst, src1[127..32] @ fp_min(src1[31..0], src2[31..0])),
+        MP_F2   => write_vex_fp(128, dst, src1[127..64] @ fp_min(src1[63..0], src2[63..0])),
       },
       // VDIVPS/VDIVPD/VDIVSS/VDIVSD
       14 => match mp {
-        MP_NONE => write_simd(vl, dst, packed_binop(PB_FDiv, 32, src1[(vl-1)..0], src2[(vl-1)..0])),
-        MP_66   => write_simd(vl, dst, packed_binop(PB_FDiv, 64, src1[(vl-1)..0], src2[(vl-1)..0])),
-        MP_F3   => write_simd(128, dst, src1[127..32] @ fp_div(src1[31..0], src2[31..0])),
-        MP_F2   => write_simd(128, dst, src1[127..64] @ fp_div(src1[63..0], src2[63..0])),
+        MP_NONE => write_vex_fp(vl, dst, packed_binop(PB_FDiv, 32, src1[(vl-1)..0], src2[(vl-1)..0])),
+        MP_66   => write_vex_fp(vl, dst, packed_binop(PB_FDiv, 64, src1[(vl-1)..0], src2[(vl-1)..0])),
+        MP_F3   => write_vex_fp(128, dst, src1[127..32] @ fp_div(src1[31..0], src2[31..0])),
+        MP_F2   => write_vex_fp(128, dst, src1[127..64] @ fp_div(src1[63..0], src2[63..0])),
       },
       // VMAXPS/VMAXPD/VMAXSS/VMAXSD
       15 => match mp {
-        MP_NONE => write_simd(vl, dst, packed_binop(PB_FMax, 32, src1[(vl-1)..0], src2[(vl-1)..0])),
-        MP_66   => write_simd(vl, dst, packed_binop(PB_FMax, 64, src1[(vl-1)..0], src2[(vl-1)..0])),
-        MP_F3   => write_simd(128, dst, src1[127..32] @ fp_max(src1[31..0], src2[31..0])),
-        MP_F2   => write_simd(128, dst, src1[127..64] @ fp_max(src1[63..0], src2[63..0])),
+        MP_NONE => write_vex_fp(vl, dst, packed_binop(PB_FMax, 32, src1[(vl-1)..0], src2[(vl-1)..0])),
+        MP_66   => write_vex_fp(vl, dst, packed_binop(PB_FMax, 64, src1[(vl-1)..0], src2[(vl-1)..0])),
+        MP_F3   => write_vex_fp(128, dst, src1[127..32] @ fp_max(src1[31..0], src2[31..0])),
+        MP_F2   => write_vex_fp(128, dst, src1[127..64] @ fp_max(src1[63..0], src2[63..0])),
       },
       _ => raise_UD(),
-    };
-    commit_sse_fp_flags()
+    }
   },
 
   // 0F C2: VCMPPS/VCMPPD/VCMPSS/VCMPSD imm8
@@ -559,28 +555,29 @@ function dispatch_vex_0f_fp(op, pfx) = {
     let src = modrm_xrm(modrm, pfx);
     let imm = fetch(1);
     let pred : bits(5) = imm[4..0];
+    let _ = __take_fp_flags();
     match mp {
       // VCMPPS xmm1/ymm1, xmm2/ymm2, xmm3/ymm3/m128/m256, imm8
       MP_NONE => {
         let vl = vex_vl(pfx);
-        write_simd(vl, dst, packed_cmp_pred(32, read_simd(vl, pfx.vex_vvvv), decode_vex_src(src), pred))
+        write_vex_fp(vl, dst, packed_cmp_pred(32, read_simd(vl, pfx.vex_vvvv), decode_vex_src(src), pred))
       },
       // VCMPPD xmm1/ymm1, xmm2/ymm2, xmm3/ymm3/m128/m256, imm8
       MP_66 => {
         let vl = vex_vl(pfx);
-        write_simd(vl, dst, packed_cmp_pred(64, read_simd(vl, pfx.vex_vvvv), decode_vex_src(src), pred))
+        write_vex_fp(vl, dst, packed_cmp_pred(64, read_simd(vl, pfx.vex_vvvv), decode_vex_src(src), pred))
       },
       // VCMPSS (scalar, VEX.L ignored)
       MP_F3 => {
         let src1 : xmmword = read_simd(pfx.vex_vvvv);
         let src2 : dword = decode_scalar_src(src);
-        write_simd(128, dst, src1[127..32] @ cmp_pred(src1[31..0], src2, pred))
+        write_vex_fp(128, dst, src1[127..32] @ cmp_pred(src1[31..0], src2, pred))
       },
       // VCMPSD (scalar, VEX.L ignored)
       MP_F2 => {
         let src1 : xmmword = read_simd(pfx.vex_vvvv);
         let src2 : qword = decode_scalar_src(src);
-        write_simd(128, dst, src1[127..64] @ cmp_pred(src1[63..0], src2, pred))
+        write_vex_fp(128, dst, src1[127..64] @ cmp_pred(src1[63..0], src2, pred))
       },
     }
   },

@@ -120,7 +120,9 @@ function vex_exec_lane_bin_imm(op, pfx) = {
   let src = modrm_xrm(modrm, pfx);
   let vl = vex_vl(pfx);
   let imm = fetch(1);
-  write_simd(vl, dst, vex_lane_bin_imm_op(op, read_simd(vl, pfx.vex_vvvv), decode_vex_src(vl, src), imm))
+  let result = vex_lane_bin_imm_op(op, read_simd(vl, pfx.vex_vvvv), decode_vex_src(vl, src), imm);
+  if op == VLBI_Dpps | op == VLBI_Dppd then write_vex_fp(vl, dst, result)
+  else write_simd(vl, dst, result)
 }
 
 // Common VEX 0F3A fetch: modrm → reg index, r/m operand, imm8.
@@ -199,8 +201,7 @@ function dispatch_vex_0f3a(opcode, pfx) = {
     let (dst, src2, imm) = vex_fetch_xrm_imm(pfx);
     let _ = __take_fp_flags();
     let vl = vex_vl(pfx);
-    write_simd(vl, dst, avx_round_packed(if op == 8 then 32 else 64, decode_vex_src(vl, src2), imm));
-    commit_sse_fp_flags()
+    write_vex_fp(vl, dst, avx_round_packed(if op == 8 then 32 else 64, decode_vex_src(vl, src2), imm))
   },
 
   // 0F3A 0A/0B: VROUNDSS/SD — VEX.LIG
@@ -209,9 +210,8 @@ function dispatch_vex_0f3a(opcode, pfx) = {
     let base : xmmword = read_simd(128, pfx.vex_vvvv);
     let _ = __take_fp_flags();
     if op == 10
-    then write_simd(128, dst, base[127..32] @ fp_round(decode_scalar_src(src) : dword, imm))
-    else write_simd(128, dst, base[127..64] @ fp_round(decode_scalar_src(src) : qword, imm));
-    commit_sse_fp_flags()
+    then write_vex_fp(128, dst, base[127..32] @ fp_round(decode_scalar_src(src) : dword, imm))
+    else write_vex_fp(128, dst, base[127..64] @ fp_round(decode_scalar_src(src) : qword, imm))
   },
 
   // 0F3A 0E: VPBLENDW — per-lane word blend
@@ -271,11 +271,11 @@ function dispatch_vex_0f3a(opcode, pfx) = {
     let rc : bits(2) = if imm[2] == 0b0 then imm[1..0] else __stmxcsr()[14..13];
     let vl = vex_vl(pfx);
     let (res, flags) = avx_vcvtps2ph(read_simd(vl, src), rc, ones());
+    report_simd_exceptions(flags);
     match dest {
       XRM_reg(xi) => write_simd(128, xi, zero_extend(res)),
       XRM_mem(m)  => write_mem(m, res),
-    };
-    __ldmxcsr(__stmxcsr() | zero_extend(flags))
+    }
   },
 
   // 0F3A 20/22: VPINSRB / VPINSRD/Q. In compatibility mode Intel
@@ -330,8 +330,7 @@ function dispatch_vex_0f3a(opcode, pfx) = {
   op if op == 64 | op == 65 => {
     if op == 65 & pfx.vex_l then raise_UD();
     let _ = __take_fp_flags();
-    vex_exec_lane_bin_imm(if op == 64 then VLBI_Dpps else VLBI_Dppd, pfx);
-    commit_sse_fp_flags()
+    vex_exec_lane_bin_imm(if op == 64 then VLBI_Dpps else VLBI_Dppd, pfx)
   },
 
   // 0F3A 42: VMPSADBW — per-lane with different imm bits per lane

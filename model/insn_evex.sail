@@ -306,50 +306,53 @@ function evex_exec_narrow_store(op, src_eb, dst_eb, modrm, pfx) = {
 // The vector length is implicitly 512-bit for packed operations.
 // SAE (suppress all exceptions) is also implied.
 //
-// evex_begin_rc() saves the current MXCSR, overrides bits 14:13 with LL,
-// and returns (effective_ll, saved_mxcsr). Call evex_end_rc() to restore.
-val evex_begin_rc : (Prefixes, bool) -> (range(0, 3), dword)
+// Some(saved) means SAE: restore the saved MXCSR and discard pending
+// exceptions. None means normal exception delivery. A memory operand
+// with EVEX.b set uses broadcast and still reports exceptions.
+val evex_begin_rc : (Prefixes, bool) -> (range(0, 3), option(dword))
 function evex_begin_rc(pfx, is_reg) = {
   let _ = __take_fp_flags();
-  let saved = __stmxcsr();
   if pfx.evex_b & is_reg then {
+    let saved = __stmxcsr();
     // LL encodes rounding control; override MXCSR RC (bits 14:13)
     __ldmxcsr((saved & 0xFFFF9FFF) | to_bits(32, pfx.evex_ll * 8192));
-    (2, saved)  // force 512-bit vector length
+    (2, Some(saved))  // force 512-bit vector length
   } else {
-    (pfx.evex_ll, saved)
+    (pfx.evex_ll, None())
   }
 }
 
 // Convenience: begin rounding control from XRM operand (reg → apply RC, mem → don't)
-val evex_begin_rc_xrm : (Prefixes, XRM) -> (range(0, 3), dword)
+val evex_begin_rc_xrm : (Prefixes, XRM) -> (range(0, 3), option(dword))
 function evex_begin_rc_xrm(pfx, src) = {
   let is_reg : bool = match src { XRM_reg(_) => true, XRM_mem(_) => false };
   evex_begin_rc(pfx, is_reg)
 }
 
-val evex_end_rc : dword -> unit
-function evex_end_rc(saved) = __ldmxcsr(saved)
-
-// Call after restoring MXCSR for {er}, or after evaluating an instruction
-// that supports {sae}. EVEX.b suppresses status updates for register
-// operands only. With memory it requests broadcast instead.
-val evex_collect_fp_flags : bool -> unit
-function evex_collect_fp_flags(sae) = {
-  if sae then { let _ = __take_fp_flags(); () } else commit_sse_fp_flags()
+// Instructions with SAE but no embedded rounding keep the current RC.
+val evex_begin_sae : (Prefixes, XRM) -> option(dword)
+function evex_begin_sae(pfx, src) = {
+  let _ = __take_fp_flags();
+  match src {
+    XRM_reg(_) => if pfx.evex_b then Some(__stmxcsr()) else None(),
+    XRM_mem(_) => None(),
+  }
 }
 
-val evex_commit_fp_flags : (Prefixes, XRM) -> unit
-function evex_commit_fp_flags(pfx, src) = match src {
-  XRM_reg(_) => evex_collect_fp_flags(pfx.evex_b),
-  XRM_mem(_) => commit_sse_fp_flags(),
+val evex_fp_result : forall 'n, 'n > 0. (option(dword), bits('n)) -> bits('n)
+function evex_fp_result(saved, result) = match saved {
+  Some(mxcsr) => {
+    let _ = __take_fp_flags();
+    __ldmxcsr(mxcsr);
+    result
+  },
+  None() => sse_fp_result(result),
 }
 
-val evex_commit_fp_flags_rm : (Prefixes, RM) -> unit
-function evex_commit_fp_flags_rm(pfx, src) = match src {
-  RM_reg(_) => evex_collect_fp_flags(pfx.evex_b),
-  RM_mem(_) => commit_sse_fp_flags(),
-}
+val evex_write_fp : forall 'vl 'nm, 'vl > 0 & 'nm > 0 & 'vl >= 'nm & mod('vl, 'nm) == 0 & 'vl <= 512.
+  (option(dword), simd_idx, Writemask('nm), bits('vl)) -> unit
+function evex_write_fp(saved, dst, wm, result) =
+  evex_write(dst, wm, evex_fp_result(saved, result))
 
 // Arithmetic externs accumulate pending exceptions. Drain them once per
 // lane, retaining only active lanes. This mirrors the destination blend
@@ -359,10 +362,10 @@ val evex_lane_flags : bit -> bits(6)
 function evex_lane_flags(active) = __take_fp_flags() & sign_extend(active)
 
 val evex_write_scalar_fp : forall 'eb, 'eb in {16, 32, 64}.
-  (simd_idx, xmmword, Prefixes, int('eb)) -> unit
-function evex_write_scalar_fp(dst, result, pfx, eb) = {
+  (option(dword), simd_idx, xmmword, Prefixes, int('eb)) -> unit
+function evex_write_scalar_fp(saved, dst, result, pfx, eb) = {
   __put_fp_flags(evex_lane_flags(evex_kmask64(pfx)[0]));
-  evex_write_scalar(dst, result, pfx, eb)
+  evex_write_scalar(dst, evex_fp_result(saved, result), pfx, eb)
 }
 
 val evex_packed_binop : forall 'vl 'eb, 'vl in {128, 256, 512} & 'eb in {16, 32, 64}.

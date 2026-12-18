@@ -306,8 +306,8 @@ function dispatch_evex_arith(op, pfx) = {
       let mask = evex_wmask(pfx, vl / 32);
       let input = evex_masked_src(vl / 2, src, pfx, 16);
       let (res, flags) = avx_vcvtph2ps(input, evex_kmask64(pfx));
-      evex_write(dst, mask, res);
-      if ~(pfx.evex_b) then __ldmxcsr(__stmxcsr() | zero_extend(flags))
+      if ~(pfx.evex_b) then report_simd_exceptions(flags);
+      evex_write(dst, mask, res)
     } else if mp == MP_F3 then {
       // VPMOVUSDW: dword->word, unsigned saturation
       let modrm = fetch(1);

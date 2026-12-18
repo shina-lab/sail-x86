@@ -12,6 +12,10 @@
 // Replaces exec_vfmadd132ss/sd, exec_vfmsub213ss/sd, etc.
 // =========================================================================
 
+val write_vex_fp : forall 'vl, 'vl in {128, 256, 512}.
+  (implicit('vl), simd_idx, bits('vl)) -> unit
+function write_vex_fp(vl, dst, result) = write_simd(vl, dst, sse_fp_result(result))
+
 enum FMAOrder = { FMA_132, FMA_213, FMA_231 }
 
 val exec_vfma_scalar : (PackedTernaryOp, FMAOrder, bool, simd_idx, xmmword, xmmword) -> unit
@@ -23,7 +27,7 @@ function exec_vfma_scalar(op, order, is64, dst, src2, src3) = {
     FMA_231 => (src2, src3, d),
   };
   let eb = if is64 then 64 else 32;
-  write_simd(128, dst, d[127..eb] @ packed_ternary_elem(op, a[(eb - 1)..0], b[(eb - 1)..0], c[(eb - 1)..0]))
+  write_vex_fp(128, dst, d[127..eb] @ packed_ternary_elem(op, a[(eb - 1)..0], b[(eb - 1)..0], c[(eb - 1)..0]))
 }
 
 // Decode a 2-byte VEX prefix (C5 already consumed, byte1 is the payload).

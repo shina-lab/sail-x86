@@ -164,8 +164,8 @@ function dispatch_vex_0f38_arith(op, pfx) = {
     let vl = vex_vl(pfx);
     let src = decode_vex_half_src(pfx, src2)[(vl / 2 - 1)..0];
     let (res, flags) = avx_vcvtph2ps(src, ones());
-    write_simd(vl, dst, res);
-    __ldmxcsr(__stmxcsr() | zero_extend(flags))
+    report_simd_exceptions(flags);
+    write_simd(vl, dst, res)
   },
 
   // 0F38 1C: VPABSB xmm/ymm, xmm/ymm/m (66 prefix)

@@ -1831,4 +1831,79 @@ void add_fp_edge_tests(std::vector<TestCase> &tests) {
       }
     }
   }
+
+  // Synchronous SIMD exceptions. Check each operation with the exception
+  // masked, unmasked, already sticky and with OS exception support off.
+  // The fault comparison checks the saved RIP, RFLAGS, MXCSR and the
+  // entire destination, including bits that a completed VEX op clears.
+  {
+    auto check = [&](std::string name, std::vector<u8> code, ArchState s,
+                     u32 status, bool suppressed = false) {
+      for (int mode = 0; mode < 4; mode++) {
+        static const char *suffix[] = {"masked", "unmasked", "already sticky", "OSXMMEXCPT clear"};
+        TestCase tc;
+        tc.name = name + " (" + suffix[mode] + ")";
+        tc.category = "SIMD exceptions";
+        tc.code = code;
+        tc.initial = s;
+        if (mode) tc.initial.mxcsr &= ~(status << 7);
+        if (mode == 2) {
+          tc.initial.mxcsr |= status;
+          // Deliver the repeated exception through the guest IDT.
+          tc.system_mode = true;
+        }
+        if (mode == 3) tc.cr4_override = guest_cr4() & ~(1ULL << 10);
+        if (mode && !suppressed) {
+          tc.expect_fault = true;
+          tc.expected_vector = mode == 3 ? 6 : 19;
+        }
+        tests.push_back(std::move(tc));
+      }
+    };
+
+    constexpr u32 one = 0x3F800000, nan = 0x7FC00001;
+    ArchState div;
+    div.xmm[0].q[0] = one;
+    div.xmm[1].q[0] = 0;
+    check("divss 1/0", {0xF3, 0x0F, 0x5E, 0xC1}, div, 4);
+    if (host_has(feature::AVX))
+      check("vdivss 1/0", {0xC5, 0xFA, 0x5E, 0xC1}, div, 4);
+    ArchState s;
+    s.xmm[1].q[0] = 0xBF800000;
+    check("sqrtss -1", {0xF3, 0x0F, 0x51, 0xC1}, s, 1);
+    s.xmm[1].q[0] = nan;
+    check("cvttss2si NaN", {0xF3, 0x0F, 0x2C, 0xC1}, s, 1);
+    check("cvttps2pi NaN", {0x0F, 0x2C, 0xC1}, s, 1);
+    s.xmm[0].q[0] = 0;
+    check("comiss QNaN", {0x0F, 0x2F, 0xC1}, s, 1);
+    check("ucomiss QNaN", {0x0F, 0x2E, 0xC1}, s, 1, true);
+    check("cmpss LT QNaN", {0xF3, 0x0F, 0xC2, 0xC1, 1}, s, 1);
+
+    // The old sticky flag by itself must never cause an exception.
+    s.xmm[1].q[0] = one;
+    check("sqrtss +1", {0xF3, 0x0F, 0x51, 0xC1}, s, 1, true);
+    s.xmm[0].q[0] = 1;
+    check("mulss subnormal input", {0xF3, 0x0F, 0x59, 0xC1}, s, 2);
+    s.xmm[0].q[0] = one;
+    s.xmm[1].q[0] = 0x40400000;
+    check("divss 1/3", {0xF3, 0x0F, 0x5E, 0xC1}, s, 32);
+
+    // If the first lane traps before computation, the last lane's
+    // precision exception is suppressed. Both pre-computation exceptions
+    // must still be collected in the second case.
+    s.xmm[0] = xmm_from_u64(one, u64(one) << 32);
+    s.xmm[1] = xmm_from_u64(u64(one) << 32, 0x404000003F800000);
+    check("divps 1/0 and 1/3", {0x0F, 0x5E, 0xC1}, s, 4);
+    s.xmm[1].hi = one;
+    s.xmm[0].hi = 0;
+    check("divps 1/0 and 0/0", {0x0F, 0x5E, 0xC1}, s, 1);
+    if (host_has_avx512()) {
+      div.kregs[1] = 1;
+      check("vdivss k1 active", {0x62, 0xF1, 0x7E, 0x09, 0x5E, 0xC1}, div, 4);
+      div.kregs[1] = 0;
+      check("vdivss k1 merging", {0x62, 0xF1, 0x7E, 0x09, 0x5E, 0xC1}, div, 4, true);
+      check("vdivss k1 zeroing", {0x62, 0xF1, 0x7E, 0x89, 0x5E, 0xC1}, div, 4, true);
+      check("vdivss rn-sae", {0x62, 0xF1, 0x7E, 0x18, 0x5E, 0xC1}, div, 4, true);
+    }
+  }
 }

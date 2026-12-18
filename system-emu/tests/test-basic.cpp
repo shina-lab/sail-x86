@@ -210,6 +210,36 @@ TEST(sse_exception_status) {
   model.model_fini();
 }
 
+TEST(simd_unmasked_exceptions) {
+  x86::Model model;
+  init_model(model);
+  // Lane 0 divides by zero, lane 1 computes 1/3. The pre-computation
+  // fault suppresses the second lane's precision flag. Retry without
+  // clearing ZE to check that a sticky flag cannot hide a new fault.
+  const u32 a[16] = {0x3F800000, 0x3F800000, 0, 0, 0x12345678};
+  const u32 b[16] = {0, 0x40400000, 0x3F800000, 0x3F800000};
+  x86::bytes_to_bits(&model.zZMM.data[0], reinterpret_cast<const u8 *>(a), sizeof(a), 512);
+  x86::bytes_to_bits(&model.zZMM.data[1], reinterpret_cast<const u8 *>(b), sizeof(b), 512);
+  const u8 divps[] = {0x0F, 0x5E, 0xC1};
+  model.z__ldmxcsr(0x1D82);
+  for (bool os : {false, true}) {
+    if (os) model.zCR4 |= 1ULL << 10;
+    ASSERT_EQ(run_code(model, 0x100000, divps, sizeof(divps), 1), RUN_FAULTED);
+    ASSERT_EQ(model.zfault_vector, os ? 19 : 6);
+    ASSERT_EQ(model.zRIP, 0x100000);
+    ASSERT_EQ(model.z__stmxcsr(UNIT), 0x1D86);
+    u32 result[16];
+    x86::bits_to_bytes(model.zZMM.data[0], reinterpret_cast<u8 *>(result), sizeof(result));
+    ASSERT_EQ(memcmp(result, a, sizeof(a)), 0);
+  }
+  // With divide-by-zero masked the post-computation exception is visible.
+  model.z__ldmxcsr(0x0F80);
+  ASSERT_EQ(run_code(model, 0x100000, divps, sizeof(divps), 1), RUN_FAULTED);
+  ASSERT_EQ(model.zfault_vector, 19);
+  ASSERT_EQ(model.z__stmxcsr(UNIT), 0x0FA4);
+  model.model_fini();
+}
+
 TEST(fp16_conversion_status) {
   x86::Model model;
   init_model(model);
@@ -3686,6 +3716,7 @@ int main() {
   run_test_phys_mem_bulk();
   run_test_mov_eax_imm32_hlt();
   run_test_sse_exception_status();
+  run_test_simd_unmasked_exceptions();
   run_test_fp16_conversion_status();
   run_test_fp16_arithmetic_status();
   run_test_mov_rax_imm64_hlt();

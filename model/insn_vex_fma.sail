@@ -23,9 +23,9 @@ function vex_exec_fmaddsub_packed(is_addsub, order, pfx) = {
   let v = read_simd(vl, pfx.vex_vvvv);
   let r = decode_vex_src(vl, src);
   match order {
-    FMA_132 => write_simd(vl, dst, if is_addsub then avx_fmaddsub(eb, d, r, v) else avx_fmsubadd(eb, d, r, v)),
-    FMA_213 => write_simd(vl, dst, if is_addsub then avx_fmaddsub(eb, v, d, r) else avx_fmsubadd(eb, v, d, r)),
-    FMA_231 => write_simd(vl, dst, if is_addsub then avx_fmaddsub(eb, v, r, d) else avx_fmsubadd(eb, v, r, d)),
+    FMA_132 => write_vex_fp(vl, dst, if is_addsub then avx_fmaddsub(eb, d, r, v) else avx_fmsubadd(eb, d, r, v)),
+    FMA_213 => write_vex_fp(vl, dst, if is_addsub then avx_fmaddsub(eb, v, d, r) else avx_fmsubadd(eb, v, d, r)),
+    FMA_231 => write_vex_fp(vl, dst, if is_addsub then avx_fmaddsub(eb, v, r, d) else avx_fmsubadd(eb, v, r, d)),
   }
 }
 
@@ -41,9 +41,9 @@ function vex_exec_fma_packed(op, order, pfx) = {
   let v = read_simd(vl, pfx.vex_vvvv);
   let r = decode_vex_src(vl, src);
   match order {
-    FMA_132 => write_simd(vl, dst, packed_ternop(op, eb, d, r, v)),
-    FMA_213 => write_simd(vl, dst, packed_ternop(op, eb, v, d, r)),
-    FMA_231 => write_simd(vl, dst, packed_ternop(op, eb, v, r, d)),
+    FMA_132 => write_vex_fp(vl, dst, packed_ternop(op, eb, d, r, v)),
+    FMA_213 => write_vex_fp(vl, dst, packed_ternop(op, eb, v, d, r)),
+    FMA_231 => write_vex_fp(vl, dst, packed_ternop(op, eb, v, r, d)),
   }
 }
 
@@ -112,6 +112,5 @@ function dispatch_vex_0f38_fma(op, pfx) = {
   191 => { if mp != MP_66 then raise_UD(); vex_exec_fma_scalar(PT_FNMSub, FMA_231, pfx) },
 
   _ => raise_UD(),
-  };
-  commit_sse_fp_flags()
+  }
 }

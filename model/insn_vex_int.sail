@@ -217,9 +217,13 @@ function dispatch_vex_0f_int(op, pfx) = {
 
   // 0F 7C/7D/D0: VHADD, VHSUB, VADDSUB
   op if op == 124 | op == 125 | op == 208 => {
+    let binop = sse3_fp_op(op, mp);
+    let modrm = fetch(1);
+    let dst = modrm_xreg(modrm, pfx);
+    let src = modrm_xrm(modrm, pfx);
+    let vl = vex_vl(pfx);
     let _ = __take_fp_flags();
-    vex_exec_binop(sse3_fp_op(op, mp), 128, pfx);
-    commit_sse_fp_flags()
+    write_vex_fp(vl, dst, packed_binop(binop, 128, read_simd(vl, pfx.vex_vvvv), decode_vex_src(src)))
   },
 
   // 0F 7E: VMOVD/VMOVQ xmm -> gpr/mem (66 prefix) / VMOVQ xmm,xmm/m64 (F3 prefix)
@@ -504,7 +508,7 @@ function dispatch_vex_0f_int(op, pfx) = {
         foreach (i from 0 to (n - 1)) {
           r[(i * 64 + 63)..(i * 64)] = __int32_to_f64(src[(i * 32 + 31)..(i * 32)])
         };
-        write_simd(vl, dst, r[(vl - 1)..0])
+        write_vex_fp(vl, dst, r[(vl - 1)..0])
       },
       // VCVTPD2DQ: N doubles -> N dword ints (rounding)
       MP_F2 => {
@@ -513,7 +517,7 @@ function dispatch_vex_0f_int(op, pfx) = {
         foreach (i from 0 to (n - 1)) {
           r[(i * 32 + 31)..(i * 32)] = __f64_to_int32(src[(i * 64 + 63)..(i * 64)])
         };
-        write_simd(128, dst, r)
+        write_vex_fp(128, dst, r)
       },
       // VCVTTPD2DQ: N doubles -> N dword ints (truncating)
       MP_66 => {
@@ -522,11 +526,10 @@ function dispatch_vex_0f_int(op, pfx) = {
         foreach (i from 0 to (n - 1)) {
           r[(i * 32 + 31)..(i * 32)] = __f64_to_int32_trunc(src[(i * 64 + 63)..(i * 64)])
         };
-        write_simd(128, dst, r)
+        write_vex_fp(128, dst, r)
       },
       _ => raise_UD(),
-    };
-    commit_sse_fp_flags()
+    }
   },
 
   // 0F E7: VMOVNTDQ m128/m256, xmm/ymm (66 prefix) — non-temporal store

@@ -309,13 +309,12 @@ function evex_exec_fp_imm(op, scalar, pfx) = {
                if eb == 16 then evex_full_disp_n_fp16(pfx) else evex_full_disp_n(pfx);
   let (dst, src) = fetch_modrm_evex(pfx, disp_n);
   let imm = fetch(1);
-  let _ = __take_fp_flags();
-  let sae : bool = match src { XRM_reg(_) => pfx.evex_b, XRM_mem(_) => false };
+  let saved = evex_begin_sae(pfx, src);
   if scalar then {
     let a : xmmword = read_simd(pfx.evex_vvvvv);
     let lo : bits('eb) = evex_fp_imm_elem(op, read_simd(128, dst)[('eb - 1)..0],
                        a[('eb - 1)..0], evex_scalar_src(eb, src, pfx), imm);
-    evex_write_scalar_fp(dst, a[127..'eb] @ lo, pfx, eb)
+    evex_write_scalar_fp(saved, dst, a[127..'eb] @ lo, pfx, eb)
   } else {
     let 'vl = ll_to_vl(evex_sae_ll(pfx, src));
     let mask = evex_wmask(pfx, vl / eb);
@@ -331,9 +330,8 @@ function evex_exec_fp_imm(op, scalar, pfx) = {
       flags = flags | evex_lane_flags(mask.bits[i])
     };
     __put_fp_flags(flags);
-    evex_write(dst, mask, r)
-  };
-  evex_collect_fp_flags(sae)
+    evex_write_fp(saved, dst, mask, r)
+  }
 }
 
 /* ---- VPCLMULQDQ: carry-less multiply per 128-bit lane ---- */
@@ -645,8 +643,8 @@ function dispatch_evex_imm(op, pfx) = {
     let rc : bits(2) = if imm[2] == 0b0 then imm[1..0] else __stmxcsr()[14..13];
     let vl = ll_to_vl(evex_sae_ll(pfx, dest));
     let (res, flags) = avx_vcvtps2ph(read_simd(vl, src), rc, evex_kmask64(pfx));
-    evex_write_rm(dest, pfx, evex_wmask(pfx, vl / 32), res);
-    if ~(pfx.evex_b) then __ldmxcsr(__stmxcsr() | zero_extend(flags))
+    if ~(pfx.evex_b) then report_simd_exceptions(flags);
+    evex_write_rm(dest, pfx, evex_wmask(pfx, vl / 32), res)
   },
 
   // 0F3A 1E/1F: VPCMP[U]D/Q, 3E/3F: VPCMP[U]B/W.

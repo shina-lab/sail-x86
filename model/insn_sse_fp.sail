@@ -6,13 +6,29 @@
 // SSE FP dispatch helpers — all-prefix binop/unop (PS/PD/SS/SD)
 // =========================================================================
 
-// Discard flags from unrelated evaluations before the first lane. Only
-// the arithmetic lanes actually evaluated here contribute sticky bits.
-// Masking exceptions suppresses their delivery, not these status updates.
-val commit_sse_fp_flags : unit -> unit
-function commit_sse_fp_flags() = {
-  let flags = __take_fp_flags();
-  __ldmxcsr(__stmxcsr() | zero_extend(flags))
+// SIMD exceptions (SDM Vol.1 §11.5.3). Decide from all active lanes of
+// this instruction, even when the corresponding sticky bits were set on
+// entry. An unmasked invalid, denormal or divide-by-zero exception stops
+// the computation before it can report overflow, underflow or precision.
+val report_simd_exceptions : bits(6) -> unit
+function report_simd_exceptions(flags) = {
+  let mxcsr = __stmxcsr();
+  let enabled = ~(mxcsr[12..7]);
+  let compute = is_zero(flags[2..0] & enabled[2..0]);
+  let status : bits(6) = (flags[5..3] & sign_extend(compute)) @ flags[2..0];
+  __ldmxcsr(mxcsr | zero_extend(status));
+  if (status & enabled) != zeros() then {
+    if CR4[10] == bitzero then raise_UD();
+    throw Fault(EXN_XM, 0x00000000)
+  }
+}
+
+// Evaluate the whole result before checking exceptions. On a fault the
+// destination, including the upper bits cleared by AVX, stays intact.
+val sse_fp_result : forall 'n, 'n > 0. bits('n) -> bits('n)
+function sse_fp_result(result) = {
+  report_simd_exceptions(__take_fp_flags());
+  result
 }
 
 // SSE FP binary: MP_NONE=PS(32), MP_66=PD(64), MP_F3=SS, MP_F2=SD
@@ -20,12 +36,11 @@ val sse_exec_fp_binop : (PackedBinOp, simd_idx, xmmword, MandatoryPrefix) -> uni
 function sse_exec_fp_binop(op, xreg, src_xmm, mp) = {
   let _ = __take_fp_flags();
   match mp {
-    MP_NONE => ZMM[xreg][127..0] = packed_binop(op, 32, read_simd(xreg), src_xmm),
-    MP_66   => ZMM[xreg][127..0] = packed_binop(op, 64, read_simd(xreg), src_xmm),
-    MP_F3   => ZMM[xreg][31..0]  = packed_elem_op(op, ZMM[xreg][31..0], src_xmm[31..0]),
-    MP_F2   => ZMM[xreg][63..0]  = packed_elem_op(op, ZMM[xreg][63..0], src_xmm[63..0]),
-  };
-  commit_sse_fp_flags()
+    MP_NONE => ZMM[xreg][127..0] = sse_fp_result(packed_binop(op, 32, read_simd(xreg), src_xmm)),
+    MP_66   => ZMM[xreg][127..0] = sse_fp_result(packed_binop(op, 64, read_simd(xreg), src_xmm)),
+    MP_F3   => ZMM[xreg][31..0]  = sse_fp_result(packed_elem_op(op, ZMM[xreg][31..0], src_xmm[31..0])),
+    MP_F2   => ZMM[xreg][63..0]  = sse_fp_result(packed_elem_op(op, ZMM[xreg][63..0], src_xmm[63..0])),
+  }
 }
 
 // SSE FP unary: MP_NONE=PS(32), MP_66=PD(64), MP_F3=SS, MP_F2=SD
@@ -33,12 +48,11 @@ val sse_exec_fp_unop : (PackedUnaryOp, simd_idx, xmmword, MandatoryPrefix) -> un
 function sse_exec_fp_unop(op, xreg, src_xmm, mp) = {
   let _ = __take_fp_flags();
   match mp {
-    MP_NONE => ZMM[xreg][127..0] = packed_unop(op, 32, src_xmm),
-    MP_66   => ZMM[xreg][127..0] = packed_unop(op, 64, src_xmm),
-    MP_F3   => ZMM[xreg][31..0]  = packed_unary_elem(op, src_xmm[31..0]),
-    MP_F2   => ZMM[xreg][63..0]  = packed_unary_elem(op, src_xmm[63..0]),
-  };
-  commit_sse_fp_flags()
+    MP_NONE => ZMM[xreg][127..0] = sse_fp_result(packed_unop(op, 32, src_xmm)),
+    MP_66   => ZMM[xreg][127..0] = sse_fp_result(packed_unop(op, 64, src_xmm)),
+    MP_F3   => ZMM[xreg][31..0]  = sse_fp_result(packed_unary_elem(op, src_xmm[31..0])),
+    MP_F2   => ZMM[xreg][63..0]  = sse_fp_result(packed_unary_elem(op, src_xmm[63..0])),
+  }
 }
 
 // =========================================================================
@@ -91,7 +105,7 @@ function simd_compare(a, b, signaling, report) = {
   let daz = if 'n == 16 then bitzero else mxcsr[6];
   let ie = report & unordered & (signaling | snan);
   let de = report & ~(unordered) & ~(daz) & denormal;
-  __ldmxcsr(mxcsr | zero_extend(de @ ie));
+  __put_fp_flags(0b0000 @ de @ ie);
   result
 }
 
@@ -100,7 +114,9 @@ val simd_comi : forall 'eb, 'eb in {16, 32, 64}.
 function simd_comi(eb, xreg, src, signaling, sae) = {
   let a = read_simd(128, xreg)[('eb - 1)..0];
   let b = decode_scalar_src(eb, src);
+  let _ = __take_fp_flags();
   let result = simd_compare(a, b, bool_to_bit(signaling), ~(bool_to_bit(sae)));
+  report_simd_exceptions(__take_fp_flags());
   set_eflags_fp_result(result)
 }
 
@@ -372,10 +388,10 @@ function dispatch_2byte_sse_fp(op, pfx) = {
       match mp {
         // CVTSI2SS xmm, r/m32/64 (F3 prefix)
         MP_F3 => ZMM[xreg][31..0] =
-          if rex_w then __int64_to_f32(v(64, src)) else __int32_to_f32(v(32, src)),
+          sse_fp_result(if rex_w then __int64_to_f32(v(64, src)) else __int32_to_f32(v(32, src))),
         // CVTSI2SD xmm, r/m32/64 (F2 prefix)
         MP_F2 => ZMM[xreg][63..0] =
-          if rex_w then __int64_to_f64(v(64, src)) else __int32_to_f64(v(32, src)),
+          sse_fp_result(if rex_w then __int64_to_f64(v(64, src)) else __int32_to_f64(v(32, src))),
         // CVTPI2PS xmm, mm/m64 (NP) — SDM: DEST[31:0] := cvt(SRC[31:0]); DEST[63:32] := cvt(SRC[63:32])
         // High quadword unchanged.
         MP_NONE => {
@@ -383,8 +399,9 @@ function dispatch_2byte_sse_fp(op, pfx) = {
             RM_reg(_) => { mmx_touch(); x87_ST[unsigned(modrm[2..0])][63..0] },
             RM_mem(m) => v(m),
           };
-          ZMM[xreg][31..0] = __int32_to_f32(mm_src[31..0]);
-          ZMM[xreg][63..32] = __int32_to_f32(mm_src[63..32])
+          let lo = __int32_to_f32(mm_src[31..0]);
+          let hi = __int32_to_f32(mm_src[63..32]);
+          ZMM[xreg][63..0] = sse_fp_result(hi @ lo)
         },
         // CVTPI2PD xmm, mm/m64 (66 prefix) — SDM: full XMM write
         MP_66 => {
@@ -394,10 +411,9 @@ function dispatch_2byte_sse_fp(op, pfx) = {
           };
           let lo : qword = __int32_to_f64(mm_src[31..0]);
           let hi : qword = __int32_to_f64(mm_src[63..32]);
-          ZMM[xreg][127..0] = hi @ lo
+          ZMM[xreg][127..0] = sse_fp_result(hi @ lo)
         },
-      };
-      commit_sse_fp_flags()
+      }
     },
     // 0F 2C: CVTTSS2SI/CVTTSD2SI
     44 => {
@@ -412,8 +428,8 @@ function dispatch_2byte_sse_fp(op, pfx) = {
           let os = opsize(pfx);
           let src_val : dword = decode_scalar_src(src);
           match os {
-            64 => v(reg) = __f32_to_int64_trunc(src_val),
-            _  => v(reg) = __f32_to_int32_trunc(src_val),
+            64 => v(reg) = sse_fp_result(__f32_to_int64_trunc(src_val)),
+            _  => v(reg) = sse_fp_result(__f32_to_int32_trunc(src_val)),
           }
         },
         // CVTTSD2SI r, xmm/m64 (F2)
@@ -422,8 +438,8 @@ function dispatch_2byte_sse_fp(op, pfx) = {
           let os = opsize(pfx);
           let src_val : qword = decode_scalar_src(src);
           match os {
-            64 => v(reg) = __f64_to_int64_trunc(src_val),
-            _  => v(reg) = __f64_to_int32_trunc(src_val),
+            64 => v(reg) = sse_fp_result(__f64_to_int64_trunc(src_val)),
+            _  => v(reg) = sse_fp_result(__f64_to_int32_trunc(src_val)),
           }
         },
         // CVTTPS2PI mm, xmm/m64 (NP)
@@ -431,17 +447,16 @@ function dispatch_2byte_sse_fp(op, pfx) = {
           let src_val : qword = decode_scalar_src(src);
           mmx_touch();
           let mm_dst : range(0, 7) = unsigned(modrm[5..3]);
-          x87_ST[mm_dst] = ones(16) @ (__f32_to_int32_trunc(src_val[63..32]) @ __f32_to_int32_trunc(src_val[31..0]))
+          x87_ST[mm_dst] = sse_fp_result(ones(16) @ (__f32_to_int32_trunc(src_val[63..32]) @ __f32_to_int32_trunc(src_val[31..0])))
         },
         // CVTTPD2PI mm, xmm/m128 (66)
         MP_66 => {
           let src_xmm : xmmword = decode_xmm_src(src);
           mmx_touch();
           let mm_dst : range(0, 7) = unsigned(modrm[5..3]);
-          x87_ST[mm_dst] = ones(16) @ (__f64_to_int32_trunc(src_xmm[127..64]) @ __f64_to_int32_trunc(src_xmm[63..0]))
+          x87_ST[mm_dst] = sse_fp_result(ones(16) @ (__f64_to_int32_trunc(src_xmm[127..64]) @ __f64_to_int32_trunc(src_xmm[63..0])))
         },
-      };
-      commit_sse_fp_flags()
+      }
     },
     // 0F 2D: CVTSS2SI/CVTSD2SI
     45 => {
@@ -456,8 +471,8 @@ function dispatch_2byte_sse_fp(op, pfx) = {
           let os = opsize(pfx);
           let src_val : dword = decode_scalar_src(src);
           match os {
-            64 => v(reg) = __f32_to_int64(src_val),
-            _  => v(reg) = __f32_to_int32(src_val),
+            64 => v(reg) = sse_fp_result(__f32_to_int64(src_val)),
+            _  => v(reg) = sse_fp_result(__f32_to_int32(src_val)),
           }
         },
         // CVTSD2SI r, xmm/m64 (F2)
@@ -466,8 +481,8 @@ function dispatch_2byte_sse_fp(op, pfx) = {
           let os = opsize(pfx);
           let src_val : qword = decode_scalar_src(src);
           match os {
-            64 => v(reg) = __f64_to_int64(src_val),
-            _  => v(reg) = __f64_to_int32(src_val),
+            64 => v(reg) = sse_fp_result(__f64_to_int64(src_val)),
+            _  => v(reg) = sse_fp_result(__f64_to_int32(src_val)),
           }
         },
         // CVTPS2PI mm, xmm/m64 (NP)
@@ -475,17 +490,16 @@ function dispatch_2byte_sse_fp(op, pfx) = {
           let src_val : qword = decode_scalar_src(src);
           mmx_touch();
           let mm_dst : range(0, 7) = unsigned(modrm[5..3]);
-          x87_ST[mm_dst] = ones(16) @ (__f32_to_int32(src_val[63..32]) @ __f32_to_int32(src_val[31..0]))
+          x87_ST[mm_dst] = sse_fp_result(ones(16) @ (__f32_to_int32(src_val[63..32]) @ __f32_to_int32(src_val[31..0])))
         },
         // CVTPD2PI mm, xmm/m128 (66)
         MP_66 => {
           let src_xmm : xmmword = decode_xmm_src(src);
           mmx_touch();
           let mm_dst : range(0, 7) = unsigned(modrm[5..3]);
-          x87_ST[mm_dst] = ones(16) @ (__f64_to_int32(src_xmm[127..64]) @ __f64_to_int32(src_xmm[63..0]))
+          x87_ST[mm_dst] = sse_fp_result(ones(16) @ (__f64_to_int32(src_xmm[127..64]) @ __f64_to_int32(src_xmm[63..0])))
         },
-      };
-      commit_sse_fp_flags()
+      }
     },
     // 0F 2E/2F: UCOMISS/UCOMISD and COMISS/COMISD
     op if op == 46 | op == 47 => {
@@ -553,30 +567,28 @@ function dispatch_2byte_sse_fp(op, pfx) = {
             // CVTPS2PD: reads xmm/m64 (already decoded above)
             MP_NONE => {
               let r : xmmword = __f32_to_f64(src_xmm[63..32]) @ __f32_to_f64(src_xmm[31..0]);
-              ZMM[xreg][127..0] = r
+              ZMM[xreg][127..0] = sse_fp_result(r)
             },
             // CVTPD2PS: reads xmm/m128
             MP_66 => {
               let r : xmmword = zeros(64) @ __f64_to_f32(src_xmm[127..64]) @ __f64_to_f32(src_xmm[63..0]);
-              ZMM[xreg][127..0] = r
+              ZMM[xreg][127..0] = sse_fp_result(r)
             },
             // CVTSS2SD: reads xmm/m32
-            MP_F3 => ZMM[xreg][63..0] = __f32_to_f64(src_xmm[31..0]),
+            MP_F3 => ZMM[xreg][63..0] = sse_fp_result(__f32_to_f64(src_xmm[31..0])),
             // CVTSD2SS: reads xmm/m64
-            MP_F2 => ZMM[xreg][31..0] = __f64_to_f32(src_xmm[63..0]),
-          };
-          commit_sse_fp_flags()
+            MP_F2 => ZMM[xreg][31..0] = sse_fp_result(__f64_to_f32(src_xmm[63..0])),
+          }
         },
         // 0F 5B: CVTDQ2PS/CVTPS2DQ/CVTTPS2DQ — all packed (F3 is NOT scalar)
         11 => {
           let _ = __take_fp_flags();
           match mp {
-            MP_NONE => ZMM[xreg][127..0] = packed_unop(PU_CvtDQ2PS, 32, src_xmm),
-            MP_66   => ZMM[xreg][127..0] = packed_unop(PU_CvtPS2DQ, 32, src_xmm),
-            MP_F3   => ZMM[xreg][127..0] = packed_unop(PU_CvtTPS2DQ, 32, src_xmm),
+            MP_NONE => ZMM[xreg][127..0] = sse_fp_result(packed_unop(PU_CvtDQ2PS, 32, src_xmm)),
+            MP_66   => ZMM[xreg][127..0] = sse_fp_result(packed_unop(PU_CvtPS2DQ, 32, src_xmm)),
+            MP_F3   => ZMM[xreg][127..0] = sse_fp_result(packed_unop(PU_CvtTPS2DQ, 32, src_xmm)),
             _       => raise_UD(),
-          };
-          commit_sse_fp_flags()
+          }
         },
         // 0F 5C: SUB
         12 => sse_exec_fp_binop(PB_FSub, xreg, src_xmm, mp),
@@ -677,13 +689,13 @@ function dispatch_2byte_sse_fp(op, pfx) = {
         MP_F3 => {
           let lo64 : qword = decode_xmm_partial_src(64, src);
           let r : xmmword = __int32_to_f64(lo64[63..32]) @ __int32_to_f64(lo64[31..0]);
-          ZMM[xreg][127..0] = r
+          ZMM[xreg][127..0] = sse_fp_result(r)
         },
         // CVTPD2DQ: reads 128 bits, 16-byte alignment required
         MP_F2 => {
           let src_xmm : xmmword = decode_xmm_src(src);
           let r : xmmword = zeros(64) @ __f64_to_int32(src_xmm[127..64]) @ __f64_to_int32(src_xmm[63..0]);
-          ZMM[xreg][127..0] = r
+          ZMM[xreg][127..0] = sse_fp_result(r)
         },
         // CVTTPD2DQ: reads 128 bits, 16-byte alignment required
         MP_66 => {
@@ -691,11 +703,10 @@ function dispatch_2byte_sse_fp(op, pfx) = {
           let lo : dword = __f64_to_int32_trunc(src_xmm[63..0]);
           let hi : dword = __f64_to_int32_trunc(src_xmm[127..64]);
           let r : xmmword = zeros(64) @ hi @ lo;
-          ZMM[xreg][127..0] = r
+          ZMM[xreg][127..0] = sse_fp_result(r)
         },
         _ => raise_UD(),
-      };
-      commit_sse_fp_flags()
+      }
     },
     // 0F 2B: MOVNTPS/MOVNTPD m128, xmm (requires 16-byte alignment); on AMD
     // also MOVNTSS m32, xmm (F3) and MOVNTSD m64, xmm (F2), the low element
@@ -720,8 +731,7 @@ function dispatch_2byte_sse_fp(op, pfx) = {
       let xreg = modrm_xreg(modrm, pfx);
       let src : xmmword = decode_xmm_src(modrm_xrm(modrm, pfx));
       let _ = __take_fp_flags();
-      ZMM[xreg][127..0] = packed_binop(binop, 128, read_simd(xreg), src);
-      commit_sse_fp_flags()
+      ZMM[xreg][127..0] = sse_fp_result(packed_binop(binop, 128, read_simd(xreg), src))
     },
     // 0F C2: CMPPS/CMPPD/CMPSS/CMPSD xmm, xmm/m, imm8
     194 => {
@@ -733,11 +743,12 @@ function dispatch_2byte_sse_fp(op, pfx) = {
       let src_xmm : xmmword = decode_sse_fp_src(src, mp);
       let a : xmmword = read_simd(xreg);
       let pred : bits(5) = zero_extend(imm[2..0]);
+      let _ = __take_fp_flags();
       match mp {
-        MP_NONE => ZMM[xreg][127..0] = packed_cmp_pred(32, a, src_xmm, pred),
-        MP_66   => ZMM[xreg][127..0] = packed_cmp_pred(64, a, src_xmm, pred),
-        MP_F3   => ZMM[xreg][127..0] = a[127..32] @ cmp_pred(a[31..0], src_xmm[31..0], pred),
-        MP_F2   => ZMM[xreg][127..0] = a[127..64] @ cmp_pred(a[63..0], src_xmm[63..0], pred),
+        MP_NONE => ZMM[xreg][127..0] = sse_fp_result(packed_cmp_pred(32, a, src_xmm, pred)),
+        MP_66   => ZMM[xreg][127..0] = sse_fp_result(packed_cmp_pred(64, a, src_xmm, pred)),
+        MP_F3   => ZMM[xreg][127..0] = sse_fp_result(a[127..32] @ cmp_pred(a[31..0], src_xmm[31..0], pred)),
+        MP_F2   => ZMM[xreg][127..0] = sse_fp_result(a[127..64] @ cmp_pred(a[63..0], src_xmm[63..0], pred)),
       }
     },
     _ => raise_UD(),
@@ -867,8 +878,7 @@ function dispatch_3byte_3a_sse_fp(opcode, pfx) = {
         let lo = i * 32;
         r[(lo + 31)..lo] = fp_round(velem(32, src_xmm, i), imm)
       };
-      ZMM[xreg][127..0] = r;
-      commit_sse_fp_flags()
+      ZMM[xreg][127..0] = sse_fp_result(r)
     },
     // ROUNDPD xmm1, xmm2/m128, imm8
     9 => {
@@ -879,8 +889,7 @@ function dispatch_3byte_3a_sse_fp(opcode, pfx) = {
         let lo = i * 64;
         r[(lo + 63)..lo] = fp_round(velem(64, src_xmm, i), imm)
       };
-      ZMM[xreg][127..0] = r;
-      commit_sse_fp_flags()
+      ZMM[xreg][127..0] = sse_fp_result(r)
     },
     // ROUNDSS: reads 32 bits from memory, no alignment required
     10 => {
@@ -888,8 +897,7 @@ function dispatch_3byte_3a_sse_fp(opcode, pfx) = {
       let src32 : dword = decode_scalar_src(src);
       let a : xmmword = read_simd(xreg);
       let lo : dword = fp_round(src32, imm);
-      ZMM[xreg][127..0] = a[127..32] @ lo;
-      commit_sse_fp_flags()
+      ZMM[xreg][127..0] = sse_fp_result(a[127..32] @ lo)
     },
     // ROUNDSD: reads 64 bits from memory, no alignment required
     11 => {
@@ -897,8 +905,7 @@ function dispatch_3byte_3a_sse_fp(opcode, pfx) = {
       let src64 : qword = decode_scalar_src(src);
       let a : xmmword = read_simd(xreg);
       let lo : qword = fp_round(src64, imm);
-      ZMM[xreg][127..0] = a[127..64] @ lo;
-      commit_sse_fp_flags()
+      ZMM[xreg][127..0] = sse_fp_result(a[127..64] @ lo)
     },
 
     // SSE4.1 — BLENDPS xmm1, xmm2/m128, imm8
@@ -961,8 +968,7 @@ function dispatch_3byte_3a_sse_fp(opcode, pfx) = {
       let a : xmmword = read_simd(xreg);
       let b : xmmword = decode_xmm_src(src);
       let _ = __take_fp_flags();
-      ZMM[xreg][127..0] = if op == 64 then dpps_lane(a, b, imm) else dppd_lane(a, b, imm);
-      commit_sse_fp_flags()
+      ZMM[xreg][127..0] = sse_fp_result(if op == 64 then dpps_lane(a, b, imm) else dppd_lane(a, b, imm))
     },
 
     _ => raise_UD(),

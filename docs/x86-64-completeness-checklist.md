@@ -458,7 +458,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [x] EVEX.z (zeroing vs merging masking) — verified: P2[7], stored directly
 - [x] EVEX.b (broadcast, rounding override, SAE) — verified: P2[4], stored directly
 - [x] EVEX.L'L (vector length: 128/256/512) — verified: P2[6:5], stored directly
-- [x] Embedded rounding control {rn-sae, rd-sae, ru-sae, rz-sae} — implemented via evex_begin_rc/evex_end_rc: overrides MXCSR RC when EVEX.b=1 for reg-reg, forces 512-bit vector length; applied to all EVEX FP arithmetic, all FMA, VSCALEF, VGETEXP, and all EVEX conversion instructions (VCVTPS2DQ/UDQ/QQ, VCVTPD2DQ/UDQ/QQ, VCVTDQ2PS, VCVTQQ2PS/PD, VCVTUDQ2PS/PD, VCVTUQQ2PS/PD, VCVTPS2PD, VCVTPD2PS, VCVTSI2SS/SD, VCVTSS2SI/SD, VCVTUSI2SS/SD, VCVTSS2USI, VCVTSD2USI) + 22 KVM tests
+- [x] Embedded rounding control {rn-sae, rd-sae, ru-sae, rz-sae} — implemented via evex_begin_rc/evex_fp_result: overrides MXCSR RC when EVEX.b=1 for reg-reg, forces 512-bit vector length; applied to all EVEX FP arithmetic, all FMA, VSCALEF, VGETEXP, and all EVEX conversion instructions (VCVTPS2DQ/UDQ/QQ, VCVTPD2DQ/UDQ/QQ, VCVTDQ2PS, VCVTQQ2PS/PD, VCVTUDQ2PS/PD, VCVTUQQ2PS/PD, VCVTPS2PD, VCVTPD2PS, VCVTSI2SS/SD, VCVTSS2SI/SD, VCVTUSI2SS/SD, VCVTSS2USI, VCVTSD2USI) + 22 KVM tests
 - [x] Suppress-all-exceptions (SAE) — implied by embedded rounding control (EVEX.b=1 for reg-reg); sequential model does not generate FP exceptions, so SAE has no behavioral effect
 - [x] Memory broadcast (1-to-4, 1-to-8, 1-to-16) — verified: comprehensive coverage via evex_bcast_src_f32/f64_{zmm,ymm,xmm} helpers. Applied to ALL dword/qword EVEX instructions: packed FP arithmetic, FMA 132/213/231, conversions (same-width/narrowing/widening), permutes, compares, shuffles, integer arithmetic, logical, VNNI, ternary logic, variable shifts/rotates, VPOPCNT/VPLZCNT/VPCONFLICT, VPMADD52, VGF2P8AFFINE, and more. Byte/word BW-extension instructions correctly excluded (no broadcast per SDM). 22 KVM broadcast tests.
 
@@ -766,7 +766,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 ### 2.4 EVEX Prefix (62h, 4 bytes)
 - [x] Full EVEX field decoding (R, X, B, R', mmm, W, vvvv, pp, z, L'L, b, V', aaa) — verified and fixed: mmm 3-bit, reserved bit checks added
 - [x] EVEX to 32 SIMD registers (ZMM0-ZMM31) — verified: evex_reg_idx (R':R:reg), evex_rm_reg_idx (X:B:rm), evex_vvvvv (V':vvvv) all decode to 0-31 range
-- [x] EVEX.b interpretation per instruction (broadcast vs rounding vs SAE) — verified: broadcast via broadcast_f32/f64/byte helpers; embedded rounding via evex_begin_rc/evex_end_rc for core FP arithmetic + conversions
+- [x] EVEX.b interpretation per instruction (broadcast vs rounding vs SAE) — verified: broadcast via broadcast_f32/f64/byte helpers; embedded rounding via evex_begin_rc/evex_fp_result for core FP arithmetic + conversions
 - [x] EVEX compressed displacement (disp8*N) — verified in decode_sib_evex()
 - [x] #UD for reserved EVEX field values — verified: P[3]!=0 → #UD, P[10]!=1 → #UD, mmm=0/4-7 → #UD
 
@@ -839,7 +839,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [x] XMM0-XMM15 (128-bit, base SSE) — verified: ZMM vector(32, zmmword), read_xmm/write_xmm access low 128 bits
 - [x] YMM0-YMM15 (256-bit, AVX) — verified: read_ymm/write_ymm access low 256 bits
 - [x] XMM16-XMM31, YMM16-YMM31, ZMM0-ZMM31 (512-bit, AVX-512) — verified: simd_idx = range(0,31), all 32 registers
-- [x] MXCSR (SSE control/status register) — verified: delegated to C++ externals (__ldmxcsr/__stmxcsr), rounding/FTZ/DAZ handled by host FPU
+- [x] MXCSR (SSE control/status register) — __ldmxcsr/__stmxcsr hold the guest state. Sail checks active lanes against the exception masks before writing results.
 
 ### 3.8 Opmask Registers
 - [x] k0-k7 (64-bit each in AVX-512) — verified: KREG vector(8, qword) in regs.sail:169
@@ -954,7 +954,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [N/A] #MF (16) — x87 FPU floating-point error; x87 exceptions always masked, no #MF delivery
 - [N/A] #AC (17) — alignment check; not modeled (see 4.5)
 - [x] #MC (18) — machine check — used as triple fault signal
-- [N/A] #XM (19) — SIMD floating-point exception; SSE exceptions always masked, no #XM delivery
+- [x] #XM (19) — report_simd_exceptions raises a fault for unmasked SIMD exceptions. KVM tests check the saved instruction pointer, MXCSR and destination.
 - [N/A] #VE (20) — virtualization exception; VMX/EPT not modeled
 - [N/A] #CP (21) — control protection exception; CET not modeled
 - [N/A] #HV (28) — hypervisor injection; SEV-ES not modeled
@@ -971,13 +971,13 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [x] Same-privilege interrupt: no stack switch — verified: uses current RSP when old_cpl==0 and IST==0
 
 ### 5.3 Exception Conditions Per Instruction
-- [x] Each instruction must raise exactly the exceptions listed in SDM — verified for #UD, #GP, #PF, #DE, #NM; #XM/#AC/#SS not modeled (see above)
+- [x] Each instruction must raise exactly the exceptions listed in SDM — tests cover #UD, #GP, #PF, #DE, #NM and #XM. See the individual entries for limitations.
 - [x] #UD for invalid opcode in current mode (e.g., ARPL in 64-bit) — verified: ARPL, INTO, BOUND, PUSHA/POPA all #UD
 - [x] #GP for privilege violations — verified: LGDT/LIDT/LMSW/INVLPG/RDMSR/WRMSR check CPL=0
 - [N/A] #SS for stack-segment violations — stack segment limits not enforced in 64-bit mode
 - [x] #PF for page faults with correct error code — verified: P, W/R, U/S, RSVD, I/D bits in error code
 - [x] #NM when CR0.EM=1 or CR0.TS=1 for x87/SSE/AVX — after every #UD the encoding decides (but for x87 and the FXSAVE/FXRSTOR opcode), before memory faults; EM=1 is #UD for MMX/legacy SSE
-- [N/A] #XM or #UD based on CR4.OSXMMEXCPT for SSE exceptions — SSE exceptions always masked
+- [x] #XM or #UD based on CR4.OSXMMEXCPT for SSE exceptions — tested with both values in kvm-tests-fp-edge.cpp
 
 ---
 
@@ -1021,13 +1021,14 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [x] Denormals-are-zeros (MXCSR.DAZ) — verified + KVM FP Edge tests
 
 ### 7.2 FP Exception Reporting
-- [N/A] FP exception flag reporting (IE, DE, ZE, OE, UE, PE) — all FP exceptions are always masked; exception flags set by host FPU via C++ externals but not explicitly checked by Sail model
-- [N/A] Masked vs unmasked exception behavior — unmasked FP exceptions (#MF/#XM delivery) not modeled; all exceptions masked
+- [x] SIMD exception flag reporting (IE, DE, ZE, OE, UE, PE) — KVM tests cover all six flags, including repeated exceptions and mixed packed results.
+- [x] Masked vs unmasked SIMD exceptions — the KVM SIMD exceptions group also tests inactive lanes and SAE.
 
 ### 7.3 x87 vs SSE FP Differences
 - [x] x87 uses 80-bit internal precision — verified: x87_ST stores 80-bit extended precision values
 - [x] SSE uses operand precision (32 or 64-bit) — verified: SSE ops use f32/f64 via C++ externals
-- [N/A] x87 exception via #MF, SSE via #XM (or #UD) — exception delivery not implemented; all FP exceptions always masked
+- [x] SSE exceptions via #XM or #UD — see section 7.2
+- [N/A] x87 exception delivery via #MF remains unimplemented
 - [x] x87 condition codes (C0-C3) vs SSE EFLAGS setting — verified: FCOM sets C0/C2/C3 in SW, COMISS sets EFLAGS
 
 ---
