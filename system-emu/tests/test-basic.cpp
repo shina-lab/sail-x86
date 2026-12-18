@@ -7,6 +7,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <xmmintrin.h>
 
 static void init_model(x86::Model &model, u64 ram_size = 4 * 1024 * 1024) {
@@ -380,6 +381,38 @@ TEST(invalid_system_register_encodings) {
       const u8 code[] = {0x0F, 0x01, modrm};
       ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code), 1), RUN_FAULTED);
       ASSERT_EQ(model.zfault_vector, 6);
+    }
+  }
+  model.model_fini();
+}
+
+// Run both profiles even on a host that can exercise only one in KVM.
+TEST(cr0_decode_fault_priority) {
+  x86::Model model;
+  init_model(model);
+  model.zCR0 |= 0xC;       // EM and TS
+  model.zCR4 |= 1 << 18;   // OSXSAVE
+  model.zXCR0 = 0xE7;      // x87, SSE, AVX and AVX-512 state
+  constexpr int UD = 6, NM = 7;
+  const struct {
+    std::initializer_list<u8> code;
+    int intel, amd;
+  } cases[] = {
+    {{0xD9, 0xD1}, NM, NM},                          // reserved x87 subopcode
+    {{0xF0, 0xD9, 0xE8}, UD, UD},                    // LOCK FLD1
+    {{0x0F, 0xAE, 0xC0}, UD, NM},                    // FXSAVE register form
+    {{0xF3, 0x0F, 0xAE, 0x0F}, NM, UD},              // F3 FXRSTOR
+    {{0xC5, 0xF8, 0xAE, 0x07}, NM, UD},              // VEX FXSAVE
+    {{0x62, 0xF1, 0x7C, 0x48, 0xAE, 0x0F}, NM, UD},  // EVEX FXRSTOR
+    {{0xC5, 0xF8, 0xAE, 0x17}, NM, UD},              // VLDMXCSR
+    {{0xC5, 0xF8, 0xAE, 0x1F}, NM, UD},              // VSTMXCSR
+  };
+  for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
+    model.zvendor = vendor;
+    for (const auto &t : cases) {
+      ASSERT_EQ(run_code(model, 0x100000, t.code.begin(), t.code.size(), 1), RUN_FAULTED);
+      ASSERT_EQ(model.zfault_vector, vendor == x86::zVendor_AMD ? t.amd : t.intel);
+      ASSERT_EQ(model.zRIP, 0x100000);
     }
   }
   model.model_fini();
@@ -3418,6 +3451,7 @@ int main() {
 
   printf("\nPrivileged instruction tests:\n");
   run_test_mov_cr0_read_write();
+  run_test_cr0_decode_fault_priority();
   run_test_invalid_system_register_encodings();
   run_test_mov_cr3_write();
   run_test_lgdt_sgdt();
