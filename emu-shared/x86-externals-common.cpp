@@ -17,6 +17,9 @@
 #include <x86intrin.h>
 #include <cstdlib>
 #include <climits>
+#include <bit>
+#include <limits>
+#include <utility>
 
 // Debug trace to stderr (unbuffered, visible even when stdout is piped)
 int trace_stderr(const char *s) {
@@ -1569,193 +1572,174 @@ u64 Model::z__f16_fnmsub(u64 a, u64 b, u64 c) {
   return f16_fma(FmaOp::NegSub, a, b, c, mxcsr_state.mxcsr);
 }
 
-u64 Model::z__f16_to_f64(u64 a) {
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  double d = (double)h; u64 r; memcpy(&r, &d, 8); return r;
+// Round sig * 2^-shift to an integral magnitude. A conversion to a
+// smaller format rounds exactly once, even for 64-bit integer operands.
+static u64 f16_round(u64 sig, int shift, bool negative, int rc, bool &inexact) {
+  if (shift <= 0) return sig << -shift;
+  u64 q = shift < 64 ? sig >> shift : 0;
+  u64 rem = shift < 64 ? sig & ((1ULL << shift) - 1) : sig;
+  if (!rem) return q;
+  inexact = true;
+  if (rc == 0 && shift <= 64) {
+    u64 half = 1ULL << (shift - 1);
+    return q + (rem > half || (rem == half && (q & 1)));
+  }
+  return q + (negative ? rc == 1 : rc == 2);
 }
 
-u64 Model::z__int32_to_f16(u64 a) {
-  int32_t v; memcpy(&v, &a, 4);
-  SYNC_MXCSR_RC();
-  _Float16 h = (_Float16)v; u16 r; memcpy(&r, &h, 2); return r;
+// Convert a finite value sign * sig * 2^exp to binary16. The FP16
+// destination keeps gradual underflow regardless of MXCSR.FTZ.
+static u16 f16_pack(MXCSRState &env, bool negative, u64 sig, int exp) {
+  u16 sign = negative ? 0x8000 : 0;
+  if (!sig) return sign;
+  int rc = (env.mxcsr >> 13) & 3;
+  int msb = std::bit_width(sig) - 1;
+  int biased = exp + msb + 15;
+  int shift = msb - 10 + std::max(1 - biased, 0);
+  bool inexact = false;
+  u64 rounded = f16_round(sig, shift, negative, rc, inexact);
+  // Carry out of the 11-bit significand increments the exponent.
+  int magnitude = (std::max(biased, 1) - 1) * 1024 + rounded;
+  if (magnitude >= 0x7C00) {
+    env.pending_flags |= 0x28;  // overflow and precision
+    bool to_inf = rc == 0 || (negative ? rc == 1 : rc == 2);
+    return sign | (to_inf ? 0x7C00 : 0x7BFF);
+  }
+  if (inexact) {
+    env.pending_flags |= 0x20;
+    // Test tininess after rounding at full precision with the exponent
+    // range unbounded, before shifting into the subnormal range.
+    if (biased < 0 || (biased == 0 &&
+        f16_round(sig, msb - 10, negative, rc, inexact) < 2048))
+      env.pending_flags |= 0x10;
+  }
+  return sign | magnitude;
 }
 
-u64 Model::z__int64_to_f16(u64 a) {
-  int64_t v; memcpy(&v, &a, 8);
-  SYNC_MXCSR_RC();
-  _Float16 h = (_Float16)v; u16 r; memcpy(&r, &h, 2); return r;
+template <typename T>
+static u16 integer_to_f16(MXCSRState &env, T value) {
+  bool negative = value < 0;
+  u64 magnitude = negative ? -u64(value) : u64(value);
+  return f16_pack(env, negative, magnitude, 0);
 }
 
-// FP16 conversions
-u64 Model::z__f16_to_f32(u64 a) {
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  float f = (float)h; u32 r; memcpy(&r, &f, 4); return r;
+// Only invalid and precision apply when converting to integers. Range
+// checking follows rounding, so a negative fraction that rounds to zero
+// is representable in an unsigned destination. Invalid takes priority.
+template <typename T>
+static u64 f16_to_integer(MXCSRState &env, u16 bits, bool trunc) {
+  using U = std::make_unsigned_t<T>;
+  bool negative = bits & 0x8000;
+  int exponent = bits >> 10 & 31;
+  int sig = (bits & 1023) | (exponent ? 1024 : 0);
+  int rc = trunc ? 3 : (env.mxcsr >> 13) & 3;
+  bool inexact = false;
+  i64 magnitude = f16_round(sig, 25 - std::max(1, exponent), negative, rc, inexact);
+  i64 value = negative ? -magnitude : magnitude;
+  if (exponent == 31 || !std::in_range<T>(value)) {
+    env.pending_flags |= 0x01;
+    return std::is_signed_v<T> ? U(std::numeric_limits<T>::min()) : std::numeric_limits<U>::max();
+  }
+  if (inexact) env.pending_flags |= 0x20;
+  return U(value);
 }
 
-u64 Model::z__f32_to_f16(u64 a) {
-  float f; memcpy(&f, &a, 4);
-  SYNC_MXCSR_RC();
-  _Float16 h = (_Float16)f; u16 r; memcpy(&r, &h, 2); return r;
-}
-
-u64 Model::z__f64_to_f16(u64 a) {
-  double d; memcpy(&d, &a, 8);
-  SYNC_MXCSR_RC();
-  _Float16 h = (_Float16)d; u16 r; memcpy(&r, &h, 2); return r;
-}
-
-// VCVT(T)SH2SI and the packed VCVT(T)PH2DQ/QQ: a result that exceeds the
-// signed range, or a NaN, gives the indefinite integer value 80000000H or
-// 80000000_00000000H (SDM Vol. 2C, VCVTSH2SI, Description).
-static inline u64 f16_int32_result(float rounded) {
-  if (std::isnan(rounded) || rounded < -2147483648.0f || rounded >= 2147483648.0f)
-    return 0x80000000u;
-  int32_t r = (int32_t)rounded;
-  u32 ru; memcpy(&ru, &r, 4); return ru;
-}
-
-static inline u64 f16_int64_result(float rounded) {
-  if (std::isnan(rounded) || rounded < -9223372036854775808.0f || rounded >= 9223372036854775808.0f)
-    return 0x8000000000000000ull;
-  int64_t r = (int64_t)rounded;
-  u64 ru; memcpy(&ru, &r, 8); return ru;
-}
-
-// VCVT(T)SH2USI and the packed VCVT(T)PH2UDQ/UQQ: a result that cannot be
-// represented in the unsigned destination (negative, too large, or a NaN)
-// gives FFFFFFFFH or FFFFFFFF_FFFFFFFFH (SDM Vol. 2C, VCVTSH2USI and
-// VCVTPH2UDQ, Description).
-static inline u64 f16_uint32_result(float rounded) {
-  if (std::isnan(rounded) || rounded < 0.0f || rounded >= 4294967296.0f)
-    return 0xFFFFFFFFu;
-  return (uint32_t)rounded;
-}
-
-static inline u64 f16_uint64_result(float rounded) {
-  if (std::isnan(rounded) || rounded < 0.0f || rounded >= 18446744073709551616.0f)
-    return ~0ull;
-  return (uint64_t)rounded;
-}
-
-u64 Model::z__f16_to_int32(u64 a) {
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  SYNC_MXCSR_RC();
-  float f = (float)h;
-  return f16_int32_result(nearbyintf(f));
-}
-
-u64 Model::z__f16_to_int64(u64 a) {
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  SYNC_MXCSR_RC();
-  float f = (float)h;
-  return f16_int64_result(nearbyintf(f));
-}
-
-u64 Model::z__f16_to_int32_trunc(u64 a) {
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  float f = (float)h;
-  return f16_int32_result(truncf(f));
-}
-
-u64 Model::z__f16_to_int64_trunc(u64 a) {
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  float f = (float)h;
-  return f16_int64_result(truncf(f));
-}
-
-u64 Model::z__f16_to_uint32(u64 a) {
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  SYNC_MXCSR_RC();
-  float f = (float)h;
-  return f16_uint32_result(nearbyintf(f));
-}
-
-u64 Model::z__f16_to_uint64(u64 a) {
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  SYNC_MXCSR_RC();
-  float f = (float)h;
-  return f16_uint64_result(nearbyintf(f));
-}
-
-u64 Model::z__f16_to_uint32_trunc(u64 a) {
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  float f = (float)h;
-  return f16_uint32_result(truncf(f));
-}
-
-u64 Model::z__f16_to_uint64_trunc(u64 a) {
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  float f = (float)h;
-  return f16_uint64_result(truncf(f));
-}
-
-u64 Model::z__uint32_to_f16(u64 a) {
-  uint32_t v = (uint32_t)a;
-  SYNC_MXCSR_RC();
-  _Float16 h = (_Float16)v; u16 r; memcpy(&r, &h, 2); return r;
-}
-
-u64 Model::z__uint64_to_f16(u64 a) {
-  uint64_t v = (uint64_t)a;
-  SYNC_MXCSR_RC();
-  _Float16 h = (_Float16)v; u16 r; memcpy(&r, &h, 2); return r;
-}
-
-// VCVTPH2W / VCVTTPH2W: a result that does not fit int16, or a NaN, gives
-// the indefinite integer value 8000H (SDM Vol. 2C, VCVTPH2W, Description).
-static inline u64 f16_int16_result(float rounded) {
-  if (std::isnan(rounded) || rounded < -32768.0f || rounded > 32767.0f)
-    return 0x8000;
-  int16_t r = (int16_t)rounded;
-  u16 ru; memcpy(&ru, &r, 2); return ru;
-}
-
+u64 Model::z__int16_to_f16(u64 a) { return integer_to_f16(mxcsr_state, int16_t(a)); }
 u64 Model::z__f16_to_int16(u64 a) {
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  SYNC_MXCSR_RC();
-  float f = (float)h;
-  return f16_int16_result(nearbyintf(f));
+  return f16_to_integer<int16_t>(mxcsr_state, a, false);
 }
-
 u64 Model::z__f16_to_int16_trunc(u64 a) {
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  float f = (float)h;
-  return f16_int16_result(truncf(f));
+  return f16_to_integer<int16_t>(mxcsr_state, a, true);
 }
 
-u64 Model::z__int16_to_f16(u64 a) {
-  int16_t v = (int16_t)(u16)a;
-  SYNC_MXCSR_RC();
-  _Float16 h = (_Float16)v; u16 r; memcpy(&r, &h, 2); return r;
+u64 Model::z__int32_to_f16(u64 a) { return integer_to_f16(mxcsr_state, int32_t(a)); }
+u64 Model::z__f16_to_int32(u64 a) {
+  return f16_to_integer<int32_t>(mxcsr_state, a, false);
+}
+u64 Model::z__f16_to_int32_trunc(u64 a) {
+  return f16_to_integer<int32_t>(mxcsr_state, a, true);
 }
 
-// VCVTPH2UW / VCVTTPH2UW: a result that does not fit uint16 (including a
-// negative one), or a NaN, gives the all-ones integer value (SDM Vol. 2C,
-// VCVTPH2UW, Description: "the integer value FFFF...H is returned").
-static inline u64 f16_uint16_result(float rounded) {
-  if (std::isnan(rounded) || rounded < 0.0f || rounded > 65535.0f)
-    return 0xFFFF;
-  return (uint16_t)rounded;
+u64 Model::z__int64_to_f16(u64 a) { return integer_to_f16(mxcsr_state, int64_t(a)); }
+u64 Model::z__f16_to_int64(u64 a) {
+  return f16_to_integer<int64_t>(mxcsr_state, a, false);
+}
+u64 Model::z__f16_to_int64_trunc(u64 a) {
+  return f16_to_integer<int64_t>(mxcsr_state, a, true);
 }
 
+u64 Model::z__uint16_to_f16(u64 a) { return integer_to_f16(mxcsr_state, uint16_t(a)); }
 u64 Model::z__f16_to_uint16(u64 a) {
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  SYNC_MXCSR_RC();
-  float f = (float)h;
-  return f16_uint16_result(nearbyintf(f));
+  return f16_to_integer<uint16_t>(mxcsr_state, a, false);
 }
-
 u64 Model::z__f16_to_uint16_trunc(u64 a) {
-  _Float16 h; u16 ua = (u16)a; memcpy(&h, &ua, 2);
-  float f = (float)h;
-  return f16_uint16_result(truncf(f));
+  return f16_to_integer<uint16_t>(mxcsr_state, a, true);
 }
 
-u64 Model::z__uint16_to_f16(u64 a) {
-  uint16_t v = (uint16_t)a;
-  SYNC_MXCSR_RC();
-  _Float16 h = (_Float16)v; u16 r; memcpy(&r, &h, 2); return r;
+u64 Model::z__uint32_to_f16(u64 a) { return integer_to_f16(mxcsr_state, uint32_t(a)); }
+u64 Model::z__f16_to_uint32(u64 a) {
+  return f16_to_integer<uint32_t>(mxcsr_state, a, false);
 }
+u64 Model::z__f16_to_uint32_trunc(u64 a) {
+  return f16_to_integer<uint32_t>(mxcsr_state, a, true);
+}
+
+u64 Model::z__uint64_to_f16(u64 a) { return integer_to_f16(mxcsr_state, uint64_t(a)); }
+u64 Model::z__f16_to_uint64(u64 a) {
+  return f16_to_integer<uint64_t>(mxcsr_state, a, false);
+}
+u64 Model::z__f16_to_uint64_trunc(u64 a) {
+  return f16_to_integer<uint64_t>(mxcsr_state, a, true);
+}
+
+// Convert directly from the input bit pattern, without rounding via
+// binary32. DAZ applies to single/double sources, but never to FP16.
+template <int E, int F>
+static u16 narrow_to_f16(MXCSRState &env, u64 bits) {
+  constexpr int exp_mask = (1 << E) - 1;
+  constexpr u64 leading = 1ULL << F;
+  bool negative = bits >> (E + F) & 1;
+  int exponent = bits >> F & exp_mask;
+  u64 sig = bits & (leading - 1);
+  if (exponent == exp_mask) {
+    if (sig && !(sig & (leading >> 1))) env.pending_flags |= 1;
+    return (negative ? 0xFC00 : 0x7C00) | (sig ? 0x200 : 0) | (sig >> (F - 10));
+  }
+  if (exponent) {
+    sig |= leading;
+  } else if (sig) {
+    if (env.mxcsr & 0x40) return negative ? 0x8000 : 0;
+    env.pending_flags |= 0x02;
+  }
+  return f16_pack(env, negative, sig, std::max(exponent, 1) - (exp_mask >> 1) - F);
+}
+
+template <int E, int F>
+static u64 widen_f16(MXCSRState &env, u16 bits) {
+  u64 sign = u64(bits >> 15) << (E + F);
+  int exponent = bits >> 10 & 31;
+  u64 frac = bits & 1023;
+  if (exponent == 31) {
+    if (frac && !(frac & 0x200)) env.pending_flags |= 1;
+    exponent = (1 << E) - 1;
+    if (frac) frac |= 0x200;
+  } else {
+    if (!exponent) {
+      if (!frac) return sign;
+      env.pending_flags |= 0x02;
+      int shift = 11 - std::bit_width(frac);
+      exponent = 1 - shift;
+      frac = (frac << shift) & 1023;
+    }
+    exponent += (1 << (E - 1)) - 16;
+  }
+  return sign | (u64(exponent) << F) | (frac << (F - 10));
+}
+
+u64 Model::z__f16_to_f32(u64 a) { return widen_f16<8, 23>(mxcsr_state, a); }
+u64 Model::z__f16_to_f64(u64 a) { return widen_f16<11, 52>(mxcsr_state, a); }
+u64 Model::z__f32_to_f16(u64 a) { return narrow_to_f16<8, 23>(mxcsr_state, a); }
+u64 Model::z__f64_to_f16(u64 a) { return narrow_to_f16<11, 52>(mxcsr_state, a); }
 
 // FP16 special operations
 u64 Model::z__f16_scalef(u64 a, u64 b) {

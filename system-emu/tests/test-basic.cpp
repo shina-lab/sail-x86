@@ -210,6 +210,48 @@ TEST(sse_exception_status) {
   model.model_fini();
 }
 
+TEST(fp16_conversion_status) {
+  x86::Model model;
+  init_model(model);
+  model.zCR4 |= 1ULL << 18;  // OSXSAVE
+  model.zXCR0 = 0xE7;
+
+  // VCVTPH2UDQ xmm0{k1}, xmm1. Negative one is out of range, while
+  // negative one quarter rounds to zero. Only enabled lanes count.
+  const u16 input[32] = {0xBC00, 0xB400, 0x3C00};
+  x86::bytes_to_bits(&model.zZMM.data[1], reinterpret_cast<const u8 *>(input), sizeof(input), 512);
+  const u8 cvt[] = {0x62, 0xF5, 0x7C, 0x09, 0x79, 0xC1};
+  model.z__ldmxcsr(0x1F84);
+  for (u32 mask : {4, 2, 1}) {
+    model.zKREG.data[1] = mask;
+    ASSERT_EQ(run_code(model, 0x100000, cvt, sizeof(cvt), 1), RUN_OK);
+    ASSERT_EQ(model.z__stmxcsr(UNIT), mask == 4 ? 0x1F84 : mask == 2 ? 0x1FA4 : 0x1FA5);
+  }
+  u32 result[16];
+  x86::bits_to_bytes(model.zZMM.data[0], reinterpret_cast<u8 *>(result), sizeof(result));
+  ASSERT_EQ(result[0], 0xFFFFFFFFu);
+  ASSERT_EQ(result[1], 0u);
+  ASSERT_EQ(result[2], 1u);
+
+  // VCVTSS2SH xmm0, xmm1, xmm2, {ru-sae} rounds a midpoint upward
+  // without raising precision or changing MXCSR.RC.
+  const u32 midpoint[16] = {0x3F801000};
+  x86::bytes_to_bits(&model.zZMM.data[2], reinterpret_cast<const u8 *>(midpoint), sizeof(midpoint), 512);
+  const u8 er[] = {0x62, 0xF5, 0x74, 0x58, 0x1D, 0xC2};
+  model.z__ldmxcsr(0x1F80);
+  ASSERT_EQ(run_code(model, 0x100000, er, sizeof(er), 1), RUN_OK);
+  ASSERT_EQ(model.z__stmxcsr(UNIT), 0x1F80);
+  x86::bits_to_bytes(model.zZMM.data[0], reinterpret_cast<u8 *>(result), sizeof(result));
+  ASSERT_EQ(result[0] & 0xFFFF, 0x3C01);
+
+  // VCVTSI2SH xmm0, xmm1, rax overflows, including at INT64_MIN.
+  const u8 from_int[] = {0x62, 0xF5, 0xF6, 0x08, 0x2A, 0xC0};
+  model.zGPR.data[0] = 1ULL << 63;
+  ASSERT_EQ(run_code(model, 0x100000, from_int, sizeof(from_int), 1), RUN_OK);
+  ASSERT_EQ(model.z__stmxcsr(UNIT), 0x1FA8);
+  model.model_fini();
+}
+
 TEST(mov_eax_imm32_hlt) {
   x86::Model model;
   init_model(model);
@@ -3438,6 +3480,7 @@ int main() {
   run_test_phys_mem_bulk();
   run_test_mov_eax_imm32_hlt();
   run_test_sse_exception_status();
+  run_test_fp16_conversion_status();
   run_test_mov_rax_imm64_hlt();
   run_test_add_rax_rbx_hlt();
   run_test_mem_store_load_hlt();
