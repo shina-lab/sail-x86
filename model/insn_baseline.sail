@@ -4,15 +4,15 @@
 // BSF/BSR, POPCNT, CMPXCHG, XADD, BSWAP, CPUID, RDTSC, and more.
 
 // DR7.GD (SDM Vol.3B §20.2.4, §20.3.1.3): any MOV DR while GD is set raises
-// #DB before the access, a fault with DR6.BD set and RF = 1 in the pushed
-// image; the processor clears GD on the way to the handler so that the
-// handler itself can use the debug registers.
+// #DB before the access, with DR6.BD set and GD cleared. A native
+// general-detect fault saves RF=1. For an intercepted MOV DR, KVM
+// injects #DB with the guest's already cleared RF on both vendors.
 val general_detect_check : unit -> unit
 function general_detect_check() = {
   if DR7[13] == bitone then {
     DR7[13] = bitzero;
     DR6 = (DR6 & 0xFFFFFFFFFFFFFFF0) | 0x0000000000002000;
-    RF = 0b1;
+    RF = bool_to_bit(~(kvm_guest));
     throw Fault(EXN_DB, 0x00000000)
   }
 }

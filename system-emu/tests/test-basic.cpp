@@ -494,23 +494,36 @@ TEST(cr0_decode_fault_priority) {
   model.model_fini();
 }
 
-TEST(debug_fault_and_trap_state) {
-  // A general-detect fault restarts at MOV DR. INT1 is a trap and
-  // resumes after the instruction. Check saved state in both profiles.
-  for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
+TEST(general_detect_fault) {
+  struct Case { x86::zVendor vendor; bool guest; u64 rf; };
+  const Case cases[] = {
+    {x86::zVendor_Intel, false, 1}, {x86::zVendor_Intel, true, 0},
+    {x86::zVendor_AMD, false, 1},   {x86::zVendor_AMD, true, 0},
+  };
+  for (auto c : cases) {
     x86::Model model;
     init_model(model);
-    model.zvendor = vendor;
+    model.zvendor = c.vendor;
+    ASSERT_EQ(model.zkvm_guest, false);
+    model.zkvm_guest = c.guest;
     const u8 mov_dr[] = {0x0F, 0x21, 0xC0};  // mov rax, dr0
     model.zDR7 = 0x2400;
     model.zDR6 = 0;
     ASSERT_EQ(run_code(model, 0x100000, mov_dr, sizeof(mov_dr), 1), RUN_FAULTED);
     ASSERT_EQ(model.zfault_vector, 1);
     ASSERT_EQ(model.zRIP, 0x100000);
-    ASSERT_EQ(model.zRF, 1);
+    ASSERT_EQ(model.zRF, c.rf);
     ASSERT_EQ(model.zDR6 & 0x2000, 0x2000);
     ASSERT_EQ(model.zDR7 & 0x2000, 0);
+    model.model_fini();
+  }
+}
 
+TEST(int1_trap) {
+  for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
+    x86::Model model;
+    init_model(model);
+    model.zvendor = vendor;
     const u8 int1[] = {0xF1};
     ASSERT_EQ(run_code(model, 0x100000, int1, sizeof(int1), 1), RUN_FAULTED);
     ASSERT_EQ(model.zfault_vector, 1);
@@ -3684,7 +3697,8 @@ int main() {
   printf("\nPrivileged instruction tests:\n");
   run_test_mov_cr0_read_write();
   run_test_cr0_decode_fault_priority();
-  run_test_debug_fault_and_trap_state();
+  run_test_general_detect_fault();
+  run_test_int1_trap();
   run_test_umonitor_byte_access();
   run_test_fxrstor_mxcsr_without_osfxsr();
   run_test_prefixed_clac();

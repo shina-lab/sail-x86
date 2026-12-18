@@ -138,6 +138,11 @@ let R15 : gpr_idx = 15
 enum Vendor = { Vendor_Intel, Vendor_AMD }
 register vendor : Vendor = Vendor_Intel
 
+// Instruction interception and exception injection can change what
+// software observes even on the same CPU. The emulators use native
+// delivery. The differential harness models the guest it runs in KVM.
+register kvm_guest : bool = false
+
 // =========================================================================
 // x87 FPU Register State
 //

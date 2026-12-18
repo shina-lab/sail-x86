@@ -409,7 +409,7 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   // the handler (DR7 is compared).  The SDM's rule (§20.3.1.1) puts RF = 1
   // in the pushed image of this fault, but under KVM every MOV DR is a VM
   // exit that leaves the guest's RF at 0 (Vol.3C §30.3.3) and the #DB is
-  // then injected, so a difference in RF here can reflect KVM delivery.
+  // then injected. Compare the entire saved RFLAGS image including RF.
   {
     auto add_gd = [&](const std::string &name, std::vector<u8> code, ArchState init) {
       TestCase tc;

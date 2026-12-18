@@ -1179,6 +1179,7 @@ static void set_model_profile(x86::Model &m) {
   using namespace feature;
   m.zenable_features_v1(UNIT);  // every feature off
   m.zvendor = amd_host() ? x86::zVendor_AMD : x86::zVendor_Intel;
+  m.zkvm_guest = true;
   m.zhas_sse3 = host_has(SSE3);
   m.zhas_ssse3 = host_has(SSSE3);
   m.zhas_sse4_1 = host_has(SSE4_1);
