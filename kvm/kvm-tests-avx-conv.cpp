@@ -3,6 +3,14 @@
 void add_avx_conv_tests(std::vector<TestCase> &tests) {
   std::string cat = "AVX conv";
 
+  // Only bit zero can enable a scalar conversion.
+  {
+    Evex e; e.opcode = 0x5A; e.vvvv = 1; e.pp = 2;
+    add_evex_page_tests(tests, cat, "VCVTSS2SD", e, GUEST_MEM_SIZE, 2, 1);
+    e.pp = 3; e.W = true;
+    add_evex_page_tests(tests, cat, "VCVTSD2SS", e, GUEST_MEM_SIZE, 2, 1);
+  }
+
   // VCVTPH2PS reads one half per selected single.
   {
     Evex e; e.mm = 2; e.pp = 1; e.opcode = 0x13; e.LL = 2;

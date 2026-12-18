@@ -745,8 +745,8 @@ function dispatch_evex_fp(op, pfx) = {
         let src = modrm_xrm_evex(modrm, pfx, 4);
         let (_, saved_mxcsr) = evex_begin_rc_xrm(pfx, src);
         let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-        let src_f32 : dword = decode_scalar_src(src);
-        evex_write_scalar(dst, src1[127..64] @ __f32_to_f64(src_f32), pfx, 64);
+        let lo : qword = __f32_to_f64(evex_scalar_src(src, pfx));
+        evex_write_scalar(dst, src1[127..64] @ lo, pfx, 64);
         evex_end_rc(saved_mxcsr)
       },
       // VCVTSD2SS: scalar f64→f32 — supports {er}
@@ -754,8 +754,8 @@ function dispatch_evex_fp(op, pfx) = {
         let src = modrm_xrm_evex(modrm, pfx, 8);
         let (_, saved_mxcsr) = evex_begin_rc_xrm(pfx, src);
         let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-        let src_f64 : qword = decode_scalar_src(src);
-        evex_write_scalar(dst, src1[127..32] @ __f64_to_f32(src_f64), pfx, 32);
+        let lo : dword = __f64_to_f32(evex_scalar_src(src, pfx));
+        evex_write_scalar(dst, src1[127..32] @ lo, pfx, 32);
         evex_end_rc(saved_mxcsr)
       },
     }
