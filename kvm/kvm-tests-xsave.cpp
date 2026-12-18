@@ -450,9 +450,8 @@ void add_xsave_tests(std::vector<TestCase> &tests) {
     // XMM0–XMM15 or MXCSR" and its FXRSTOR does not load it (APM Vol.5
     // FXSAVE p.26, FXRSTOR p.24). Compare what the host actually does,
     // including the SSE registers and the corresponding image bytes.
-    // MXCSR_MASK is written either way.  The image MXCSR is valid: the
-    // #GP for a reserved bit, which only an SDM processor that loads it
-    // could raise, is not tested.
+    // Use a second image with MXCSR distinct from the reset value and
+    // the value before FXRSTOR, and check the reserved-bit rule too.
     {
       const u64 CR4_NO_OSFXSR = guest_cr4() & ~CR4_OSFXSR;
       ArchState o = s;
@@ -463,6 +462,10 @@ void add_xsave_tests(std::vector<TestCase> &tests) {
       tests.back().cr4_override = CR4_NO_OSFXSR;
       fxsave_x87_undefined(tests.back(), 0, X87_FXSAVE_NO_ES);
       fx("fxrstor [rdi] with CR4.OSFXSR = 0", fxrstor, o, image(0x1F80));
+      tests.back().cr4_override = CR4_NO_OSFXSR;
+      fx("fxrstor64 [rdi] with CR4.OSFXSR = 0 and MXCSR 5FA0", fxrstor64, o, image(0x5FA0));
+      tests.back().cr4_override = CR4_NO_OSFXSR;
+      fx("fxrstor [rdi] with CR4.OSFXSR = 0 and MXCSR bit 16 set", fxrstor, o, image(0x11F80), 13);
       tests.back().cr4_override = CR4_NO_OSFXSR;
     }
 

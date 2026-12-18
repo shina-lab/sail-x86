@@ -269,42 +269,24 @@ function check_image_mxcsr(base) = {
 // the legacy region.  As non-VEX instructions on XMM state they do not
 // access bits 511:128 of the registers (Vol.1 §14.8).
 //
-// With CR4.OSFXSR = 0, "FXSAVE and FXRSTOR may or may not operate on SSE
-// state; this behavior is implementation dependent" (SDM Vol.1 §10.5.1
-// p.10-16; FXSAVE p.3-414, FXRSTOR p.3-409), and the APM's FXSAVE "does
-// not save the image of XMM0–XMM15 or MXCSR" and its FXRSTOR does not load
-// it (APM Vol.5 FXSAVE p.26, FXRSTOR p.24).  So the MXCSR and XMM fields
-// FXSAVE writes, and MXCSR and the XMM registers after FXRSTOR, are
-// undefined (MXCSR within MXCSR_MASK, as either outcome is).  MXCSR_MASK is
-// outside either rule and is saved.  FXRSTOR raises its #GP for reserved
-// MXCSR bits only with OSFXSR = 1: with 0 the APM's FXRSTOR does not load
-// MXCSR, so it makes no attempt "to load non-zero values into reserved
-// MXCSR bits" (p.24), and only an SDM processor that loads it could fault.
+// With CR4.OSFXSR clear, the SDM leaves SSE transfers implementation
+// dependent (Vol.1 §10.5.1). The APM describes skipping both MXCSR and
+// XMM registers (Vol.5 FXSAVE, FXRSTOR). Zen 4 and Emerald Rapids both
+// skip the XMM fields but still save MXCSR and MXCSR_MASK, and both
+// restore MXCSR as observed by an immediate FXSAVE.
 val exec_fxsave : (qword, bool) -> unit
 function exec_fxsave(base, w) = {
   xsave_x87(base, w, true);
-  if CR4[9] == bitone then xsave_sse(base)   // OSFXSR
-  else {
-    write_mem(base + 24, undefined : dword);
-    foreach (i from 0 to legacy_xmm_count() - 1) {
-      write_mem(128, base + 160 + 16 * i, undefined)
-    };
-    write_mem(base + 28, MXCSR_MASK)
-  }
+  if CR4[9] == bitone then xsave_sse(base)
+  else xsave_mxcsr(base)
 }
 
 val exec_fxrstor : (qword, bool) -> unit
 function exec_fxrstor(base, w) = {
-  let osfxsr = CR4[9] == bitone;
-  if osfxsr then check_image_mxcsr(base);
+  check_image_mxcsr(base);
   xrstor_x87(base, w, true);
-  if osfxsr then xrstor_sse(base)
-  else {
-    __ldmxcsr((undefined : dword) & mxcsr_mask());
-    foreach (i from 0 to legacy_xmm_count() - 1) {
-      ZMM[i][127..0] = undefined
-    }
-  }
+  xrstor_mxcsr(base);
+  if CR4[9] == bitone then xrstor_xmm(base)
 }
 
 // -------------------------------------------------------------------------
