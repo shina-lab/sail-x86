@@ -94,6 +94,29 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
   std::string cat = "AVX-512 FP16";
 
   // @@BLOCK fp16_exceptions
+  // At scale 15 the rounded value can itself be subnormal. Suppressing
+  // precision with imm8[3] still permits an underflow exception.
+  for (bool scalar : {false, true}) {
+    for (u16 value : {0x0100, 0x0101, 0x0200, 0x02FF, 0x0300}) {
+      for (u8 imm : {0xE0, 0xF0, 0xF8}) {
+        for (u32 csr : {0x1F80, 0x1780}) {
+          ArchState s;
+          s.mxcsr = csr;
+          s.xmm[2].set<u16>(0, value);
+          Evex e{.mm = 3, .vvvv = scalar ? 1 : 0, .rm = 2, .opcode = u8(scalar ? 0x0A : 8)};
+          auto name = std::format("vrndscale{} {:04x} imm={:02x} mxcsr={:04x}",
+                                  scalar ? "sh" : "ph", value, imm, csr);
+          TestCase tc{name, cat, e.encode_rr_imm(imm), s};
+          if (csr == 0x1780 && imm != 0xE0 && value > 0x100 && value < 0x300) {
+            tc.expect_fault = true;
+            tc.expected_vector = 19;
+          }
+          tests.push_back(std::move(tc));
+        }
+      }
+    }
+  }
+
   // VSCALEF checks denormals only in the multiplicand. A negative
   // subnormal exponent still rounds down to -1 when DAZ is set.
   for (bool scalar : {false, true}) {

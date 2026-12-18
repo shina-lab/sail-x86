@@ -1911,7 +1911,13 @@ u64 Model::z__f16_rsqrt(u64 a) {
 }
 
 u64 Model::z__f16_rndscale(u64 a, u64 imm) {
-  return round_scaled<5, 10>(a, imm, mxcsr_state);
+  u16 result = round_scaled<5, 10>(a, imm, mxcsr_state);
+  // Scale 15 can round to 2^-15, a subnormal in binary16. Suppression
+  // of PE by imm8[3] does not suppress UE. With UM clear even an exact
+  // subnormal result signals underflow.
+  if (Half(result).denormal() && (result != a || !(mxcsr_state.mxcsr & 0x800)))
+    mxcsr_state.pending_flags |= 0x10;
+  return result;
 }
 
 u64 Model::z__f16_getmant(u64 a, u64 imm) {
