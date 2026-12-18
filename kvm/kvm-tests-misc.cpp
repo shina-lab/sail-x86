@@ -2025,6 +2025,31 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
     }
   }
 
+  // Exercise each VEX extension separately. Flipping all of them in a
+  // sequence may fault on an earlier KMOV, or set the reserved vvvv of
+  // an instruction with only two operands.
+  {
+    ArchState s;
+    s.kregs[1] = 0x5A5A;
+    s.kregs[2] = 0x0F0F;
+    auto extended = [&](const char *name, std::vector<u8> code, bool ud) {
+      add(name, std::move(code), s);
+      if (ud) {
+        tests.back().expect_fault = true;
+        tests.back().expected_vector = 6;
+      }
+    };
+    extended("kmovw k1,k2 VEX.R", {0xC5, 0x78, 0x90, 0xCA}, !amd_host());
+    extended("kandw k3,k1,k2 VEX.R", {0xC5, 0x74, 0x41, 0xDA}, !amd_host());
+    extended("kandw k3,k1,k2 vvvv bit 3", {0xC5, 0xB4, 0x41, 0xDA}, !amd_host());
+    extended("knotw k1,k2 VEX.R", {0xC5, 0x78, 0x44, 0xCA}, !amd_host());
+    extended("knotw k1,k2 reserved vvvv bit 3", {0xC5, 0xB8, 0x44, 0xCA}, true);
+    extended("kortestw k1,k2 VEX.R", {0xC5, 0x78, 0x98, 0xCA}, !amd_host());
+    extended("ktestw k1,k2 VEX.R", {0xC5, 0x78, 0x99, 0xCA}, !amd_host());
+    extended("kshiftrw k1,k2,3 VEX.R", {0xC4, 0x63, 0xF9, 0x30, 0xCA, 3}, !amd_host());
+    extended("kshiftlw k1,k2,3 VEX.R", {0xC4, 0x63, 0xF9, 0x32, 0xCA, 3}, !amd_host());
+  }
+
   // K-register B/D/Q width tests
   {
     // KANDD k2, k2, k2 (dword AND): VEX.L1.66.0F.W1 41 /r

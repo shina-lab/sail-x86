@@ -157,9 +157,9 @@ function vex_exec_binop(op, eb, pfx) = {
 // Opmask register operands of the VEX opmask instructions, whose forms
 // (VEX.L1 for the three-operand ones, L0 for the others; register r/m
 // except for KMOV) are in vex_forms_0f and vex_forms_0f3a.  Opmask
-// registers have three-bit numbers: an opmask in ModR/M.reg with VEX.R
-// set, or in 64-bit mode in VEX.vvvv with its bit 3 set, is #UD, which
-// vex_check_form raises, and VEX.B for an opmask in ModR/M.r/m is ignored
+// registers have three-bit numbers. vex_check_form handles the vendor's
+// restrictions on VEX.R and vvvv. The handlers read the low three bits,
+// and VEX.B for an opmask in ModR/M.r/m is ignored
 // (SDM Vol.2A Table 2-41 and its note 1, "This table also represents VEX
 // restrictions": "EVEX.B | ModRM.r/m encodes k-reg | None (ignored) |
 // None (ignored)"; APM Vol.4 §3.2.5: "EVEX.B == 0 | When ModRM.bbb

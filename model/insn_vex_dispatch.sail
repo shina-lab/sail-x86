@@ -655,8 +655,8 @@ function vex_feature_present(map, opcode, pfx) = {
 // byte", "if any pair of the index, mask, or destination registers are
 // the same"; APM VPGATHERDD: "MODRM.rm ! = 100b", "YMM/XMM registers
 // specified for destination, mask, and index not unique"); an opmask
-// instruction's opmask in ModR/M.reg with VEX.R set or, in 64-bit mode,
-// in VEX.vvvv with its bit 3 set (vex_kreg_reg); a SIMD instruction of a
+// instruction with an invalid extension of a k-register number (see
+// below); a SIMD instruction of a
 // CPUID feature the processor lacks; or an opmask instruction while the
 // AVX-512 state is not enabled (avx512_enabled).  The model raises all of these
 // ahead of the #NM of CR0.TS (check_cr0_ts; exceptions.sail).  Returns the
@@ -698,10 +698,9 @@ function vex_check_form(map, opcode, pfx) = {
     // encodes k-reg | If EVEX.R = 0", with the encoded, inverted bit; Table
     // 2-42: "VEX.vvvv | K-regs are instruction operands not mask control |
     // If vvvv = 0xxxb"; APM Vol.4 §3.2.5: "VEX.R == 0 | When ModR/M.reg
-    // specifies a K register | #UD").  The APM has no rule for an opmask in
-    // vvvv, and the model applies the SDM's to both vendors.  (Outside
-    // 64-bit mode VEX.R is 0, or the instruction is LES or LDS, and vvvv
-    // holds three bits by now.)
+    // specifies a K register | #UD"). The APM has no rule for an opmask in
+    // vvvv. Outside 64-bit mode VEX.R is 0 (or the instruction is LES or
+    // LDS), and vvvv holds three bits by now.
     let k_reg : bool = match map {
       1 => (65 <= op & op <= 71 & op != 67) | op == 74 | op == 75 | (144 <= op & op <= 146)
            | op == 152 | op == 153,
@@ -709,7 +708,9 @@ function vex_check_form(map, opcode, pfx) = {
       _ => false,
     };
     let k_vvvv : bool = k_reg & map == 1 & op != 68 & op < 144;
-    if (k_reg & pfx.rex_r == 0b1) | (k_vvvv & pfx.vex_vvvv >= 8)
+    // Zen 4 uses the low three bits of an opmask operand. Reserved
+    // vvvv fields still have to be 1111b, as checked by vex_form_valid.
+    if vendor == Vendor_Intel & ((k_reg & pfx.rex_r == 0b1) | (k_vvvv & pfx.vex_vvvv >= 8))
     then raise_UD()
   };
   if ~(vex_feature_present(map, opcode, pfx)) then raise_UD();
