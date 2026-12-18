@@ -2344,8 +2344,13 @@ void add_baseline_tests(std::vector<TestCase> &tests) {
     // destination takes the source and the accumulator is not rewritten
     // with its old value (SDM Vol.2A CMPXCHG, Operation).
     add("cmpxchg al,cl (accumulator is the destination)", {0x0F, 0xB0, 0xC8}, a);
+    for (bool equal : {false, true}) {
+      a.rax = equal ? 0xFEDCBA9876544242ULL : 0xFEDCBA9876545542ULL;
+      add(std::format("cmpxchg ah,cl (shares AX, {})", equal ? "equal" : "unequal"),
+          {0x0F, 0xB0, 0xCC}, a);
+    }
     ArchState w;
-    w.rax = 0x0000000000000042;
+    w.rax = 0xFEDCBA9800000042ULL;
     w.rcx = 0x0000000077777777;
     add("cmpxchg eax,ecx (accumulator is the destination)", {0x0F, 0xB1, 0xC8}, w);
     add("cmpxchg rax,rcx (accumulator is the destination)", {0x48, 0x0F, 0xB1, 0xC8}, w);

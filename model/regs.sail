@@ -41,11 +41,14 @@ function read_gpr(os, idx) = match os {
 // §3.4.1.1, p.3-13; APM Vol.1 §3.4.5, p.74: "undefined and not accessible
 // to software"), and a 32-bit write leaves them so.  An 8- or 16-bit
 // write keeps the rest of the register.
+val gpr32_result : dword -> qword
+function gpr32_result(v) = if cur_mode == LongMode then zero_extend(v) else (undefined : dword) @ v
+
 val write_gpr : forall 'os, 'os in {8, 16, 32, 64}. (implicit('os), gpr_idx, bits('os)) -> unit
 function write_gpr(os, idx, v) = match os {
   8  => GPR[idx] = GPR[idx][63..8] @ v,
   16 => GPR[idx] = GPR[idx][63..16] @ v,
-  32 => GPR[idx] = if cur_mode == LongMode then zero_extend(v) else (undefined : dword) @ v,
+  32 => GPR[idx] = gpr32_result(v),
   64 => GPR[idx] = v
 }
 

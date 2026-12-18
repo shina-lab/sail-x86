@@ -2075,48 +2075,28 @@ function dispatch_2byte_gpr(op, pfx) = {
       }
     },
 
-    // 0F B0: CMPXCHG r/m8, r8
-    //
-    // Unequal, only a memory destination is written back (APM Vol.3 CMPXCHG
-    // p.167).  The SDM's "DEST := TEMP" (Vol.2A p.3-194) is an error for a
-    // register: in the 32-bit form it would clear bits 63:32.
-    176 => {
-      let (reg, dest) = fetch_modrm(pfx);
-      check_lock_rm(pfx, dest, false);
-      let dest_val = read_rmw(8, dest);
-      let acc : byte = v(RAX);
-      let src : byte = v(reg);
-      let cmp_result = acc - dest_val;
-      update_flags_sub(cmp_result, acc, dest_val);
-      if ZF == 0b1 then {
-        v(dest) = src
-      } else {
-        v(RAX) = dest_val;
-        match dest {
-          RM_mem(m) => v(m) = dest_val,
-          RM_reg(_) => (),
-        }
-      }
-    },
-
-    // 0F B1: CMPXCHG r/m, r.  As for the byte form.
-    177 => {
-      let os = opsize(pfx);
+    // 0F B0/B1: CMPXCHG r/m, r. Memory is written even on failure.
+    // For dword registers select *after* extension: the unmodified
+    // register keeps its upper half (APM Vol.3 CMPXCHG p.167).
+    op if op == 176 | op == 177 => {
+      let os : {8, 16, 32, 64} = if op == 176 then 8 else opsize(pfx);
       let (reg, dest) = fetch_modrm(pfx);
       check_lock_rm(pfx, dest, false);
       let dest_val = read_rmw(os, dest);
       let acc = v(os, RAX);
       let src = v(os, reg);
-      let cmp_result = acc - dest_val;
-      update_flags_sub(cmp_result, acc, dest_val);
-      if ZF == 0b1 then {
-        v(os, dest) = src
-      } else {
-        v(RAX) = dest_val;
+      update_flags_sub(acc - dest_val, acc, dest_val);
+      // Read the accumulator again after updating the destination:
+      // CMPXCHG EAX,ECX must keep the value just written to EAX.
+      if os == 32 then {
         match dest {
-          RM_mem(m) => v(m) = dest_val,
-          RM_reg(_) => (),
-        }
+          RM_mem(m) => v(m) = blend(dest_val, src, ZF),
+          RM_reg(r) => GPR[r.gpr_idx] = blend(GPR[r.gpr_idx], gpr32_result(src), ZF),
+        };
+        GPR[RAX] = blend(gpr32_result(dest_val), GPR[RAX], ZF)
+      } else {
+        v(os, dest) = blend(dest_val, src, ZF);
+        v(RAX) = blend(dest_val, v(os, RAX), ZF)
       }
     },
 
@@ -2415,12 +2395,9 @@ function dispatch_2byte_gpr(op, pfx) = {
               let eq : bit = is_eq(v(32, RAX), mem_lo) & is_eq(v(32, RDX), mem_hi);
               v(m) = blend(mem_val, v(32, RCX) @ v(32, RBX), eq);
               ZF = eq;
-              // EDX:EAX is loaded only when unequal (Operation): a 32-bit
-              // write of the old values would clear bits 63:32.
-              if eq == 0b0 then {
-                v(RAX) = mem_lo;
-                v(RDX) = mem_hi
-              }
+              // EDX:EAX is loaded only on a failed comparison.
+              GPR[RAX] = blend(gpr32_result(mem_lo), GPR[RAX], eq);
+              GPR[RDX] = blend(gpr32_result(mem_hi), GPR[RDX], eq)
             }
           },
           RM_reg(_) => raise_UD(),
