@@ -598,6 +598,32 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
     add_evex_rr_approx_tests(tests, cat, "VRSQRT14PD", e, s, 0x2, 64);
   }
 
+  // Lane 0 is exact. Lane 1 signals invalid and lane 2 is inexact for
+  // rounding up (also for the subtraction in VREDUCE). Check k1 and SAE
+  // separately with a sticky flag already set.
+  {
+    Evex e{.mm = 3, .pp = 1, .LL = 2, .aaa = 1, .rm = 2};
+    ArchState s;
+    s.mxcsr |= 4;
+    s.xmm[1] = xmm_from_u64(0x400000003F800000, 0x800000003F800000);
+    s.xmm[2] = xmm_from_u64(0x7F8000053F800000, 0x0000000000000001);
+    auto check = [&](const char *name, u8 opcode, int src1, u8 imm) {
+      e.opcode = opcode;
+      e.vvvv = src1;
+      for (int mask : {1, 2, 4, 15}) {
+        s.kregs[1] = mask;
+        for (bool sae : {false, true}) {
+          e.b = sae;
+          tests.push_back({std::format("{} flags k1={:#x} SAE={}", name, mask, sae),
+                           cat, e.encode_rr_imm(imm), s});
+        }
+      }
+    };
+    check("VRNDSCALEPS", 0x08, 0, 2);
+    check("VREDUCEPS", 0x56, 0, 2);
+    check("VRANGEPS", 0x50, 1, 4);
+  }
+
   // VRNDSCALEPS: EVEX.66.0F3A.W0 08 /r ib
   // VRNDSCALEPD: EVEX.66.0F3A.W1 09 /r ib
   {

@@ -1201,6 +1201,15 @@ void add_sse_tests(std::vector<TestCase> &tests) {
     // ROUNDPS XMM1, XMM0, 3 (truncate): 66 0F 3A 08 C8 03
     add_xmm("roundps trunc", {0x66, 0x0F, 0x3A, 0x08, 0xC8, 0x03}, s, 0x2);
 
+    // SPE suppresses precision only. Check invalid for the SNaN,
+    // including its quieted payload, with a previously set sticky flag.
+    ArchState mixed;
+    mixed.mxcsr |= 4;
+    mixed.xmm[0] = xmm_from_u64(0x7F8001233FC00000, 0x7FC0000180000001);
+    add_xmm("roundps inexact and snan", {0x66, 0x0F, 0x3A, 0x08, 0xC8, 0x00}, mixed, 0x2);
+    add_xmm("roundps suppress precision", {0x66, 0x0F, 0x3A, 0x08, 0xC8, 0x08}, mixed, 0x2);
+    add_xmm("roundss ignores upper snan", {0x66, 0x0F, 0x3A, 0x0A, 0xC8, 0x00}, mixed, 0x2);
+
     ArchState sd = {};
     sd.xmm[0] = xmm_from_f64(1.3, -2.7);
 

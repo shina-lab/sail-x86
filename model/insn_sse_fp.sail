@@ -859,37 +859,45 @@ function dispatch_3byte_3a_sse_fp(opcode, pfx) = {
   match op {
     // SSE4.1 — ROUNDPS xmm1, xmm2/m128, imm8
     8 => {
+      let _ = __take_fp_flags();
       let src_xmm = decode_xmm_src(src);
       var r : xmmword = zeros();
       foreach (i from 0 to 3) {
         let lo = i * 32;
         r[(lo + 31)..lo] = fp_round(velem(32, src_xmm, i), imm)
       };
-      ZMM[xreg][127..0] = r
+      ZMM[xreg][127..0] = r;
+      commit_sse_fp_flags()
     },
     // ROUNDPD xmm1, xmm2/m128, imm8
     9 => {
+      let _ = __take_fp_flags();
       let src_xmm = decode_xmm_src(src);
       var r : xmmword = zeros();
       foreach (i from 0 to 1) {
         let lo = i * 64;
         r[(lo + 63)..lo] = fp_round(velem(64, src_xmm, i), imm)
       };
-      ZMM[xreg][127..0] = r
+      ZMM[xreg][127..0] = r;
+      commit_sse_fp_flags()
     },
     // ROUNDSS: reads 32 bits from memory, no alignment required
     10 => {
+      let _ = __take_fp_flags();
       let src32 : dword = decode_scalar_src(src);
       let a : xmmword = read_simd(xreg);
       let lo : dword = fp_round(src32, imm);
-      ZMM[xreg][127..0] = a[127..32] @ lo
+      ZMM[xreg][127..0] = a[127..32] @ lo;
+      commit_sse_fp_flags()
     },
     // ROUNDSD: reads 64 bits from memory, no alignment required
     11 => {
+      let _ = __take_fp_flags();
       let src64 : qword = decode_scalar_src(src);
       let a : xmmword = read_simd(xreg);
       let lo : qword = fp_round(src64, imm);
-      ZMM[xreg][127..0] = a[127..64] @ lo
+      ZMM[xreg][127..0] = a[127..64] @ lo;
+      commit_sse_fp_flags()
     },
 
     // SSE4.1 — BLENDPS xmm1, xmm2/m128, imm8

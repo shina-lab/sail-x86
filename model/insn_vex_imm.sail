@@ -197,17 +197,21 @@ function dispatch_vex_0f3a(opcode, pfx) = {
   op if op == 8 | op == 9 => {
     if pfx.vex_vvvv != 0 then raise_UD();
     let (dst, src2, imm) = vex_fetch_xrm_imm(pfx);
+    let _ = __take_fp_flags();
     let vl = vex_vl(pfx);
-    write_simd(vl, dst, avx_round_packed(if op == 8 then 32 else 64, decode_vex_src(vl, src2), imm))
+    write_simd(vl, dst, avx_round_packed(if op == 8 then 32 else 64, decode_vex_src(vl, src2), imm));
+    commit_sse_fp_flags()
   },
 
   // 0F3A 0A/0B: VROUNDSS/SD — VEX.LIG
   op if op == 10 | op == 11 => {
     let (dst, src, imm) = vex_fetch_xrm_imm(pfx);
     let base : xmmword = read_simd(128, pfx.vex_vvvv);
+    let _ = __take_fp_flags();
     if op == 10
     then write_simd(128, dst, base[127..32] @ fp_round(decode_scalar_src(src) : dword, imm))
-    else write_simd(128, dst, base[127..64] @ fp_round(decode_scalar_src(src) : qword, imm))
+    else write_simd(128, dst, base[127..64] @ fp_round(decode_scalar_src(src) : qword, imm));
+    commit_sse_fp_flags()
   },
 
   // 0F3A 0E: VPBLENDW — per-lane word blend

@@ -76,21 +76,50 @@ static void set_rounding(int rc) {
 // Sync host FPU rounding from MXCSR (bits 14:13).
 #define SYNC_MXCSR_RC() set_rounding((mxcsr_state.mxcsr >> 13) & 3)
 
-// ROUNDSS/SD/PS/PD and VRNDSCALE imm8 (SDM Vol. 2): imm8[7:4] is the scale m
-// (VRNDSCALE only; ROUND* passes 0), imm8[3] suppresses the precision
-// exception (no effect on the result), imm8[2] selects MXCSR.RC (1) or
-// imm8[1:0] (0) as the rounding direction.  The result is
-// round(2^m * x) / 2^m.  A source of magnitude >= 2^(p-1-m) (p = precision
-// in bits) is already a multiple of 2^-m and is returned as is (SNaN quieted).
-template <typename F>
-static F round_scaled(F x, u64 imm, u32 mxcsr, int precision) {
-  int m = (int)((imm >> 4) & 0xF);
-  if (!(std::fabs(x) < std::ldexp(F(1), precision - 1 - m))) return x + F(0);
-  int saved = fegetround();
-  set_rounding((imm & 0x04) ? (int)((mxcsr >> 13) & 3) : (int)(imm & 3));
-  F r = std::nearbyint(std::ldexp(x, m));
-  fesetround(saved);
-  return std::ldexp(r, -m);
+// ROUND and VRNDSCALE round to a multiple of 2^-imm[7:4]. Work on the
+// significand directly, without an intermediate multiply that could
+// overflow or quiet an SNaN before its exception has been recorded.
+template <int ExpBits, int FracBits>
+static u64 round_scaled(u64 a, u64 imm, MXCSRState &state) {
+  constexpr u64 hidden = 1ULL << FracBits;
+  constexpr int max_exp = (1 << ExpBits) - 1;
+  constexpr int bias = max_exp / 2;
+  constexpr u64 quiet = hidden >> 1;
+  constexpr u64 sign_bit = hidden << ExpBits;
+  const u64 sign = a & sign_bit;
+  const u64 mag = a & (sign_bit - 1);
+  const u64 frac = mag & (hidden - 1);
+  const int exp = mag >> FracBits;
+  if (exp == max_exp) {
+    if (frac && !(frac & quiet)) state.pending_flags |= 1; // invalid
+    return frac ? a | quiet : a;
+  }
+  if (exp == 0 && (!frac || (ExpBits != 5 && (state.mxcsr & 0x40)))) return sign;
+
+  const int scale = (imm >> 4) & 15;
+  const int drop = FracBits + bias - (exp ? exp : 1) - scale;
+  if (drop <= 0) return a;
+  // For |x| < 2^-scale the two neighbors are zero and one rounding unit.
+  // Otherwise clearing the low 'drop' fraction bits rounds toward zero.
+  u64 lower, upper;
+  bool nearest_up;
+  if (drop > FracBits) {
+    lower = 0;
+    upper = u64(bias - scale) << FracBits;
+    nearest_up = drop == FracBits + 1 && exp && frac;
+  } else {
+    const u64 step = 1ULL << drop;
+    const u64 lost = frac & (step - 1);
+    if (!lost) return a;
+    lower = mag - lost;
+    upper = lower + step;
+    const bool odd = ((exp ? hidden : 0) | frac) & step;
+    nearest_up = lost > step / 2 || (lost == step / 2 && odd);
+  }
+  if (!(imm & 8)) state.pending_flags |= 0x20; // precision
+  const int rc = ((imm & 4) ? (state.mxcsr >> 13) : imm) & 3;
+  const bool up = rc == 0 ? nearest_up : rc == (sign ? 1 : 2);
+  return sign | (up ? upper : lower);
 }
 
 // DAZ: Denormals-Are-Zeros (MXCSR bit 6) — flush denormal inputs to ±0
@@ -274,28 +303,16 @@ u64 Model::z__f32_rsqrt(u64 a) {
   return r;
 }
 
-u64 Model::z__f32_round(u64 a, u64 imm8) {
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  float fa;
-  memcpy(&fa, &a, 4);
-  float fr = round_scaled(fa, imm8 & 0x0F, mxcsr_state.mxcsr, 24);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+u64 Model::z__f32_round(u64 a, u64 imm) {
+  return round_scaled<8, 23>(a, imm & 15, mxcsr_state);
 }
 
 // =========================================================================
 // IEEE 754 double-precision (f64) operations
 // =========================================================================
 
-u64 Model::z__f64_round(u64 a, u64 imm8) {
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  double fa;
-  memcpy(&fa, &a, 8);
-  double fr = round_scaled(fa, imm8 & 0x0F, mxcsr_state.mxcsr, 53);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+u64 Model::z__f64_round(u64 a, u64 imm) {
+  return round_scaled<11, 52>(a, imm & 15, mxcsr_state);
 }
 
 // =========================================================================
@@ -1233,20 +1250,11 @@ u64 Model::z__f64_exp2(u64 a) {
 
 // VRNDSCALE: round to 2^-imm8[7:4] (see round_scaled for the imm8 layout)
 u64 Model::z__f32_rndscale(u64 a, u64 imm) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  float result = round_scaled(fa, imm, mxcsr_state.mxcsr, 24);
-  u32 r;
-  memcpy(&r, &result, 4);
-  return r;
+  return round_scaled<8, 23>(a, imm, mxcsr_state);
 }
 
 u64 Model::z__f64_rndscale(u64 a, u64 imm) {
-  double da;
-  memcpy(&da, &a, 8);
-  double result = round_scaled(da, imm, mxcsr_state.mxcsr, 53);
-  memcpy(&a, &result, 8);
-  return a;
+  return round_scaled<11, 52>(a, imm, mxcsr_state);
 }
 
 // VGETMANT (SDM Vol. 2C). Work on the encoded fields so that quieting
@@ -1298,29 +1306,32 @@ u64 Model::z__f64_getmant(u64 a, u64 imm) {
   return getmant<11, 52>(a, imm, mxcsr_state.mxcsr & 0x40);
 }
 
-// VREDUCE: reduce = src - round(src) * 2^(-M)
-// Simplified: return src - rndscale(src, imm)
+// VREDUCE rounds using the immediate or MXCSR.RC and subtracts under
+// the same rounding mode. Only the subtraction can report inexact.
+// The reduction of either infinity is +0, without an invalid operation.
+template <int ExpBits, int FracBits, typename Subtract>
+static u64 reduce_fp(u64 a, u64 imm, MXCSRState &state, Subtract sub) {
+  constexpr u64 inf = ((1ULL << ExpBits) - 1) << FracBits;
+  constexpr u64 sign = 1ULL << (FracBits + ExpBits);
+  if ((a & (sign - 1)) == inf) return 0;
+  const u64 rounded = round_scaled<ExpBits, FracBits>(a, imm | 8, state);
+  if ((a & (sign - 1)) > inf) return rounded; // NaN, already quieted
+  const MXCSRState saved = state;
+  if (!(imm & 4)) state.mxcsr = (state.mxcsr & ~0x6000) | ((imm & 3) << 13);
+  state.pending_flags = 0;
+  const u64 result = sub(a, rounded);
+  const u32 precision = state.pending_flags & 0x20;
+  state = saved;
+  if (!(imm & 8)) state.pending_flags |= precision;
+  return result;
+}
+
 u64 Model::z__f32_reduce(u64 a, u64 imm) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  u64 rounded = z__f32_rndscale(a, imm);
-  float fr;
-  memcpy(&fr, &rounded, 4);
-  float result = fa - fr;
-  u32 r;
-  memcpy(&r, &result, 4);
-  return r;
+  return reduce_fp<8, 23>(a, imm, mxcsr_state, [this](u64 x, u64 y) { return z__f32_sub(x, y); });
 }
 
 u64 Model::z__f64_reduce(u64 a, u64 imm) {
-  double da;
-  memcpy(&da, &a, 8);
-  u64 rounded = z__f64_rndscale(a, imm);
-  double dr;
-  memcpy(&dr, &rounded, 8);
-  double result = da - dr;
-  memcpy(&a, &result, 8);
-  return a;
+  return reduce_fp<11, 52>(a, imm, mxcsr_state, [this](u64 x, u64 y) { return z__f64_sub(x, y); });
 }
 
 // VFIXUPIMM: fix up special FP values based on lookup table
@@ -1786,34 +1797,8 @@ u64 Model::z__f16_rsqrt(u64 a) {
   u16 r; memcpy(&r, &hr, 2); return r;
 }
 
-// VRNDSCALEPH imm8 (SDM Vol. 2C, round_fp16_to_integer): imm8[7:4] is the
-// scale m, imm8[2] selects MXCSR.RC (1) or imm8[1:0] (0) as the rounding
-// direction; the result is round(2^m * src) / 2^m.
-static inline float f16_round_scaled(float fa, u64 imm, u32 mxcsr) {
-  int m = (int)((imm >> 4) & 0xF);
-  float scale = exp2f((float)m);
-  int saved = fegetround();
-  if (imm & 0x04) {
-    set_rounding((mxcsr >> 13) & 3);
-  } else {
-    switch ((int)(imm & 3)) {
-    case 0: fesetround(FE_TONEAREST); break;
-    case 1: fesetround(FE_DOWNWARD); break;
-    case 2: fesetround(FE_UPWARD); break;
-    case 3: fesetround(FE_TOWARDZERO); break;
-    }
-  }
-  float fr = nearbyintf(fa * scale) / scale;
-  fesetround(saved);
-  return fr;
-}
-
 u64 Model::z__f16_rndscale(u64 a, u64 imm) {
-  _Float16 ha; u16 ua = (u16)a; memcpy(&ha, &ua, 2);
-  float fa = (float)ha;
-  float fr = f16_round_scaled(fa, imm, mxcsr_state.mxcsr);
-  _Float16 hr = (_Float16)fr;
-  u16 r; memcpy(&r, &hr, 2); return r;
+  return round_scaled<5, 10>(a, imm, mxcsr_state);
 }
 
 u64 Model::z__f16_getmant(u64 a, u64 imm) {
@@ -1821,16 +1806,8 @@ u64 Model::z__f16_getmant(u64 a, u64 imm) {
   return getmant<5, 10>(a, imm, false);
 }
 
-// VREDUCEPH (SDM Vol. 2C): m := imm8[7:4], rc := imm8[1:0], rc_source :=
-// imm8[2]; DEST := src - round(2^m * src) / 2^m, the same imm8 layout as
-// VRNDSCALEPH.
 u64 Model::z__f16_reduce(u64 a, u64 imm) {
-  _Float16 ha; u16 ua = (u16)a; memcpy(&ha, &ua, 2);
-  float fa = (float)ha;
-  float rounded = f16_round_scaled(fa, imm, mxcsr_state.mxcsr);
-  float fr = fa - rounded;
-  _Float16 hr = (_Float16)fr;
-  u16 r; memcpy(&r, &hr, 2); return r;
+  return reduce_fp<5, 10>(a, imm, mxcsr_state, [this](u64 x, u64 y) { return z__f16_sub(x, y); });
 }
 
 } // namespace x86

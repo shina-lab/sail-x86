@@ -237,59 +237,6 @@ function avx_vdbpsadbw(src1, src2, imm) = {
   r
 }
 
-val avx_vrndscale : forall 'vl 'eb, 'vl in {128, 256, 512} & 'eb in {16, 32, 64}.
-  (int('eb), bits('vl), byte) -> bits('vl)
-function avx_vrndscale(eb, src, imm) = {
-  var r : bits('vl) = zeros();
-  foreach (i from 0 to ('vl / 'eb - 1)) {
-    let lo = i * 'eb;
-    r[(lo + 'eb - 1)..lo] = fp_rndscale(velem('eb, src, i), imm)
-  };
-  r
-}
-
-/* ---- VGETMANT: extract mantissa ---- */
-
-val avx_vgetmant : forall 'vl 'eb, 'vl in {128, 256, 512} & 'eb in {16, 32, 64}.
-  (int('eb), bits('vl), byte) -> bits('vl)
-function avx_vgetmant(eb, src, imm) = {
-  var r : bits('vl) = zeros();
-  foreach (i from 0 to ('vl / 'eb - 1)) {
-    let lo = i * 'eb;
-    r[(lo + 'eb - 1)..lo] = fp_getmant(velem('eb, src, i), imm)
-  };
-  r
-}
-
-/* ---- VREDUCE: reduce FP value ---- */
-
-val avx_vreduce : forall 'vl 'eb, 'vl in {128, 256, 512} & 'eb in {16, 32, 64}.
-  (int('eb), bits('vl), byte) -> bits('vl)
-function avx_vreduce(eb, src, imm) = {
-  var r : bits('vl) = zeros();
-  foreach (i from 0 to ('vl / 'eb - 1)) {
-    let lo = i * 'eb;
-    r[(lo + 'eb - 1)..lo] = fp_reduce(velem('eb, src, i), imm)
-  };
-  r
-}
-
-/* ---- VFIXUPIMM: fix up special values ---- */
-
-val avx_vfixupimm : forall 'vl 'eb, 'vl in {128, 256, 512} & 'eb in {32, 64}.
-  (int('eb), bits('vl), bits('vl), bits('vl), byte) -> bits('vl)
-function avx_vfixupimm(eb, dst, src1, src2, imm) = {
-  var r : bits('vl) = zeros();
-  foreach (i from 0 to ('vl / 'eb - 1)) {
-    let lo = i * 'eb;
-    r[(lo + 'eb - 1)..lo] = match eb {
-      32 => fp_fixupimm(velem(32, dst, i), velem(32, src1, i), velem(32, src2, i), imm),
-      64 => fp_fixupimm(velem(64, dst, i), velem(64, src1, i), velem(64, src2, i), imm),
-    }
-  };
-  r
-}
-
 /* ---- VRANGEPS/PD: range restriction ---- */
 // VRANGE: for each element pair, select min/max/abs-min/abs-max then apply sign control
 // imm8[1:0] = operation (CmpOpCtl):
@@ -298,44 +245,95 @@ function avx_vfixupimm(eb, dst, src1, src2, imm) = {
 // imm8[3:2] = sign control (SignSelCtl):
 //   0=preserve src1 sign, 1=preserve compare result sign, 2=force +, 3=force -
 
-// Per-element VRANGE: polymorphic over f32/f64.
-// SDM pseudocode: NaN priority, then min/max/abs_min/abs_max, then sign control.
+// Unsigned comparison keys for VRANGE. Flipping the sign bit orders
+// positives after negatives. Complementing negative magnitudes reverses
+// their order. For absolute comparisons, append the inverted sign so
+// that a negative operand wins a min tie, including -0 versus +0.
+val avx_range_key : forall 'eb, 'eb in {32, 64}. (bits('eb), bit) -> bits('eb)
+function avx_range_key(v, by_magnitude) = {
+  let sign = v['eb - 1];
+  let mask : bits('eb - 1) = sign_extend(sign);
+  blend(v ^ (0b1 @ mask), v[('eb - 2)..0] @ ~(sign), by_magnitude)
+}
+
 val avx_range_elem : forall 'eb, 'eb in {32, 64}. (bits('eb), bits('eb), byte) -> bits('eb)
-function avx_range_elem(src1, src2, imm) = {
-  let op : range(0, 3) = unsigned(imm[1..0]);
-  let sign_ctl : range(0, 3) = unsigned(imm[3..2]);
-  let src1_is_nan : bool = fp_compare(src1, src1) == FP_UNORDERED;
-  let src2_is_nan : bool = fp_compare(src2, src2) == FP_UNORDERED;
-  // Phase 1: select operand (NaN priority, then comparison)
-  let abs1 : bits('eb) = 0b0 @ src1[('eb - 2)..0];
-  let abs2 : bits('eb) = 0b0 @ src2[('eb - 2)..0];
-  let tmp : bits('eb) =
-    if src2_is_nan then src1
-    else if src1_is_nan then src2
-    else match op {
-      0 => if fp_compare(src1, src2) != FP_GT then src1 else src2,
-      1 => if fp_compare(src1, src2) != FP_GT then src2 else src1,
-      2 => if fp_compare(abs1, abs2) != FP_GT then src1 else src2,
-      3 => if fp_compare(abs1, abs2) != FP_GT then src2 else src1,
-    };
-  // Phase 2: sign control
-  match sign_ctl {
-    0 => src1[('eb - 1)] @ tmp[('eb - 2)..0],
+function avx_range_elem(a, b, imm) = {
+  let daz = __stmxcsr()[6];
+  let snan_a = fpclass_elem(a, 0x80);
+  let invalid = snan_a | fpclass_elem(b, 0x80);
+  let qnan_a = fpclass_elem(a, 0x01);
+  let qnan_b = fpclass_elem(b, 0x01);
+  let den_a = fpclass_elem(a, 0x20);
+  let den_b = fpclass_elem(b, 0x20);
+  let denormal = (den_a | den_b) & ~(daz | invalid | qnan_a | qnan_b);
+  __put_fp_flags(0b0000 @ denormal @ invalid);
+
+  let src1 = blend(a, a['eb - 1] @ zeros('eb - 1), daz & den_a);
+  let src2 = blend(b, b['eb - 1] @ zeros('eb - 1), daz & den_b);
+  let gt = is_gt_u(avx_range_key(src1, imm[1]), avx_range_key(src2, imm[1]));
+  // Prefer the numeric operand, or the first operand for two QNaNs.
+  let select_b = ~(qnan_b) & (qnan_a | (imm[0] ^ gt));
+  let tmp = blend(src1, src2, select_b);
+  let result : bits('eb) = match unsigned(imm[3..2]) {
+    0 => src1['eb - 1] @ tmp[('eb - 2)..0],
     1 => tmp,
     2 => 0b0 @ tmp[('eb - 2)..0],
     3 => 0b1 @ tmp[('eb - 2)..0],
-  }
+  };
+  // An SNaN takes precedence over the comparison and sign control.
+  let quiet : bits('eb) = if 'eb == 32 then 0x00400000 else 0x0008000000000000;
+  blend(result, blend(b, a, snan_a) | quiet, invalid)
 }
 
-val avx_vrange : forall 'vl 'eb, 'vl in {128, 256, 512} & 'eb in {32, 64}.
-  (int('eb), bits('vl), bits('vl), byte) -> bits('vl)
-function avx_vrange(eb, src1, src2, imm) = {
-  var r : bits('vl) = zeros();
-  foreach (i from 0 to ('vl / 'eb - 1)) {
-    let lo = i * 'eb;
-    r[(lo + 'eb - 1)..lo] = avx_range_elem(velem('eb, src1, i), velem('eb, src2, i), imm)
+// The 0F 3A floating-point instructions with an immediate and {sae}.
+// Evaluate only active lanes. Masking the final write alone would leave
+// the sticky exception flags raised by computations in masked-off lanes.
+enum EvexFpImm = { E_RndScale, E_GetMant, E_Reduce, E_Fixup, E_Range }
+
+val evex_fp_imm_elem : forall 'eb, 'eb in {16, 32, 64}.
+  (EvexFpImm, bits('eb), bits('eb), bits('eb), byte) -> bits('eb)
+function evex_fp_imm_elem(op, dst, a, b, imm) = match op {
+  E_RndScale => fp_rndscale(b, imm),
+  E_GetMant  => fp_getmant(b, imm),
+  E_Reduce   => fp_reduce(b, imm),
+  E_Fixup    => fp_fixupimm(dst, a, b, imm),
+  E_Range    => if 'eb == 16 then unreachable() else avx_range_elem(a, b, imm),
+}
+
+// evex_check_form has checked the mandatory prefix and W. Only the
+// half-precision forms of these instructions have no mandatory prefix.
+val evex_exec_fp_imm : (EvexFpImm, bool, Prefixes) -> unit
+function evex_exec_fp_imm(op, scalar, pfx) = {
+  let 'eb = (if get_mandatory_prefix(pfx) == MP_NONE then 16 else evex_elem(pfx)) : {16, 32, 64};
+  let disp_n = if scalar then eb / 8 else
+               if eb == 16 then evex_full_disp_n_fp16(pfx) else evex_full_disp_n(pfx);
+  let (dst, src) = fetch_modrm_evex(pfx, disp_n);
+  let imm = fetch(1);
+  let _ = __take_fp_flags();
+  let sae : bool = match src { XRM_reg(_) => pfx.evex_b, XRM_mem(_) => false };
+  if scalar then {
+    let a : xmmword = read_simd(pfx.evex_vvvvv);
+    let lo : bits('eb) = evex_fp_imm_elem(op, read_simd(128, dst)[('eb - 1)..0],
+                       a[('eb - 1)..0], evex_scalar_src(eb, src, pfx), imm);
+    evex_write_scalar_fp(dst, a[127..'eb] @ lo, pfx, eb)
+  } else {
+    let 'vl = ll_to_vl(evex_sae_ll(pfx, src));
+    let mask = evex_wmask(pfx, vl / eb);
+    let old = read_simd(vl, dst);
+    let a = read_simd(vl, pfx.evex_vvvvv);
+    let b = evex_masked_src(vl, src, pfx, eb);
+    var r : bits('vl) = zeros();
+    var flags : bits(6) = zeros();
+    foreach (i from 0 to ('vl / 'eb - 1)) {
+      let lo = i * 'eb;
+      r[(lo + 'eb - 1)..lo] = evex_fp_imm_elem(op, velem(eb, old, i),
+                                               velem(eb, a, i), velem(eb, b, i), imm);
+      flags = flags | evex_lane_flags(mask.bits[i])
+    };
+    __put_fp_flags(flags);
+    evex_write(dst, mask, r)
   };
-  r
+  evex_collect_fp_flags(sae)
 }
 
 /* ---- VPCLMULQDQ: carry-less multiply per 128-bit lane ---- */
@@ -887,82 +885,9 @@ function dispatch_evex_imm(op, pfx) = {
     }
   },
 
-  // 0F3A 08: VRNDSCALEPS (66, W=0) / VRNDSCALEPH (NP, W=0)
-  8 => {
-    if pfx.vex_w then raise_UD();
-    match mp {
-      MP_66 => {
-        let modrm = fetch(1);
-        let dst = evex_reg_idx(modrm, pfx);
-        let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-        let imm = fetch(1);
-        let vl = ll_to_vl(evex_sae_ll(pfx, src));  // {sae}
-        evex_write(dst, evex_wmask(pfx, vl / 32), avx_vrndscale(32, evex_masked_src(vl, src, pfx, 32), imm))
-      },
-      MP_NONE => {
-        // VRNDSCALEPH: packed FP16 round
-        let modrm = fetch(1);
-        let dst = evex_reg_idx(modrm, pfx);
-        let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n_fp16(pfx));
-        let imm = fetch(1);
-        let vl = ll_to_vl(evex_sae_ll(pfx, src));  // {sae}
-        evex_write(dst, evex_wmask(pfx, vl / 16),
-                   avx_vrndscale(16, evex_masked_src(vl, src, pfx, 16), imm))
-      },
-      _ => raise_UD(),
-    }
-  },
-
-  // 0F3A 09: VRNDSCALEPD (66, W=1) — round packed double-precision
-  9 => {
-    if mp != MP_66 | ~(pfx.vex_w) then raise_UD();
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-
-    let imm = fetch(1);
-    let vl = ll_to_vl(evex_sae_ll(pfx, src));  // {sae}
-    evex_write(dst, evex_wmask(pfx, vl / 64), avx_vrndscale(64, evex_masked_src(vl, src, pfx, 64), imm))
-  },
-
-  // 0F3A 0A: VRNDSCALESS (66, W=0) / VRNDSCALESH (NP, W=0)
-  10 => {
-    if pfx.vex_w then raise_UD();
-    match mp {
-      MP_66 => {
-        let modrm = fetch(1);
-        let dst = evex_reg_idx(modrm, pfx);
-        let src = modrm_xrm_evex(modrm, pfx, 4);
-        let imm = fetch(1);
-        let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-        let r : bits(32) = fp_rndscale(evex_scalar_src(32, src, pfx), imm);
-        evex_write_scalar_fp(dst, src1[127..32] @ r, pfx, 32)
-      },
-      MP_NONE => {
-        // VRNDSCALESH: scalar FP16 round
-        let modrm = fetch(1);
-        let dst = evex_reg_idx(modrm, pfx);
-        let src = modrm_xrm_evex(modrm, pfx, 2);
-        let imm = fetch(1);
-        let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-        let r : word = fp_rndscale(evex_scalar_src(16, src, pfx), imm);
-        evex_write_scalar_fp(dst, src1[127..16] @ r, pfx, 16)
-      },
-      _ => raise_UD(),
-    }
-  },
-
-  // 0F3A 0B: VRNDSCALESD (66, W=1) — round scalar double-precision
-  11 => {
-    if mp != MP_66 | ~(pfx.vex_w) then raise_UD();
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, 8);
-    let imm = fetch(1);
-    let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-    let r : bits(64) = fp_rndscale(evex_scalar_src(64, src, pfx), imm);
-    evex_write_scalar_fp(dst, src1[127..64] @ r, pfx, 64)
-  },
+  // VRNDSCALEPS/PH, PD, SS/SH and SD
+  op if op == 8 | op == 9 => evex_exec_fp_imm(E_RndScale, false, pfx),
+  op if op == 10 | op == 11 => evex_exec_fp_imm(E_RndScale, true, pfx),
 
   // 0F3A 23: VSHUFF32X4 (66, W=0) / VSHUFF64X2 (66, W=1) — shuffle 128-bit lanes (FP)
   35 => {
@@ -981,62 +906,9 @@ function dispatch_evex_imm(op, pfx) = {
     }
   },
 
-  // 0F3A 26: VGETMANTPS (66, W=0) / VGETMANTPD (66, W=1) / VGETMANTPH (NP, W=0)
-  38 => {
-    match mp {
-      MP_66 => {
-        let modrm = fetch(1);
-        let dst = evex_reg_idx(modrm, pfx);
-        let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-        let imm = fetch(1);
-        let vl = ll_to_vl(evex_sae_ll(pfx, src));
-        let eb = evex_elem(pfx);
-        let a = evex_masked_src(vl, src, pfx, eb);
-        evex_write(dst, evex_wmask(pfx, vl / eb),
-                   avx_vgetmant(eb, a, imm))
-      },
-      MP_NONE => {
-        // VGETMANTPH: packed FP16 extract mantissa
-        if pfx.vex_w then raise_UD();
-        let modrm = fetch(1);
-        let dst = evex_reg_idx(modrm, pfx);
-        let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n_fp16(pfx));
-        let imm = fetch(1);
-        let vl = ll_to_vl(evex_sae_ll(pfx, src));  // {sae}
-        evex_write(dst, evex_wmask(pfx, vl / 16),
-                   avx_vgetmant(16, evex_masked_src(vl, src, pfx, 16), imm))
-      },
-      _ => raise_UD(),
-    }
-  },
-
-  // 0F3A 27: VGETMANTSS (66, W=0) / VGETMANTSD (66, W=1) / VGETMANTSH (NP, W=0)
-  39 => {
-    match mp {
-      MP_66 => {
-        let modrm = fetch(1);
-        let dst = evex_reg_idx(modrm, pfx);
-        let src = modrm_xrm_evex(modrm, pfx, if pfx.vex_w then 8 else 4);
-        let imm = fetch(1);
-        let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-        let 'eb = evex_elem(pfx);
-        let lo : bits('eb) = fp_getmant(evex_scalar_src(eb, src, pfx), imm);
-        evex_write_scalar_fp(dst, src1[127..'eb] @ lo, pfx, eb)
-      },
-      MP_NONE => {
-        // VGETMANTSH: scalar FP16 extract mantissa
-        if pfx.vex_w then raise_UD();
-        let modrm = fetch(1);
-        let dst = evex_reg_idx(modrm, pfx);
-        let src = modrm_xrm_evex(modrm, pfx, 2);
-        let imm = fetch(1);
-        let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-        let r : word = fp_getmant(evex_scalar_src(16, src, pfx), imm);
-        evex_write_scalar_fp(dst, src1[127..16] @ r, pfx, 16)
-      },
-      _ => raise_UD(),
-    }
-  },
+  // VGETMANTPS/PD/PH and VGETMANTSS/SD/SH
+  38 => evex_exec_fp_imm(E_GetMant, false, pfx),
+  39 => evex_exec_fp_imm(E_GetMant, true, pfx),
 
   // 0F3A 42: VDBPSADBW (66, W=0) — double block packed sum of absolute differences
   66 => {
@@ -1082,119 +954,17 @@ function dispatch_evex_imm(op, pfx) = {
     write_simd(vl, dst, avx_vpclmulqdq(read_simd(vl, pfx.evex_vvvvv), evex_src(vl, src), imm))
   },
 
-  // 0F3A 50: VRANGEPS (66, W=0) / VRANGEPD (66, W=1) — range restriction packed [DQ]
-  80 => {
-    if mp != MP_66 then raise_UD();
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
+  // VRANGEPS/PD and VRANGESS/SD
+  80 => evex_exec_fp_imm(E_Range, false, pfx),
+  81 => evex_exec_fp_imm(E_Range, true, pfx),
 
-    let imm = fetch(1);
-    let vl = ll_to_vl(evex_sae_ll(pfx, src));
-    let eb = evex_elem(pfx);
-    let a = evex_masked_src(vl, src, pfx, eb);
-    evex_write(dst, evex_wmask(pfx, vl / eb),
-               avx_vrange(eb, read_simd(vl, pfx.evex_vvvvv), a, imm))
-  },
+  // VFIXUPIMMPS/PD and VFIXUPIMMSS/SD
+  84 => evex_exec_fp_imm(E_Fixup, false, pfx),
+  85 => evex_exec_fp_imm(E_Fixup, true, pfx),
 
-  // 0F3A 51: VRANGESS (66, W=0) / VRANGESD (66, W=1) — range restriction scalar [DQ]
-  81 => {
-    if mp != MP_66 then raise_UD();
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, if pfx.vex_w then 8 else 4);
-    let imm = fetch(1);
-    let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-    let 'eb = evex_elem(pfx);
-    let lo : bits('eb) = avx_range_elem(src1[('eb - 1)..0], evex_scalar_src(eb, src, pfx), imm);
-    evex_write_scalar_fp(dst, src1[127..'eb] @ lo, pfx, eb)
-  },
-
-  // 0F3A 54: VFIXUPIMMPS (66, W=0) / VFIXUPIMMPD (66, W=1) — fixup packed
-  84 => {
-    if mp != MP_66 then raise_UD();
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-
-    let imm = fetch(1);
-    let vl = ll_to_vl(evex_sae_ll(pfx, src));
-    let eb = evex_elem(pfx);
-    let a = evex_masked_src(vl, src, pfx, eb);
-    evex_write(dst, evex_wmask(pfx, vl / eb),
-               avx_vfixupimm(eb, read_simd(vl, dst), read_simd(vl, pfx.evex_vvvvv), a, imm))
-  },
-
-  // 0F3A 55: VFIXUPIMMSS (66, W=0) / VFIXUPIMMSD (66, W=1) — fixup scalar
-  85 => {
-    if mp != MP_66 then raise_UD();
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, if pfx.vex_w then 8 else 4);
-    let imm = fetch(1);
-    let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-    let 'eb = evex_elem(pfx);
-    let lo : bits('eb) =
-      fp_fixupimm(read_simd(128, dst)[('eb - 1)..0], src1[('eb - 1)..0], evex_scalar_src(eb, src, pfx), imm);
-    evex_write_scalar_fp(dst, src1[127..'eb] @ lo, pfx, eb)
-  },
-
-  // 0F3A 56: VREDUCEPS (66, W=0) / VREDUCEPD (66, W=1) / VREDUCEPH (NP, W=0)
-  86 => {
-    match mp {
-      MP_66 => {
-        let modrm = fetch(1);
-        let dst = evex_reg_idx(modrm, pfx);
-        let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-        let imm = fetch(1);
-        let vl = ll_to_vl(evex_sae_ll(pfx, src));
-        let eb = evex_elem(pfx);
-        let a = evex_masked_src(vl, src, pfx, eb);
-        evex_write(dst, evex_wmask(pfx, vl / eb),
-                   avx_vreduce(eb, a, imm))
-      },
-      MP_NONE => {
-        // VREDUCEPH: packed FP16 reduce
-        if pfx.vex_w then raise_UD();
-        let modrm = fetch(1);
-        let dst = evex_reg_idx(modrm, pfx);
-        let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n_fp16(pfx));
-        let imm = fetch(1);
-        let vl = ll_to_vl(evex_sae_ll(pfx, src));  // {sae}
-        evex_write(dst, evex_wmask(pfx, vl / 16),
-                   avx_vreduce(16, evex_masked_src(vl, src, pfx, 16), imm))
-      },
-      _ => raise_UD(),
-    }
-  },
-
-  // 0F3A 57: VREDUCESS (66, W=0) / VREDUCESD (66, W=1) / VREDUCESH (NP, W=0)
-  87 => {
-    match mp {
-      MP_66 => {
-        let modrm = fetch(1);
-        let dst = evex_reg_idx(modrm, pfx);
-        let src = modrm_xrm_evex(modrm, pfx, if pfx.vex_w then 8 else 4);
-        let imm = fetch(1);
-        let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-        let 'eb = evex_elem(pfx);
-        let lo : bits('eb) = fp_reduce(evex_scalar_src(eb, src, pfx), imm);
-        evex_write_scalar_fp(dst, src1[127..'eb] @ lo, pfx, eb)
-      },
-      MP_NONE => {
-        // VREDUCESH: scalar FP16 reduce
-        if pfx.vex_w then raise_UD();
-        let modrm = fetch(1);
-        let dst = evex_reg_idx(modrm, pfx);
-        let src = modrm_xrm_evex(modrm, pfx, 2);
-        let imm = fetch(1);
-        let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-        let r : word = fp_reduce(evex_scalar_src(16, src, pfx), imm);
-        evex_write_scalar_fp(dst, src1[127..16] @ r, pfx, 16)
-      },
-      _ => raise_UD(),
-    }
-  },
+  // VREDUCEPS/PD/PH and VREDUCESS/SD/SH
+  86 => evex_exec_fp_imm(E_Reduce, false, pfx),
+  87 => evex_exec_fp_imm(E_Reduce, true, pfx),
 
   // 0F3A 66: VFPCLASSPS (66, W=0) / VFPCLASSPD (66, W=1) / VFPCLASSPH (NP, W=0)
   102 => {
