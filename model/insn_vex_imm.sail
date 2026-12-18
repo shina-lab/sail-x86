@@ -91,13 +91,11 @@ function avx_insertps(dst, src, imm8, is_mem) = {
 }
 
 // Per-128-bit-lane binary+imm operations.
-enum VexLaneBinImmOp = { VLBI_Palignr, VLBI_Dpps, VLBI_Dppd, VLBI_BlendW, VLBI_Pclmulqdq }
+enum VexLaneBinImmOp = { VLBI_Palignr, VLBI_BlendW, VLBI_Pclmulqdq }
 
 val vex_lane_bin_imm_elem : (VexLaneBinImmOp, xmmword, xmmword, byte) -> xmmword
 function vex_lane_bin_imm_elem(op, a, b, imm) = match op {
   VLBI_Palignr => avx_palignr_128(a, b, imm),
-  VLBI_Dpps    => dpps_lane(a, b, imm),
-  VLBI_Dppd    => dppd_lane(a, b, imm),
   VLBI_BlendW  => avx_blend_imm(16, a, b, imm),
   VLBI_Pclmulqdq => pclmulqdq_lane(a, b, imm),
 }
@@ -121,8 +119,7 @@ function vex_exec_lane_bin_imm(op, pfx) = {
   let vl = vex_vl(pfx);
   let imm = fetch(1);
   let result = vex_lane_bin_imm_op(op, read_simd(vl, pfx.vex_vvvv), decode_vex_src(vl, src), imm);
-  if op == VLBI_Dpps | op == VLBI_Dppd then write_vex_fp(vl, dst, result)
-  else write_simd(vl, dst, result)
+  write_simd(vl, dst, result)
 }
 
 // Common VEX 0F3A fetch: modrm → reg index, r/m operand, imm8.
@@ -329,8 +326,18 @@ function dispatch_vex_0f3a(opcode, pfx) = {
   // 0F3A 40/41: VDPPS (128/256) and VDPPD (128 only)
   op if op == 64 | op == 65 => {
     if op == 65 & pfx.vex_l then raise_UD();
+    let (dst, src, imm) = vex_fetch_xrm_imm(pfx);
     let _ = __take_fp_flags();
-    vex_exec_lane_bin_imm(if op == 64 then VLBI_Dpps else VLBI_Dppd, pfx)
+    if op == 64 then {
+      let vl = vex_vl(pfx);
+      let a = read_simd(vl, pfx.vex_vvvv);
+      let b = decode_vex_src(vl, src);
+      write_vex_fp(vl, dst, dpps(a, b, imm))
+    } else {
+      let a : xmmword = read_simd(pfx.vex_vvvv);
+      let b : xmmword = decode_vex_src(128, src);
+      write_vex_fp(128, dst, dppd(a, b, imm))
+    }
   },
 
   // 0F3A 42: VMPSADBW — per-lane with different imm bits per lane

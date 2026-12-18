@@ -1769,6 +1769,54 @@ void add_fp_edge_tests(std::vector<TestCase> &tests) {
   // Check guest-visible status as well as the final MXCSR. Keep a
   // pre-existing denormal flag set throughout each instruction.
   cat = "SIMD arithmetic flags";
+  // Distinct NaNs in a horizontal sum expose which operand reaches
+  // each output. Also check the point at which an unmasked exception
+  // stops the sequence of multiplications and additions.
+  for (bool vex : {false, true}) {
+    if (!host_has(vex ? feature::AVX : feature::SSE4_1)) continue;
+    for (bool dbl : {false, true}) {
+      for (bool wide : {false, true}) {
+        if (wide && (!vex || dbl)) continue;
+        u8 op = dbl ? 0x41 : 0x40;
+        std::vector<u8> code = vex
+          ? std::vector<u8>{0xC4, 0xE3, u8(wide ? 0x7D : 0x79), op, 0xD1, 0xFF}
+          : std::vector<u8>{0x66, 0x0F, 0x3A, op, 0xC1, 0xFF};
+        auto name = std::format("{}dpp{} {}", vex ? "v" : "", dbl ? "d" : "s", wide ? 256 : 128);
+        ArchState s;
+        if (dbl) {
+          s.xmm[0] = xmm_from_u64(0x7FF8000000000001, 0xFFF8000000000002);
+          s.xmm[1] = xmm_from_f64(1, 1);
+        } else {
+          for (int i = 0; i < (wide ? 8 : 4); i++) {
+            s.xmm[0].set<u32>(i, 0x7FC00001 + i);
+            s.xmm[1].set<u32>(i, 0x3F800000);
+          }
+        }
+        tests.push_back({name + " NaN payloads", cat, code, s});
+
+        // An exact tiny product traps on underflow. Adding it to one
+        // would raise a second, higher-priority denormal exception.
+        s = {};
+        s.mxcsr = 0x1680;
+        if (dbl) {
+          s.xmm[0] = xmm_from_u64(0x0010000000000000, 0x3FF0000000000000);
+          s.xmm[1] = xmm_from_f64(0.5, 1);
+        } else {
+          s.xmm[0] = xmm_from_u32(0x00800000, 0x3F800000, 0x3F800000, 0x3F800000);
+          s.xmm[1] = xmm_from_f32(0.5f, 1, 1, 1);
+          if (wide) {
+            s.xmm[0].set<u32>(4, 0x7F7FFFFF);
+            s.xmm[1].set<u32>(4, 0x40000000);
+          }
+        }
+        TestCase tc{name + " product exceptions", cat, code, s};
+        tc.expect_fault = true;
+        tc.expected_vector = 19;
+        tests.push_back(std::move(tc));
+      }
+    }
+  }
+
   auto status = [&](const char *name, std::vector<u8> code, ArchState s) {
     s.rdi = DATA_ADDR;
     s.mxcsr = 0x1F82;

@@ -833,26 +833,60 @@ function dot_product_term(a, b, enabled) = {
   fp_mul(a & mask, b & mask)
 }
 
-val dpps_lane : (xmmword, xmmword, byte) -> xmmword
-function dpps_lane(a, b, imm) = {
-  let temp0 : dword = dot_product_term(a[31..0], b[31..0], imm[4]);
-  let temp1 : dword = dot_product_term(a[63..32], b[63..32], imm[5]);
-  let temp2 : dword = dot_product_term(a[95..64], b[95..64], imm[6]);
-  let temp3 : dword = dot_product_term(a[127..96], b[127..96], imm[7]);
-  let sum : dword = fp_add(fp_add(temp0, temp1), fp_add(temp2, temp3));
-  let d0 : dword = sum & sign_extend(imm[0]);
-  let d1 : dword = sum & sign_extend(imm[1]);
-  let d2 : dword = sum & sign_extend(imm[2]);
-  let d3 : dword = sum & sign_extend(imm[3]);
-  d3 @ d2 @ d1 @ d0
+// A dot product has separate multiplication and horizontal addition
+// stages. Check exceptions across the full vector at each boundary so
+// a faulting product never becomes the input to a later addition.
+//
+// The horizontal order of NaN propagation is implementation dependent
+// (SDM Vol.2, DPPS and DPPD). The tested Intel CPU swaps the order of
+// the addends between outputs. The AMD CPU broadcasts one sum.
+val dpps : forall 'vl, 'vl in {128, 256}. (bits('vl), bits('vl), byte) -> bits('vl)
+function dpps(a, b, imm) = {
+  var products : bits('vl) = zeros();
+  foreach (i from 0 to ('vl / 32 - 1)) {
+    let lo = 32 * i;
+    products[(lo + 31)..lo] = dot_product_term(velem(32, a, i), velem(32, b, i), imm[4 + (i % 4)])
+  };
+  report_simd_exceptions(__take_fp_flags());
+
+  var pairs : bits('vl) = zeros();
+  foreach (i from 0 to ('vl / 64 - 1)) {
+    let lo = 64 * i;
+    let x = velem(32, products, 2 * i);
+    let y = velem(32, products, 2 * i + 1);
+    let sum = fp_add(x, y);
+    let rev = if vendor == Vendor_Intel then fp_add(y, x) else sum;
+    pairs[(lo + 63)..lo] = sum @ rev
+  };
+  report_simd_exceptions(__take_fp_flags());
+
+  let m0 : dword = sign_extend(imm[0]);
+  let m1 : dword = sign_extend(imm[1]);
+  let m2 : dword = sign_extend(imm[2]);
+  let m3 : dword = sign_extend(imm[3]);
+  let mask : xmmword = m3 @ m2 @ m1 @ m0;
+  var result : bits('vl) = zeros();
+  foreach (i from 0 to ('vl / 128 - 1)) {
+    let lo = 128 * i;
+    let p = velem(128, pairs, i);
+    let sum = fp_add(p[63..32], p[127..96]);
+    let lane : xmmword = if vendor == Vendor_Intel then
+      fp_add(p[127..96], p[63..32]) @ fp_add(p[95..64], p[31..0]) @
+      sum @ fp_add(p[31..0], p[95..64])
+    else sum @ sum @ sum @ sum;
+    result[(lo + 127)..lo] = lane & mask
+  };
+  result
 }
 
-val dppd_lane : (xmmword, xmmword, byte) -> xmmword
-function dppd_lane(a, b, imm) = {
-  let temp0 : qword = dot_product_term(a[63..0], b[63..0], imm[4]);
-  let temp1 : qword = dot_product_term(a[127..64], b[127..64], imm[5]);
-  let sum : qword = fp_add(temp0, temp1);
-  (sum & sign_extend(imm[1])) @ (sum & sign_extend(imm[0]))
+val dppd : (xmmword, xmmword, byte) -> xmmword
+function dppd(a, b, imm) = {
+  let x : qword = dot_product_term(a[63..0], b[63..0], imm[4]);
+  let y : qword = dot_product_term(a[127..64], b[127..64], imm[5]);
+  report_simd_exceptions(__take_fp_flags());
+  let sum = fp_add(x, y);
+  let high = if vendor == Vendor_Intel then fp_add(y, x) else sum;
+  (high & sign_extend(imm[1])) @ (sum & sign_extend(imm[0]))
 }
 
 // 0F 3A xx — SSE FP operations (ROUND*, BLEND*, DP*, EXTRACTPS, INSERTPS)
@@ -968,7 +1002,7 @@ function dispatch_3byte_3a_sse_fp(opcode, pfx) = {
       let a : xmmword = read_simd(xreg);
       let b : xmmword = decode_xmm_src(src);
       let _ = __take_fp_flags();
-      ZMM[xreg][127..0] = sse_fp_result(if op == 64 then dpps_lane(a, b, imm) else dppd_lane(a, b, imm))
+      ZMM[xreg][127..0] = sse_fp_result(if op == 64 then dpps(a, b, imm) else dppd(a, b, imm))
     },
 
     _ => raise_UD(),
