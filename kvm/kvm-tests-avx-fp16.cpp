@@ -673,7 +673,9 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     Evex e; e.mm = 6; e.W = false; e.opcode = 0x56;
     e.reg = 0; e.vvvv = 1; e.rm = 2;
     e.pp = 2; add_evex_rr_tests(tests, cat, "VFMADDCPH", e, s, 0x7, 0xAAAA);
+    add_evex_page_tests(tests, cat, "VFMADDCPH", e, GUEST_MEM_SIZE - 4, 1, 2);
     e.pp = 3; add_evex_rr_tests(tests, cat, "VFCMADDCPH", e, s, 0x7, 0xAAAA);
+    add_evex_page_tests(tests, cat, "VFCMADDCPH", e, GUEST_MEM_SIZE - 4, 1, 2);
   }
   // @@END
 
@@ -691,7 +693,9 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     Evex e; e.mm = 6; e.W = false; e.opcode = 0x57;
     e.reg = 0; e.vvvv = 1; e.rm = 2;
     e.pp = 2; add_scalar(tests, cat, "VFMADDCSH", e, s, 0x7);
+    add_evex_page_tests(tests, cat, "VFMADDCSH", e, GUEST_MEM_SIZE, 2, 1);
     e.pp = 3; add_scalar(tests, cat, "VFCMADDCSH", e, s, 0x7);
+    add_evex_page_tests(tests, cat, "VFCMADDCSH", e, GUEST_MEM_SIZE, 2, 1);
   }
   // @@END
 
@@ -1085,15 +1089,19 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     e.reg = 0; e.vvvv = 1; e.rm = 2;
     e.pp = 2;
     add_evex_rr_tests(tests, cat, "VFMULCPH", e, s, 0x6, 0xAAAA);
+    add_evex_page_tests(tests, cat, "VFMULCPH", e, GUEST_MEM_SIZE - 4, 1, 2);
     add_evex_rm_tests(tests, cat, "VFMULCPH", e, s, 0x2, mem);
     e.pp = 3;
     add_evex_rr_tests(tests, cat, "VFCMULCPH", e, s, 0x6, 0xAAAA);
+    add_evex_page_tests(tests, cat, "VFCMULCPH", e, GUEST_MEM_SIZE - 4, 1, 2);
     add_evex_rm_tests(tests, cat, "VFCMULCPH", e, s, 0x2, mem);
     e.opcode = 0xD7;
     ArchState sc = s;
     sc.xmm[1].q[1] = 0xBBBBBBBBCCCCCCCCULL;
     e.pp = 2; add_scalar(tests, cat, "VFMULCSH", e, sc, 0x6);
+    add_evex_page_tests(tests, cat, "VFMULCSH", e, GUEST_MEM_SIZE, 2, 1);
     e.pp = 3; add_scalar(tests, cat, "VFCMULCSH", e, sc, 0x6);
+    add_evex_page_tests(tests, cat, "VFCMULCSH", e, GUEST_MEM_SIZE, 2, 1);
   }
   // @@END
 }

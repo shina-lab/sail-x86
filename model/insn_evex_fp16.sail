@@ -1119,118 +1119,37 @@ function dispatch_evex_map6(opcode, pfx) = {
     // MAP6 0xBF: VFNMSUB231SH (66, W=0)
     191 => { if mp != MP_66 then raise_UD(); evex_exec_fma16_scalar(PT_FNMSub, FMA_231, pfx) },
 
-    // MAP6 0x56: VFCMADDCPH (F2, W=0) / VFMADDCPH (F3, W=0) — complex multiply-accumulate
-    86 => {
-      if pfx.vex_w then raise_UD();
-      let modrm = fetch(1);
-      let dst = evex_reg_idx(modrm, pfx);
-      let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-      let is_mem : bool = match src { XRM_mem(_) => true, _ => false };
-      let conj : bool = (mp == MP_F2);
-      if mp != MP_F2 & mp != MP_F3 then raise_UD();
-      // {er} in the 512-bit register form
+    // MAP6 56/D6: VFMADDCPH / VFMULCPH and their conjugates.
+    // Each mask bit selects a real/imaginary pair, including m32bcst.
+    op if op == 86 | op == 214 => {
+      if pfx.vex_w | (mp != MP_F2 & mp != MP_F3) then raise_UD();
+      let (dst, src) = fetch_modrm_evex(pfx, evex_full_disp_n(pfx));
       let (eff_ll, saved) = evex_begin_rc_xrm(pfx, src);
-      match eff_ll {
-        0 => {
+      let vl = ll_to_vl(eff_ll);
+      let a = read_simd(vl, pfx.evex_vvvvv);
+      let b = evex_masked_src(vl, src, pfx, 32);
+      let conj = mp == MP_F2;
+      let r = if op == 86 then cfmaddcph(a, b, read_simd(vl, dst), conj)
+              else cfmulcph(a, b, conj);
+      evex_write(dst, evex_wmask(pfx, vl / 32), r);
+      evex_end_rc(saved)
+    },
+
+    // MAP6 57/D7: VFMADDCSH / VFMULCSH and their conjugates.
+    op if op == 87 | op == 215 => {
+      if pfx.vex_w | (mp != MP_F2 & mp != MP_F3) then raise_UD();
+      let (dst, src) = fetch_modrm_evex(pfx, 4);
+      let a : xmmword = read_simd(pfx.evex_vvvvv);
+      let lo : dword = {
+        let b : dword = evex_scalar_src(32, src, pfx);
+        let conj = mp == MP_F2;
+        let (re, im) : (word, word) = if op == 87 then {
           let acc : xmmword = read_simd(dst);
-          let r = cfmaddcph(read_simd(pfx.evex_vvvvv), evex_bcast_src(128, src, pfx, 32), acc, conj);
-          evex_write(dst, evex_wmask(pfx, 4), r)
-        },
-        1 => {
-          let acc : ymmword = read_simd(dst);
-          let r = cfmaddcph(read_simd(256, pfx.evex_vvvvv), evex_bcast_src(256, src, pfx, 32), acc, conj);
-          evex_write(dst, evex_wmask(pfx, 8), r)
-        },
-        2 => {
-          let acc : zmmword = read_simd(dst);
-          let r = cfmaddcph(ZMM[pfx.evex_vvvvv], evex_bcast_src(512, src, pfx, 32), acc, conj);
-          evex_write(dst, evex_wmask(pfx, 16), r)
-        },
-        3 => raise_UD(),
+          cfmaddcph_pair(a[15..0], a[31..16], b[15..0], b[31..16], acc[15..0], acc[31..16], conj)
+        } else cfmulcph_pair(a[15..0], a[31..16], b[15..0], b[31..16], conj);
+        im @ re
       };
-      evex_end_rc(saved)
-    },
-
-    // MAP6 0x57: VFCMADDCSH (F2, W=0) / VFMADDCSH (F3, W=0) — scalar complex multiply-accumulate
-    87 => {
-      if pfx.vex_w then raise_UD();
-      let conj : bool = (mp == MP_F2);
-      if mp != MP_F2 & mp != MP_F3 then raise_UD();
-      let modrm = fetch(1);
-      let dst = evex_reg_idx(modrm, pfx);
-      let src = modrm_xrm_evex(modrm, pfx, 4);
-      let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-      let src2 : dword = decode_scalar_src(32, src);
-      let acc : xmmword = read_simd(dst);
-      let s1_re : word = src1[15..0];
-      let s1_im : word = src1[31..16];
-      let s2_re : word = src2[15..0];
-      let s2_im : word = src2[31..16];
-      let a_re : word = acc[15..0];
-      let a_im : word = acc[31..16];
-      let tmp_re : word = fp_fmadd(s1_re, s2_re, a_re);
-      let tmp_im : word = fp_fmadd(s1_im, s2_re, a_im);
-      let (r_re, r_im) : (word, word) = if conj then
-        (fp_fmadd(s1_im, s2_im, tmp_re), fp_fnmadd(s1_re, s2_im, tmp_im))
-      else
-        (fp_fnmadd(s1_im, s2_im, tmp_re), fp_fmadd(s1_re, s2_im, tmp_im));
-      // The 32-bit complex element is under the writemask; DEST[127:32]
-      // comes from src1.
-      evex_write_scalar(dst, src1[127..32] @ r_im @ r_re, pfx, 32)
-    },
-
-    // MAP6 0xD6: VFCMULCPH (F2, W=0) / VFMULCPH (F3, W=0) — complex multiply
-    214 => {
-      if pfx.vex_w then raise_UD();
-      let modrm = fetch(1);
-      let dst = evex_reg_idx(modrm, pfx);
-      let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-      let is_mem : bool = match src { XRM_mem(_) => true, _ => false };
-      let conj : bool = (mp == MP_F2);
-      if mp != MP_F2 & mp != MP_F3 then raise_UD();
-      // {er} in the 512-bit register form
-      let (eff_ll, saved) = evex_begin_rc_xrm(pfx, src);
-      match eff_ll {
-        0 => {
-          let r = cfmulcph(read_simd(pfx.evex_vvvvv), evex_bcast_src(128, src, pfx, 32), conj);
-          evex_write(dst, evex_wmask(pfx, 4), r)
-        },
-        1 => {
-          let r = cfmulcph(read_simd(256, pfx.evex_vvvvv), evex_bcast_src(256, src, pfx, 32), conj);
-          evex_write(dst, evex_wmask(pfx, 8), r)
-        },
-        2 => {
-          let r = cfmulcph(ZMM[pfx.evex_vvvvv], evex_bcast_src(512, src, pfx, 32), conj);
-          evex_write(dst, evex_wmask(pfx, 16), r)
-        },
-        3 => raise_UD(),
-      };
-      evex_end_rc(saved)
-    },
-
-    // MAP6 0xD7: VFCMULCSH (F2, W=0) / VFMULCSH (F3, W=0) — scalar complex multiply
-    215 => {
-      if pfx.vex_w then raise_UD();
-      let conj : bool = (mp == MP_F2);
-      if mp != MP_F2 & mp != MP_F3 then raise_UD();
-      let modrm = fetch(1);
-      let dst = evex_reg_idx(modrm, pfx);
-      let src = modrm_xrm_evex(modrm, pfx, 4);
-      let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-      let src2 : dword = decode_scalar_src(32, src);
-      let s1_re : word = src1[15..0];
-      let s1_im : word = src1[31..16];
-      let s2_re : word = src2[15..0];
-      let s2_im : word = src2[31..16];
-      let tmp_re : word = fp_mul(s1_re, s2_re);
-      let tmp_im : word = fp_mul(s1_im, s2_re);
-      let (r_re, r_im) : (word, word) = if conj then
-        (fp_fmadd(s1_im, s2_im, tmp_re), fp_fnmadd(s1_re, s2_im, tmp_im))
-      else
-        (fp_fnmadd(s1_im, s2_im, tmp_re), fp_fmadd(s1_re, s2_im, tmp_im));
-      // The 32-bit complex element is under the writemask; DEST[127:32]
-      // comes from src1.
-      evex_write_scalar(dst, src1[127..32] @ r_im @ r_re, pfx, 32)
+      evex_write_scalar(dst, a[127..32] @ lo, pfx, 32)
     },
 
     _ => raise_UD(),
