@@ -660,8 +660,7 @@ register sti_shadow : range(0, 2) = 0
 //                 they are undefined in the DR6 of the trap.
 //   rep_trap_rf — a repeated string instruction stopped after an
 //                 iteration that is not its last (data breakpoint or single
-//                 step): RF in the trap's RFLAGS image is undefined (see
-//                 step()).
+//                 step). The vendor determines the saved RF in step().
 register pending_dbp : bits(4) = 0x0
 register open_dbp : bits(4) = 0x0
 register rep_trap_rf : bool = false

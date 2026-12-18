@@ -395,13 +395,13 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   // group of iterations" (§20.3.1.2 p.20-10; APM Vol.2 §13.1.1.4 p.397),
   // so the case hits on the last one, and the trap follows the
   // instruction.  Under TF the trap follows each iteration, with RIP back
-  // at the instruction; RF in its image is undefined, 1 in the SDM
-  // (§20.3.1.1 p.20-9) and 0 for any #DB in the APM (Vol.2 §8.2.2 p.250).
+  // at the instruction if iterations remain. Intel then saves RF = 1
+  // (SDM §20.3.1.1), while AMD saves RF = 0 for #DB (APM Vol.2 §8.2.2).
   {
     ArchState s = dbp(0, DATA_ADDR + 3, 1, 0); s.rcx = 4; s.rax = 0x41;
-    add_fault("data bp on the last iteration of rep stosb (trap after it)", {0xF3, 0xAA, 0x90, 0xF4}, s, -1);
+    add_fault("data bp on the last iteration of rep stosb (trap after it)", {0xF3, 0xAA, 0x90, 0xF4}, s, 1);
     ArchState t = {.rax = 0, .rcx = 3, .rdi = DATA_ADDR, .rflags = initial_flags() | 0x100};
-    add_step("single-step of rep stosb (trap after the first iteration)", {0xF3, 0xAA, 0x90, 0xF4}, t, -1);
+    add_step("single-step of rep stosb (trap after the first iteration)", {0xF3, 0xAA, 0x90, 0xF4}, t, 1);
   }
 
   // General detect (DR7.GD, §20.3.1.3): any MOV DR raises #DB before the
