@@ -41,8 +41,8 @@
 // rounding mode has no effect.
 //
 // The APM gives the same #UD conditions for AMD processors (Vol.4 §3.2.4,
-// "Exceptions Caused by Illegal EVEX encodings"), and the checks apply to
-// both vendors.
+// "Exceptions Caused by Illegal EVEX encodings"). Where a Zen 4 accepts
+// a reserved field, evex_check_form normalizes it before dispatch.
 
 // What EVEX.V':vvvv encodes (SDM Vol.2A Tables 2-33 and 2-41).
 enum EvexVvvv = {
@@ -1096,6 +1096,11 @@ function evex_check_form(mmm, opcode, pfx) = {
   // also in the register form of a form with a broadcast ("EVEX.b == 1 |
   // Non-Memory instructions that specify neither {er} nor {sae} | #UD |
   // #UD", APM Vol.4 §3.2.4).
+  // Zen 4 accepts b on a register operand when the corresponding
+  // memory form supports broadcast. In the absence of rounding or SAE,
+  // b has no effect and L'L still encodes the vector length.
+  let pfx = if vendor == Vendor_AMD & is_reg & f.bcst != 0 & f.rounding == RC_NONE
+            then { pfx with evex_b = false } else pfx;
   if pfx.evex_b & (if is_reg then f.rounding == RC_NONE else f.bcst == 0) then raise_UD();
   let rc_form : bool = pfx.evex_b & is_reg & f.rounding != RC_NONE;
 
@@ -1156,6 +1161,11 @@ function evex_check_form(mmm, opcode, pfx) = {
   };
   if unmasked_form & masked then raise_UD();
   if f.vvvv == V_VSIB & ~(masked) then raise_UD();
+  // Zen 4 ignores z on instructions that have no masking facility,
+  // except on stores and forms with an explicit opmask operand. A form
+  // that supports masking still requires aaa != 0 for zeroing.
+  let pfx = if vendor == Vendor_AMD & (f.masking == K_NONE | f.masking == K_NONE_RM & is_reg)
+            then { pfx with evex_z = bitzero } else pfx;
   let zeroing_ok : bool = masked & (f.masking == K_ZERO | f.masking == K_ZERO_RM & is_reg);
   if pfx.evex_z == bitone & ~(zeroing_ok) then raise_UD();
 
