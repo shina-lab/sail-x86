@@ -646,7 +646,7 @@ function dispatch_evex_fp(op, pfx) = {
       XRM_mem(m) => {
         let vl = evex_vl(pfx);
         check_alignment(m, vl / 8);
-        write_mem(seg_linear(m, 64), read_simd(vl, src))
+        write_mem(m, read_simd(vl, src))
       },
     }
   },

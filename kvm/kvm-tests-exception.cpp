@@ -956,6 +956,12 @@ void add_exception_tests(std::vector<TestCase> &tests) {
     second.xmm[0] = {};
     at_boundary("vmovdqu32 [rbx]{k1},zmm0 second dword non-canonical → #GP(0)",
                 {0x62, 0xF1, 0x7E, 0x49, 0x7F, 0x03}, second, 13);
+
+    // EVEX.128 VMOVNTDQ writes 16 bytes even though ZMM0 holds 64.
+    ArchState nt = {.rbx = boundary - 16};
+    nt.xmm[0] = {};
+    at_boundary("vmovntdq [rbx],xmm0 last canonical 16 bytes → #PF",
+                {0x62, 0xF1, 0x7D, 0x08, 0xE7, 0x03}, nt, 14);
   }
 
   // 15x F3 + 90 = 16 bytes → #GP(0)

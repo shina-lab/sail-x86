@@ -32,6 +32,13 @@ val check_xsave_enabled : bool -> unit
 function check_xsave_enabled(ext) =
   if ~(has_xsave) | ~(ext) | CR4[18] == bitzero then raise_UD()
 
+// The legacy region and header take 576 bytes for the segment limit.
+// XSAVE and XRSTOR access the components separately, so in 64-bit mode
+// check only the base here.  A fault on an earlier component can come
+// before an access to the header.
+val xsave_area_base : MemRef -> qword
+function xsave_area_base(m) = seg_linear(m, if cur_mode == LongMode then 1 else 576)
+
 val xsave_std_offset : range(0, 18) -> int
 function xsave_std_offset(component) = unsigned(xsave_comp_offset[component])
 

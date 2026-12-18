@@ -705,15 +705,14 @@ function packed_compress(eb, src, mask) = {
   result
 }
 
-// Compress to memory: compress, then write only the populated bytes.
+// The selected elements occupy consecutive memory locations.  Check
+// each store at its packed offset, irrespective of the source lane.
 val packed_compress_mem : forall 'vl 'eb, 'vl in {128, 256, 512} & 'eb in {8, 16, 32, 64}.
-  (int('eb), qword, bits('vl), qword) -> unit
-function packed_compress_mem(eb, addr, src, mask) = {
+  (int('eb), MemRef, bits('vl), qword) -> unit
+function packed_compress_mem(eb, m, src, mask) = {
   let result = packed_compress(eb, src, mask);
-  let nbits = popcount_mask(mask, 'vl / 'eb) * 'eb;
-  assert(nbits >= 0 & nbits <= 'vl);
-  if nbits > 0 then
-    write_mem_linear(addr, truncate(result, nbits));
+  let nbytes = popcount_mask(mask, 'vl / 'eb) * ('eb / 8);
+  simd_masked_store(m, zero_extend(result), ones(), nbytes, 'eb / 8)
 }
 
 // =========================================================================

@@ -273,7 +273,7 @@ function dispatch_evex_int(op, pfx) = {
     let (src, dest) = fetch_modrm_evex(pfx, evex_full_disp_n(pfx));
     let vl = evex_vl(pfx);
     match dest {
-      XRM_mem(m) => { check_alignment(m, vl / 8); write_mem(seg_linear(m, 64), read_simd(vl, src)) },
+      XRM_mem(m) => { check_alignment(m, vl / 8); write_mem(m, read_simd(vl, src)) },
       _ => raise_UD(),
     }
   },

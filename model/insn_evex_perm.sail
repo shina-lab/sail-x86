@@ -293,7 +293,7 @@ function dispatch_evex_perm(op, pfx) = {
     let k = evex_kmask64(pfx);
     match dest {
       XRM_reg(xi) => evex_write(xi, evex_compress_wmask(pfx, vl / eb), packed_compress(eb, read_simd(vl, src), k)),
-      XRM_mem(m) => packed_compress_mem(eb, seg_linear(m, 64), read_simd(vl, src), k),
+      XRM_mem(m) => packed_compress_mem(eb, m, read_simd(vl, src), k),
     }
   },
 
@@ -379,7 +379,7 @@ function dispatch_evex_perm(op, pfx) = {
     let k = evex_kmask64(pfx);
     match dest {
       XRM_reg(xi) => evex_write(xi, evex_compress_wmask(pfx, vl / eb), packed_compress(eb, read_simd(vl, src), k)),
-      XRM_mem(m) => packed_compress_mem(eb, seg_linear(m, 64), read_simd(vl, src), k),
+      XRM_mem(m) => packed_compress_mem(eb, m, read_simd(vl, src), k),
     }
   },
 
