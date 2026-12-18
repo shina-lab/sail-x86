@@ -129,9 +129,10 @@ function decode_vsib_vex(modrm, pfx) = {
 // written as the steps go, so that a fault on an element leaves them
 // "partially updated; those elements that have been gathered are placed
 // into the destination register and have their mask bits set to zero"
-// (p.5-551), and the destination above VL as it was, which the Operation
-// clears only after the last element and the description does not let a
-// fault touch.  The mask outside the signs of its elements is open: the
+// (p.5-551). After a partial VEX gather, Intel clears bits above the
+// result on the first destination write. AMD preserves them until
+// completion. On both, a fault before the first write leaves them intact.
+// The mask outside the signs of its elements is open: the
 // Operation has done its first step before the first load, whereas the
 // description lets the instruction leave only the gathered elements with
 // "their mask bits set to zero" (it "can be suspended by an exception if
@@ -140,15 +141,16 @@ function decode_vsib_vex(modrm, pfx) = {
 // p.7-5).  The model takes the Operation's order there.  With qword
 // indices and dword elements, the parts above the elements, which "do not
 // correspond to any elements", may be zeroed "even if the instruction
-// triggers an exception" (p.5-551); the model zeroes them when the
-// Operation does.  The APM says only that the registers "may be observed
-// as partially updated" (VPGATHERDD, p.1397).
+// triggers an exception" (p.5-551). The APM says only that the registers
+// "may be observed as partially updated" (VPGATHERDD, p.1397).
 val vex_gather : forall 'vl 'iw 'ew, 'vl in {128, 256} & 'iw in {32, 64} & 'ew in {32, 64}.
   (implicit('vl), int('iw), int('ew), simd_idx, simd_idx, VSIB) -> unit
 function vex_gather(vl, iw, ew, dst, mask_idx, vsib) = {
   let n = vl / (if iw >= ew then iw else ew);
   let indices : bits(512) = ZMM[vsib.vsib_vidx];
   let elem : bits(512) = zero_extend(ones() : bits('ew));
+  let dest_bits : zmmword = ones() >> (512 - n * ew);
+  let partial_bits : zmmword = if vendor == Vendor_Intel then dest_bits else ones();
   var mask : bits(512) = zeros();
   foreach (i from 0 to (n - 1)) {
     let m : bits('ew) = (ZMM[mask_idx] >> (i * ew))[ew - 1 .. 0];
@@ -163,14 +165,14 @@ function vex_gather(vl, iw, ew, dst, mask_idx, vsib) = {
       if (mask >> olo)[0] == bitone then {
         let idx : bits('iw) = (indices >> (i * iw))[iw - 1 .. 0];
         match vsib_read(ew, gather_addr(vsib, idx), hits) {
-          Some(v) => ZMM[dst] = (ZMM[dst] & ~(elem << olo)) | (zero_extend(v) << olo),
+          Some(v) => ZMM[dst] = (ZMM[dst] & partial_bits & ~(elem << olo)) | (zero_extend(v) << olo),
           None() => stopped = true,
         }
       };
       if ~(stopped) then ZMM[mask_idx] = ZMM[mask_idx] & ~(elem << olo)
     }
   };
-  if ~(stopped) then ZMM[dst] = ZMM[dst] & (ones() >> (512 - n * ew))
+  if ~(stopped) then ZMM[dst] = ZMM[dst] & dest_bits
 }
 
 // VEX.128/256.66.0F38.W0/W1 90-93 /vsib: the destination in ModRM.reg, the

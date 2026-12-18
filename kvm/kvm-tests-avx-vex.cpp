@@ -1181,11 +1181,10 @@ void add_avx_vex_only_tests(std::vector<TestCase> &tests) {
       // the description with the general fault rule disagree (vex_gather
       // in insn_sse4_helpers.sail).  Compared: destination elements 0 to
       // f, loaded where selected below f and as they were otherwise, the
-      // destination above VL as it was (the Operation clears it after the
-      // last element), and the signs of mask elements 0 to f, clear below
-      // f ("have their mask bits set to zero", p.5-551) and still set at
-      // f.  On Xeon a fault on a middle element clears the
-      // destination above VL.
+      // destination above VL, and the signs of mask elements 0 to f,
+      // clear below f ("have their mask bits set to zero", p.5-551) and
+      // still set at f. After a partial VEX gather, Xeon clears the
+      // destination above VL while Zen 4 preserves it.
       auto gather_fault_undefined = [](TestCase &tc, int n, int f, int iw, int ew) {
         for (int b = (f + 1) * ew; b < (iw > ew ? 512 : n * ew); b++)
           tc.undefined.zmm[0][b / 64] |= 1ULL << (b % 64);
@@ -1322,6 +1321,24 @@ void add_avx_vex_only_tests(std::vector<TestCase> &tests) {
           tc.expect_fault = true; tc.expected_vector = 14;
           tc.enable_paging = true;
           gather_fault_undefined(tc, n, f, iw, ew);
+          tests.push_back(std::move(tc));
+        }
+      }
+      // A fault on the only selected element leaves the whole destination
+      // untouched, including bits above VL. Use an already-expanded mask.
+      for (int l : {0, 1}) {
+        for (int first : {0, 1}) {
+          ArchState st = g;
+          st.xmm[1] = {};
+          st.xmm[1].set<u32>(first, 0xFFFFFFFF);
+          set_index(st, false, first, -0x2500);
+          Vex v; v.mm = 2; v.pp = 1; v.L = l; v.opcode = 0x90;
+          v.reg = 0; v.vvvv = 1; v.rm = 2;
+          TestCase tc; tc.category = cat;
+          tc.name = std::format("VPGATHERDD {} element {} first selected, unmapped (#PF)", l ? "ymm" : "xmm", first);
+          tc.code = v.encode_vsib(2, 4); tc.initial = st; tc.init_data = table;
+          tc.expect_fault = true; tc.expected_vector = 14;
+          tc.enable_paging = true;
           tests.push_back(std::move(tc));
         }
       }

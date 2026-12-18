@@ -10,19 +10,16 @@
 // as the loop goes, so that a fault on an element leaves "the destination
 // register and the mask register (k1) ... partially updated; those
 // elements that have been gathered are placed into the destination
-// register and have their mask bits set to zero" (p.5-548), and the rest
-// as it was (Vol.3A §7.5, p.7-5).  The rest of k1 and of the destination
-// are cleared only after the loop: "k1[MAX_KL-1:KL] := 0",
-// "DEST[MAXVL-1:VL] := 0" (DEST[MAXVL-1:VL/2] for qword indices and dword
-// elements).  For dword elements with qword indices the SDM also lets
-// those higher parts be zeroed "even if the instruction triggers an
-// exception" (p.5-548), which the model does not do.
+// register and have their mask bits set to zero" (p.5-548). On both
+// Intel and AMD an EVEX gather clears bits above the result on the first
+// destination write. The high bits of k1 survive until completion.
 val exec_gather : forall 'vl 'iw 'ew, 'vl in {128, 256, 512} & 'iw in {32, 64} & 'ew in {32, 64}.
   (implicit('vl), int('iw), int('ew), simd_idx, VSIB, kreg_idx) -> unit
 function exec_gather(vl, iw, ew, dst, vsib, k_idx) = {
   let indices : bits(512) = ZMM[vsib.vsib_vidx];
   let n = vl / (if iw >= ew then iw else ew);
   let elem : bits(512) = zero_extend(ones() : bits('ew));
+  let dest_bits : zmmword = ones() >> (512 - n * ew);
   let hits = pending_dbp;
   var k : qword = read_kreg(k_idx);
   var stopped : bool = false;
@@ -32,7 +29,7 @@ function exec_gather(vl, iw, ew, dst, vsib, k_idx) = {
       match vsib_read(ew, gather_addr(vsib, idx), hits) {
         Some(v) => {
           let olo = i * ew;
-          ZMM[dst] = (ZMM[dst] & ~(elem << olo)) | (zero_extend(v) << olo);
+          ZMM[dst] = (ZMM[dst] & dest_bits & ~(elem << olo)) | (zero_extend(v) << olo);
           k[i] = bitzero;
           write_kreg(k_idx, k)
         },
@@ -41,7 +38,7 @@ function exec_gather(vl, iw, ew, dst, vsib, k_idx) = {
     }
   };
   if ~(stopped) then {
-    ZMM[dst] = ZMM[dst] & (ones() >> (512 - n * ew));
+    ZMM[dst] = ZMM[dst] & dest_bits;
     write_kreg(k_idx, zeros())
   }
 }

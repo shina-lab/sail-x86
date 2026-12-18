@@ -1067,10 +1067,8 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
       // reaches the unmapped page at 8000h (RDI + 4 * -2600h), and element
       // 1 below f is not selected.  The k1 bits above the elements and,
       // but for the narrow gathers, the destination bits above them are
-      // compared, and stay as they were: the Operation clears them only
-      // after the last element ("k1[MAX_KL-1:KL] := 0", "DEST[MAXVL-1:VL]
-      // := 0", p.5-549), and the description lets a fault leave only the
-      // gathered elements.  Xeon clears the bits above VL.
+      // compared. After a partial EVEX gather, both Xeon and Zen 4
+      // preserve the upper mask bits and clear the destination above VL.
       struct Vsib { const char *name; u8 op; bool W; bool qidx; };
       static const Vsib vsibs[] = {
         {"VPGATHERDD", 0x90, false, false}, {"VPGATHERDQ", 0x90, true, false},
@@ -1125,6 +1123,15 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
           int n = (128 << ll) / (c.W || c.qidx ? 64 : 32);
           add_vsib_fault(c, ll, n / 2, -0x2600, "unmapped (#PF)", 14);
         }
+      // No element can complete before the first active lane faults.
+      // Check every destination bit, including those above VL.
+      for (int ll : {0, 1}) {
+        for (int first : {0, 1}) {
+          add_vsib_fault(vsibs[0], ll, first, -0x2600, "first selected, unmapped (#PF)", 14);
+          tests.back().initial.kregs[1] = u64(1) << first;
+          tests.back().undefined = {};
+        }
+      }
       // VPGATHERQQ and VPSCATTERQQ zmm with a non-canonical address for
       // element 4 (RDI + 8000000000000000h): #GP(0) after elements 0 to 3.
       // With a data breakpoint on element 0 as well (DR0, LEN = 8, R/W = 11b
