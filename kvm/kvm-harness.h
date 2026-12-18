@@ -357,19 +357,13 @@ struct ArchState {
         ok = false;
       }
     }
-    // Not all FP instructions model exception flags. The SSE arithmetic
-    // cases compare bits 5:0 through STMXCSR on the data page.
-    if ((mxcsr ^ other.mxcsr) & ~0x3Fu) {
+    if (mxcsr != other.mxcsr) {
       fprintf(stderr, "  MISMATCH MXCSR: kvm=%08x sail=%08x\n", mxcsr, other.mxcsr);
       ok = false;
     }
-    // x87 state as far as the model defines it: the control word but for
-    // its reserved bits 15:13 and 7:6 (SDM Vol.1 Figure 8-6; APM Vol.1
-    // Figure 6-4), which no manual defines after a load, TOP, the tags,
-    // and the contents of the valid registers.  The rest of the status
-    // word holds exception flags from the externs' arithmetic and condition
-    // codes that many instructions leave undefined.
-    if (((fcw ^ other.fcw) & ~0xE0C0) || ((fsw ^ other.fsw) & 0x3800) || ftw != other.ftw) {
+    // FCW bits 15:13 and 7:6 are reserved (SDM Vol.1 Figure 8-6,
+    // APM Vol.1 Figure 6-4). Compare the entire status word.
+    if (((fcw ^ other.fcw) & ~0xE0C0) || fsw != other.fsw || ftw != other.ftw) {
       fprintf(stderr, "  MISMATCH x87: kvm FCW=%04x FSW=%04x FTW=%02x"
               " sail FCW=%04x FSW=%04x FTW=%02x\n",
               fcw, fsw, ftw, other.fcw, other.fsw, other.ftw);
@@ -511,8 +505,6 @@ struct UndefinedState {
                                                 // RSP, RBP, RSI, RDI, R8-R15
   std::array<std::array<u64, 8>, 32> zmm = {};  // ZMM0-ZMM31, by quadword
   std::array<u64, 8> kregs = {};
-  u16 fcw = 0;
-  u32 mxcsr = 0;
   u64 dr6 = 0;                                  // also in the DR6 of a #DB
 };
 

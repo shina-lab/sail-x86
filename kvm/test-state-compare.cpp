@@ -117,27 +117,23 @@ int main() {
   changed.rflags ^= FL_DF;
   expect(!original.compare(changed, FL_NONE), "DIV still preserves DF");
 
-  // MXCSR is compared in every test, except the exception flags that the
-  // model's floating-point externs do not produce.
-  for (int bit = 6; bit < 32; bit++) {
+  // A missing exception flag must fail just like a changed control bit.
+  for (int bit = 0; bit < 32; bit++) {
     changed = original;
     changed.mxcsr ^= 1u << bit;
-    expect(!original.compare(changed), "MXCSR control and reserved bits");
+    expect(!original.compare(changed), "MXCSR bit");
   }
-  changed = original;
-  changed.mxcsr ^= 0x3F;
-  expect(original.compare(changed), "MXCSR exception flags");
-
-  // x87: the control word, TOP, the tags, and the valid registers.
+  for (int bit = 0; bit < 16; bit++) {
+    changed = original;
+    changed.fsw ^= 1u << bit;
+    expect(!original.compare(changed), "x87 status bit");
+  }
   changed = original;
   changed.fcw ^= 0x0C00;
   expect(!original.compare(changed), "x87 control word");
   changed = original;
-  changed.fsw ^= 0x0800;
-  expect(!original.compare(changed), "x87 TOP");
-  changed = original;
-  changed.fsw ^= 0x473F;
-  expect(original.compare(changed), "x87 condition codes and exception flags");
+  changed.fcw ^= 0xE0C0;
+  expect(original.compare(changed), "reserved x87 control bits");
   changed = original;
   changed.st[3][9] ^= 0x80;
   expect(original.compare(changed), "empty x87 register");

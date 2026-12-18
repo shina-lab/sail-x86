@@ -425,7 +425,8 @@ void add_xsave_tests(std::vector<TestCase> &tests) {
     // state; this behavior is implementation dependent" (SDM Vol.1 §10.5.1
     // p.10-16), and the APM's FXSAVE "does not save the image of
     // XMM0–XMM15 or MXCSR" and its FXRSTOR does not load it (APM Vol.5
-    // FXSAVE p.26, FXRSTOR p.24): the SSE fields and state are open.
+    // FXSAVE p.26, FXRSTOR p.24). Compare what the host actually does,
+    // including the SSE registers and the corresponding image bytes.
     // MXCSR_MASK is written either way.  The image MXCSR is valid: the
     // #GP for a reserved bit, which only an SDM processor that loads it
     // could raise, is not tested.
@@ -438,12 +439,8 @@ void add_xsave_tests(std::vector<TestCase> &tests) {
       fx("fxsave [rdi] with CR4.OSFXSR = 0", fxsave, o, std::vector<u8>(512, 0xEE));
       tests.back().cr4_override = CR4_NO_OSFXSR;
       fxsave_x87_undefined(tests.back(), 0, X87_FXSAVE_NO_ES);
-      for (u16 j = 0x18; j < 0x1C; j++) tests.back().data_undefined.push_back({j, 0xFF});
-      for (u16 j = 0xA0; j < 0x1A0; j++) tests.back().data_undefined.push_back({j, 0xFF});
       fx("fxrstor [rdi] with CR4.OSFXSR = 0", fxrstor, o, image(0x1F80));
       tests.back().cr4_override = CR4_NO_OSFXSR;
-      tests.back().undefined.mxcsr = ~0u;
-      for (int i = 0; i < 16; i++) tests.back().undefined.zmm[i][0] = tests.back().undefined.zmm[i][1] = ~0ULL;
     }
 
     // The x87 pointers an image carries, read back with FNSTENV.  The SDM's

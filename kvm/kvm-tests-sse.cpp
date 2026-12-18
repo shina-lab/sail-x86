@@ -95,8 +95,7 @@ void add_sse_tests(std::vector<TestCase> &tests) {
   // =====================================================================
   cat = "SSE";
 
-  // Save the guest-visible status to the data page. The generic MXCSR
-  // comparison omits bits 5:0, which other FP instructions still lack.
+  // Check that STMXCSR also exposes the accumulated flags to guest code.
   {
     auto status = [&](const char *name, std::vector<u8> code, ZmmVal a, ZmmVal b,
                       u32 mxcsr = 0x1F80) {

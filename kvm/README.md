@@ -55,25 +55,26 @@ operand initialization to disappear in optimized builds.
 
 # What a run compares
 
-After a run that completes, the harness compares the general-purpose
-registers, RIP, RFLAGS (less a test's undefined arithmetic flags), all 32 ZMM
-registers, the opmask registers, DR6 and DR7, MXCSR, the x87 state, the whole
-data page, and the whole stack page. After a run that faults, it compares
-the vector, error code, saved RIP and RSP, CR2, DR6, DR7, pushed RFLAGS and
-the same two pages. The guest's exception handlers use a separate stack
-(IST1), so delivery neither writes the test's memory nor depends on its RSP.
-A test cannot narrow these comparisons except by declaring what its
-instructions leave undefined: `flags_mask` for RFLAGS, and `data_undefined`
-for bits it stores to the data page, such as an x87 status word with
-undefined condition codes in an FSAVE image.
+KVM and Sail must both complete or take the same exception. The harness
+also checks the expected outcome when a test specifies one. Any mismatch
+fails the case and gives the run a nonzero exit status.
 
-The general MXCSR comparison excludes exception flags (bits 5:0) because
-only some instructions model them. The SSE/SSE2 arithmetic tests use
-STMXCSR to save those bits to the data page and compare all six.
-For the x87 state, the harness compares the control word, TOP, the tags,
-and the contents of the valid registers. The rest of the status word holds
-the externs' exception flags and condition codes that many instructions
-leave undefined.
+After completion, the harness compares the general-purpose registers, RIP,
+RFLAGS, all 32 ZMM registers, the opmask registers, DR6 status bits, DR7,
+MXCSR, x87 state, port I/O and the entire data and stack pages. The MXCSR
+and x87 status comparisons include all exception flags. The x87 comparison
+also checks the control word except its reserved bits, the tags and the
+contents of nonempty registers.
+
+After a fault it compares the vector, error code, saved RIP and RSP, CR2,
+DR6 status bits, DR7, pushed RFLAGS, vector and opmask registers and the
+same two pages. Exception handlers use a separate stack (IST1).
+
+Tests can declare undefined arithmetic flags (`flags_mask`), register bits
+(`undefined`) and stored bits (`data_undefined`). A numerical tolerance for
+an approximate instruction applies only to the elements it computes.
+A failure records a difference that needs investigation. For example,
+implementations can differ in what FXSAVE saves with CR4.OSFXSR clear.
 
 # Variants
 

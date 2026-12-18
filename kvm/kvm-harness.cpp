@@ -1986,8 +1986,6 @@ void clear_undefined(ArchState &s, const UndefinedState &u, bool compat_mode) {
   for (int i = 0; i < 32; i++)
     for (int q = 0; q < 8; q++) s.xmm[i].q[q] &= ~u.zmm[i][q];
   for (int i = 0; i < 8; i++) s.kregs[i] &= ~u.kregs[i];
-  s.fcw &= ~u.fcw;
-  s.mxcsr &= ~u.mxcsr;
   s.dr6 &= ~u.dr6;
 }
 
