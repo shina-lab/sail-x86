@@ -294,6 +294,9 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
     };
     for (const auto &ss : shld_shrd) {
       e.W = ss.W; e.opcode = ss.opcode;
+      int bytes = (ss.opcode & 1) ? (ss.W ? 8 : 4) : 2;
+      e.LL = 2;
+      add_evex_page_tests(tests, cat, ss.name, e, GUEST_MEM_SIZE - bytes, 1, 2, 4);
       for (int ll = 0; ll <= 2; ll++) {
         const char *vl[] = {"xmm", "ymm", "zmm"};
         e.LL = ll; e.aaa = 0; e.z = false;
@@ -329,6 +332,9 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
     for (const auto &ss : shldv) {
       e.W = ss.W; e.opcode = ss.opcode;
       add_evex_rr_tests(tests, cat, ss.name, e, s, 0x7, 0x55555555);
+      int bytes = (ss.opcode & 1) ? (ss.W ? 8 : 4) : 2;
+      e.LL = 2;
+      add_evex_page_tests(tests, cat, ss.name, e, GUEST_MEM_SIZE - bytes, 1, 2);
     }
   }
 

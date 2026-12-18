@@ -1402,57 +1402,19 @@ function dispatch_evex_imm(op, pfx) = {
     evex_write(dst, evex_wmask(pfx, vl / 8), avx_gf2p8affineinvqb(read_simd(vl, pfx.evex_vvvvv), evex_bcast_src(vl, src, pfx, 64), imm))
   },
 
-  // 0F3A 70: VPSHLDW (66, W=1) [VBMI2]
-  112 => {
-    if mp != MP_66 | ~(pfx.rex_w) then raise_UD();
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
+  // 0F3A 70/71: VPSHLDW/D/Q, 72/73: VPSHRDW/D/Q (VBMI2).
+  op if op == 112 | op == 113 | op == 114 | op == 115 => {
+    let is_word = op == 112 | op == 114;
+    if mp != MP_66 | (is_word & ~(pfx.rex_w)) then raise_UD();
+    let (dst, src) = fetch_modrm_evex(pfx, evex_full_disp_n(pfx));
     let imm = fetch(1);
     let vl = evex_vl(pfx);
-    evex_write(dst, evex_wmask(pfx, vl / 16), packed_funnel_shl_imm(16, read_simd(vl, pfx.evex_vvvvv), evex_src(vl, src), unsigned(imm)))
-  },
-
-  // 0F3A 71: VPSHLDD (66, W=0) / VPSHLDQ (66, W=1) [VBMI2]
-  113 => {
-    if mp != MP_66 then raise_UD();
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-
-    let imm = fetch(1);
-    let vl = evex_vl(pfx);
-    let eb : {32, 64} = evex_elem(pfx);
-    if pfx.rex_w then
-      evex_write(dst, evex_wmask(pfx, vl / 64), packed_funnel_shl_imm(64, read_simd(vl, pfx.evex_vvvvv), evex_bcast_src(vl, src, pfx, 64), unsigned(imm)))
-    else
-      evex_write(dst, evex_wmask(pfx, vl / 32), packed_funnel_shl_imm(32, read_simd(vl, pfx.evex_vvvvv), evex_bcast_src(vl, src, pfx, 32), unsigned(imm)))
-  },
-
-  // 0F3A 72: VPSHRDW (66, W=1) [VBMI2]
-  114 => {
-    if mp != MP_66 | ~(pfx.rex_w) then raise_UD();
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-    let imm = fetch(1);
-    let vl = evex_vl(pfx);
-    evex_write(dst, evex_wmask(pfx, vl / 16), packed_funnel_shr_imm(16, read_simd(vl, pfx.evex_vvvvv), evex_src(vl, src), unsigned(imm)))
-  },
-
-  // 0F3A 73: VPSHRDD (66, W=0) / VPSHRDQ (66, W=1) [VBMI2]
-  115 => {
-    if mp != MP_66 then raise_UD();
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-
-    let imm = fetch(1);
-    let vl = evex_vl(pfx);
-    if pfx.rex_w then
-      evex_write(dst, evex_wmask(pfx, vl / 64), packed_funnel_shr_imm(64, read_simd(vl, pfx.evex_vvvvv), evex_bcast_src(vl, src, pfx, 64), unsigned(imm)))
-    else
-      evex_write(dst, evex_wmask(pfx, vl / 32), packed_funnel_shr_imm(32, read_simd(vl, pfx.evex_vvvvv), evex_bcast_src(vl, src, pfx, 32), unsigned(imm)))
+    let eb : {16, 32, 64} = if is_word then 16 else evex_elem(pfx);
+    let a = read_simd(vl, pfx.evex_vvvvv);
+    let b = evex_masked_src(vl, src, pfx, eb);
+    let mask = evex_wmask(pfx, vl / eb);
+    if op == 112 | op == 113 then evex_write(dst, mask, packed_funnel_shl_imm(eb, a, b, unsigned(imm)))
+    else evex_write(dst, mask, packed_funnel_shr_imm(eb, a, b, unsigned(imm)))
   },
 
   // 0F3A C2: VCMPPH (NP,W0) / VCMPSH (F3,W0) [FP16]

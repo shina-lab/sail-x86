@@ -509,7 +509,7 @@ function dispatch_evex_arith(op, pfx) = {
     let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
     let vl = evex_vl(pfx);
     let mask = evex_wmask(pfx, vl / 16);
-    evex_write(dst, mask, packed_ternop(PT_FunnelShl, 16, read_simd(vl, dst), read_simd(vl, pfx.evex_vvvvv), evex_src(vl, src)))
+    evex_write(dst, mask, packed_ternop(PT_FunnelShl, 16, read_simd(vl, dst), read_simd(vl, pfx.evex_vvvvv), evex_masked_src(vl, src, pfx, 16)))
   },
 
   // 0F38 71: VPSHLDVD (66, W=0) / VPSHLDVQ (66, W=1) [VBMI2]
@@ -526,7 +526,7 @@ function dispatch_evex_arith(op, pfx) = {
         let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
         let vl = evex_vl(pfx);
         let mask = evex_wmask(pfx, vl / 16);
-        evex_write(dst, mask, packed_ternop(PT_FunnelShr, 16, read_simd(vl, dst), read_simd(vl, pfx.evex_vvvvv), evex_src(vl, src)))
+        evex_write(dst, mask, packed_ternop(PT_FunnelShr, 16, read_simd(vl, dst), read_simd(vl, pfx.evex_vvvvv), evex_masked_src(vl, src, pfx, 16)))
       },
       MP_F2 => {
         // VCVTNE2PS2BF16: convert two packed FP32 → packed BF16 (W=0)

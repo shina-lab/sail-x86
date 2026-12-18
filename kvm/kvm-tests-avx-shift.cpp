@@ -40,6 +40,10 @@ void add_avx_shift_tests(std::vector<TestCase> &tests) {
     e.reg = reg_ext;  // opcode extension in reg field
     e.vvvv = 0;       // destination = vvvv
     e.rm = 1;         // source
+    if (kmask) {
+      int bytes = opcode == 0x71 ? 2 : W ? 8 : 4;
+      add_evex_page_tests(tests, cat, name, e, GUEST_MEM_SIZE - bytes, 1, 2, imm);
+    }
     // For shift-by-imm, the encoding is: EVEX opcode modrm imm8
     // reg field = opcode extension, rm = source, vvvv = destination
     for (int ll = 0; ll <= 2; ll++) {

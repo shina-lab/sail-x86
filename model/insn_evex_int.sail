@@ -377,7 +377,7 @@ function dispatch_evex_int(op, pfx) = {
       2 => PS_Srl, 4 => PS_Sra, 6 => PS_Sll,
       _ => { raise_UD(); PS_Srl },
     };
-    evex_write(dst, evex_wmask(pfx, nm), packed_uniform_shift(shift_op, 16, evex_src(vl, src), count))
+    evex_write(dst, evex_wmask(pfx, nm), packed_uniform_shift(shift_op, 16, evex_masked_src(vl, src, pfx, 16), count))
   },
 
   // 0F 72: Group 13 — shift/rotate dword/qword by imm8 (66, EVEX)
@@ -395,7 +395,7 @@ function dispatch_evex_int(op, pfx) = {
     let eb = evex_elem(pfx);
     let vl = evex_vl(pfx);
     let nm : range(2, 16) = vl / eb; assert(nm == 2 | nm == 4 | nm == 8 | nm == 16);
-    let src = evex_bcast_src(vl, rm, pfx, eb);
+    let src = evex_masked_src(vl, rm, pfx, eb);
     match digit {
       0 => evex_write(dst, evex_wmask(pfx, nm), packed_rotate(ROT_Right, eb, src, count)),
       1 => evex_write(dst, evex_wmask(pfx, nm), packed_rotate(ROT_Left,  eb, src, count)),
@@ -420,7 +420,7 @@ function dispatch_evex_int(op, pfx) = {
     let count : range(0, 255) = unsigned(imm);
     let vl = evex_vl(pfx);
     let nm : range(2, 8) = vl / 64; assert(nm == 2 | nm == 4 | nm == 8);
-    let src = evex_bcast_src(vl, rm, pfx, 64);
+    let src = evex_masked_src(vl, rm, pfx, 64);
     match digit {
       2 => evex_write(dst, evex_wmask(pfx, nm), packed_uniform_shift(PS_Srl, 64, src, count)),
       3 => evex_write(dst, evex_wmask(pfx, nm), avx_psrldq(src, count)),
