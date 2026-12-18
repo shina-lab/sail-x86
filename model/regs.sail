@@ -124,7 +124,9 @@ let R15 : gpr_idx = 15
 // length, its stack width and the truncation of RIP (opsize_forced64 and
 // opsize_rel, operands.sail), and far CALL and JMP with REX.W, which read
 // an m16:64 or an m16:32 pointer (far_pointer_offset_size,
-// insn_groups.sail).  It does not change the CPUID vendor string.  The KVM
+// insn_groups.sail). It also selects the observed priority of address
+// faults across masked SIMD elements (insn_simd.sail).
+// It does not change the CPUID vendor string.  The KVM
 // differential harness sets it from the host; the emulators keep the Intel
 // default.
 enum Vendor = { Vendor_Intel, Vendor_AMD }

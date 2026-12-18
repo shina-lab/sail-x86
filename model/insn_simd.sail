@@ -596,12 +596,32 @@ function packed_permute2(eb, t1, t2, idx) = {
   r
 }
 
-// Masked memory transfers.  Each selected element is a separate access:
-// an element spanning the canonical boundary faults before paging, while
-// an element masked off beyond the boundary causes no fault at all.
+// When two selected elements would fault, Emerald Rapids reports a
+// non-canonical address even after an earlier unmapped element. Zen 4
+// reports the earlier page fault. Model the former by checking address
+// generation before paging, still skipping every disabled element.
+val simd_check_masked_addresses : (MemRef, qword, int, int) -> unit
+function simd_check_masked_addresses(m, mask, nbytes, elem_bytes) = {
+  if vendor == Vendor_Intel & cur_mode == LongMode then {
+    var off : int = 0;
+    var k : qword = mask;
+    while off < nbytes & k != zeros() do {
+      if k[0] == bitone then {
+        let _ = seg_linear_at(m, off, elem_bytes);
+        ()
+      };
+      off = off + elem_bytes;
+      k = k >> 1
+    }
+  }
+}
+
+// Each selected element is a separate access. An element spanning the
+// canonical boundary faults before paging on either host.
 val simd_masked_load : forall 'vl 'eb, 'vl in {16, 32, 64, 128, 256, 512} & 'eb in {8, 16, 32, 64} & 'eb <= 'vl.
   (implicit('vl), MemRef, qword, int('eb)) -> bits('vl)
 function simd_masked_load(vl, m, mask, eb) = {
+  simd_check_masked_addresses(m, mask, vl / 8, eb / 8);
   var result : bits('vl) = zeros();
   foreach (i from 0 to ('vl / 'eb - 1)) {
     if mask[i] == bitone then {
@@ -618,6 +638,7 @@ function simd_masked_load(vl, m, mask, eb) = {
 val simd_masked_store : (MemRef, zmmword, qword, int, int) -> unit
 function simd_masked_store(m, data, mask, nbytes, elem_bytes) = {
   assert(elem_bytes > 0);
+  simd_check_masked_addresses(m, mask, nbytes, elem_bytes);
   foreach (pass from 0 to 1) {
     var off : int = 0;
     var k : qword = mask;

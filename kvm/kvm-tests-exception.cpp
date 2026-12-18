@@ -989,6 +989,28 @@ void add_exception_tests(std::vector<TestCase> &tests) {
       at_boundary("vpcompressd [rbx]{k1},zmm0" + suffix, {0x62, 0xF2, 0x7D, 0x49, 0x8B, 0x03}, s, vec);
     }
 
+    // With both dwords enabled, the first is unmapped and the second
+    // non-canonical. Require the same fault as the host, including the
+    // error code and (for #PF) CR2. Emerald Rapids takes #GP and Zen 4
+    // takes #PF, so compare vectors directly without a fixed expectation.
+    ArchState both = {.rbx = boundary - 4};
+    both.kregs[1] = 3;
+    both.xmm[0] = {};
+    both.xmm[1] = xmm_from_u32(0x80000000, 0x80000000, 0, 0);
+    if (host_has(feature::AVX2))
+      at_boundary("vpmaskmovd xmm0,xmm1,[rbx] unmapped then non-canonical",
+                  {0xC4, 0xE2, 0x71, 0x8C, 0x03}, both, -1);
+    if (host_has(feature::AVX))
+      at_boundary("vmaskmovps [rbx],xmm1,xmm0 unmapped then non-canonical",
+                  {0xC4, 0xE2, 0x71, 0x2E, 0x03}, both, -1);
+    at_boundary("vmovdqu32 zmm0{k1},[rbx] unmapped then non-canonical",
+                {0x62, 0xF1, 0x7E, 0x49, 0x6F, 0x03}, both, -1);
+    at_boundary("vmovdqu32 [rbx]{k1},zmm0 unmapped then non-canonical",
+                {0x62, 0xF1, 0x7E, 0x49, 0x7F, 0x03}, both, -1);
+    both.kregs[1] = 0x8001;
+    at_boundary("vpcompressd [rbx]{k1},zmm0 unmapped then non-canonical",
+                {0x62, 0xF2, 0x7D, 0x49, 0x8B, 0x03}, both, -1);
+
     // With the same base, selecting only the second dword skips the
     // unmapped first dword and starts at a non-canonical address.
     ArchState second = {.rbx = boundary - 4};
