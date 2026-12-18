@@ -293,6 +293,7 @@ function dispatch_vex_0f_fp(op, pfx) = {
     let dst = modrm_xreg(modrm, pfx);
     let src = modrm_rm(modrm, pfx);
     let src1 : xmmword = read_simd(pfx.vex_vvvv);
+    let _ = __take_fp_flags();
     match mp {
       // VCVTSI2SS xmm1, xmm2, r/m32
       MP_F3 => {
@@ -315,7 +316,8 @@ function dispatch_vex_0f_fp(op, pfx) = {
         }
       },
       _ => raise_UD(),
-    }
+    };
+    commit_sse_fp_flags()
   },
 
   // 0F 2B: VMOVNTPS/VMOVNTPD m, xmm/ymm (non-temporal store; we treat as regular store)
@@ -344,6 +346,7 @@ function dispatch_vex_0f_fp(op, pfx) = {
     let modrm = fetch(1);
     let src2 = modrm_xrm(modrm, pfx);
     let dst_gpr = modrm_reg(modrm, pfx);
+    let _ = __take_fp_flags();
     match mp {
       MP_F3 => { let src : dword = decode_scalar_src(src2);
                   if vex_gpr_size(pfx) == 64 then v(dst_gpr) = __f32_to_int64_trunc(src)
@@ -352,7 +355,8 @@ function dispatch_vex_0f_fp(op, pfx) = {
                   if vex_gpr_size(pfx) == 64 then v(dst_gpr) = __f64_to_int64_trunc(src)
                   else v(dst_gpr) = __f64_to_int32_trunc(src) },
       _ => raise_UD(),
-    }
+    };
+    commit_sse_fp_flags()
   },
 
   // 0F 2D: VCVTSS2SI (F3) / VCVTSD2SI (F2) — scalar FP to int with rounding
@@ -360,6 +364,7 @@ function dispatch_vex_0f_fp(op, pfx) = {
     let modrm = fetch(1);
     let reg = modrm_reg(modrm, pfx);
     let src2 = modrm_xrm(modrm, pfx);
+    let _ = __take_fp_flags();
     match mp {
       MP_F3 => { let src : dword = decode_scalar_src(src2);
                   if vex_gpr_size(pfx) == 64 then v(reg) = __f32_to_int64(src)
@@ -368,7 +373,8 @@ function dispatch_vex_0f_fp(op, pfx) = {
                   if vex_gpr_size(pfx) == 64 then v(reg) = __f64_to_int64(src)
                   else v(reg) = __f64_to_int32(src) },
       _ => raise_UD(),
-    }
+    };
+    commit_sse_fp_flags()
   },
 
   // 0F 2E: VUCOMISS (NP) / VUCOMISD (66)

@@ -495,6 +495,7 @@ function dispatch_vex_0f_int(op, pfx) = {
     let src2 = modrm_xrm(modrm, pfx);
     let vl = vex_vl(pfx);
     let n : {2, 4} = if pfx.vex_l then 4 else 2;
+    let _ = __take_fp_flags();
     match mp {
       // VCVTDQ2PD: N dword ints -> N doubles
       MP_F3 => {
@@ -524,7 +525,8 @@ function dispatch_vex_0f_int(op, pfx) = {
         write_simd(128, dst, r)
       },
       _ => raise_UD(),
-    }
+    };
+    commit_sse_fp_flags()
   },
 
   // 0F E7: VMOVNTDQ m128/m256, xmm/ymm (66 prefix) — non-temporal store

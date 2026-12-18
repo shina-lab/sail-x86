@@ -138,6 +138,16 @@ void add_sse_tests(std::vector<TestCase> &tests) {
     const auto narrow = xmm_from_u32(1, 0x7F800001, 0, 0);
     status("cvtps2pd subnormal and SNaN", {0x0F, 0x5A, 0xC1}, {}, narrow);
     status("cvtss2sd DAZ ignores high SNaN", {0xF3, 0x0F, 0x5A, 0xC1}, {}, narrow, 0x1FC0);
+    // INT_MAX + 1/2 rounds out of range, but fits after truncation.
+    const auto halfway = xmm_from_f64(2147483647.5, 0);
+    status("cvtsd2si rounded overflow IE", {0xF2, 0x0F, 0x2D, 0xC1}, {}, halfway);
+    status("cvttsd2si in range PE", {0xF2, 0x0F, 0x2C, 0xC1}, {}, halfway);
+    status("cvtsd2si subnormal PE", {0xF2, 0x0F, 0x2D, 0xC1}, {}, subnormal);
+    status("cvtsd2si DAZ", {0xF2, 0x0F, 0x2D, 0xC1}, {}, subnormal, 0x1FC0);
+    status("cvtpd2dq IE and PE preserve ZE", {0xF2, 0x0F, 0xE6, 0xC1}, {},
+           xmm_from_f64(2147483647.5, -1.5), 0x1F84);
+    status("cvtdq2ps ties and carry PE", {0x0F, 0x5B, 0xC1}, {},
+           xmm_from_u32(16777217, 16777219, 0x7FFFFFFF, 0x80000000));
     // 1/0, 0/0, 1/3 and 1/1: combine ZE, IE and PE, preserving DE.
     const auto a = xmm_from_u32(0x3F800000, 0, 0x3F800000, 0x3F800000);
     const auto b = xmm_from_u32(0, 0, 0x40400000, 0x3F800000);

@@ -313,6 +313,7 @@ function dispatch_2byte_sse_fp(op, pfx) = {
       // the model ignores it, as F2h and F3h take precedence over 66h for
       // every legacy SIMD opcode (get_mandatory_prefix).
       let rex_w = pfx.rex_w;
+      let _ = __take_fp_flags();
       match mp {
         // CVTSI2SS xmm, r/m32/64 (F3 prefix)
         MP_F3 => ZMM[xreg][31..0] =
@@ -340,13 +341,15 @@ function dispatch_2byte_sse_fp(op, pfx) = {
           let hi : qword = __int32_to_f64(mm_src[63..32]);
           ZMM[xreg][127..0] = hi @ lo
         },
-      }
+      };
+      commit_sse_fp_flags()
     },
     // 0F 2C: CVTTSS2SI/CVTTSD2SI
     44 => {
       let mp = get_mandatory_prefix(pfx);
       let modrm = fetch(1);
       let src = modrm_xrm(modrm, pfx);
+      let _ = __take_fp_flags();
       match mp {
         // CVTTSS2SI r, xmm/m32 (F3)
         MP_F3 => {
@@ -382,13 +385,15 @@ function dispatch_2byte_sse_fp(op, pfx) = {
           let mm_dst : range(0, 7) = unsigned(modrm[5..3]);
           x87_ST[mm_dst] = ones(16) @ (__f64_to_int32_trunc(src_xmm[127..64]) @ __f64_to_int32_trunc(src_xmm[63..0]))
         },
-      }
+      };
+      commit_sse_fp_flags()
     },
     // 0F 2D: CVTSS2SI/CVTSD2SI
     45 => {
       let mp = get_mandatory_prefix(pfx);
       let modrm = fetch(1);
       let src = modrm_xrm(modrm, pfx);
+      let _ = __take_fp_flags();
       match mp {
         // CVTSS2SI r, xmm/m32 (F3)
         MP_F3 => {
@@ -424,7 +429,8 @@ function dispatch_2byte_sse_fp(op, pfx) = {
           let mm_dst : range(0, 7) = unsigned(modrm[5..3]);
           x87_ST[mm_dst] = ones(16) @ (__f64_to_int32(src_xmm[127..64]) @ __f64_to_int32(src_xmm[63..0]))
         },
-      }
+      };
+      commit_sse_fp_flags()
     },
     // 0F 2E: UCOMISS/UCOMISD
     46 => {
@@ -518,12 +524,14 @@ function dispatch_2byte_sse_fp(op, pfx) = {
         // 0F 5B: CVTDQ2PS/CVTPS2DQ/CVTTPS2DQ — all packed (F3 is NOT scalar)
         11 => {
           let s : xmmword = if mp == MP_F3 then decode_xmm_src(src) else src_xmm;
+          let _ = __take_fp_flags();
           match mp {
             MP_NONE => ZMM[xreg][127..0] = packed_unop(PU_CvtDQ2PS, 32, s),
             MP_66   => ZMM[xreg][127..0] = packed_unop(PU_CvtPS2DQ, 32, s),
             MP_F3   => ZMM[xreg][127..0] = packed_unop(PU_CvtTPS2DQ, 32, s),
             _       => raise_UD(),
-          }
+          };
+          commit_sse_fp_flags()
         },
         // 0F 5C: SUB
         12 => sse_exec_fp_binop(PB_FSub, xreg, src_xmm, mp),
@@ -618,6 +626,7 @@ function dispatch_2byte_sse_fp(op, pfx) = {
       let modrm = fetch(1);
       let xreg = modrm_xreg(modrm, pfx);
       let src = modrm_xrm(modrm, pfx);
+      let _ = __take_fp_flags();
       match mp {
         // CVTDQ2PD: reads only 64 bits (two dwords), no alignment required
         MP_F3 => {
@@ -640,7 +649,8 @@ function dispatch_2byte_sse_fp(op, pfx) = {
           ZMM[xreg][127..0] = r
         },
         _ => raise_UD(),
-      }
+      };
+      commit_sse_fp_flags()
     },
     // 0F 2B: MOVNTPS/MOVNTPD m128, xmm (requires 16-byte alignment); on AMD
     // also MOVNTSS m32, xmm (F3) and MOVNTSD m64, xmm (F2), the low element

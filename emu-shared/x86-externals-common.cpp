@@ -7,6 +7,8 @@
 #include "x86-helpers.h"
 #include <bit>
 #include <initializer_list>
+#include <limits>
+#include <type_traits>
 #include <cstring>
 #include <cmath>
 #include <cfenv>
@@ -15,7 +17,6 @@
 #include <x86intrin.h>
 #include <cstdlib>
 #include <climits>
-#include <limits>
 
 // Debug trace to stderr (unbuffered, visible even when stdout is piped)
 int trace_stderr(const char *s) {
@@ -353,134 +354,109 @@ enum zFPCompareResult Model::z__f16_compare(u64 a, u64 b) {
 // Int <-> Float conversions
 // =========================================================================
 
-u64 Model::z__int32_to_f64(u64 a) {
-  i32 ia = (i32)a;
-  double fr = (double)ia;
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+// Round a positive magnitude after shifting out fractional bits. Use
+// integer arithmetic in both directions so a host without AVX-512 also
+// supports unsigned conversions and no host rounding mode is changed.
+static u64 round_conversion(u64 value, int shift, bool negative, unsigned rc, bool &inexact) {
+  inexact = false;
+  if (shift <= 0) return value << -shift;
+
+  u64 whole = shift < 64 ? value >> shift : 0;
+  u64 lost = shift < 64 ? value - (whole << shift) : value;
+  inexact = lost != 0;
+  if (!inexact) return whole;
+  if (rc == 0 && shift <= 64) {
+    u64 half = 1ULL << (shift - 1);
+    if (lost > half || (lost == half && (whole & 1))) ++whole;
+  } else if ((negative && rc == 1) || (!negative && rc == 2)) {
+    ++whole;
+  }
+  return whole;
 }
 
-u64 Model::z__int64_to_f64(u64 a) {
-  i64 ia = (i64)a;
-  SYNC_MXCSR_RC();
-  double fr = (double)ia;
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+// CVT(T)SS2SI and its packed, double and unsigned counterparts test
+// representability *after* rounding. A negative fraction rounded to zero
+// fits an unsigned destination. An invalid result raises IE instead of PE
+// for that lane and returns the signed or unsigned indefinite value.
+template<class F, class I>
+static u64 fp_to_integer(MXCSRState &state, u64 a, bool trunc) {
+  constexpr int fraction = std::numeric_limits<F>::digits - 1;
+  constexpr int bias = std::numeric_limits<F>::max_exponent - 1;
+  constexpr u64 max = std::numeric_limits<I>::max();
+  constexpr u64 min_magnitude = std::is_signed_v<I> ? max + 1 : 0;
+  auto invalid = [&]() {
+    state.pending_flags |= 0x01;
+    return std::is_signed_v<I> ? min_magnitude : max;
+  };
+
+  bool negative = (a >> (sizeof(F) * 8 - 1)) & 1;
+  int exponent = (a >> fraction) & (2 * bias + 1);
+  u64 significand = a & ((1ULL << fraction) - 1);
+  if (exponent == 0) {
+    if (state.mxcsr & 0x40) return 0;  // DAZ
+    exponent = 1;  // subnormal, no hidden bit
+  } else {
+    significand |= 1ULL << fraction;
+  }
+  exponent -= bias;
+  if (exponent >= int(sizeof(I) * 8)) return invalid();  // includes infinity and NaN
+  bool inexact;
+  unsigned rc = trunc ? 3 : (state.mxcsr >> 13) & 3;
+  u64 magnitude = round_conversion(significand, fraction - exponent, negative, rc, inexact);
+  if (magnitude > (negative ? min_magnitude : max)) return invalid();
+  if (inexact) state.pending_flags |= 0x20;
+  return std::make_unsigned_t<I>(negative ? -magnitude : magnitude);
 }
 
-u64 Model::z__int32_to_f32(u64 a) {
-  i32 ia = (i32)a;
-  SYNC_MXCSR_RC();
-  float fr = (float)ia;
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+template<class I, class F>
+static u64 integer_to_fp(MXCSRState &state, u64 a) {
+  constexpr int fraction = std::numeric_limits<F>::digits - 1;
+  constexpr int bias = std::numeric_limits<F>::max_exponent - 1;
+  I value = I(a);
+  if (value == 0) return 0;
+  bool negative = value < 0;
+  u64 magnitude = negative ? -u64(value) : u64(value);
+  int exponent = std::bit_width(magnitude) - 1;
+  bool inexact;
+  u64 significand = round_conversion(magnitude, exponent - fraction, negative,
+                                     (state.mxcsr >> 13) & 3, inexact);
+  if (inexact) state.pending_flags |= 0x20;
+
+  // Add the hidden bit into the exponent. A carry from rounding can
+  // normalize the result to the next power of two.
+  u64 sign = u64(negative) << (sizeof(F) * 8 - 1);
+  return sign | ((u64(exponent + bias - 1) << fraction) + significand);
 }
 
-u64 Model::z__int64_to_f32(u64 a) {
-  i64 ia = (i64)a;
-  SYNC_MXCSR_RC();
-  float fr = (float)ia;
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
-}
+u64 Model::z__int32_to_f32(u64 a) { return integer_to_fp<i32, float>(mxcsr_state, a); }
+u64 Model::z__int64_to_f32(u64 a) { return integer_to_fp<i64, float>(mxcsr_state, a); }
+u64 Model::z__uint32_to_f32(u64 a) { return integer_to_fp<u32, float>(mxcsr_state, a); }
+u64 Model::z__uint64_to_f32(u64 a) { return integer_to_fp<u64, float>(mxcsr_state, a); }
 
-u64 Model::z__f64_to_int32(u64 a) {
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  double fa;
-  memcpy(&fa, &a, 8);
-  if (__builtin_isnan(fa) || __builtin_isinf(fa))
-    return (u32)INT32_MIN;
-  set_rounding((mxcsr_state.mxcsr >> 13) & 3);
-  long long r = llrint(fa);
-  if (r > INT32_MAX || r < INT32_MIN)
-    return (u32)INT32_MIN;
-  return (u32)(i32)r;
-}
+u64 Model::z__int32_to_f64(u64 a) { return integer_to_fp<i32, double>(mxcsr_state, a); }
+u64 Model::z__int64_to_f64(u64 a) { return integer_to_fp<i64, double>(mxcsr_state, a); }
+u64 Model::z__uint32_to_f64(u64 a) { return integer_to_fp<u32, double>(mxcsr_state, a); }
+u64 Model::z__uint64_to_f64(u64 a) { return integer_to_fp<u64, double>(mxcsr_state, a); }
 
-u64 Model::z__f64_to_int64(u64 a) {
-  a = f64_daz_bits(a, mxcsr_state.mxcsr);
-  double fa;
-  memcpy(&fa, &a, 8);
-  if (__builtin_isnan(fa) || __builtin_isinf(fa))
-    return (u64)INT64_MIN;
-  set_rounding((mxcsr_state.mxcsr >> 13) & 3);
-  long long r = llrint(fa);
-  return (u64)r;
-}
+u64 Model::z__f32_to_int32(u64 a) { return fp_to_integer<float, i32>(mxcsr_state, a, false); }
+u64 Model::z__f32_to_int64(u64 a) { return fp_to_integer<float, i64>(mxcsr_state, a, false); }
+u64 Model::z__f32_to_int32_trunc(u64 a) { return fp_to_integer<float, i32>(mxcsr_state, a, true); }
+u64 Model::z__f32_to_int64_trunc(u64 a) { return fp_to_integer<float, i64>(mxcsr_state, a, true); }
 
-u64 Model::z__f32_to_int32(u64 a) {
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  float fa;
-  memcpy(&fa, &a, 4);
-  if (__builtin_isnan(fa) || __builtin_isinf(fa))
-    return (u32)INT32_MIN;
-  set_rounding((mxcsr_state.mxcsr >> 13) & 3);
-  long long r = llrintf(fa);
-  if (r > INT32_MAX || r < INT32_MIN)
-    return (u32)INT32_MIN;
-  return (u32)(i32)r;
-}
+u64 Model::z__f32_to_uint32(u64 a) { return fp_to_integer<float, u32>(mxcsr_state, a, false); }
+u64 Model::z__f32_to_uint64(u64 a) { return fp_to_integer<float, u64>(mxcsr_state, a, false); }
+u64 Model::z__f32_to_uint32_trunc(u64 a) { return fp_to_integer<float, u32>(mxcsr_state, a, true); }
+u64 Model::z__f32_to_uint64_trunc(u64 a) { return fp_to_integer<float, u64>(mxcsr_state, a, true); }
 
-u64 Model::z__f32_to_int64(u64 a) {
-  a = f32_daz_bits(a, mxcsr_state.mxcsr);
-  float fa;
-  memcpy(&fa, &a, 4);
-  if (__builtin_isnan(fa) || __builtin_isinf(fa))
-    return (u64)INT64_MIN;
-  set_rounding((mxcsr_state.mxcsr >> 13) & 3);
-  long long r = llrintf(fa);
-  return (u64)r;
-}
+u64 Model::z__f64_to_int32(u64 a) { return fp_to_integer<double, i32>(mxcsr_state, a, false); }
+u64 Model::z__f64_to_int64(u64 a) { return fp_to_integer<double, i64>(mxcsr_state, a, false); }
+u64 Model::z__f64_to_int32_trunc(u64 a) { return fp_to_integer<double, i32>(mxcsr_state, a, true); }
+u64 Model::z__f64_to_int64_trunc(u64 a) { return fp_to_integer<double, i64>(mxcsr_state, a, true); }
 
-u64 Model::z__f64_to_int32_trunc(u64 a) {
-  double fa;
-  memcpy(&fa, &a, 8);
-  if (__builtin_isnan(fa) || __builtin_isinf(fa))
-    return (u32)INT32_MIN;
-  long long r = (long long)fa;
-  if (r > INT32_MAX || r < INT32_MIN)
-    return (u32)INT32_MIN;
-  return (u32)(i32)r;
-}
-
-u64 Model::z__f64_to_int64_trunc(u64 a) {
-  double fa;
-  memcpy(&fa, &a, 8);
-  if (__builtin_isnan(fa) || __builtin_isinf(fa))
-    return (u64)INT64_MIN;
-  // Use long double to avoid UB for values near INT64 boundary
-  long double ld = (long double)fa;
-  if (ld > (long double)INT64_MAX || ld < (long double)INT64_MIN)
-    return (u64)INT64_MIN;
-  return (u64)(i64)fa;
-}
-
-u64 Model::z__f32_to_int32_trunc(u64 a) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  if (__builtin_isnan(fa) || __builtin_isinf(fa))
-    return (u32)INT32_MIN;
-  long long r = (long long)fa;
-  if (r > INT32_MAX || r < INT32_MIN)
-    return (u32)INT32_MIN;
-  return (u32)(i32)r;
-}
-
-u64 Model::z__f32_to_int64_trunc(u64 a) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  if (__builtin_isnan(fa) || __builtin_isinf(fa))
-    return (u64)INT64_MIN;
-  // float can't represent values > 2^63, so no overflow possible for in-range values
-  long double ld = (long double)fa;
-  if (ld > (long double)INT64_MAX || ld < (long double)INT64_MIN)
-    return (u64)INT64_MIN;
-  return (u64)(i64)fa;
-}
+u64 Model::z__f64_to_uint32(u64 a) { return fp_to_integer<double, u32>(mxcsr_state, a, false); }
+u64 Model::z__f64_to_uint64(u64 a) { return fp_to_integer<double, u64>(mxcsr_state, a, false); }
+u64 Model::z__f64_to_uint32_trunc(u64 a) { return fp_to_integer<double, u32>(mxcsr_state, a, true); }
+u64 Model::z__f64_to_uint64_trunc(u64 a) { return fp_to_integer<double, u64>(mxcsr_state, a, true); }
 
 // x87 FPU state is now managed in Sail (core/x87_regs.sail).
 // The Sail registers zx87_ST, zx87_cw, zx87_sw, zx87_tw are accessed
@@ -1164,105 +1140,6 @@ u64 Model::z__vdpbf16ps_elem(u64 dst, u64 src1, u64 src2) {
   memcpy(&r, &result, 4);
   if ((r & 0x7F800000) == 0 && (r & 0x007FFFFF) != 0)
     r &= 0x80000000;
-  return r;
-}
-
-// =========================================================================
-// Unsigned integer ↔ float conversions
-// =========================================================================
-
-u64 Model::z__f32_to_uint32_trunc(u64 a) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  if (std::isnan(fa) || fa < 0.0f || fa >= 4294967296.0f) return 0xFFFFFFFF;
-  return (u32)fa;
-}
-
-u64 Model::z__f32_to_uint32(u64 a) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  SYNC_MXCSR_RC();
-  float rounded = rintf(fa);
-  if (std::isnan(rounded) || rounded < 0.0f || rounded >= 4294967296.0f) return 0xFFFFFFFF;
-  return (u32)rounded;
-}
-
-u64 Model::z__f32_to_uint64_trunc(u64 a) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  if (std::isnan(fa) || fa < 0.0f || fa >= 18446744073709551616.0f) return 0xFFFFFFFFFFFFFFFF;
-  return (u64)fa;
-}
-
-u64 Model::z__f32_to_uint64(u64 a) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  SYNC_MXCSR_RC();
-  float rounded = rintf(fa);
-  if (std::isnan(rounded) || rounded < 0.0f || rounded >= 18446744073709551616.0f) return 0xFFFFFFFFFFFFFFFF;
-  return (u64)rounded;
-}
-
-u64 Model::z__f64_to_uint32_trunc(u64 a) {
-  double fa;
-  memcpy(&fa, &a, 8);
-  if (std::isnan(fa) || fa < 0.0 || fa >= 4294967296.0) return 0xFFFFFFFF;
-  return (u32)fa;
-}
-
-u64 Model::z__f64_to_uint32(u64 a) {
-  double fa;
-  memcpy(&fa, &a, 8);
-  SYNC_MXCSR_RC();
-  double rounded = rint(fa);
-  if (std::isnan(rounded) || rounded < 0.0 || rounded >= 4294967296.0) return 0xFFFFFFFF;
-  return (u32)rounded;
-}
-
-u64 Model::z__f64_to_uint64_trunc(u64 a) {
-  double fa;
-  memcpy(&fa, &a, 8);
-  if (std::isnan(fa) || fa < 0.0 || fa >= 18446744073709551616.0) return 0xFFFFFFFFFFFFFFFF;
-  return (u64)fa;
-}
-
-u64 Model::z__f64_to_uint64(u64 a) {
-  double fa;
-  memcpy(&fa, &a, 8);
-  SYNC_MXCSR_RC();
-  double rounded = rint(fa);
-  if (std::isnan(rounded) || rounded < 0.0 || rounded >= 18446744073709551616.0) return 0xFFFFFFFFFFFFFFFF;
-  return (u64)rounded;
-}
-
-u64 Model::z__uint32_to_f32(u64 a) {
-  SYNC_MXCSR_RC();
-  float fr = (float)(u32)a;
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
-}
-
-u64 Model::z__uint64_to_f32(u64 a) {
-  SYNC_MXCSR_RC();
-  float fr = (float)(u64)a;
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
-}
-
-u64 Model::z__uint32_to_f64(u64 a) {
-  double fr = (double)(u32)a;
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
-}
-
-u64 Model::z__uint64_to_f64(u64 a) {
-  SYNC_MXCSR_RC();
-  double fr = (double)(u64)a;
-  u64 r;
-  memcpy(&r, &fr, 8);
   return r;
 }
 
