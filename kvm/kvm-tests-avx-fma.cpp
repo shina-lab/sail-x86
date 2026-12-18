@@ -205,4 +205,42 @@ void add_avx_fma_tests(std::vector<TestCase> &tests) {
       }
     }
   }
+
+  // FMA132 computes dst * src3 + src2. The first lane rounds halfway,
+  // the second consumes an SNaN, and the third consumes a denormal.
+  // Retain a pre-existing divide-by-zero flag across each operation.
+  {
+    ArchState s = sps;
+    s.mxcsr |= 0x04;
+    s.xmm[0].set<float>(0, 1.0f);
+    s.xmm[1].set<float>(0, 0x1p-24f);
+    s.xmm[2].set<float>(0, 1.0f);
+    s.xmm[1].set<u32>(1, 0x7F800001);
+    s.xmm[2].set<u32>(2, 1);
+    s.kregs[1] = 1;
+    auto status = [&](const char *name, std::vector<u8> code, ArchState init) {
+      init.rdi = DATA_ADDR;
+      tests.push_back({std::format("{}; stmxcsr [rdi]", name), "AVX FMA status",
+                       concat(std::move(code), {0x0F, 0xAE, 0x1F}), init});
+    };
+    if (host_has(feature::FMA)) {
+      Vex v{.mm = 2, .pp = 1, .vvvv = 1, .rm = 2, .opcode = 0x98};
+      status("vfmadd132ps packed PE IE DE", v.encode_rr(), s);
+      v.opcode = 0x99;
+      status("vfmadd132ss scalar PE", v.encode_rr(), s);
+    }
+    Evex e{.mm = 2, .pp = 1, .LL = 2, .aaa = 1, .vvvv = 1, .rm = 2, .opcode = 0x98};
+    status("vfmadd132ps k1 masks SNaN and denormal", e.encode_rr(), s);
+    e.z = true;
+    e.opcode = 0x96;
+    status("vfmaddsub132ps k1 z masks SNaN and denormal", e.encode_rr(), s);
+    e.opcode = 0x98;
+    e.aaa = 0;
+    e.z = false;
+    e.b = true;
+    status("vfmadd132ps ru-sae", e.encode_rr(), s);
+    status("vfmadd132ps broadcast still raises IE", e.encode_rm_mem(), s);
+    e.opcode = 0x99;
+    status("vfmadd132ss ru-sae", e.encode_rr(), s);
+  }
 }

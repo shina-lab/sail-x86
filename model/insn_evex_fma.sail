@@ -143,7 +143,8 @@ function evex_exec_fma_scalar(op, order, pfx) = {
   let lo : bits('eb) =
     evex_fma_elem(op, order, d[('eb - 1)..0], src2[('eb - 1)..0], evex_scalar_src(eb, src, pfx));
   evex_write_scalar_fp(dst, d[127..'eb] @ lo, pfx, eb);
-  evex_end_rc(saved_mxcsr)
+  evex_end_rc(saved_mxcsr);
+  evex_commit_fp_flags(pfx, src)
 }
 
 // EVEX packed FMA: decode modrm, handle embedded rounding, apply packed ternary op
@@ -160,7 +161,8 @@ function evex_exec_fma_lanes(even_op, odd_op, order, pfx) = {
   let r = evex_masked_src(vl, src, pfx, eb);
   let mask = evex_wmask(pfx, vl / eb);
   evex_write(dst, mask, evex_packed_fma(eb, evex_kmask64(pfx), even_op, odd_op, order, d, v, r));
-  evex_end_rc(saved_mxcsr)
+  evex_end_rc(saved_mxcsr);
+  evex_commit_fp_flags(pfx, src)
 }
 
 val evex_exec_fma_packed : (PackedTernaryOp, FMAOrder, Prefixes) -> unit

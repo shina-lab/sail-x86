@@ -61,6 +61,7 @@ function vex_exec_fma_scalar(op, order, pfx) = {
 val dispatch_vex_0f38_fma : (range(0, 255), Prefixes) -> unit
 function dispatch_vex_0f38_fma(op, pfx) = {
   let mp = get_mandatory_prefix(pfx);
+  let _ = __take_fp_flags();
 
   match op {
 
@@ -111,5 +112,6 @@ function dispatch_vex_0f38_fma(op, pfx) = {
   191 => { if mp != MP_66 then raise_UD(); vex_exec_fma_scalar(PT_FNMSub, FMA_231, pfx) },
 
   _ => raise_UD(),
-  }
+  };
+  commit_sse_fp_flags()
 }

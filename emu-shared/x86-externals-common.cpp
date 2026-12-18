@@ -5,6 +5,8 @@
 #include "sail_x86_model.h"
 #include "x86-cpuid.h"
 #include "x86-helpers.h"
+#include <bit>
+#include <initializer_list>
 #include <cstring>
 #include <cmath>
 #include <cfenv>
@@ -13,6 +15,7 @@
 #include <x86intrin.h>
 #include <cstdlib>
 #include <climits>
+#include <limits>
 
 // Debug trace to stderr (unbuffered, visible even when stdout is piped)
 int trace_stderr(const char *s) {
@@ -182,37 +185,6 @@ static void f80_to_lbits(lbits *out, long double val) {
 // =========================================================================
 // IEEE 754 single-precision (f32) operations
 // =========================================================================
-
-// Intel NaN propagation for f32: if both NaN, return SRC1 (a) as QNaN;
-// if only one is NaN, return that NaN as QNaN. Returns true if handled.
-static bool f32_nan_prop(u64 a, u64 b, u64 *out) {
-  u32 ua = (u32)a;
-  u32 ub = (u32)b;
-  float fa;
-  float fb;
-  memcpy(&fa, &ua, 4);
-  memcpy(&fb, &ub, 4);
-  bool a_nan = __builtin_isnan(fa);
-  bool b_nan = __builtin_isnan(fb);
-  if (!a_nan && !b_nan)
-    return false;
-  *out = a_nan ? (ua | 0x00400000) : (ub | 0x00400000);
-  return true;
-}
-
-// Intel NaN propagation for f64.
-static bool f64_nan_prop(u64 a, u64 b, u64 *out) {
-  double fa;
-  double fb;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  bool a_nan = __builtin_isnan(fa);
-  bool b_nan = __builtin_isnan(fb);
-  if (!a_nan && !b_nan)
-    return false;
-  *out = a_nan ? (a | 0x0008000000000000ULL) : (b | 0x0008000000000000ULL);
-  return true;
-}
 
 // Evaluate a lane under the guest's rounding, DAZ and FTZ controls.
 // Mask every host exception, clear the six status bits and collect the
@@ -1069,9 +1041,6 @@ unit Model::z__syscall(u64 rip, u64 rflags) {
 // FMA (fused multiply-add) primitives
 // =========================================================================
 
-// Propagate a NaN in multiplicand, multiplier, addend order before
-// applying the signs of the operation. An arithmetic negation would
-// also flip the sign of the selected NaN.
 enum class FmaOp { Add, Sub, NegAdd, NegSub };
 
 template <typename T>
@@ -1083,76 +1052,69 @@ static T fma_with_signs(FmaOp op, T a, T b, T c) {
   return std::fma(a, b, c);
 }
 
-static u64 f32_fma(FmaOp op, u64 a, u64 b, u64 c, u32 mxcsr) {
-  u64 nan;
-  if (f32_nan_prop(a, b, &nan) || f32_nan_prop(c, 0, &nan))
-    return nan;
-  a = f32_daz_bits(a, mxcsr);
-  b = f32_daz_bits(b, mxcsr);
-  c = f32_daz_bits(c, mxcsr);
-  float fa;
-  float fb;
-  float fc;
-  memcpy(&fa, &a, 4);
-  memcpy(&fb, &b, 4);
-  memcpy(&fc, &c, 4);
-  set_rounding((mxcsr >> 13) & 3);
-  float fr = f32_ftz(fma_with_signs(op, fa, fb, fc), mxcsr);
-  u32 r;
-  memcpy(&r, &fr, 4);
-  return r;
+// Evaluate an FMA with masked exceptions and a clean status word. Use
+// std::fma so a host without FMA3 can still run the model. Keep the
+// arithmetic inside the temporary floating-point environment even if
+// the compiler inlines it.
+template <typename F, typename U>
+static u64 fma_lane(FmaOp op, U a, U b, U c, MXCSRState &state) {
+  // Propagate NaNs in arithmetic operand order, before negating either
+  // term. Any signaling NaN raises invalid, even one later in the order.
+  constexpr U sign = U(1) << (sizeof(U) * 8 - 1);
+  constexpr U inf = std::bit_cast<U>(std::numeric_limits<F>::infinity());
+  constexpr U quiet = U(1) << (std::numeric_limits<F>::digits - 2);
+  U nan = 0;
+  for (U bits : {a, b, c}) {
+    if ((bits & ~sign) > inf) {
+      if (!(bits & quiet)) state.pending_flags |= 1;
+      if (!nan) nan = bits | quiet;
+    }
+  }
+  if (nan) return nan;
+
+  F fa = std::bit_cast<F>(a), fb = std::bit_cast<F>(b), fc = std::bit_cast<F>(c);
+  fenv_t saved;
+  feholdexcept(&saved);
+  set_rounding((state.mxcsr >> 13) & 3);
+  _mm_setcsr((state.mxcsr & 0xE040) | 0x1F80);
+  asm volatile("" : "+x"(fa), "+x"(fb), "+x"(fc) : : "memory");
+  F result = fma_with_signs(op, fa, fb, fc);
+  asm volatile("" : "+x"(result) : : "memory");
+  state.pending_flags |= (_mm_getcsr() | fetestexcept(FE_ALL_EXCEPT)) & 0x3F;
+  fesetenv(&saved);
+  return std::bit_cast<U>(result);
 }
 
 u64 Model::z__f32_fmadd(u64 a, u64 b, u64 c) {
-  return f32_fma(FmaOp::Add, a, b, c, mxcsr_state.mxcsr);
+  return fma_lane<float, u32>(FmaOp::Add, a, b, c, mxcsr_state);
 }
 
 u64 Model::z__f32_fmsub(u64 a, u64 b, u64 c) {
-  return f32_fma(FmaOp::Sub, a, b, c, mxcsr_state.mxcsr);
+  return fma_lane<float, u32>(FmaOp::Sub, a, b, c, mxcsr_state);
 }
 
 u64 Model::z__f32_fnmadd(u64 a, u64 b, u64 c) {
-  return f32_fma(FmaOp::NegAdd, a, b, c, mxcsr_state.mxcsr);
+  return fma_lane<float, u32>(FmaOp::NegAdd, a, b, c, mxcsr_state);
 }
 
 u64 Model::z__f32_fnmsub(u64 a, u64 b, u64 c) {
-  return f32_fma(FmaOp::NegSub, a, b, c, mxcsr_state.mxcsr);
-}
-
-static u64 f64_fma(FmaOp op, u64 a, u64 b, u64 c, u32 mxcsr) {
-  u64 nan;
-  if (f64_nan_prop(a, b, &nan) || f64_nan_prop(c, 0, &nan))
-    return nan;
-  a = f64_daz_bits(a, mxcsr);
-  b = f64_daz_bits(b, mxcsr);
-  c = f64_daz_bits(c, mxcsr);
-  double fa;
-  double fb;
-  double fc;
-  memcpy(&fa, &a, 8);
-  memcpy(&fb, &b, 8);
-  memcpy(&fc, &c, 8);
-  set_rounding((mxcsr >> 13) & 3);
-  double fr = f64_ftz(fma_with_signs(op, fa, fb, fc), mxcsr);
-  u64 r;
-  memcpy(&r, &fr, 8);
-  return r;
+  return fma_lane<float, u32>(FmaOp::NegSub, a, b, c, mxcsr_state);
 }
 
 u64 Model::z__f64_fmadd(u64 a, u64 b, u64 c) {
-  return f64_fma(FmaOp::Add, a, b, c, mxcsr_state.mxcsr);
+  return fma_lane<double, u64>(FmaOp::Add, a, b, c, mxcsr_state);
 }
 
 u64 Model::z__f64_fmsub(u64 a, u64 b, u64 c) {
-  return f64_fma(FmaOp::Sub, a, b, c, mxcsr_state.mxcsr);
+  return fma_lane<double, u64>(FmaOp::Sub, a, b, c, mxcsr_state);
 }
 
 u64 Model::z__f64_fnmadd(u64 a, u64 b, u64 c) {
-  return f64_fma(FmaOp::NegAdd, a, b, c, mxcsr_state.mxcsr);
+  return fma_lane<double, u64>(FmaOp::NegAdd, a, b, c, mxcsr_state);
 }
 
 u64 Model::z__f64_fnmsub(u64 a, u64 b, u64 c) {
-  return f64_fma(FmaOp::NegSub, a, b, c, mxcsr_state.mxcsr);
+  return fma_lane<double, u64>(FmaOp::NegSub, a, b, c, mxcsr_state);
 }
 
 // =========================================================================
