@@ -281,6 +281,43 @@ function x87_partial_remainder(nearest) = {
   x87_sw[14] = blend(r[81], x87_sw[14], nan) // C3 := Q1
 }
 
+// D8, DA, DC and DE share the same memory operations. Widening the
+// source is part of the instruction, not a separate FLD. For m32fp and
+// m64fp undo the quieting of an SNaN so the operation can choose the
+// correct NaN payload. Integer sources widen exactly and set no flags.
+val x87_mem_op : (range(0, 7), fp80) -> unit
+function x87_mem_op(reg, value) = {
+  let flags = __take_x87_flags();
+  var src : fp80 = value;
+  src[62] = value[62] & ~(flags[0]);
+  let compare_sw = reg == 2 | reg == 3;
+  let st0 = x87_source(0, compare_sw);
+
+  // NaNs, unsupported formats and division by zero take priority over
+  // a denormal memory operand. On an unmasked denormal, comparisons
+  // still set their condition codes, but FCOMP does not pop.
+  let unsupported = is_nonzero(st0[78..64]) & ~(st0[63]);
+  let div_zero = bool_to_bit(reg == 7) & is_zero(st0[78..0]);
+  let de = flags[1] & ~(x87_nan_result(st0) | unsupported | div_zero);
+  x87_sw[1] = x87_sw[1] | de;
+  if compare_sw then x87_set_sw_cc(fp_compare(st0, src), false);
+  if de == bitone & x87_cw[1] == bitzero then {
+    x87_sw[9] = 0b0;
+    x87_update_es();
+    throw X87Unmasked()
+  };
+  match reg {
+    0 => x87_write_result(0, fp_add(st0, src)),
+    1 => x87_write_result(0, fp_mul(st0, src)),
+    2 => (),
+    3 => { let _ = x87_pop() },
+    4 => x87_write_result(0, fp_sub(st0, src)),
+    5 => x87_write_result(0, fp_sub(src, st0)),
+    6 => x87_write_result(0, fp_div(st0, src)),
+    7 => x87_write_result(0, fp_div(src, st0)),
+  }
+}
+
 // =========================================================================
 // D8: FADD/FMUL/FCOM/FCOMP/FSUB/FSUBR/FDIV/FDIVR (f32 mem or ST(i))
 // =========================================================================
@@ -290,20 +327,7 @@ function dispatch_x87_d8(modrm, src, _) = {
   let reg : range(0, 7) = unsigned(modrm[5..3]);
   let sti : int = unsigned(modrm[2..0]);
   match src {
-    RM_mem(m) => {
-      let src : fp80 = __f80_from_f32(v(m));
-      let st0 : fp80 = x87_source(0, reg == 2 | reg == 3);
-      match reg {
-        0 => x87_write_result(0, fp_add(st0, src)),
-        1 => x87_write_result(0, fp_mul(st0, src)),
-        2 => x87_set_sw_cc(fp_compare(st0, src), false),
-        3 => { x87_set_sw_cc(fp_compare(st0, src), false); let _ = x87_pop() },
-        4 => x87_write_result(0, fp_sub(st0, src)),
-        5 => x87_write_result(0, fp_sub(src, st0)),
-        6 => x87_write_result(0, fp_div(st0, src)),
-        7 => x87_write_result(0, fp_div(src, st0)),
-      }
-    },
+    RM_mem(m) => x87_mem_op(reg, __f80_from_f32(v(m))),
     RM_reg(_) => {
       match reg {
         0 => x87_write_result(0, fp_add(x87_operand(0), x87_operand(sti))),
@@ -513,20 +537,7 @@ function dispatch_x87_da(modrm, src, _) = {
   let reg : range(0, 7) = unsigned(modrm[5..3]);
   let sti : int = unsigned(modrm[2..0]);
   match src {
-    RM_mem(m) => {
-      let src : fp80 = __f80_from_int32(v(m));
-      let st0 : fp80 = x87_source(0, reg == 2 | reg == 3);
-      match reg {
-        0 => x87_write_result(0, fp_add(st0, src)),
-        1 => x87_write_result(0, fp_mul(st0, src)),
-        2 => x87_set_sw_cc(fp_compare(st0, src), false),
-        3 => { x87_set_sw_cc(fp_compare(st0, src), false); let _ = x87_pop() },
-        4 => x87_write_result(0, fp_sub(st0, src)),
-        5 => x87_write_result(0, fp_sub(src, st0)),
-        6 => x87_write_result(0, fp_div(st0, src)),
-        7 => x87_write_result(0, fp_div(src, st0)),
-      }
-    },
+    RM_mem(m) => x87_mem_op(reg, __f80_from_int32(v(m))),
     RM_reg(_) => {
       match reg {
         0 => x87_fcmov(sti, CF),        // FCMOVB
@@ -613,20 +624,7 @@ function dispatch_x87_dc(modrm, src, _) = {
   let reg : range(0, 7) = unsigned(modrm[5..3]);
   let sti : int = unsigned(modrm[2..0]);
   match src {
-    RM_mem(m) => {
-      let src : fp80 = __f80_from_f64(v(m));
-      let st0 : fp80 = x87_source(0, reg == 2 | reg == 3);
-      match reg {
-        0 => x87_write_result(0, fp_add(st0, src)),
-        1 => x87_write_result(0, fp_mul(st0, src)),
-        2 => x87_set_sw_cc(fp_compare(st0, src), false),
-        3 => { x87_set_sw_cc(fp_compare(st0, src), false); let _ = x87_pop() },
-        4 => x87_write_result(0, fp_sub(st0, src)),
-        5 => x87_write_result(0, fp_sub(src, st0)),
-        6 => x87_write_result(0, fp_div(st0, src)),
-        7 => x87_write_result(0, fp_div(src, st0)),
-      }
-    },
+    RM_mem(m) => x87_mem_op(reg, __f80_from_f64(v(m))),
     RM_reg(_) => {
       // Note: SUB/SUBR and DIV/DIVR are swapped vs D8
       match reg {
@@ -707,20 +705,7 @@ function dispatch_x87_de(modrm, src, _) = {
   let reg : range(0, 7) = unsigned(modrm[5..3]);
   let sti : int = unsigned(modrm[2..0]);
   match src {
-    RM_mem(m) => {
-      let src : fp80 = __f80_from_int16(v(m));
-      let st0 : fp80 = x87_source(0, reg == 2 | reg == 3);
-      match reg {
-        0 => x87_write_result(0, fp_add(st0, src)),
-        1 => x87_write_result(0, fp_mul(st0, src)),
-        2 => x87_set_sw_cc(fp_compare(st0, src), false),
-        3 => { x87_set_sw_cc(fp_compare(st0, src), false); let _ = x87_pop() },
-        4 => x87_write_result(0, fp_sub(st0, src)),
-        5 => x87_write_result(0, fp_sub(src, st0)),
-        6 => x87_write_result(0, fp_div(st0, src)),
-        7 => x87_write_result(0, fp_div(src, st0)),
-      }
-    },
+    RM_mem(m) => x87_mem_op(reg, __f80_from_int16(v(m))),
     RM_reg(_) => {
       let modrm_val : range(0, 255) = unsigned(modrm);
       // Note: SUB/SUBR and DIV/DIVR swapped vs DA

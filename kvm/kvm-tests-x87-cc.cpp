@@ -81,6 +81,33 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
   const F80 five = {0xA000000000000000ull, 0x4001};
   const F80 seven = {0xE000000000000000ull, 0x4001};
 
+  // Widening an m32fp/m64fp arithmetic operand is part of the
+  // operation. A separate FLD would quiet SNaNs and raise DE too soon.
+  {
+    const F80 qnan = {0xC000000000000007ull, 0x7FFF};
+    const F80 snan = {INT_BIT + 5, 0x7FFF};
+    const F80 unsupported = {5, 0x4141};
+    for (u8 op : {0xD8, 0xDC}) {
+      for (u16 cw : {0x037F, 0x037E, 0x037D, 0x0340}) {
+        auto add = [&](const char *name, u8 reg, F80 st0, u64 data) {
+          auto tc = x87_case("x87 memory arithmetic",
+                             std::format("{} m{} cw={:#x}", name, op == 0xD8 ? 32 : 64, cw),
+                             x87_image(cw, 0x0200, {st0, seven}), {op, u8(8 * reg + 7)});
+          memcpy(tc.init_data.data(), &data, sizeof(data));
+          tests.push_back(std::move(tc));
+        };
+        add("fadd qnan,snan", 0, qnan, op == 0xD8 ? 0x7F800001 : 0x7FF0000000000001ull);
+        add("fmul qnan,tiny", 1, qnan, 1);
+        add("fsub snan,tiny", 4, snan, 1);
+        add("fsubr unsupported,tiny", 5, unsupported, 1);
+        add("fdivr tiny,zero", 7, f80(0), 1);
+        add("fmul small,tiny", 1, {INT_BIT, 1}, 1);
+        add("fcomp qnan,tiny", 3, qnan, 1);
+        add("fcomp normal,tiny", 3, five, 1);
+      }
+    }
+  }
+
   // An unmasked overflow or underflow returns a rounded register
   // result with an adjusted exponent. Include exact tiny products,
   // inexact quotients, pop forms and operations with two results.
