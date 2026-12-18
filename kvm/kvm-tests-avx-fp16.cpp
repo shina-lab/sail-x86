@@ -559,6 +559,29 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
     return s;
   };
 
+  // The immediate is present even when no source element is read.
+  {
+    Evex e; e.mm = 3;
+    auto check = [&](const char *name, u8 opcode, int vvvv, bool scalar, int imm) {
+      e.opcode = opcode; e.vvvv = vvvv;
+      if (scalar)
+        add_evex_page_tests(tests, cat, name, e, GUEST_MEM_SIZE, 2, 1, imm);
+      else
+        add_evex_page_tests(tests, cat, name, e, GUEST_MEM_SIZE - 2, 1, 2, imm);
+    };
+    check("VRNDSCALEPH", 0x08, 0, false, 0);
+    check("VRNDSCALESH", 0x0A, 1, true,  0);
+    check("VGETMANTPH",  0x26, 0, false, 0);
+    check("VGETMANTSH",  0x27, 1, true,  0);
+    check("VREDUCEPH",   0x56, 0, false, 0);
+    check("VREDUCESH",   0x57, 1, true,  0);
+    check("VFPCLASSPH",  0x66, 0, false, 2);
+    check("VFPCLASSSH",  0x67, 0, true,  2);
+    check("VCMPPH",      0xC2, 1, false, 0);
+    e.pp = 2;
+    check("VCMPSH",      0xC2, 1, true,  0);
+  }
+
   // @@BLOCK vcmpph
   // VCMPPH k1, xmm1, xmm2, imm (C2): predicates EQ_OQ 0, LT_OS 1, UNORD_Q 3,
   // NEQ_UQ 4, NLT_US 5, GT_OQ 0x1E; the NaN lanes exercise the ordered
