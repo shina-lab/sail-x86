@@ -102,6 +102,12 @@ function decode_vex_src(vl, xm) = match xm {
   XRM_mem(m)  => read_mem(m),
 }
 
+// Widening conversions read m64 for an XMM result and m128 for YMM.
+val decode_vex_half_src : (Prefixes, XRM) -> xmmword
+function decode_vex_half_src(pfx, src) =
+  if pfx.vex_l then decode_vex_src(128, src)
+  else zero_extend(decode_xmm_partial_src(64, src))
+
 // =========================================================================
 // VEX dispatch helpers: absorb common modrm decode + read/write pattern
 // =========================================================================

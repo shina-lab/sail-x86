@@ -499,7 +499,7 @@ function dispatch_vex_0f_int(op, pfx) = {
     match mp {
       // VCVTDQ2PD: N dword ints -> N doubles
       MP_F3 => {
-        let src : xmmword = decode_vex_src(128, src2);
+        let src : xmmword = decode_vex_half_src(pfx, src2);
         var r : ymmword = zeros();
         foreach (i from 0 to (n - 1)) {
           r[(i * 64 + 63)..(i * 64)] = __int32_to_f64(src[(i * 32 + 31)..(i * 32)])
@@ -508,7 +508,7 @@ function dispatch_vex_0f_int(op, pfx) = {
       },
       // VCVTPD2DQ: N doubles -> N dword ints (rounding)
       MP_F2 => {
-        let src : ymmword = decode_vex_src(256, src2);
+        let src : ymmword = zero_extend(decode_vex_src(vl, src2));
         var r : xmmword = zeros();
         foreach (i from 0 to (n - 1)) {
           r[(i * 32 + 31)..(i * 32)] = __f64_to_int32(src[(i * 64 + 63)..(i * 64)])
@@ -517,7 +517,7 @@ function dispatch_vex_0f_int(op, pfx) = {
       },
       // VCVTTPD2DQ: N doubles -> N dword ints (truncating)
       MP_66 => {
-        let src : ymmword = decode_vex_src(256, src2);
+        let src : ymmword = zero_extend(decode_vex_src(vl, src2));
         var r : xmmword = zeros();
         foreach (i from 0 to (n - 1)) {
           r[(i * 32 + 31)..(i * 32)] = __f64_to_int32_trunc(src[(i * 64 + 63)..(i * 64)])

@@ -1413,6 +1413,29 @@ void add_avx_vex_only_tests(std::vector<TestCase> &tests) {
       }
     }
 
+    // Place the last source byte at the page boundary, then move it
+    // one byte beyond. VCVTDQ2PD reads half the vector length.
+    for (bool ymm : {false, true}) {
+      auto boundary = [&](const char *name, u8 opcode, int pp, int bytes) {
+        Vex v{.pp = pp, .L = ymm, .opcode = opcode};
+        for (int over : {0, 1}) {
+          TestCase tc;
+          tc.name = std::format("{} VEX.{} m{} {}", name, ymm ? 256 : 128, bytes * 8,
+                                over ? "crosses page" : "ends at page boundary");
+          tc.category = "VEX FP source width";
+          tc.code = v.encode_rm_mem();
+          tc.initial.rdi = GUEST_MEM_SIZE - bytes + over;
+          tc.enable_paging = true;
+          tc.expect_fault = over != 0;
+          if (tc.expect_fault) tc.expected_vector = 14;
+          tests.push_back(std::move(tc));
+        }
+      };
+      boundary("VCVTDQ2PD", 0xE6, 2, ymm ? 16 : 8);
+      boundary("VCVTPD2DQ", 0xE6, 3, ymm ? 32 : 16);
+      boundary("VCVTTPD2DQ", 0xE6, 1, ymm ? 32 : 16);
+    }
+
     // VCVTTSS2SI/VCVTTSD2SI (0F 2C) and VCVTSS2SI/VCVTSD2SI (0F 2D) into a
     // 32- or 64-bit GPR (VEX.W), from xmm1 or [rdi].  vvvv must be 1111b.
     {
