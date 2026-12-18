@@ -5,16 +5,15 @@
 void add_x87_compat_tests(std::vector<TestCase> &tests) {
   std::string category = "x87 obsolete";
   // Load an explicit x87 state, execute the instruction, and save its
-  // result. Compare all eight 80-bit registers, CW, SW and the full tag
-  // word, and the whole FSAVE image but for the undefined condition codes
-  // and the fields the manuals leave open, among them the reserved CW bits
-  // that FRSTOR loads (x87_env_undefined).  `last` says what the last x87
-  // instruction leaves open: by default it is a non-control instruction
+  // result. Compare all eight 80-bit registers, SW including the condition
+  // codes, the full tag word and the CW except its reserved bits. The
+  // remaining image fields depend on x87_env_undefined. `last` describes
+  // the last x87 instruction. By default it is a non-control instruction
   // without a memory operand that incurs no unmasked exception; the
   // obsolete NOPs leave the pointers that FRSTOR loaded (0), and FFREEP
   // all of them (X87_STACK_CONTROL).
   auto add_state = [&](const std::string &name, std::vector<u8> insn,
-                       u16 cw, u16 sw, u16 tw, u16 undefined_cc, bool compat32,
+                       u16 cw, u16 sw, u16 tw, bool compat32,
                        unsigned last = X87_NO_DATA | X87_NO_UNMASKED) {
     std::vector<u8> data(0x100 + 108, 0);
     memcpy(&data[0x100], &cw, 2);
@@ -39,10 +38,6 @@ void add_x87_compat_tests(std::vector<TestCase> &tests) {
       0xF3, 0xA4,                                // rep movsb
     };
     code.insert(code.end(), std::begin(save), std::end(save));
-    if (undefined_cc) {
-      u16 mask = ~undefined_cc;
-      code.insert(code.end(), {0x81, 0xE3, (u8)mask, (u8)(mask >> 8), 0, 0});
-    }
 
     TestCase tc;
     tc.name = std::format("{} ({}-bit, CW={:04x}, SW={:04x}, TW={:04x})",
@@ -50,8 +45,6 @@ void add_x87_compat_tests(std::vector<TestCase> &tests) {
     tc.category = category;
     tc.code = std::move(code);
     tc.initial.rdi = DATA_ADDR;
-    tc.flags_mask = undefined_cc ? FL_NO_AF : FL_ALL;
-    tc.data_undefined = {{0x104, u8(undefined_cc)}, {0x105, u8(undefined_cc >> 8)}};
     unsigned open = X87_CW_LOADED | last;
     if (last && !compat32) open |= X87_LONG_MODE;
     x87_env_undefined(tc, 0x100, open);
@@ -69,10 +62,10 @@ void add_x87_compat_tests(std::vector<TestCase> &tests) {
     for (u16 sw : {0x0000, 0x7F05}) {
       for (u8 modrm : {0xE0, 0xE1, 0xE4}) {
         add_state(std::format("obsolete NOP DB {:02x}", modrm), {0xDB, modrm},
-                  0x0B7F, sw, 0x3300, 0, compat32, 0);
-        // FWAIT is a separate instruction with undefined C0/C1/C2/C3.
+                  0x0B7F, sw, 0x3300, compat32, 0);
+        // Check the condition codes left by an explicit FWAIT too.
         add_state(std::format("fwait; obsolete NOP DB {:02x}", modrm),
-                  {0x9B, 0xDB, modrm}, 0x0B7F, sw, 0x3300, 0x4700, compat32, 0);
+                  {0x9B, 0xDB, modrm}, 0x0B7F, sw, 0x3300, compat32, 0);
       }
     }
   }
@@ -82,18 +75,18 @@ void add_x87_compat_tests(std::vector<TestCase> &tests) {
   // negative numbers). Rotating TOP catches physical/logical-index errors;
   // starting C1 at one checks its architecturally defined clearing.
   category = "x87 aliases";
-  struct { const char *name; u8 opcode, base; u16 undefined_cc; } aliases[] = {
-    {"fcom alias",  0xDC, 0xD0, 0},
-    {"fcomp alias", 0xDC, 0xD8, 0},
-    {"fxch alias",  0xDD, 0xC8, 0x4500},
-    {"fcomp alias", 0xDE, 0xD0, 0},
-    {"fstp alias",  0xDF, 0xD0, 0x4500},
-    {"fxch alias",  0xDF, 0xC8, 0x4500},
-    {"fstp alias",  0xDF, 0xD8, 0x4500},
-    {"fcom",        0xD8, 0xD0, 0},
-    {"fcomp",       0xD8, 0xD8, 0},
-    {"fxch",        0xD9, 0xC8, 0x4500},
-    {"fstp",        0xDD, 0xD8, 0x4500},
+  struct { const char *name; u8 opcode, base; } aliases[] = {
+    {"fcom alias",  0xDC, 0xD0},
+    {"fcomp alias", 0xDC, 0xD8},
+    {"fxch alias",  0xDD, 0xC8},
+    {"fcomp alias", 0xDE, 0xD0},
+    {"fstp alias",  0xDF, 0xD0},
+    {"fxch alias",  0xDF, 0xC8},
+    {"fstp alias",  0xDF, 0xD8},
+    {"fcom",        0xD8, 0xD0},
+    {"fcomp",       0xD8, 0xD8},
+    {"fxch",        0xD9, 0xC8},
+    {"fstp",        0xDD, 0xD8},
   };
   for (bool compat32 : {false, true}) {
     for (unsigned top = 0; top < 8; top++) {
@@ -103,7 +96,7 @@ void add_x87_compat_tests(std::vector<TestCase> &tests) {
           add_state(std::format("{} st({}) [{:02x} {:02x}]",
                                 op.name, i, op.opcode, modrm),
                     {op.opcode, modrm}, 0x037F, (top << 11) | 0x4700,
-                    0, op.undefined_cc, compat32);
+                    0, compat32);
         }
       }
     }
@@ -128,15 +121,17 @@ void add_x87_compat_tests(std::vector<TestCase> &tests) {
           for (u16 cw : {0x037F, 0x037E}) {
             add_state(std::format("fstp without stack underflow st({})", i),
                       {0xD9, u8(0xD8 + i)}, cw, (top << 11) | 0x4700,
-                      tw, 0x4500, compat32);
+                      tw, compat32);
             add_state(std::format("ffreep st({}); fxam", i), {0xDF, u8(0xC0 + i), 0xD9, 0xE5},
-                      cw, (top << 11) | 0x4700, tw, 0x4700, compat32);
+                      cw, (top << 11) | 0x4700, tw, compat32);
           }
         }
       }
     }
+    add_state("ffree st(1), the last x87 instruction", {0xDD, 0xC1},
+              0x037F, 0x4700, 0, compat32, X87_STACK_CONTROL);
     add_state("ffreep st(1), the last x87 instruction", {0xDF, 0xC1},
-              0x037F, 0x4700, 0, 0x4700, compat32, X87_STACK_CONTROL);
+              0x037F, 0x4700, 0, compat32, X87_STACK_CONTROL);
   }
 
   // Adjacent reserved cells are still invalid. In particular, DE D0+i is

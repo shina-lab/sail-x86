@@ -26,16 +26,16 @@ function x87_finish_cc(opcode, modrm) = {
   // FCHS, FABS, FINCSTP and FDECSTP, which clear it or set it only for a
   // result rounded up (applied by dispatch_x87 below, SDM Vol.2A,
   // each "FPU Flags Affected").  The control instructions, FCMOVcc and FNOP
-  // leave it, FXAM and FPREM/FPREM1 set it to a sign or quotient bit, and
-  // FFREE and FFREEP preserve it on both tested CPUs. Compatibility
-  // encodings are normalized before reaching this code.
+  // leave it, FXAM and FPREM/FPREM1 set it to a sign or quotient bit.
+  // FFREE and FFREEP clear C1. Compatibility encodings are normalized
+  // before reaching this code.
   let keeps_c1 : bool = match unsigned(opcode) {
     217 => if mem then reg >= 4
            else reg == 2 | modrm == 0xE5 | modrm == 0xF5 | modrm == 0xF8,
     218 => ~(mem) & reg <= 3,
     219 => ~(mem) & reg <= 4,
-    221 => if mem then reg >= 4 else reg == 0,
-    223 => ~(mem) & reg <= 4,
+    221 => mem & reg >= 4,            // FRSTOR, FNSAVE, FNSTSW
+    223 => ~(mem) & modrm == 0xE0,    // FNSTSW AX
     _ => false,
   };
   if ~(x87_stack_faulted | keeps_c1) then x87_sw[9] = 0b0

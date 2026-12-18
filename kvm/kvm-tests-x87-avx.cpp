@@ -2242,15 +2242,14 @@ void add_x87_avx_tests(std::vector<TestCase> &tests) {
               join({FLD_A, FLD_B, {0xDD, 0xC1}, {0xD9, 0xE5}, {0xD9, 0x77, 0x08}, ENV_WORDS}),
               s, FL_ALL, ab(3.0, 1.5), 0);
       env_open(8, X87_LONG_MODE | X87_NO_DATA);
-      struct { const char *name; std::vector<u8> code; u8 undefined_cc; } controls[] = {
-        {"ffree st(1)", {0xDD, 0xC1}, 0x47}, {"fincstp", {0xD9, 0xF7}, 0x45},
-        {"fdecstp", {0xD9, 0xF6}, 0x45}, {"fnop", {0xD9, 0xD0}, 0x47},
+      struct { const char *name; std::vector<u8> code; } controls[] = {
+        {"ffree st(1)", {0xDD, 0xC1}}, {"fincstp", {0xD9, 0xF7}},
+        {"fdecstp", {0xD9, 0xF6}}, {"fnop", {0xD9, 0xD0}},
       };
       for (auto &c : controls) {
         add_mem(std::format("x87 environment after {}: fld a; fld b; {}; fnstenv [rdi+8]", c.name, c.name),
                 join({FLD_A, FLD_B, c.code, {0xD9, 0x77, 0x08}}), s, FL_ALL, ab(3.0, 1.5), 0);
         env_open(8, X87_STACK_CONTROL);
-        tests.back().data_undefined.push_back({8 + 5, c.undefined_cc});  // FSW C3, C2, C1, C0
       }
       // With a 16-bit operand size, 66h without REX.W, the 14-byte format:
       // FCW, FSW, FTW, FIP[15:0], FCS, FDP[15:0] and FDS, a word each (SDM
