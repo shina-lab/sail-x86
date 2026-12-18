@@ -17,8 +17,8 @@
 //     check which takes priority. The XSAVE family and the SDM's VEX
 //     and EVEX classes ignore EM; the APM's #UD for AVX-512 (Vol.4 §3.2.1) and
 //     for "any SSE instruction (uses ZMM/YMM/XMM registers)" (Vol.2 §8.2.7)
-//     is a fault of one manual only, which the model does not raise
-//     (check_cr0_ts, model/exceptions.sail), and which has no case.
+//     was not observed for vector arithmetic on Zen 4. VLDMXCSR and
+//     VSTMXCSR do raise #UD with EM set on Zen 4, even with TS set.
 //   - WAIT/FWAIT: #NM only when TS = 1 and MP = 1.
 //   - #NM and #UD are both faults from decoding the instruction, in one
 //     class whose internal order the manuals leave open (SDM Vol.3A §7.9,
@@ -367,8 +367,26 @@ void add_cr0_tests(std::vector<TestCase> &tests) {
     add(cat, bits, name("VEX.0F AE /0"), {0xC5, 0xF8, 0xAE, 0x07}, fx_vector, mem);
     add(cat, bits, name("EVEX.0F AE /1"), {0x62, 0xF1, 0x7C, 0x48, 0xAE, 0x0F}, fx_vector, mem);
 
-    // The XSAVE family ignores EM; TS still applies.
+    // Contrast legacy SSE above with VEX and EVEX forms, including
+    // AVX-only operations, opmask registers and the MXCSR instructions.
     int ts = bits & TS ? NM : NONE;
+    if (host_has(AVX)) {
+      int mxcsr_fault = amd_host() ? UD : ts;
+      add(cat, bits, name("vldmxcsr [rdi]"), {0xC5, 0xF8, 0xAE, 0x17}, mxcsr_fault, mem,
+          {0x80, 0x7F, 0, 0});
+      add(cat, bits, name("vstmxcsr [rdi]"), {0xC5, 0xF8, 0xAE, 0x1F}, mxcsr_fault, mem);
+      add(cat, bits, name("vzeroupper"), {0xC5, 0xF8, 0x77}, ts);
+      add(cat, bits, name("vtestps xmm1,xmm2"), {0xC4, 0xE2, 0x79, 0x0E, 0xCA}, ts);
+      if (ts == NONE) tests.back().flags_mask = FL_ALL;
+    }
+    if (host_has(AVX2)) {
+      add(cat, bits, name("vpaddd ymm0,ymm1,ymm2"), {0xC5, 0xF5, 0xFE, 0xC2}, ts);
+      add(cat, bits, name("vpermd ymm0,ymm1,ymm2"), {0xC4, 0xE2, 0x75, 0x36, 0xC2}, ts);
+    }
+    add(cat, bits, name("vpaddd zmm0,zmm1,zmm2"), {0x62, 0xF1, 0x75, 0x48, 0xFE, 0xC2}, ts);
+    add(cat, bits, name("kmovw k1,k2"), {0xC5, 0xF8, 0x90, 0xCA}, ts);
+
+    // The XSAVE family ignores EM. TS still applies.
     if (host_has(XSAVE)) {
       ArchState s = with_xsave_vector_inputs({.rax = 3, .rdx = 0, .rdi = DATA_ADDR}, 3);
       add(cat, bits, name("xsave [rdi] (x87, SSE)"), {0x0F, 0xAE, 0x27}, ts, s);

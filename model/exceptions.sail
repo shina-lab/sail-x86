@@ -118,8 +118,9 @@ function check_cr0_sse() = {
 // (§2.8) and the opmask Types K20 and K21 (§2.9) not at all, and neither
 // manual's XSAVE pages name it.  The APM's #UD for "any SSE instruction
 // (uses ZMM/YMM/XMM registers) ... when CR0.EM = 1" (Vol.2 §8.2.7), and
-// for AVX-512 under "CR0.EM = 1" (Vol.4 §3.2.1), is a fault of one manual
-// only, which the model does not raise.
+// for AVX-512 under "CR0.EM = 1" (Vol.4 §3.2.1), was not observed on
+// Zen 4 in general. VLDMXCSR and VSTMXCSR on that host do follow the
+// legacy EM rule (dispatch_vex_with_byte2).
 val check_cr0_ts : unit -> unit
 function check_cr0_ts() = if CR0[3] == 0b1 then raise_NM()
 
