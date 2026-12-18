@@ -177,8 +177,7 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
   //   The SDM leaves it open: "N := An implementation-dependent number
   //   between 32 and 63", and its ELSE branch sets only "C2 := 1" (Vol.2A
   //   FPREM and FPREM1, Operation, p.3-367 and p.3-369).  The partial
-  //   remainder, C0, C3 and C1 are open; the model's condition codes are
-  //   undefined.
+  //   remainder, C0, C3 and C1 are open in the SDM.
   // - FPREM1 with D = -1.  The SDM defines it: for "IF D < 64" its
   //   Operation computes the complete remainder, as the externs do.  The
   //   APM leaves it open, since its Action leaves ST(0) for "IF (ExpDiff <
@@ -219,7 +218,7 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
           add(op, std::format("exponents {} apart", d),
               {0xC90FDAA22168C234ull, u16(0x3FFF + d)}, b, cc);
         // Denormal operands, and a pseudo-denormal dividend, which the
-        // result normalizes (exponent 1).  #D and #U are not modeled.
+        // result normalizes (exponent 1). All three set DE.
         const F80 tiny3 = {3, 0}, tiny2 = {2, 0}, pseudo = {INT_BIT | 1, 0};
         add(op, "denormal 3 / denormal 2", tiny3, tiny2, cc);
         add(op, "1 / denormal (partial)", f80(1.0), tiny2, cc);
@@ -228,14 +227,18 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
         // No quotient, and no condition codes in the manuals but "clear
         // condition code flag C2 to 0" for a zero divisor or an infinite
         // dividend (SDM Vol.1 Table 8-10, APM Vol.1 Table 6-21); the model
-        // clears C2 and C1 and leaves C0 and C3.  #IA is not modeled for
-        // these.
+        // clears C2 and C1 and leaves C0 and C3.
         add(op, "1 / 0", f80(1.0), f80(0.0), cc);
         add(op, "+inf / 1", {INT_BIT, 0x7FFF}, f80(1.0), cc);
         add(op, "QNaN / 1", {0xC000000000000005ull, 0x7FFF}, f80(1.0), cc);
         add(op, "1 / -SNaN", f80(1.0), {0x8000000000000003ull, 0xFFFF}, cc);
         add(op, "QNaN / QNaN (larger significand)", {0xC000000000000005ull, 0x7FFF},
             {0xC000000000000009ull, 0xFFFF}, cc);
+        // An unmasked operand exception leaves the destination intact.
+        tests.push_back(x87_case(cat, std::format("{} 1 / 0 (unmasked, SW={:04x})", op.name, cc),
+                                 x87_image(0x037E, cc, {f80(1.0), f80(0.0)}), {0xD9, op.modrm}));
+        tests.push_back(x87_case(cat, std::format("{} denormal (unmasked, SW={:04x})", op.name, cc),
+                                 x87_image(0x037D, cc, {tiny3, tiny2}), {0xD9, op.modrm}));
         // Stack underflow: the indefinite (masked); nothing but the status
         // word (unmasked); C1 = 0 either way ("Set to 0 if stack underflow
         // occurred", SDM FPREM, FPU Flags Affected).  The manuals give no

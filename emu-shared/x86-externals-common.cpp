@@ -755,7 +755,9 @@ void Model::z__f80_scale(lbits *rop, lbits a, lbits b) {
 // NaN); a zero dividend or an infinite divisor give ST(0).
 //
 // Returns the result in bits 79..0 and Q0, Q1, Q2 and C2 in bits 80..83,
-// all zero for a NaN result, which has no quotient.
+// all zero for a NaN result, which has no quotient. Bits 84 and 85
+// report IE and DE. Invalid operations and NaN propagation take priority
+// over the denormal-operand exception.
 static void f80_prem(lbits *rop, lbits a, lbits b, bool nearest) {
   u8 bytes[11] = {};
   u64 ma, mb;
@@ -772,17 +774,19 @@ static void f80_prem(lbits *rop, lbits a, lbits b, bool nearest) {
   u64 m = 0;
   u16 se = 0;
   unsigned cc = 0;  // Q0, Q1, Q2, C2
+  unsigned flags = 0;  // IE, DE
   auto unsupported = [](int e, u64 s) { return e != 0 && !(s >> 63); };
   auto is_nan = [](int e, u64 s) { return e == 0x7FFF && (s << 1) != 0; };
   auto finish = [&] {
     memcpy(bytes, &m, 8);
     memcpy(bytes + 8, &se, 2);
-    bytes[10] = u8(cc);
-    bytes_to_bits(rop, bytes, 11, 84);
+    bytes[10] = u8(cc | (flags << 4));
+    bytes_to_bits(rop, bytes, 11, 86);
   };
   if (unsupported(ea, ma) || unsupported(eb, mb) ||
       (!is_nan(ea, ma) && !is_nan(eb, mb) &&
        (ea == 0x7FFF || (eb == 0 && mb == 0)))) {
+    flags = 1;
     m = 0xC000000000000000ull;  // the real indefinite
     se = 0xFFFF;
     return finish();
@@ -790,6 +794,7 @@ static void f80_prem(lbits *rop, lbits a, lbits b, bool nearest) {
   if (is_nan(ea, ma) || is_nan(eb, mb)) {
     bool a_snan = is_nan(ea, ma) && !(ma >> 62 & 1);
     bool b_snan = is_nan(eb, mb) && !(mb >> 62 & 1);
+    if (a_snan || b_snan) flags = 1;
     bool take_a;
     if (is_nan(ea, ma) && is_nan(eb, mb) && a_snan == b_snan) {
       u64 qa = ma | 0xC000000000000000ull, qb = mb | 0xC000000000000000ull;
@@ -802,6 +807,9 @@ static void f80_prem(lbits *rop, lbits a, lbits b, bool nearest) {
     se = take_a ? sea : seb;
     return finish();
   }
+
+  // Test before normalization so that pseudo-denormals also set DE.
+  if ((ea == 0 && ma != 0) || (eb == 0 && mb != 0)) flags = 2;
 
   // Finite operands, ST(1) nonzero: sig * 2^(exp - 16383 - 63) with the
   // significand normalized, the exponent of a denormal below 1.

@@ -201,35 +201,27 @@ function x87_trig_source(pushes) = {
 // reduction, "C2 := 1" for a partial one (SDM Vol.2A FPREM and FPREM1,
 // Operation).  There the SDM leaves C0, C3 and C1 open and the APM clears
 // them ("SW.C2 = 1 / {SW.C0, SW.C3, SW.C1} = 0", Vol.5 FPREM and FPREM1,
-// Action): they are undefined, and the emulator's zeros are the APM's.
-// How far a partial step reduces, the SDM's "implementation-dependent
-// number between 32 and 63" and the APM's "32 + (ExpDiff mod 32)", is the
-// externs', which take the APM's, one of the SDM's.  A NaN result (an
-// invalid operation, a NaN operand, a masked stack fault) has no quotient,
-// and the manuals give only C2 := 0 for a zero divisor or an infinite
-// dividend (SDM Vol.1 Table 8-10, APM Vol.1 Table 6-21) and C1 := 0 for a
-// stack underflow; the model clears C2 and C1 and leaves C0 and C3.  It
-// clears C2 first, so also when an unmasked stack fault ends the
-// instruction.
+// Action). The concrete model takes the APM's zeros from the extern.
+// For a NaN result, clear C1 and C2 while preserving C0 and C3.
 val x87_partial_remainder : bool -> unit
 function x87_partial_remainder(nearest) = {
   x87_sw[10] = 0b0;
   let st0 = x87_operand(0);
   let st1 = x87_operand(1);
-  let r : bits(84) = if nearest then __f80_prem1(st0, st1) else __f80_prem(st0, st1);
+  let r : bits(86) = if nearest then __f80_prem1(st0, st1) else __f80_prem(st0, st1);
+  let flags = r[85..84];
+  x87_sw[1..0] = x87_sw[1..0] | flags;
+  if (flags & ~(x87_cw[1..0])) != 0b00 then {
+    x87_sw[9] = 0b0;
+    x87_update_es();
+    throw X87Unmasked()
+  };
   x87_write_result(0, r[79..0]);
   x87_sw[10] = r[83];  // C2: the reduction is incomplete
-  if r[83] == bitone then {
-    x87_sw[8] = undefined;
-    x87_sw[9] = undefined;
-    x87_sw[14] = undefined
-  } else {
-    x87_sw[9] = r[80];   // C1 := Q0
-    if ~(r[78..64] == ones() & r[62..0] != zeros()) then {
-      x87_sw[8] = r[82];   // C0 := Q2
-      x87_sw[14] = r[81]   // C3 := Q1
-    }
-  }
+  x87_sw[9] = r[80];   // C1 := Q0
+  let nan = x87_nan_result(r[79..0]);
+  x87_sw[8] = blend(r[82], x87_sw[8], nan);  // C0 := Q2
+  x87_sw[14] = blend(r[81], x87_sw[14], nan) // C3 := Q1
 }
 
 // =========================================================================
