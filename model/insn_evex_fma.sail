@@ -123,7 +123,7 @@ function evex_exec_fma_scalar(op, order, pfx) = {
   let 'eb = evex_elem(pfx);
   let lo : bits('eb) =
     evex_fma_scalar_elem(op, order, d[('eb - 1)..0], src2[('eb - 1)..0], evex_scalar_src(eb, src, pfx));
-  evex_write_scalar(dst, d[127..'eb] @ lo, pfx, eb);
+  evex_write_scalar_fp(dst, d[127..'eb] @ lo, pfx, eb);
   evex_end_rc(saved_mxcsr)
 }
 
@@ -331,7 +331,7 @@ function dispatch_evex_fma(op, pfx) = {
     let src1 : xmmword = read_simd(pfx.evex_vvvvv);
     let 'eb = evex_elem(pfx);
     let lo : bits('eb) = fp_scalef(src1[('eb - 1)..0], evex_scalar_src(eb, src, pfx));
-    evex_write_scalar(dst, src1[127..'eb] @ lo, pfx, eb);
+    evex_write_scalar_fp(dst, src1[127..'eb] @ lo, pfx, eb);
     evex_end_rc(saved_mxcsr)
   },
 
@@ -360,7 +360,7 @@ function dispatch_evex_fma(op, pfx) = {
     let src1 : xmmword = read_simd(pfx.evex_vvvvv);
     let 'eb = evex_elem(pfx);
     let lo : bits('eb) = fp_getexp(evex_scalar_src(eb, src, pfx));
-    evex_write_scalar(dst, src1[127..'eb] @ lo, pfx, eb);
+    evex_write_scalar_fp(dst, src1[127..'eb] @ lo, pfx, eb);
     evex_end_rc(saved_mxcsr)
   },
 

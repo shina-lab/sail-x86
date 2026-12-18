@@ -302,6 +302,7 @@ function evex_exec_narrow_store(op, src_eb, dst_eb, modrm, pfx) = {
 // and returns (effective_ll, saved_mxcsr). Call evex_end_rc() to restore.
 val evex_begin_rc : (Prefixes, bool) -> (range(0, 3), dword)
 function evex_begin_rc(pfx, is_reg) = {
+  let _ = __take_fp_flags();
   let saved = __stmxcsr();
   if pfx.evex_b & is_reg then {
     // LL encodes rounding control; override MXCSR RC (bits 14:13)
@@ -321,6 +322,70 @@ function evex_begin_rc_xrm(pfx, src) = {
 
 val evex_end_rc : dword -> unit
 function evex_end_rc(saved) = __ldmxcsr(saved)
+
+// Call after restoring MXCSR for {er}, or after evaluating an instruction
+// that supports {sae}. EVEX.b suppresses status updates for register
+// operands only. With memory it requests broadcast instead.
+val evex_collect_fp_flags : bool -> unit
+function evex_collect_fp_flags(sae) = {
+  if sae then { let _ = __take_fp_flags(); () } else commit_sse_fp_flags()
+}
+
+val evex_commit_fp_flags : (Prefixes, XRM) -> unit
+function evex_commit_fp_flags(pfx, src) = match src {
+  XRM_reg(_) => evex_collect_fp_flags(pfx.evex_b),
+  XRM_mem(_) => commit_sse_fp_flags(),
+}
+
+val evex_commit_fp_flags_rm : (Prefixes, RM) -> unit
+function evex_commit_fp_flags_rm(pfx, src) = match src {
+  RM_reg(_) => evex_collect_fp_flags(pfx.evex_b),
+  RM_mem(_) => commit_sse_fp_flags(),
+}
+
+// Arithmetic externs accumulate pending exceptions. Drain them once per
+// lane, retaining only active lanes. This mirrors the destination blend
+// without splitting symbolic execution on each writemask bit. Memory
+// accesses are gated separately in the source helpers.
+val evex_lane_flags : bit -> bits(6)
+function evex_lane_flags(active) = __take_fp_flags() & sign_extend(active)
+
+val evex_write_scalar_fp : forall 'eb, 'eb in {16, 32, 64}.
+  (simd_idx, xmmword, Prefixes, int('eb)) -> unit
+function evex_write_scalar_fp(dst, result, pfx, eb) = {
+  __put_fp_flags(evex_lane_flags(evex_kmask64(pfx)[0]));
+  evex_write_scalar(dst, result, pfx, eb)
+}
+
+val evex_packed_binop : forall 'vl 'eb, 'vl in {128, 256, 512} & 'eb in {16, 32, 64}.
+  (PackedBinOp, int('eb), bits('vl), bits('vl), Prefixes) -> bits('vl)
+function evex_packed_binop(op, eb, a, b, pfx) = {
+  let mask = evex_kmask64(pfx);
+  var r : bits('vl) = zeros();
+  var flags : bits(6) = zeros();
+  foreach (i from 0 to ('vl / 'eb - 1)) {
+    let lo = i * 'eb;
+    r[(lo + 'eb - 1)..lo] = packed_elem_op(op, velem('eb, a, i), velem('eb, b, i));
+    flags = flags | evex_lane_flags(mask[i])
+  };
+  __put_fp_flags(flags);
+  r
+}
+
+val evex_packed_unop : forall 'vl 'eb, 'vl in {128, 256, 512} & 'eb in {16, 32, 64}.
+  (PackedUnaryOp, int('eb), bits('vl), Prefixes) -> bits('vl)
+function evex_packed_unop(op, eb, a, pfx) = {
+  let mask = evex_kmask64(pfx);
+  var r : bits('vl) = zeros();
+  var flags : bits(6) = zeros();
+  foreach (i from 0 to ('vl / 'eb - 1)) {
+    let lo = i * 'eb;
+    r[(lo + 'eb - 1)..lo] = packed_unary_elem(op, velem('eb, a, i));
+    flags = flags | evex_lane_flags(mask[i])
+  };
+  __put_fp_flags(flags);
+  r
+}
 
 // EVEX dispatch helpers — absorb common modrm + mask + write pattern
 

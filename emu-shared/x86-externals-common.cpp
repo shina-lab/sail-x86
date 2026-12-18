@@ -257,6 +257,11 @@ u64 Model::z__f64_sqrt(u64 b) {
 
 #undef SSE_LANE
 
+unit Model::z__put_fp_flags(u64 flags) {
+  mxcsr_state.pending_flags |= flags;
+  return UNIT;
+}
+
 u64 Model::z__take_fp_flags(unit) {
   u32 flags = mxcsr_state.pending_flags;
   mxcsr_state.pending_flags = 0;

@@ -1019,7 +1019,7 @@ function dispatch_evex_imm(op, pfx) = {
         let imm = fetch(1);
         let src1 : xmmword = read_simd(pfx.evex_vvvvv);
         let r : bits(32) = fp_rndscale(evex_scalar_src(32, src, pfx), imm);
-        evex_write_scalar(dst, src1[127..32] @ r, pfx, 32)
+        evex_write_scalar_fp(dst, src1[127..32] @ r, pfx, 32)
       },
       MP_NONE => {
         // VRNDSCALESH: scalar FP16 round
@@ -1029,7 +1029,7 @@ function dispatch_evex_imm(op, pfx) = {
         let imm = fetch(1);
         let src1 : xmmword = read_simd(pfx.evex_vvvvv);
         let r : word = fp_rndscale(evex_scalar_src(16, src, pfx), imm);
-        evex_write_scalar(dst, src1[127..16] @ r, pfx, 16)
+        evex_write_scalar_fp(dst, src1[127..16] @ r, pfx, 16)
       },
       _ => raise_UD(),
     }
@@ -1044,7 +1044,7 @@ function dispatch_evex_imm(op, pfx) = {
     let imm = fetch(1);
     let src1 : xmmword = read_simd(pfx.evex_vvvvv);
     let r : bits(64) = fp_rndscale(evex_scalar_src(64, src, pfx), imm);
-    evex_write_scalar(dst, src1[127..64] @ r, pfx, 64)
+    evex_write_scalar_fp(dst, src1[127..64] @ r, pfx, 64)
   },
 
   // 0F3A 23: VSHUFF32X4 (66, W=0) / VSHUFF64X2 (66, W=1) — shuffle 128-bit lanes (FP)
@@ -1104,7 +1104,7 @@ function dispatch_evex_imm(op, pfx) = {
         let src1 : xmmword = read_simd(pfx.evex_vvvvv);
         let 'eb = evex_elem(pfx);
         let lo : bits('eb) = fp_getmant(evex_scalar_src(eb, src, pfx), imm);
-        evex_write_scalar(dst, src1[127..'eb] @ lo, pfx, eb)
+        evex_write_scalar_fp(dst, src1[127..'eb] @ lo, pfx, eb)
       },
       MP_NONE => {
         // VGETMANTSH: scalar FP16 extract mantissa
@@ -1115,7 +1115,7 @@ function dispatch_evex_imm(op, pfx) = {
         let imm = fetch(1);
         let src1 : xmmword = read_simd(pfx.evex_vvvvv);
         let r : word = fp_getmant(evex_scalar_src(16, src, pfx), imm);
-        evex_write_scalar(dst, src1[127..16] @ r, pfx, 16)
+        evex_write_scalar_fp(dst, src1[127..16] @ r, pfx, 16)
       },
       _ => raise_UD(),
     }
@@ -1190,7 +1190,7 @@ function dispatch_evex_imm(op, pfx) = {
     let src1 : xmmword = read_simd(pfx.evex_vvvvv);
     let 'eb = evex_elem(pfx);
     let lo : bits('eb) = avx_range_elem(src1[('eb - 1)..0], evex_scalar_src(eb, src, pfx), imm);
-    evex_write_scalar(dst, src1[127..'eb] @ lo, pfx, eb)
+    evex_write_scalar_fp(dst, src1[127..'eb] @ lo, pfx, eb)
   },
 
   // 0F3A 54: VFIXUPIMMPS (66, W=0) / VFIXUPIMMPD (66, W=1) — fixup packed
@@ -1219,7 +1219,7 @@ function dispatch_evex_imm(op, pfx) = {
     let 'eb = evex_elem(pfx);
     let lo : bits('eb) =
       fp_fixupimm(read_simd(128, dst)[('eb - 1)..0], src1[('eb - 1)..0], evex_scalar_src(eb, src, pfx), imm);
-    evex_write_scalar(dst, src1[127..'eb] @ lo, pfx, eb)
+    evex_write_scalar_fp(dst, src1[127..'eb] @ lo, pfx, eb)
   },
 
   // 0F3A 56: VREDUCEPS (66, W=0) / VREDUCEPD (66, W=1) / VREDUCEPH (NP, W=0)
@@ -1262,7 +1262,7 @@ function dispatch_evex_imm(op, pfx) = {
         let src1 : xmmword = read_simd(pfx.evex_vvvvv);
         let 'eb = evex_elem(pfx);
         let lo : bits('eb) = fp_reduce(evex_scalar_src(eb, src, pfx), imm);
-        evex_write_scalar(dst, src1[127..'eb] @ lo, pfx, eb)
+        evex_write_scalar_fp(dst, src1[127..'eb] @ lo, pfx, eb)
       },
       MP_NONE => {
         // VREDUCESH: scalar FP16 reduce
@@ -1273,7 +1273,7 @@ function dispatch_evex_imm(op, pfx) = {
         let imm = fetch(1);
         let src1 : xmmword = read_simd(pfx.evex_vvvvv);
         let r : word = fp_reduce(evex_scalar_src(16, src, pfx), imm);
-        evex_write_scalar(dst, src1[127..16] @ r, pfx, 16)
+        evex_write_scalar_fp(dst, src1[127..16] @ r, pfx, 16)
       },
       _ => raise_UD(),
     }

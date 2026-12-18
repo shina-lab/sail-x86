@@ -12,7 +12,7 @@ function evex_fp_binop(op, dst, src, mp, pfx, eff_ll) = {
   if mp == MP_F3 | mp == MP_F2 then {
     let a : xmmword = read_simd(pfx.evex_vvvvv);
     let lo : bits('eb) = packed_elem_op(op, a[('eb - 1)..0], evex_scalar_src(eb, src, pfx));
-    evex_write_scalar(dst, a[127..'eb] @ lo, pfx, eb)
+    evex_write_scalar_fp(dst, a[127..'eb] @ lo, pfx, eb)
   } else {
     let vl = ll_to_vl(eff_ll);
     let a = read_simd(vl, pfx.evex_vvvvv);
@@ -759,7 +759,7 @@ function dispatch_evex_fp(op, pfx) = {
         let (_, saved_mxcsr) = evex_begin_rc_xrm(pfx, src);
         let src1 : xmmword = read_simd(pfx.evex_vvvvv);
         let lo : qword = __f32_to_f64(evex_scalar_src(src, pfx));
-        evex_write_scalar(dst, src1[127..64] @ lo, pfx, 64);
+        evex_write_scalar_fp(dst, src1[127..64] @ lo, pfx, 64);
         evex_end_rc(saved_mxcsr)
       },
       // VCVTSD2SS: scalar f64→f32 — supports {er}
@@ -768,7 +768,7 @@ function dispatch_evex_fp(op, pfx) = {
         let (_, saved_mxcsr) = evex_begin_rc_xrm(pfx, src);
         let src1 : xmmword = read_simd(pfx.evex_vvvvv);
         let lo : dword = __f64_to_f32(evex_scalar_src(src, pfx));
-        evex_write_scalar(dst, src1[127..32] @ lo, pfx, 32);
+        evex_write_scalar_fp(dst, src1[127..32] @ lo, pfx, 32);
         evex_end_rc(saved_mxcsr)
       },
     }
@@ -926,7 +926,7 @@ function dispatch_evex_fp(op, pfx) = {
     if mp == MP_F3 | mp == MP_F2 then {
       let a : xmmword = read_simd(pfx.evex_vvvvv);
       let lo : bits('eb) = fp_sqrt(evex_scalar_src(eb, src, pfx));
-      evex_write_scalar(dst, a[127..'eb] @ lo, pfx, eb)
+      evex_write_scalar_fp(dst, a[127..'eb] @ lo, pfx, eb)
     } else {
       let vl = ll_to_vl(eff_ll);
       let b = evex_masked_src(vl, src, pfx, eb);

@@ -72,6 +72,9 @@ val __stmxcsr : unit -> dword
 // which evaluations contribute to the architectural MXCSR.
 val __take_fp_flags : unit -> bits(6)
 
+// Accumulate selected lanes before applying instruction-wide SAE.
+val __put_fp_flags : bits(6) -> unit
+
 // =========================================================================
 // FP enums
 // =========================================================================
