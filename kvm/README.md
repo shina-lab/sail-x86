@@ -55,6 +55,19 @@ operand initialization to disappear in optimized builds.
 
 # Starting the guest
 
+The emulators default to native execution. The differential harness
+sets `kvm_guest` and the CPU vendor before the model executes. These
+settings determine a single outcome for each instruction.
+
+| Instruction | Native model | KVM guest model |
+| --- | --- | --- |
+| MOV DR with DR7.GD set | #DB saves RF=1 | #DB saves RF=0 on both hosts |
+| UMONITOR with WAITPKG enabled | Checks a byte at the operand address | On Intel it completes even for an unmapped or noncanonical address |
+
+The guest behavior was measured on Zen 4 and Emerald Rapids. A different
+CPU or kernel that produces another result will fail the comparison.
+The system tests check the native and guest expectations independently.
+
 Every new VM first takes a checked #UD from UD2. This exercises the
 exception tables and the handler stack before any selected case. On
 Zen 4, an INT1 that delivers the first exception in a new VM saved the
@@ -129,9 +142,8 @@ instruction or #UD, and the hardware decides which.
   z and aaa, and the bits EVEX fixes.
 - Prefixes: 66h, F2h, F3h, LOCK, CS and FS overrides, and for legacy
   instructions REX, a flipped REX.W, and 66h with REX.W. An immediate whose
-  size the prefix decides is extended or cut to match. F3h is not added
-  where it makes UMONITOR (of MFENCE, TPAUSE or UMWAIT): its address would
-  be unmapped, which is no case (see `kvm-tests-waitpkg.cpp`).
+  size the prefix decides is extended or cut to match. An F3h prefix
+  can turn MFENCE into UMONITOR and exercise an unmapped address.
 
 Variants run with the model translating through the guest's page tables, an
 identity map of the low 2MB, so that an access outside it faults on both

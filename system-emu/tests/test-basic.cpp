@@ -537,16 +537,21 @@ TEST(umonitor_byte_access) {
   x86::Model model;
   init_model(model);
   model.zvendor = x86::zVendor_Intel;
-  model.zhas_waitpkg = true;
   const u8 code[] = {0xF3, 0x0F, 0xAE, 0xF7};  // umonitor rdi
-  // The monitor is armed only after a successful byte access.
-  for (u64 address : {0x8000000000000000ULL, 0x400000ULL, 0x3FFFFFULL}) {
-    model.zGPR.data[7] = address;
-    model.zumonitor_armed = false;
-    const bool mapped = address == 0x3FFFFF;
-    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code), 1), mapped ? RUN_OK : RUN_FAULTED);
-    ASSERT_EQ(model.zumonitor_armed, mapped);
-    if (!mapped) ASSERT_EQ(model.zfault_vector, address == 0x400000 ? 14 : 13);
+  for (bool guest : {false, true}) {
+    model.zkvm_guest = guest;
+    model.zhas_waitpkg = true;
+    for (u64 address : {0x8000000000000000ULL, 0x400000ULL, 0x3FFFFFULL}) {
+      model.zGPR.data[7] = address;
+      model.zumonitor_armed = false;
+      const bool completes = guest || address == 0x3FFFFF;
+      ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code), 1), completes ? RUN_OK : RUN_FAULTED);
+      ASSERT_EQ(model.zumonitor_armed, completes);
+      if (!completes) ASSERT_EQ(model.zfault_vector, address == 0x400000 ? 14 : 13);
+    }
+    model.zhas_waitpkg = false;
+    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code), 1), RUN_FAULTED);
+    ASSERT_EQ(model.zfault_vector, 6);
   }
   model.model_fini();
 }

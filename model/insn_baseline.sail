@@ -503,12 +503,18 @@ function exec_tpause_umwait(r, is_umwait) = {
 val exec_umonitor : (GPRRef, Prefixes) -> unit
 function exec_umonitor(r, pfx) = {
   if ~(has_waitpkg) then raise_UD();
-  let ea : qword = match get_address_size(pfx) {
-    16 => zero_extend(v(16, r)),
-    32 => zero_extend(v(32, r)),
-    64 => v(64, r),
+  // On the Intel KVM host UMONITOR completes even for an unmapped
+  // or noncanonical address. Keep the SDM byte access in the native
+  // profile and check WAITPKG availability in both environments.
+  if ~(kvm_guest & vendor == Vendor_Intel) then {
+    let ea : qword = match get_address_size(pfx) {
+      16 => zero_extend(v(16, r)),
+      32 => zero_extend(v(32, r)),
+      64 => v(64, r),
+    };
+    let _ : byte = read_mem(struct { seg = resolve_seg(pfx, DS), addr = ea });
+    ()
   };
-  let _ : byte = read_mem(struct { seg = resolve_seg(pfx, DS), addr = ea });
   umonitor_armed = true
 }
 
