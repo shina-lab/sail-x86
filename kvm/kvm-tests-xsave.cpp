@@ -463,6 +463,10 @@ void add_xsave_tests(std::vector<TestCase> &tests) {
       fxsave_x87_undefined(tests.back(), 0, X87_FXSAVE_NO_ES);
       fx("fxrstor [rdi] with CR4.OSFXSR = 0", fxrstor, o, image(0x1F80));
       tests.back().cr4_override = CR4_NO_OSFXSR;
+      fx("fxrstor [rdi] with CR4.OSFXSR = 0 and MXCSR 5FA0", fxrstor, o, image(0x5FA0));
+      tests.back().cr4_override = CR4_NO_OSFXSR;
+      fx("fxrstor64 [rdi] with CR4.OSFXSR = 0 and MXCSR 1F80", fxrstor64, o, image(0x1F80));
+      tests.back().cr4_override = CR4_NO_OSFXSR;
       fx("fxrstor64 [rdi] with CR4.OSFXSR = 0 and MXCSR 5FA0", fxrstor64, o, image(0x5FA0));
       tests.back().cr4_override = CR4_NO_OSFXSR;
       fx("fxrstor [rdi] with CR4.OSFXSR = 0 and MXCSR bit 16 set", fxrstor, o, image(0x11F80), 13);

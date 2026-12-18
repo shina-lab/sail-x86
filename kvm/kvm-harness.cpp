@@ -536,6 +536,29 @@ static bool compare_page(const char *label, const u8 *kvm, const u8 *sail) {
   return false;
 }
 
+// With CR4.OSFXSR clear, KVM_GET_XSAVE2 on Emerald Rapids can report
+// the old MXCSR after FXRSTOR restored 0x1f80. Read it in the guest
+// before exit. FXSAVE leaves the registers and flags intact. Use the
+// same code on both sides so the final RIP also remains comparable.
+// Return the RIP after the readback and HLT, or zero for a plain HLT.
+static u64 write_test_code(u8 *code, const TestCase &tc) {
+  size_t n = tc.code.size();
+  bool readback = tc.cr4_override && !(tc.cr4_override & CR4_OSFXSR);
+  const u8 fxsave[] = {0x0f, 0xae, 0x04, 0x25};  // fxsave [disp32]
+  size_t extra = readback ? sizeof(fxsave) + sizeof(FXSAVE_ADDR) : 0;
+  if (n + extra + 1 > 0x1000) abort();
+  memset(code, 0, 0x1000);
+  memcpy(code, tc.code.data(), n);
+  if (readback) {
+    memset(code + (FXSAVE_ADDR - CODE_ADDR), 0xff, 512);
+    memcpy(code + n, fxsave, sizeof(fxsave));
+    memcpy(code + n + sizeof(fxsave), &FXSAVE_ADDR, sizeof(FXSAVE_ADDR));
+    n += extra;
+  }
+  code[n] = 0xf4;  // hlt
+  return readback ? CODE_ADDR + n + 1 : 0;
+}
+
 // ---- KVM VM ----
 
 struct KvmVm {
@@ -544,6 +567,7 @@ struct KvmVm {
   int vcpu_fd = -1;
   struct kvm_run *run = nullptr;
   u8 *guest_mem = nullptr;
+  u64 readback_rip = 0;
   const XsaveLayout xl = host_xsave_layout();
   // The XSAVE image exchanged with KVM: struct kvm_xsave (4096 bytes)
   // unless the guest's area is larger, which KVM_CAP_XSAVE2 reports and
@@ -855,12 +879,9 @@ struct KvmVm {
       }
     }
 
-    memset(guest_mem + CODE_ADDR, 0, 0x1000);
+    readback_rip = write_test_code(guest_mem + CODE_ADDR, tc);
     memset(guest_mem + STACK_TOP - 0x1000, 0, 0x1000);  // no cross-test residue
     io_log.clear();
-
-    memcpy(guest_mem + CODE_ADDR, tc.code.data(), tc.code.size());
-    guest_mem[CODE_ADDR + tc.code.size()] = 0xF4;  // HLT
 
     fill_data_page(tc, guest_mem + DATA_ADDR);
 
@@ -1024,11 +1045,16 @@ struct KvmVm {
       return false;
     }
     check_kvm_fault(*fault);
-    *state = read_state();
+    bool readback = readback_rip && !fault->faulted;
+    *state = read_state(readback);
+    if (readback && (state->rip != readback_rip || state->mxcsr == 0xffffffff)) {
+      *err += "KVM: missing guest MXCSR readback\n";
+      return false;
+    }
     return true;
   }
 
-  ArchState read_state() {
+  ArchState read_state(bool readback) {
     struct kvm_regs regs;
     ioctl(vcpu_fd, KVM_GET_REGS, &regs);
 
@@ -1043,7 +1069,14 @@ struct KvmVm {
 
     std::vector<u8> xsave_buf = get_xsave();
     u8 *xs = xsave_buf.data();
-    memcpy(&state.mxcsr, xs + 0x18, 4);
+    const u8 *mxcsr_source = readback ? guest_mem + FXSAVE_ADDR : xs;
+    memcpy(&state.mxcsr, mxcsr_source + 0x18, 4);
+    if (readback) {
+      u32 exported;
+      memcpy(&exported, xs + 0x18, 4);
+      if (exported != state.mxcsr)
+        fprintf(stderr, "MXCSR readback: guest=%08x KVM XSAVE=%08x\n", state.mxcsr, exported);
+    }
     for (int i = 0; i < 16; i++)
       memcpy(&state.xmm[i].q[0], xs + 0xA0 + i * 16, 16);
     // A component the guest lacks reads as zeros, as the model, with the
@@ -1309,11 +1342,7 @@ ArchState run_sail(const TestCase &tc, MemPages *pages_out, FaultInfo *fault_out
     pages_mapped = true;
   }
 
-  // Write test code + HLT
-  memset((void *)CODE_ADDR, 0, 0x1000);
-  memcpy((void *)CODE_ADDR, tc.code.data(), tc.code.size());
-  u8 hlt = 0xF4;
-  memcpy((void *)(CODE_ADDR + tc.code.size()), &hlt, 1);
+  u64 readback_rip = write_test_code((u8 *)CODE_ADDR, tc);
 
   fill_data_page(tc, (u8 *)DATA_ADDR);
 
@@ -1551,6 +1580,13 @@ done:
   save_pages();
 
   ArchState state = read_state();
+  if (readback_rip) {
+    u32 mxcsr;
+    memcpy(&mxcsr, (void *)(FXSAVE_ADDR + 0x18), sizeof(mxcsr));
+    if (state.rip != readback_rip || mxcsr != state.mxcsr)
+      *err += std::format("Sail: FXSAVE read {:#x}, MXCSR is {:#x} at RIP={:#x}\n",
+                          mxcsr, state.mxcsr, state.rip);
+  }
   if (amx_out) *amx_out = sail_amx_state(model);
 
   model.model_fini();

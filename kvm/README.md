@@ -93,6 +93,14 @@ After a fault the harness uses the saved RIP, RSP and RFLAGS and also
 compares the vector, error code and CR2. Exception handlers preserve RAX
 on their own stack (IST1) and leave the test's pages alone.
 
+With CR4.OSFXSR clear, the guest saves MXCSR with FXSAVE before the
+final HLT. On Emerald Rapids, KVM_GET_XSAVE2 can still report the old
+value when FXRSTOR has loaded 0x1f80. The harness logs that discrepancy
+and compares the guest's saved value with the model register. It also
+checks the model's FXSAVE against that register. A missing readback
+fails the test. Faults bypass the final HLT and use the regular KVM
+state readout.
+
 Tests can declare undefined arithmetic flags (`flags_mask`), register bits
 (`undefined`) and stored bits (`data_undefined`). A numerical tolerance for
 an approximate instruction applies only to the elements it computes.

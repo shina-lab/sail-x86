@@ -59,7 +59,8 @@ inline void bytes_to_xmm(lbits *out, const u8 *in) { bytes_to_zmm(out, in); }
 //   0x15000 - 0x18FFF  Model page tables (enable_paging): PML4, PDPT, PD, PT
 //   0x19000 - 0x19FFF  IDT
 //   0x1A000 - 0x1AFFF  Exception handlers
-//   0x1B000 - 0x1BFFF  Fault information the handlers record
+//   0x1B000 - 0x1B027  Fault information the handlers record
+//   0x1B200 - 0x1B3FF  FXSAVE area for guest MXCSR readback
 //   0x1C000 - 0x1CFFF  The handlers' stack (IST1)
 //   0x1F000 - 0x1FFFF  Stack (RSP starts at 0x20000)
 static constexpr u64 GUEST_MEM_SIZE = 2 * 1024 * 1024;
@@ -73,6 +74,7 @@ static constexpr u64 IDT_ADDR        = 0x19000;
 static constexpr u64 HANDLER_ADDR    = 0x1A000;
 static constexpr u64 COMMON_HANDLER  = HANDLER_ADDR + 32 * 16;  // 0x1A200
 static constexpr u64 FAULT_INFO_ADDR = 0x1B000;
+static constexpr u32 FXSAVE_ADDR     = 0x1B200;
 static constexpr u64 HANDLER_STACK_TOP = 0x1D000;
 static constexpr u64 STACK_TOP      = 0x20000;
 
