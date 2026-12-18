@@ -1035,12 +1035,13 @@ function decode_execute() = {
         let old_cf = CF;
         let lo : bits(4) = old_al[3..0];
         let cond1 : bits(1) = (lo[3] & (lo[2] | lo[1])) | AF;
-        let al1 : byte = old_al - (0x06 & sign_extend(cond1));
-        let borrow1 : bits(5) = (0b0 @ lo) - (0b0 @ 0b0110);
+        // The low digit selects the correction, but only a borrow
+        // out of the entire byte sets CF (e.g. 0x05 - 6 vs 0x15 - 6).
+        let diff : bits(9) = (0b0 @ old_al) - (0b0_0000_0110 & sign_extend(cond1));
         AF = cond1[0];
         let cond2 : bits(1) = ~(((0b0 @ old_al) - 0b0_1001_1010)[8]) | old_cf;
-        let al_final : byte = al1 - (0x60 & sign_extend(cond2));
-        CF = (cond2 | (cond1 & (old_cf | borrow1[4])))[0];
+        let al_final : byte = diff[7..0] - (0x60 & sign_extend(cond2));
+        CF = cond2[0] | diff[8];
         v(RAX) = al_final;
         update_SF_ZF_PF(al_final);
         OF = undefined

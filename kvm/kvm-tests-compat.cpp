@@ -1195,6 +1195,19 @@ void add_compat_tests(std::vector<TestCase> &tests) {
     constexpr u64 FL_AAA_AAS = FL_CF | FL_AF;  // OF, SF, ZF, PF undefined
     constexpr u64 FL_AAM_AAD = FL_SF | FL_ZF | FL_PF;  // OF, AF, CF undefined
 
+    // AF can request a low digit correction even when AL ends in 0..5.
+    // Only AL < 6 borrows out of the byte in that subtraction. Cover
+    // all combinations with the independent high digit adjustment.
+    for (unsigned al = 0; al < 256; al++) {
+      for (u64 flags : {u64(0), FL_AF, FL_CF, FL_AF | FL_CF}) {
+        ArchState s;
+        s.rax = (s.rax & ~0xffULL) | al;
+        s.rflags = initial_flags(FL_AF | FL_CF, flags);
+        add(std::format("das AL={:#04x} AF={} CF={}", al, !!(flags & FL_AF), !!(flags & FL_CF)),
+            {0x2F}, s, FL_DAA_DAS);
+      }
+    }
+
     // --- DAA (opcode 0x27) ---
     // SDM example: AL=AEh, AF=0, CF=0 -> AL=14h, AF=1, CF=1
     {
