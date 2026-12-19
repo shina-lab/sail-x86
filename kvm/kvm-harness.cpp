@@ -516,11 +516,12 @@ void fill_data_page(const TestCase &tc, u8 *page) {
     memcpy(page, tc.init_data.data(), tc.init_data.size());
 }
 
-// The memory a test can change and the harness compares after a run: the
-// data page and the stack page.
+// Also check the last mapped page. A store that crosses into an
+// unmapped page can modify its low bytes before the #PF.
 struct MemPages {
   u8 data[0x1000];
   u8 stack[0x1000];
+  u8 last[0x1000];
 };
 
 static bool compare_page(const char *label, const u8 *kvm, const u8 *sail) {
@@ -880,6 +881,7 @@ struct KvmVm {
     io_log.clear();
 
     fill_data_page(tc, guest_mem + DATA_ADDR);
+    memset(guest_mem + GUEST_MEM_SIZE - 0x1000, 0, 0x1000);
 
     struct kvm_regs regs = {};
     regs.rax = tc.initial.rax;
@@ -1152,6 +1154,7 @@ struct KvmVm {
   void read_pages(MemPages *pages) {
     memcpy(pages->data, guest_mem + DATA_ADDR, 0x1000);
     memcpy(pages->stack, guest_mem + STACK_TOP - 0x1000, 0x1000);
+    memcpy(pages->last, guest_mem + GUEST_MEM_SIZE - 0x1000, 0x1000);
   }
 };
 
@@ -1284,6 +1287,7 @@ ArchState run_sail(const TestCase &tc, MemPages *pages_out, FaultInfo *fault_out
   auto save_pages = [&] {
     memcpy(pages_out->data, (void *)DATA_ADDR, 0x1000);
     memcpy(pages_out->stack, (void *)(STACK_TOP - 0x1000), 0x1000);
+    memcpy(pages_out->last, (void *)(GUEST_MEM_SIZE - 0x1000), 0x1000);
   };
   // The externs compute in the host's floating-point environment, and set
   // its rounding mode only where they need MXCSR.RC; a previous run (or one
@@ -1343,6 +1347,7 @@ ArchState run_sail(const TestCase &tc, MemPages *pages_out, FaultInfo *fault_out
   u64 readback_rip = write_test_code((u8 *)CODE_ADDR, tc);
 
   fill_data_page(tc, (u8 *)DATA_ADDR);
+  memset((void *)(GUEST_MEM_SIZE - 0x1000), 0, 0x1000);
 
   // Clear the stack page so no state leaks from the previous test
   // (mirrors the KVM-side reset in load_test).
@@ -2106,6 +2111,7 @@ static CaseResult run_case(KvmVm &vm, const TestCase &orig) {
   if (amx && !vm.read_amx().compare(sail_amx)) ok = false;
   if (!compare_page("data", kvm_mem.data, sail_mem.data)) ok = false;
   if (!compare_page("stack", kvm_mem.stack, sail_mem.stack)) ok = false;
+  if (!compare_page("last page", kvm_mem.last, sail_mem.last)) ok = false;
   const std::vector<u64> &sail_io = x86::x86_externals_port_io();
   bool io_ok = vm.io_log == sail_io;
   if (!ok || !io_ok) {
