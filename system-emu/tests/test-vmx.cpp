@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <utility>
 
 // Memory layout
 static constexpr u64 CODE_ADDR     = 0x100000;  // 1MB
@@ -1490,7 +1491,12 @@ static void setup_vm86_guest(x86::Model &model) {
   v.zguest_efer = 0;
   v.zentry_controls = 0;
   v.zprimary_proc_controls = 1U << 31;
-  v.zsecondary_proc_controls = 1U << 7;
+  // An unrestricted guest requires EPT. Identity-map the first 2 MiB.
+  v.zsecondary_proc_controls = (1U << 7) | (1U << 1);
+  v.zept_pointer = 0x601e;
+  model.phys_mem.write64(0x6000, 0x7007);
+  model.phys_mem.write64(0x7000, 0x8007);
+  model.phys_mem.write64(0x8000, 0xb7);
   v.zguest_rip = 0x100;
   v.zguest_rsp = 0x8000;
   v.zguest_rflags = 2 | (1U << 17) | (1U << 19) | (1U << 20);
@@ -1513,6 +1519,15 @@ TEST(vm86_guest_entry_and_exit) {
   x86::Model model;
   init_vmx_model(model);
   setup_vm86_guest(model);
+  // The VM-exit MSR lists are outside the guest EPT mapping.
+  constexpr u64 store = DATA_ADDR + 16, load = DATA_ADDR + 32;
+  model.zvmcs.zexit_msr_store_addr = store;
+  model.zvmcs.zexit_msr_load_addr = load;
+  model.zvmcs.zexit_msr_store_count = model.zvmcs.zexit_msr_load_count = 1;
+  model.zKERNEL_GS_BASE = 0x1234;
+  model.phys_mem.write64(store, 0xc0000102);
+  model.phys_mem.write64(load, 0xc0000102);
+  model.phys_mem.write64(load + 8, 0x5678);
   const u64 flags = model.zvmcs.zguest_rflags;
   static const u8 launch[] = {0x0f, 0x01, 0xc2};
   model.phys_mem.write_bytes(CODE_ADDR, launch, sizeof(launch));
@@ -1533,6 +1548,8 @@ TEST(vm86_guest_entry_and_exit) {
   ASSERT_EQ(model.zcur_cpl, 0L);
   ASSERT_EQ((u64)model.zvmcs.zexit_reason, 0xaUL);
   ASSERT_EQ((u64)model.zvmcs.zguest_rflags, flags);
+  ASSERT_EQ(model.phys_mem.read64(store + 8), 0x1234);
+  ASSERT_EQ(model.zKERNEL_GS_BASE, 0x5678);
   ASSERT_EQ((u64)model.zvmcs.zguest_cs_access, 0xf3UL);
   ASSERT_EQ((u64)model.zread_rflags(UNIT), 2UL);
   ASSERT_EQ((u64)model.zRIP, CODE_ADDR + 3);
@@ -1955,6 +1972,71 @@ TEST(vmcs_unsupported_fields) {
   m.model_fini();
 }
 
+// Vol.3C §29.2.1.1. Presence of the secondary control MSR does not
+// enable every bit. An inactive field is ignored even when nonzero.
+TEST(vmentry_control_dependencies) {
+  x86::Model m;
+  init_vmx_model(m);
+  const u8 cpuid[] = {0x0f,0xa2};
+  setup_guest_vmcs(m, cpuid, sizeof(cpuid));
+  auto &v = m.zvmcs;
+  for (int i = 0; i < 6; i++) {
+    v.zpin_based_controls = i == 0 ? 1U << 6 : 0; // preemption timer
+    v.zprimary_proc_controls = i == 1 ? 1U << 17 : 1U << 31; // tertiary
+    v.zsecondary_proc_controls = i == 2 ? 1U << 13 : // VM functions
+                                 i == 3 ? 1U << 14 : // shadowing
+                                 i == 4 ? 1U << 5 :  // VPID = 0
+                                 i == 5 ? 1U << 7 : 0; // unrestricted without EPT
+    v.zvm_instruction_error = 0;
+    ASSERT_EQ(run_one(m, {0x0f,0x01,0xc2}), RUN_OK);
+    ASSERT_EQ(v.zvm_instruction_error, 7);
+    ASSERT_TRUE(m.zZF && !m.zCF && !m.zin_vmx_non_root);
+  }
+  v.zprimary_proc_controls = 0;
+  v.zsecondary_proc_controls = ~0U;
+  ASSERT_TRUE(m.zcheck_vmentry_controls(UNIT));
+  v.zprimary_proc_controls = 1U << 31;
+  v.zsecondary_proc_controls = 1U << 5;
+  v.zvpid = 1;
+  ASSERT_TRUE(m.zcheck_vmentry_controls(UNIT));
+  m.model_fini();
+}
+
+// SDM Vol.3C §29.2.1. Check both ends of active physical ranges.
+TEST(vmentry_physical_ranges) {
+  x86::Model m;
+  init_vmx_model(m);
+  const u8 cpuid[] = {0x0f,0xa2};
+  setup_guest_vmcs(m, cpuid, sizeof(cpuid));
+  auto &v = m.zvmcs;
+  constexpr u64 limit = 1UL << 39;
+  v.zio_bitmap_a = v.zmsr_bitmap = limit;
+  ASSERT_TRUE(m.zcheck_vmentry_controls(UNIT));
+  v.zprimary_proc_controls = 1U << 25;
+  ASSERT_TRUE(!m.zcheck_vmentry_controls(UNIT));
+  v.zprimary_proc_controls = 1U << 28;
+  ASSERT_TRUE(!m.zcheck_vmentry_controls(UNIT));
+  v.zprimary_proc_controls = 0;
+  for (auto [addr, count] : {
+         std::pair{&v.zentry_msr_load_addr, &v.zentry_msr_load_count},
+         std::pair{&v.zexit_msr_load_addr, &v.zexit_msr_load_count},
+         std::pair{&v.zexit_msr_store_addr, &v.zexit_msr_store_count}}) {
+    *addr = limit + 1;
+    ASSERT_TRUE(m.zcheck_vmentry_controls(UNIT)); // count zero
+    *count = 1;
+    for (auto invalid : {limit, 8UL, ~15UL}) {
+      *addr = invalid;
+      ASSERT_TRUE(!m.zcheck_vmentry_controls(UNIT));
+    }
+    *addr = limit - 16;
+    ASSERT_TRUE(m.zcheck_vmentry_controls(UNIT));
+    *count = 2;
+    ASSERT_TRUE(!m.zcheck_vmentry_controls(UNIT));
+    *count = 0;
+  }
+  m.model_fini();
+}
+
 // A CR3 match just outside the active range still exits (§27.6.7).
 TEST(cr3_target_count) {
   for (u32 count : {3,4}) {
@@ -2017,6 +2099,8 @@ int main() {
   run_test_vmx_unsupported_forms();
   run_test_vmcs_profile_fields();
   run_test_vmcs_unsupported_fields();
+  run_test_vmentry_control_dependencies();
+  run_test_vmentry_physical_ranges();
   run_test_cr3_target_count();
   run_test_xsaves_guest_controls();
   run_test_msr_vmx_basic();

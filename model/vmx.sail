@@ -56,10 +56,23 @@ function vmx_valid_eptp(eptp) =
   (eptp[11..0] == 0x018 | eptp[11..0] == 0x01E) &
   eptp[63..sizeof(MAXPHYADDR)] == zeros()
 
+// Vol.3D §§A.2–A.3. The masks are shared by RDMSR and VM entry.
+let VMX_PIN_ALLOWED1 : dword = 0x0000003F
+let VMX_PRIMARY_ALLOWED1 : dword = 0xFFF9FFFE
+
 // IA32_VMX_PROCBASED_CTLS2 high dword. This profile supports EPT,
 // RDTSCP, VPID, WBINVD exiting, unrestricted guest, INVPCID and
 // XSAVES. In particular, bit 26 (enable user wait and pause) is clear.
 let VMX_SECONDARY_ALLOWED1 : dword = 0x001010EA
+
+// SDM Vol.3C §§29.2.1.2–3. A nonempty MSR list must be 16-byte
+// aligned and the final byte must fit the physical address width.
+val vmx_valid_msr_list : (qword, dword) -> bool
+function vmx_valid_msr_list(addr, count) = {
+  let last : qword = addr + (zero_extend(64, count) << 4) - 1;
+  count == zeros() | (addr[3..0] == 0x0 &
+    (addr | last)[63..sizeof(MAXPHYADDR)] == zeros())
+}
 
 // SDM Vol. 3C §29.2.1. Check the VM-execution, VM-exit and VM-entry controls.
 val check_vmentry_controls : unit -> bool
@@ -69,14 +82,16 @@ function check_vmentry_controls() = {
   let exit_ctl = vmcs.exit_controls;
   let entry_ctl = vmcs.entry_controls;
 
-  // Pin-based controls: bits 1, 2, 4-6 are reserved and must be 0
-  // (simplified — real hardware checks against IA32_VMX_PINBASED_CTLS MSR)
+  if (pin & ~(VMX_PIN_ALLOWED1)) != zeros() |
+     (proc1 & ~(VMX_PRIMARY_ALLOWED1)) != zeros() then return false;
 
   // SDM Vol. 3C §29.2.1.1. Only check secondary controls when
   // activated. Otherwise even reserved bits are ignored.
   if proc1[31] == bitone then {
     let secondary = vmcs.secondary_proc_controls;
-    if (secondary & ~(VMX_SECONDARY_ALLOWED1)) != zeros() then return false;
+    if (secondary & ~(VMX_SECONDARY_ALLOWED1)) != zeros() |
+       (secondary[5] == bitone & vmcs.vpid == 0x0000) |
+       (secondary[7] == bitone & secondary[1] == bitzero) then return false;
     if secondary[1] == bitone & ~(vmx_valid_eptp(vmcs.ept_pointer)) then return false
   };
 
@@ -102,14 +117,21 @@ function check_vmentry_controls() = {
 
   // If "use I/O bitmaps" (bit 25), bitmap addresses must be 4KB-aligned
   if proc1[25] == 0b1 then {
-    if vmcs.io_bitmap_a[11..0] != 0x000 then return false;
-    if vmcs.io_bitmap_b[11..0] != 0x000 then return false
+    let addresses = vmcs.io_bitmap_a | vmcs.io_bitmap_b;
+    if addresses[11..0] != 0x000 |
+       addresses[63..sizeof(MAXPHYADDR)] != zeros() then return false
   };
 
   // If "use MSR bitmaps" (bit 28), bitmap address must be 4KB-aligned
   if proc1[28] == 0b1 then {
-    if vmcs.msr_bitmap[11..0] != 0x000 then return false
+    if vmcs.msr_bitmap[11..0] != 0x000 |
+       vmcs.msr_bitmap[63..sizeof(MAXPHYADDR)] != zeros() then return false
   };
+
+  if ~(vmx_valid_msr_list(vmcs.entry_msr_load_addr, vmcs.entry_msr_load_count) &
+       vmx_valid_msr_list(vmcs.exit_msr_load_addr, vmcs.exit_msr_load_count) &
+       vmx_valid_msr_list(vmcs.exit_msr_store_addr, vmcs.exit_msr_store_count)) then
+    return false;
 
   // VM-entry interruption info: if valid (bit 31), type must be consistent
   if vmcs.entry_interruption_info[31] == 0b1 then {
@@ -566,7 +588,10 @@ function complete_vm_exit(reason, qual) = {
   vmcs.exit_qualification = qual;
   // exit_instr_length is set by the throwing instruction when applicable
 
-  // --- VM-exit MSR store (SDM §28.4.2) ---
+  // VM-exit MSR lists use host physical addresses, outside EPT.
+  ept_active = false;
+
+  // --- VM-exit MSR store (SDM §30.4) ---
   // Save guest MSRs listed in the MSR-store area.
   if unsigned(vmcs.exit_msr_store_count) > 0 then {
     var msr_off : qword = zeros();
@@ -668,7 +693,6 @@ function complete_vm_exit(reason, qual) = {
 
   // --- Return to VMX root operation ---
   in_vmx_non_root = false;
-  ept_active = false;
   // in_vmx_root remains true
 
   // RFLAGS: SDM §28.5.5: "RFLAGS is cleared, except bit 1 (always 1)"

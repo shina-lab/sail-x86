@@ -1009,8 +1009,13 @@ function invalid_memory_type_write(idx, raw) = {
 val msr_unavailable : (dword, bool) -> bool
 function msr_unavailable(idx, writing) = {
   // No MCG_CTL or machine-check banks are advertised in IA32_MCG_CAP.
+  // Vol.3D §§A.3.4, A.11. Tertiary controls and VM functions
+  // have capability MSRs only when their enabling bits exist.
+  let vmx_msr = (idx >=_u 0x00000480 & idx <=_u 0x00000490) |
+                (idx == 0x00000491 & VMX_SECONDARY_ALLOWED1[13] == bitone) |
+                (idx == 0x00000492 & VMX_PRIMARY_ALLOWED1[17] == bitone);
   let read_only = idx == 0x000000FE | idx == 0x00000179 |
-                  (has_vmx & idx >=_u 0x00000480 & idx <=_u 0x00000492);
+                  (has_vmx & vmx_msr);
   let platform = idx == 0x00000010 | idx == 0x00000017 | idx == 0x0000001B |
                  idx == 0x00000034 | idx == 0x00000048 | idx == 0x0000008B |
                  idx == 0x000000CE | idx == 0x00000140 | idx == 0x0000017A |
@@ -1834,8 +1839,8 @@ function dispatch_2byte_gpr(op, pfx) = {
         0xC0000102 => KERNEL_GS_BASE,
         // VMX Capability MSRs (SDM Appendix A) — read-only
         0x00000480 => 0x0098040000000001, // VMX_BASIC: rev=1, size=1024, WB, TRUE controls
-        0x00000481 => 0x0000003F00000016, // VMX_PINBASED_CTLS
-        0x00000482 => 0xFFF9FFFE0401E172, // VMX_PROCBASED_CTLS
+        0x00000481 => VMX_PIN_ALLOWED1 @ 0x00000016, // VMX_PINBASED_CTLS
+        0x00000482 => VMX_PRIMARY_ALLOWED1 @ 0x0401E172, // VMX_PROCBASED_CTLS
         0x00000483 => 0x003FFFFF00036DFF, // VMX_EXIT_CTLS
         0x00000484 => 0x0000F3FF000011FF, // VMX_ENTRY_CTLS
         0x00000485 => 0x0000000000040020, // VMX_MISC: four CR3 targets
@@ -1846,8 +1851,8 @@ function dispatch_2byte_gpr(op, pfx) = {
         0x0000048A => 0x000000000000002C, // VMX_VMCS_ENUM: XSS-exiting bitmap (202CH)
         0x0000048B => VMX_SECONDARY_ALLOWED1 @ 0x00000000, // IA32_VMX_PROCBASED_CTLS2
         0x0000048C => 0x0000000006134141, // VMX_EPT_VPID_CAP: exec-only, 4-level walk, UC, WB, 2MB, 1GB, INVEPT
-        0x0000048D => 0x0000003F00000000, // VMX_TRUE_PINBASED_CTLS
-        0x0000048E => 0xFFF9FFFE04006172, // VMX_TRUE_PROCBASED_CTLS
+        0x0000048D => VMX_PIN_ALLOWED1 @ 0x00000000, // VMX_TRUE_PINBASED_CTLS
+        0x0000048E => VMX_PRIMARY_ALLOWED1 @ 0x04006172, // VMX_TRUE_PROCBASED_CTLS
         0x0000048F => 0x003FFFFF00036DFB, // VMX_TRUE_EXIT_CTLS
         0x00000490 => 0x0000F3FF000011FB, // VMX_TRUE_ENTRY_CTLS
         0x00000491 => 0x0000000000000000, // VMX_VMFUNC: no VM functions
