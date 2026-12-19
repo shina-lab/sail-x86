@@ -116,3 +116,8 @@ set_tests_properties(kvm_check_vm_reuse PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 3
 # checks the complete frames, including both expected values of RF.
 add_test(NAME kvm_gate_rf_observations COMMAND kvm_vm86 --check-gate-rf)
 set_tests_properties(kvm_gate_rf_observations PROPERTIES SKIP_RETURN_CODE 77)
+
+# SDM-790. Compare each implementation to its own observed mask.
+# The direct --gather-mask comparison reports the Xeon discrepancy.
+add_test(NAME kvm_gather_mask_observations COMMAND kvm_harness --check-gather-mask)
+set_tests_properties(kvm_gather_mask_observations PROPERTIES SKIP_RETURN_CODE 77)

@@ -162,10 +162,8 @@ runs with the committed inputs passed on both hosts.
 
 A separate difference remains for VEX VGATHERQPS and VPGATHERQD
 (pp. 5-365 and 5-551). It affects only the unused half **within**
-VL. To reproduce it in the split-page loop, replace the all-ones
-initializer for `n <= i < 2 * n` in the VEX QPS/QD mask with
-`mask(tc, i, i % 2 ? 0x7FFFFFFF00000001ULL : 0x8000000100000001ULL)`.
-The dwords alternate between 80000001H and 7FFFFFFFH.
+VL. The split-page experiment alternated
+80000001H and 7FFFFFFFH in the unused mask dwords.
 
 Zen 4 preserved them and passed 32/32. Xeon returned FFFFFFFFH and
 00000000H in each pair. Sail returned two zeros following the
@@ -185,6 +183,72 @@ unused mask dwords after W changed QQ or QPD to QD or QPS. These
 two exploratory runs are separate from the passing table above.
 The committed template uses in-range inactive addresses at scales
 1 and 4 and a faulting inactive address at scale 8.
+
+### Second pass on VEX mask dwords
+
+The [fault probes](../kvm/kvm-harness.cpp) reuse the split-page
+cases with 7FFFFFFF80000001h in each qword of the unused half of the
+mask. Run both commands from the build directory.
+
+```sh
+kvm/kvm_harness --gather-mask
+kvm/kvm_harness --check-gather-mask
+```
+
+The first uses the usual differential test, including the whole-half
+check and the full register, memory and fault comparison. It reports
+the 32 Intel differences above and returns status 1 on the Xeon.
+The second also runs in CTest as `kvm_gather_mask_observations`.
+It predicts each ZMM1 independently from the input and the position
+of the fault. It checks every bit of that register, the exception
+vector, error code, CR2 and saved IP. It fails when an observation
+changes. Both use the four forms, two modes, two fault positions
+and two register fills. The observations are counted separately
+from the differential suite.
+
+The direct run produced 32/32 matches on AMD and 0/32 on Intel.
+All 32 observations passed on each host. The [comparison unit
+test](../kvm/test-state-compare.cpp) rejects a sign-expanded
+unused half at both widths. It passed on both CPUs, as did all
+1,776 ordinary VSIB gather cases, 908 AVX VEX forms and 1,496
+Scatter cases. These results use the model at `0db7b6e6`.
+
+The pseudocode on SDM pp. 5-367 and 5-553–554 first zeros the mask
+from bit 64 or 128 through MAXVL−1 and then expands the signs of all
+four or eight dwords. The optional clear in the prose concerns the
+whole unused part. Neither section labels individual bits undefined.
+The Xeon result would follow from expanding the original signs through
+VL and deferring the unused-half clear until success. That is still a
+question for Intel. [SDM-790](intel-sdm-issues.md#sdm-790) remains
+open. The APM (Vol. 4 pp. 1167 and 1403) specifies clearing completed
+elements and the mask on success. It does not require the Xeon's
+intermediate mask write. We retain the SDM operation for Intel and
+the existing partial completion rule for AMD.
+
+To separate native execution from KVM, a second experiment ran all
+16 VEX forms in 64-bit user mode. It loaded YMM1 with distinct nonzero
+low bits in every element, set the signs through the faulting element,
+cleared signs of later live elements and enumerated every combination
+of signs in the unused dwords. Each live position faulted in turn.
+The signal handler checked the trap number and advanced RIP past
+the six-byte instruction. After signal return, VMOVDQU saved YMM1.
+The page test used a four- or eight-byte access at the last mapped
+byte or the first protected byte. The noncanonical tests used bit
+63 in a qword index, with RDI or RSP as the base.
+
+| Native fault | QPS/QD cases per host | Xeon differences from SDM operation | Other VEX gather controls per host |
+| --- | ---: | ---: | ---: |
+| #PF | 288 | 264 | 96 |
+| #GP | 144 | 132 | 12 |
+| #SS | 144 | 132 | 12 |
+
+Both hosts completed all 696 trials with the expected trap. On Zen 4
+the completed mask elements cleared and all remaining input bits
+survived. On the Xeon the unused half equaled the expansion of the
+original dword signs in every trial. Only an all-clear sign pattern
+also produced the SDM result for that half. All control masks matched
+the respective models. The native run checked YMM1, while the KVM
+observation checks the full guest-visible ZMM1.
 
 ## Manual cross-checks and runs
 

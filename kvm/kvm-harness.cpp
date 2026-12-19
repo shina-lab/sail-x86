@@ -2284,18 +2284,90 @@ static bool start_vm(KvmVm &vm) {
 // (SKIP_RETURN_CODE in write_ctest_file).
 static constexpr int EXIT_SKIP = 77;
 
+// SDM-790. Reuse the VEX QPS/QD split-page inputs, with noncanonical
+// mask elements in the unused half. --gather-mask runs the unchanged
+// differential. The observation test checks the two masks independently.
+static int run_gather_masks(bool observations) {
+  if (!host_has(feature::AVX2)) return EXIT_SKIP;
+  g_templates = {"kvm-tests-compat-avx.cpp"};
+  Suite suite = build_suite();
+  KvmVm vm;
+  if (!start_vm(vm)) return 1;
+  int total = 0, failed = 0;
+  for (auto &input : suite.tests) {
+    if (!input.gather_half.vex || input.expected_vector != 14) continue;
+    const int n = input.gather_half.vl / 64;
+    for (int q = n / 2; q < n; ++q) input.initial.xmm[1].q[q] = 0x7fffffff80000001ULL;
+    ++total;
+    if (!observations) {
+      if (run_case(vm, input) != CaseResult::Pass) ++failed;
+      continue;
+    }
+    TestCase copy;
+    const TestCase &tc = without_absent_state(input, copy);
+    std::string error = vm.load_test(tc);
+    ArchState hw;
+    FaultInfo hf, sf;
+    MemPages pages;
+    if (!error.empty() || !vm.run_test_any(&hw, &hf, &error)) {
+      fprintf(stderr, "%s: %s\n", tc.name.c_str(), error.c_str());
+      return 1;
+    }
+    ArchState model = run_sail(tc, &pages, &sf, &error);
+    if (!error.empty()) {
+      fprintf(stderr, "%s: %s\n", tc.name.c_str(), error.c_str());
+      return 1;
+    }
+    // With scale 1 the faulting qword index points at the last byte
+    // of the guest. Every previous lane completes and clears its mask.
+    int f = 0;
+    while (f < n && tc.initial.rdi + tc.initial.xmm[2].q[f] != GUEST_MEM_SIZE - 1) ++f;
+    if (f == n) return 1;
+    auto check = [&](const char *name, const ZmmVal &mask, const FaultInfo &fault, bool hardware) {
+      ZmmVal expected = {};
+      if (amd_host()) {
+        expected = tc.initial.xmm[1];
+        for (int i = 0; i < f; ++i) expected.set<u32>(i, 0);
+      } else {
+        // Intel's pseudocode clears from VL/2 up, then expands signs.
+        // The Xeon expands the original signs through VL on a fault.
+        for (int i = f; i < (hardware ? 2 * n : n); ++i) {
+          u64 q = tc.initial.xmm[1].q[i / 2];
+          expected.set<u32>(i, (q >> (32 * (i % 2) + 31)) & 1 ? ~0U : 0);
+        }
+      }
+      bool ok = mask == expected && fault.faulted && fault.vector == 14 &&
+                !fault.error_code && fault.cr2 == GUEST_MEM_SIZE && fault.faulting_rip == CODE_ADDR;
+      fprintf(stderr, "%s %s %s ZMM1[%d:%d]=%016lx expected=%016lx\n", ok ? "PASS" : "FAIL",
+              name, tc.name.c_str(), 32 * n + 63, 32 * n, mask.q[n / 2], expected.q[n / 2]);
+      return ok;
+    };
+    bool ok = check("Sail", model.xmm[1], sf, false);
+    ok &= check("KVM", hw.xmm[1], hf, true);
+    if (!ok) ++failed;
+  }
+  fprintf(stderr, "Gather mask %s: %d cases, %d failed\n",
+          observations ? "observations" : "differential", total, failed);
+  return total != 32 || failed != 0;
+}
+
 static int run_batch(unsigned jobs, bool first_fill_only);
 static int run_cases(const auto &enumerate);
 
 int main(int argc, char **argv) {
   unsigned jobs = 0;
   bool check_kvm = false;
+  bool gather_mask = false, check_mask = false;
   bool first_fill_sources = false;
   for (int i = 1; i < argc; i++) {
     std::string arg = argv[i];
     if (arg == "--host-fingerprint") {
       printf("%016lx\n", host_fingerprint());
       return 0;
+    } else if (arg == "--gather-mask" || arg == "--check-gather-mask") {
+      if (argc != 2) return 2;
+      gather_mask = true;
+      check_mask = arg == "--check-gather-mask";
     } else if (arg == "--check-kvm") {
       check_kvm = true;
     } else if (arg.starts_with("--category=")) {
@@ -2345,6 +2417,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "KVM is not available (/dev/kvm): nothing to run\n");
     return EXIT_SKIP;
   }
+  if (gather_mask) return run_gather_masks(check_mask);
   if (check_kvm) {
     fprintf(stderr, "KVM is available, but the ctest entries were written without it: "
             "run ctest again to write them for this host\n");

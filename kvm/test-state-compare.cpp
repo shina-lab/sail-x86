@@ -68,6 +68,20 @@ int main() {
     tc.gather_half.vex = false;
     a.xmm[1].q[2] = a.xmm[1].q[3] = 0;
     expect(tc.check_gather_half(a, b) && !a.compare(b), "EVEX only permits the destination clear");
+
+    // SDM-790. The Xeon's sign-expanded mask is neither the input
+    // nor a full clear. Keep reporting it in the raw differential.
+    for (int vl : {128, 256}) {
+      tc.gather_half = {vl, true};
+      for (int q = vl / 128; q < vl / 64; ++q)
+        tc.initial.xmm[1].q[q] = 0x7fffffff80000001ULL;
+      a = b = tc.initial;
+      for (int q = vl / 128; q < vl / 64; ++q) {
+        a.xmm[1].q[q] = 0xffffffff;
+        b.xmm[1].q[q] = 0;
+      }
+      expect(!tc.check_gather_half(a, b), "sign expansion of unused dwords stays visible");
+    }
   }
 
   {
