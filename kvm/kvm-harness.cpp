@@ -681,7 +681,21 @@ struct KvmVm {
     return ioctl(vcpu_fd, KVM_SET_XCRS, &xcrs) == 0;
   }
 
-  // The VM's long-mode setup.  False, with a message, if KVM rejects it.
+  // A far transfer may have left a nonzero base or a small limit in
+  // the CS descriptor cache. Restore the whole segment on every run.
+  static void reset_cs(kvm_segment &cs, bool compat) {
+    cs = {};
+    cs.limit = 0xFFFFFFFF;
+    cs.selector = compat ? 0x48 : 0x08;
+    cs.type = 0xA;
+    cs.present = 1;
+    cs.s = 1;
+    cs.l = !compat;
+    cs.db = compat;
+    cs.g = 1;
+  }
+
+  // The VM's long-mode setup. False, with a message, if KVM rejects it.
   bool setup_long_mode() {
     memset(guest_mem, 0, GUEST_MEM_SIZE);
     // The guest cannot reach its page tables, below CODE_ADDR, so they are
@@ -706,16 +720,7 @@ struct KvmVm {
     sregs.idt.base = IDT_ADDR;
     sregs.idt.limit = 32 * 16 - 1;
 
-    // Code segment
-    sregs.cs = {};
-    sregs.cs.base = 0;
-    sregs.cs.limit = 0xFFFFFFFF;
-    sregs.cs.selector = 0x08;
-    sregs.cs.type = 0xA;
-    sregs.cs.present = 1;
-    sregs.cs.s = 1;
-    sregs.cs.l = 1;
-    sregs.cs.g = 1;
+    reset_cs(sregs.cs, false);
 
     // Data segments
     auto setup_ds = [](struct kvm_segment &seg) {
@@ -790,16 +795,7 @@ struct KvmVm {
     // guest's CR8 write in the VMCB, which this does not reach, so a
     // template that writes CR8 restores 0 itself.
     sregs_tmp.cr8 = 0;
-    // Set CS based on processor mode
-    if (tc.compat_mode) {
-      sregs_tmp.cs.selector = 0x48;
-      sregs_tmp.cs.l = 0;   // Not 64-bit
-      sregs_tmp.cs.db = 1;  // 32-bit default operand/address size
-    } else {
-      sregs_tmp.cs.selector = 0x08;
-      sregs_tmp.cs.l = 1;   // 64-bit
-      sregs_tmp.cs.db = 0;
-    }
+    reset_cs(sregs_tmp.cs, tc.compat_mode);
     // Restore SS and the data segments to the flat kernel data segment
     // (a previous test may have changed them: IRET to user mode sets
     // SS.DPL=3, and segment-load tests leave DS/ES modified — visible to
