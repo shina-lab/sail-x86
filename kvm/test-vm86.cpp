@@ -319,8 +319,54 @@ public:
   }
 };
 
+// INT3 captures FLAGS in the monitor frame and the live state. Where an
+// instruction leaves flags undefined, clear just those bits in the guest
+// before INT3. Both complete frames and all registers are still compared.
+static void clear_undefined_flags(Test &t, u16 bits) {
+  assert(!(bits & ~ARITH));
+  u16 keep = ~bits;
+  t.code.insert(t.code.end(), {
+      0x55, 0x9c, 0x89, 0xe5,                  // push bp; pushf; mov bp,sp
+      0x81, 0x66, 0, u8(keep), u8(keep >> 8),  // and word [bp],keep
+      0x9d, 0x5d});                            // popf; pop bp
+}
+
+static void add_arithmetic_tests(std::vector<Test> &ts) {
+  // Both entries use a 16-bit code segment. The two background fills
+  // exercise both values of the input AF, CF and OF in the IRETD frame.
+  for (bool vm86 : {true, false}) {
+    auto add = [&](const char *name, Bytes code, u16 undefined = 0) {
+      Test t{std::string(vm86 ? "vm86 " : "protected16 ") + name, std::move(code)};
+      if (!vm86) {
+        t.flags &= ~VM_FLAG;
+        t.vm86_frame = false;
+      }
+      if (undefined) clear_undefined_flags(t, undefined);
+      ts.push_back(std::move(t));
+    };
+    // AX adjustments can carry or borrow across bit 7. Only CF and AF
+    // are defined for AAA/AAS and only SF, ZF and PF for AAD/AAM.
+    add("aaa", {0xb8,0xfa,0x4a, 0x37}, 0x8c4);
+    add("aas", {0xb8,0x03,0x4a, 0x3f}, 0x8c4);
+    add("aad 16", {0xb8,0x04,0x0a, 0xd5,0x10}, 0x811);
+    add("aam 16", {0xb8,0xa4,0xff, 0xd4,0x10}, 0x811);
+    add("aam 0 #DE", {0xb8,0xa4,0xff, 0xd4,0x00});
+    ts.back().vector = 0;
+
+    add("adc ax,0", {0xb8,0xff,0xff, 0x15,0,0});
+    add("add eax,1", {0x66,0xb8,0xff,0xff,0xff,0x7f, 0x66,0x83,0xc0,1});
+    add("and ax,8000h", {0xb8,0x5a,0xa5, 0x25,0,0x80}, 0x10);
+    // Mandatory 66 and F3 both select a 32-bit operation even with CS.D=0.
+    for (u8 prefix : {0x66, 0xf3})
+      add(prefix == 0x66 ? "adcx eax,ecx" : "adox eax,ecx",
+          {0x66,0xb8,0xff,0xff,0xff,0xff, 0x66,0xb9,0,0,0,0,
+           prefix,0x0f,0x38,0xf6,0xc1});
+  }
+}
+
 static std::vector<Test> tests() {
   std::vector<Test> ts;
+  add_arithmetic_tests(ts);
   ts.push_back({"nop", {0x90}});
   // Distinguish the interrupted ESP from the TSS's ESP0. Both AMD and
   // Intel preserve ESP[31:16] when the monitor stack has SS.B clear.
@@ -372,16 +418,8 @@ static std::vector<Test> tests() {
     if (wide) t.code.push_back(0x66);
     t.code.insert(t.code.end(), {0x0f, op, u8(memory ? 0x15 : 0xd0)});
     if (!(op & 1)) t.code.push_back(count);
-    // INT3 captures FLAGS on the monitor stack as well as in the live
-    // state. Clear only undefined AF and (above one bit) OF in both
-    // copies. At masked zero compare the original flags directly.
-    if (unsigned n = count % 32) {
-      u16 keep = n == 1 ? 0xffef : 0xf7ef;
-      t.code.insert(t.code.end(), {
-          0x55, 0x9c, 0x89, 0xe5,                  // push bp; pushf; mov bp,sp
-          0x81, 0x66, 0, u8(keep), u8(keep >> 8),  // and word [bp],keep
-          0x9d, 0x5d});                            // popf; pop bp
-    }
+    // AF and (above one bit) OF are undefined for a nonzero count.
+    if (unsigned n = count % 32) clear_undefined_flags(t, n == 1 ? 0x10 : 0x810);
     t.patches.push_back({0x50200, {1,0x80,0x34,0x12,0x55,0x66,0x77,0x88}});
     ts.push_back(t);
   }
