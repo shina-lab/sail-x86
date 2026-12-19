@@ -4,6 +4,51 @@
 #include "packed-select.h"
 #include "packed-arithmetic.h"
 
+// The two flag tests are asymmetric. Exercise all four combinations
+// of ZF and CF using bits in the last qword, including a non-sign bit.
+static void add_ptest_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) for (int form : {0, 1, 2}) {
+    bool legacy = form == 0;
+    if (!host_has(legacy ? feature::SSE4_1 : feature::AVX)) continue;
+    int bytes = form == 2 ? 32 : 16;
+    std::vector<u8> prefix = legacy ? std::vector<u8>{0x66,0x0F,0x38,0x17}
+                                    : std::vector<u8>{0xC4,0xE2,u8(form == 1 ? 0x79 : 0xFD),0x17};
+    auto add = [&](std::string name, u8 modrm, u64 addr, int fault = -1) -> TestCase & {
+      TestCase t{std::format("{} {}{} {}", compat ? 32 : 64, legacy ? "ptest" : "vptest",
+                             bytes * 8, name), "Packed bit tests", prefix};
+      t.code.push_back(modrm);
+      t.initial.rdi = addr;
+      t.initial.mxcsr = 4;
+      t.compat_mode = compat;
+      t.enable_paging = true;
+      t.expect_fault = fault >= 0;
+      t.expected_vector = fault;
+      return tests.emplace_back(std::move(t));
+    };
+    for (bool mem : {false, true}) for (int set : {0, 1, 2, 3}) {
+      auto &t = add(std::format("{} bits={}", mem ? "mem" : "reg", set), mem ? 7 : 0xC2, DATA_ADDR);
+      ZmmVal b{};
+      t.initial.xmm[0].q[bytes / 8 - 1] = 1;
+      b.q[bytes / 8 - 1] = (set & 1) | (u64(set >> 1) << 63);
+      if (mem) {
+        t.init_data.resize(bytes);
+        memcpy(t.init_data.data(), b.q, bytes);
+      } else t.initial.xmm[2] = b;
+    }
+    add("same register", 0xC0, 0);
+    add("unaligned", 7, DATA_ADDR + 1, legacy ? 13 : -1);
+    add("last vector", 7, GUEST_MEM_SIZE - bytes);
+    add("missing page", 7, GUEST_MEM_SIZE, 14);
+    if (!legacy) {
+      add("split", 7, GUEST_MEM_SIZE - bytes + 1, 14);
+      add("reserved vvvv", 7, GUEST_MEM_SIZE, 6).code[2] &= ~8;
+    } else {
+      auto &code = add("lock", 7, GUEST_MEM_SIZE, 6).code;
+      code.insert(code.begin(), 0xF0);
+    }
+  }
+}
+
 // SDM Type E4NF for packs, E4 for element-wise operations. Compare
 // both sides of the page boundary with identical mask bits.
 static void add_packed_arithmetic_tests(std::vector<TestCase> &tests) {
@@ -645,6 +690,7 @@ static void add_shuffle_tests(std::vector<TestCase> &tests) {
 void add_avx_int_tests(std::vector<TestCase> &tests) {
   add_shuffle_tests(tests);
   add_packed_arithmetic_tests(tests);
+  add_ptest_tests(tests);
   add_horizontal_int_tests(tests);
   add_packed_select_tests(tests);
   add_pmul_tests(tests);
