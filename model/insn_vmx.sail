@@ -1,6 +1,6 @@
 // x86-64 — VMX Instruction Implementations
 //
-// SDM Vol.3C Chapter 31: VMX Instructions.
+// SDM Vol.3C Chapter 33: VMX Instructions.
 // VMXON, VMXOFF, VMPTRLD, VMPTRST, VMCLEAR, VMREAD, VMWRITE,
 // VMLAUNCH, VMRESUME, VMCALL.
 
@@ -10,17 +10,31 @@
 // Common VMX instruction checks
 // =========================================================================
 
-// Check common preconditions for VMX instructions (other than VMXON).
-// SDM §31.2: #UD if not in VMX operation, #GP(0) if CPL > 0.
-// In VMX non-root, VMX instructions cause unconditional VM exit.
-val vmx_check_preconditions : unit -> unit
-function vmx_check_preconditions() = {
-  if ~(in_vmx_root) & ~(in_vmx_non_root) then raise_UD();
+// Vol.3C Ch.33. Mode restrictions precede non-root exits, which precede
+// the privilege check. VMCALL exits even from a virtual-8086 guest.
+val vmx_check_mode : dword -> unit
+function vmx_check_mode(reason) = {
+  if reason == VMEXIT_VMXON then {
+    if ~(has_vmx) | CR4[13] == bitzero then raise_UD()
+  } else if ~(in_vmx_root | in_vmx_non_root) then raise_UD();
+  if CR0[0] == bitzero | cur_mode == Virtual8086Mode |
+     cur_mode == CompatibilityMode then raise_UD()
+}
+
+val vmx_check_preconditions : dword -> unit
+function vmx_check_preconditions(reason) = {
+  vmx_check_mode(reason);
+  vmx_exit_vmx_insn(reason);
   if cur_cpl != 0 then raise_GP0()
 }
 
+// IA32_VMX_BASIC[48] is clear. Use the CPUID physical address width.
+val vmx_valid_region : qword -> bool
+function vmx_valid_region(pa) =
+  pa[11..0] == 0x000 & pa[63..sizeof(MAXPHYADDR)] == zeros()
+
 // =========================================================================
-// VMXON — Enter VMX Operation (SDM Vol.3C §24.11.5, §31.2.1)
+// VMXON — Enter VMX Operation (SDM Vol.3C p.33-28)
 //
 // Encoding: F3 0F C7 /6 mem
 // Operand: m64 containing physical address of VMXON region.
@@ -29,17 +43,13 @@ function vmx_check_preconditions() = {
 //         IA32_FEATURE_CONTROL (simplified), VMXON region revision ID.
 // =========================================================================
 
-val exec_vmxon : qword -> unit
+val exec_vmxon : MemRef -> unit
 function exec_vmxon(addr) = {
-  if cur_mode == Virtual8086Mode then raise_UD();
-  // #GP(0) if CPL != 0
-  if cur_cpl != 0 then raise_GP0();
-
-  // #UD if CR4.VMXE (bit 13) is not set
-  if CR4[13] == 0b0 then raise_UD();
-
-  // #GP(0) if not in protected mode (CR0.PE must be set)
-  if CR0[0] == 0b0 then raise_GP0();
+  vmx_check_preconditions(VMEXIT_VMXON);
+  if in_vmx_root then {
+    vmx_fail(VMXERR_VMXON_IN_ROOT);
+    return ()
+  };
 
   // IA32_FEATURE_CONTROL checks (SDM §24.11.5):
   // Lock bit (bit 0) must be set, and VMX-outside-SMX (bit 2) must be enabled.
@@ -59,24 +69,17 @@ function exec_vmxon(addr) = {
   if (CR4 & cr4_fixed0) != cr4_fixed0 then raise_GP0();
   if (CR4 & cr4_fixed1) != CR4 then raise_GP0();
 
-  // Already in VMX operation? VMfailValid if in root, #GP if in non-root.
-  if in_vmx_root then {
-    vmx_fail_valid(VMXERR_VMXON_IN_ROOT);
-    return ()
-  };
-
   // Read the 64-bit physical address from the operand memory location
   let vmxon_pa : qword = read_mem(addr);
 
-  // Check alignment: VMXON region must be 4KB-aligned
-  if vmxon_pa[11..0] != 0x000 then {
+  if ~(vmx_valid_region(vmxon_pa)) then {
     vmx_fail_invalid();
     return ()
   };
 
   // Check revision ID at the VMXON region
   let rev_id : dword = phys_read(32, vmxon_pa);
-  if rev_id[30..0] != VMCS_REVISION_ID[30..0] then {
+  if rev_id != VMCS_REVISION_ID then {
     vmx_fail_invalid();
     return ()
   };
@@ -91,20 +94,14 @@ function exec_vmxon(addr) = {
 }
 
 // =========================================================================
-// VMXOFF — Leave VMX Operation (SDM Vol.3C §31.2.2)
+// VMXOFF — Leave VMX Operation (SDM Vol.3C p.33-26)
 //
 // Encoding: 0F 01 C4
 // =========================================================================
 
 val exec_vmxoff : unit -> unit
 function exec_vmxoff() = {
-  vmx_check_preconditions();
-
-  // Must be in VMX root operation
-  if ~(in_vmx_root) then {
-    vmx_fail_invalid();
-    return ()
-  };
+  vmx_check_preconditions(VMEXIT_VMXOFF);
 
   in_vmx_root = false;
   in_vmx_non_root = false;
@@ -115,7 +112,7 @@ function exec_vmxoff() = {
 }
 
 // =========================================================================
-// VMPTRLD — Load Pointer to VMCS (SDM Vol.3C §31.2.3.1)
+// VMPTRLD — Load Pointer to VMCS (SDM Vol.3C p.33-17)
 //
 // Encoding: NP 0F C7 /6 mem
 // Operand: m64 containing physical address of VMCS region.
@@ -123,28 +120,27 @@ function exec_vmxoff() = {
 // Loads the specified VMCS as the current VMCS. Deserializes from memory.
 // =========================================================================
 
-val exec_vmptrld : qword -> unit
+val exec_vmptrld : MemRef -> unit
 function exec_vmptrld(addr) = {
-  vmx_check_preconditions();
+  vmx_check_preconditions(VMEXIT_VMPTRLD);
 
   let new_vmcs_pa : qword = read_mem(addr);
 
-  // Check 4KB alignment
-  if new_vmcs_pa[11..0] != 0x000 then {
-    vmx_fail_valid(VMXERR_VMPTRLD_INVALID_ADDR);
+  if ~(vmx_valid_region(new_vmcs_pa)) then {
+    vmx_fail(VMXERR_VMPTRLD_INVALID_ADDR);
     return ()
   };
 
   // Cannot VMPTRLD the VMXON region
   if new_vmcs_pa == vmxon_region_pa then {
-    vmx_fail_valid(VMXERR_VMPTRLD_VMXON_PTR);
+    vmx_fail(VMXERR_VMPTRLD_VMXON_PTR);
     return ()
   };
 
-  // Check revision ID
+  // IA32_VMX_PROCBASED_CTLS2 disallows VMCS shadowing (bit 31).
   let rev_id : dword = phys_read(32, new_vmcs_pa);
-  if rev_id[30..0] != VMCS_REVISION_ID[30..0] then {
-    vmx_fail_valid(VMXERR_VMPTRLD_WRONG_REV);
+  if rev_id != VMCS_REVISION_ID then {
+    vmx_fail(VMXERR_VMPTRLD_WRONG_REV);
     return ()
   };
 
@@ -162,7 +158,7 @@ function exec_vmptrld(addr) = {
 }
 
 // =========================================================================
-// VMCLEAR — Clear VMCS (SDM Vol.3C §31.2.3.2)
+// VMCLEAR — Clear VMCS (SDM Vol.3C p.33-11)
 //
 // Encoding: 66 0F C7 /6 mem
 // Operand: m64 containing physical address of VMCS region.
@@ -171,21 +167,20 @@ function exec_vmptrld(addr) = {
 // If the operand is the current VMCS, also invalidates vmcs_ptr.
 // =========================================================================
 
-val exec_vmclear : qword -> unit
+val exec_vmclear : MemRef -> unit
 function exec_vmclear(addr) = {
-  vmx_check_preconditions();
+  vmx_check_preconditions(VMEXIT_VMCLEAR);
 
   let clear_pa : qword = read_mem(addr);
 
-  // Check 4KB alignment
-  if clear_pa[11..0] != 0x000 then {
-    vmx_fail_valid(VMXERR_VMCLEAR_INVALID_ADDR);
+  if ~(vmx_valid_region(clear_pa)) then {
+    vmx_fail(VMXERR_VMCLEAR_INVALID_ADDR);
     return ()
   };
 
   // Cannot VMCLEAR the VMXON region
   if clear_pa == vmxon_region_pa then {
-    vmx_fail_valid(VMXERR_VMCLEAR_VMXON_PTR);
+    vmx_fail(VMXERR_VMCLEAR_VMXON_PTR);
     return ()
   };
 
@@ -212,7 +207,7 @@ function exec_vmclear(addr) = {
 }
 
 // =========================================================================
-// VMPTRST — Store Pointer to VMCS (SDM Vol.3C §31.2.3.3)
+// VMPTRST — Store Pointer to VMCS (SDM Vol.3C p.33-19)
 //
 // Encoding: 0F C7 /7 mem
 // Operand: m64 destination for the current VMCS pointer.
@@ -221,9 +216,9 @@ function exec_vmclear(addr) = {
 // If no current VMCS, stores FFFFFFFFFFFFFFFF.
 // =========================================================================
 
-val exec_vmptrst : qword -> unit
+val exec_vmptrst : MemRef -> unit
 function exec_vmptrst(addr) = {
-  vmx_check_preconditions();
+  vmx_check_preconditions(VMEXIT_VMPTRST);
 
   let result : qword = match vmcs_ptr {
     Some(pa) => pa,
@@ -235,7 +230,7 @@ function exec_vmptrst(addr) = {
 }
 
 // =========================================================================
-// VMREAD — Read Field from VMCS (SDM Vol.3C §31.2.4)
+// VMREAD — Read Field from VMCS (SDM Vol.3C p.33-21)
 //
 // Encoding: 0F 78 (modrm)
 // Operands: reg/m64 destination, reg source (field encoding in source).
@@ -244,7 +239,7 @@ function exec_vmptrst(addr) = {
 
 val exec_vmread : (Prefixes, RM, gpr_idx) -> unit
 function exec_vmread(_, dest, src_reg) = {
-  vmx_check_preconditions();
+  vmx_check_preconditions(VMEXIT_VMREAD);
 
   // Must have a current VMCS
   match vmcs_ptr {
@@ -267,7 +262,7 @@ function exec_vmread(_, dest, src_reg) = {
 }
 
 // =========================================================================
-// VMWRITE — Write Field to VMCS (SDM Vol.3C §31.2.5)
+// VMWRITE — Write Field to VMCS (SDM Vol.3C p.33-24)
 //
 // Encoding: 0F 79 (modrm)
 // Operands: reg source (field encoding), reg/m64 source (value).
@@ -276,7 +271,7 @@ function exec_vmread(_, dest, src_reg) = {
 
 val exec_vmwrite : (Prefixes, RM, gpr_idx) -> unit
 function exec_vmwrite(_, src, reg) = {
-  vmx_check_preconditions();
+  vmx_check_preconditions(VMEXIT_VMWRITE);
 
   // Must have a current VMCS
   match vmcs_ptr {
@@ -303,7 +298,7 @@ function exec_vmwrite(_, src, reg) = {
 }
 
 // =========================================================================
-// VMLAUNCH — Launch Virtual Machine (SDM Vol.3C §31.2.7)
+// VMLAUNCH — Launch Virtual Machine (SDM Vol.3C p.33-15)
 //
 // Encoding: 0F 01 C2
 // Requires current VMCS with launch_state = "clear" (0).
@@ -312,10 +307,7 @@ function exec_vmwrite(_, src, reg) = {
 
 val exec_vmlaunch : unit -> unit
 function exec_vmlaunch() = {
-  vmx_check_preconditions();
-
-  // Must be in VMX root
-  if ~(in_vmx_root) then { vmx_fail_invalid(); return () };
+  vmx_check_preconditions(VMEXIT_VMLAUNCH);
 
   // Must have a current VMCS
   match vmcs_ptr {
@@ -327,7 +319,7 @@ function exec_vmlaunch() = {
 }
 
 // =========================================================================
-// VMRESUME — Resume Virtual Machine (SDM Vol.3C §31.2.7)
+// VMRESUME — Resume Virtual Machine (SDM Vol.3C p.33-15)
 //
 // Encoding: 0F 01 C3
 // Requires current VMCS with launch_state = "launched" (1).
@@ -335,9 +327,7 @@ function exec_vmlaunch() = {
 
 val exec_vmresume : unit -> unit
 function exec_vmresume() = {
-  vmx_check_preconditions();
-
-  if ~(in_vmx_root) then { vmx_fail_invalid(); return () };
+  vmx_check_preconditions(VMEXIT_VMRESUME);
 
   match vmcs_ptr {
     None() => { vmx_fail_invalid(); return () },
@@ -348,23 +338,17 @@ function exec_vmresume() = {
 }
 
 // =========================================================================
-// VMCALL — Call to VM Monitor (SDM Vol.3C §31.2.6)
+// VMCALL — Call to VM Monitor (SDM Vol.3C p.33-9)
 //
 // Encoding: 0F 01 C1
-// In VMX root: #UD (simplified; full behavior requires dual-monitor).
+// In VMX root: VMfail without dual-monitor treatment.
 // In VMX non-root: unconditional VM exit with reason VMEXIT_VMCALL.
 // =========================================================================
 
 val exec_vmcall : unit -> unit
 function exec_vmcall() = {
-  if ~(in_vmx_root) & ~(in_vmx_non_root) then raise_UD();
+  vmx_exit_vmx_insn(VMEXIT_VMCALL);
+  vmx_check_mode(VMEXIT_VMCALL);
   if cur_cpl != 0 then raise_GP0();
-
-  if in_vmx_non_root then {
-    vmcs.exit_instr_length = (decode_pos - insn_start)[31..0];
-    throw VMExit(VMEXIT_VMCALL, 0x0000000000000000)
-  };
-
-  // In VMX root without dual-monitor treatment: VMfailValid
-  vmx_fail_valid(VMXERR_VMCALL_IN_ROOT)
+  vmx_fail(VMXERR_VMCALL_IN_ROOT)
 }

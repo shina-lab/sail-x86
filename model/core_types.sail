@@ -8,6 +8,10 @@ type operand_size = {8, 16, 32, 64}
 // Address sizes for memory operands.
 type address_size = {16, 32, 64}
 
+// The physical address width advertised by CPUID.80000008H:EAX[7:0].
+// MOV to CR3 checks this same limit before changing the page table.
+type MAXPHYADDR = 39
+
 // Processor operating modes.
 enum ProcessorMode = {
   RealMode,

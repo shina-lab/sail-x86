@@ -9,7 +9,7 @@
 // save/restore.
 
 // =========================================================================
-// VMfail result helpers (SDM Vol.3C §31.2)
+// VMfail result helpers (SDM Vol.3C §33.2)
 //
 // VMX instructions set RFLAGS to indicate success/failure:
 //   VMsucceed:     CF=0, PF=0, AF=0, ZF=0, SF=0, OF=0
@@ -31,6 +31,15 @@ function vmx_fail_valid(error_number) = {
 val vmx_fail_invalid : unit -> unit
 function vmx_fail_invalid() = {
   CF = 0b1; PF = 0b0; AF = 0b0; ZF = 0b0; SF = 0b0; OF = 0b0
+}
+
+// =========================================================================
+// VMfail selects the status flag according to whether a current VMCS
+// exists. Only VMfailValid updates the VM-instruction error field.
+val vmx_fail : dword -> unit
+function vmx_fail(error_number) = match vmcs_ptr {
+  None() => vmx_fail_invalid(),
+  Some(_) => vmx_fail_valid(error_number),
 }
 
 // =========================================================================
@@ -251,6 +260,12 @@ function check_vmentry_host_state() = {
 
 val vm_entry : bool -> unit
 function vm_entry(is_launch) = {
+  // SDM Vol.3C p.33-15. Check MOV/POP SS blocking before launch state.
+  if ss_shadow == 1 then {
+    vmx_fail_valid(VMXERR_VMENTRY_MOV_SS);
+    return ()
+  };
+
   // Check launch state
   if is_launch then {
     if vmcs.launch_state != 0x00000000 then {
@@ -685,7 +700,7 @@ function vmx_exit_xsetbv() = {
   }
 }
 
-// VMX instructions in non-root cause unconditional VM exit (SDM §26.1.2).
+// Unconditional VM exits in non-root operation (SDM §28.1.2).
 val vmx_exit_vmx_insn : dword -> unit
 function vmx_exit_vmx_insn(reason) = {
   if in_vmx_non_root then {

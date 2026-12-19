@@ -9,6 +9,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 // Memory layout
 static constexpr u64 CODE_ADDR     = 0x100000;  // 1MB
@@ -766,12 +767,12 @@ TEST(vmxon_feature_control_locked) {
 }
 
 // =========================================================================
-// Test: VMXON fails (#GP) when CR0 misses PE (bit 0)
+// Test: VMXON fails (#GP) when CR0 misses NE (bit 5)
 // =========================================================================
 TEST(vmxon_cr0_fixed_bits) {
   x86::Model model;
   init_vmx_model(model);
-  model.zCR0 &= ~(1UL << 0);  // Clear PE
+  model.zCR0 &= ~(1UL << 5);  // Clear NE
 
   model.phys_mem.write64(DATA_ADDR, VMXON_REGION);
   u8 code[] = {
@@ -1497,9 +1498,112 @@ TEST(vm86_guest_segment_checks) {
   model.model_fini();
 }
 
+// Use one step so a following HLT cannot obscure faults or privilege checks.
+static int run_one(x86::Model &m, std::initializer_list<u8> op) {
+  m.zsystem_state = x86::zSysRunning;
+  return run_code(m, CODE_ADDR, op.begin(), op.size(), 1);
+}
+
+// SDM Vol.3C §§33.2–33.3. A VMfail result needs a current VMCS
+// before it can set ZF and record an instruction error.
+TEST(vmx_region_errors) {
+  x86::Model m;
+  init_vmx_model(m);
+  m.zGPR.data[7] = DATA_ADDR;
+  auto vmxon = [&] { return run_one(m, {0xf3,0x0f,0xc7,0x37}); }; // [rdi]
+  auto load = [&] { return run_one(m, {0x0f,0xc7,0x37}); };
+  auto clear = [&] { return run_one(m, {0x66,0x0f,0xc7,0x37}); };
+  auto store = [&] { return run_one(m, {0x0f,0xc7,0x3f}); };
+  m.phys_mem.write64(DATA_ADDR, VMXON_REGION);
+  m.phys_mem.write32(VMXON_REGION, 0x80000001);
+  ASSERT_EQ(vmxon(), RUN_OK);
+  ASSERT_TRUE(!m.zin_vmx_root && m.zCF && !m.zZF);
+  m.phys_mem.write32(VMXON_REGION, 1);
+  ASSERT_EQ(vmxon(), RUN_OK);
+  ASSERT_TRUE(m.zin_vmx_root && !m.zCF && !m.zZF);
+  m.zvmcs.zvm_instruction_error = 99;
+  ASSERT_EQ(vmxon(), RUN_OK);
+  ASSERT_TRUE(m.zCF && !m.zZF);
+  ASSERT_EQ(load(), RUN_OK); // VMXON region
+  ASSERT_TRUE(m.zCF && !m.zZF);
+  ASSERT_EQ(clear(), RUN_OK);
+  ASSERT_TRUE(m.zCF && !m.zZF);
+  ASSERT_EQ(run_one(m, {0x0f,0x01,0xc1}), RUN_OK); // VMCALL
+  ASSERT_TRUE(m.zCF && !m.zZF);
+  ASSERT_EQ(m.zvmcs.zvm_instruction_error, 99);
+  ASSERT_EQ(store(), RUN_OK);
+  ASSERT_EQ(m.phys_mem.read64(DATA_ADDR), ~0UL);
+
+  m.phys_mem.write64(DATA_ADDR, VMCS_REGION);
+  ASSERT_EQ(clear(), RUN_OK);
+  ASSERT_EQ(load(), RUN_OK);
+  ASSERT_TRUE(!m.zCF && !m.zZF);
+  ASSERT_EQ(vmxon(), RUN_OK);
+  ASSERT_TRUE(!m.zCF && m.zZF);
+  ASSERT_EQ(m.zvmcs.zvm_instruction_error, 15);
+  m.phys_mem.write64(DATA_ADDR, 1UL << 39); // MAXPHYADDR
+  ASSERT_EQ(clear(), RUN_OK);
+  ASSERT_EQ(m.zvmcs.zvm_instruction_error, 2);
+  ASSERT_EQ(load(), RUN_OK);
+  ASSERT_EQ(m.zvmcs.zvm_instruction_error, 9);
+  m.phys_mem.write64(DATA_ADDR, VMCS_REGION + 0x3000);
+  m.phys_mem.write32(VMCS_REGION + 0x3000, 0x80000001);
+  ASSERT_EQ(load(), RUN_OK);
+  ASSERT_EQ(m.zvmcs.zvm_instruction_error, 11);
+  ASSERT_EQ(store(), RUN_OK);
+  ASSERT_EQ(m.phys_mem.read64(DATA_ADDR), VMCS_REGION);
+  ASSERT_EQ(clear(), RUN_OK);
+  ASSERT_EQ(store(), RUN_OK);
+  ASSERT_EQ(m.phys_mem.read64(DATA_ADDR), ~0UL);
+  m.model_fini();
+}
+
+TEST(vmx_precedence) {
+  for (int i = 0; i < 6; i++) {
+    x86::Model m;
+    init_vmx_model(m);
+    m.zcur_cpl = 3;
+    for (int p : {0x1000,0x2000,0x3000})
+      m.phys_mem.write64(p, m.phys_mem.read64(p) | 4);
+    m.zGPR.data[7] = 1UL << 60;
+    if (i == 0) m.zCR0 &= ~1UL;
+    if (i == 1) m.zCR4 &= ~(1UL << 13);
+    if (i == 2) m.zcur_mode = x86::zCompatibilityMode;
+    if (i == 3) m.zhas_vmx = false;
+    int result = i < 4 ? run_one(m, {0xf3,0x0f,0xc7,0x37}) : // VMXON
+                 i == 4 ? run_one(m, {0x0f,0xc7,0x3f}) :      // VMPTRST
+                          run_one(m, {0x0f,0x01,0xd4});       // VMFUNC
+    ASSERT_EQ(result, RUN_FAULTED);
+    ASSERT_EQ(m.zfault_vector, 6);
+    m.model_fini();
+  }
+}
+
+TEST(vmentry_blocking) {
+  x86::Model m;
+  init_vmx_model(m);
+  const u8 cpuid[] = {0x0f,0xa2};
+  setup_guest_vmcs(m, cpuid, sizeof(cpuid));
+  m.zss_shadow = 1;
+  ASSERT_EQ(run_one(m, {0x0f,0x01,0xc3}), RUN_OK); // VMRESUME
+  ASSERT_EQ(m.zvmcs.zvm_instruction_error, 26);
+  ASSERT_EQ(run_one(m, {0x0f,0x01,0xc3}), RUN_OK);
+  ASSERT_EQ(m.zvmcs.zvm_instruction_error, 5);
+  m.zvmcs.zlaunch_state = 1;
+  m.zss_shadow = 1;
+  ASSERT_EQ(run_one(m, {0x0f,0x01,0xc2}), RUN_OK); // VMLAUNCH
+  ASSERT_EQ(m.zvmcs.zvm_instruction_error, 26);
+  ASSERT_EQ(run_one(m, {0x0f,0x01,0xc2}), RUN_OK);
+  ASSERT_EQ(m.zvmcs.zvm_instruction_error, 4);
+  m.model_fini();
+}
+
 int main() {
   printf("VMX tests:\n");
   run_test_vmxon_basic();
+  run_test_vmx_region_errors();
+  run_test_vmx_precedence();
+  run_test_vmentry_blocking();
   run_test_vmxon_no_vmxe();
   run_test_vmcs_write_read();
   run_test_vmlaunch_cpuid_exit();

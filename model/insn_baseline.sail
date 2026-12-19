@@ -3,10 +3,6 @@
 // CMOVcc, Jcc, SETcc, BT/BTS/BTR/BTC, SHLD/SHRD, IMUL, MOVZX/MOVSX,
 // BSF/BSR, POPCNT, CMPXCHG, XADD, BSWAP, CPUID, RDTSC, and more.
 
-// The physical address width advertised by CPUID.80000008H:EAX[7:0].
-// MOV to CR3 checks this same limit before changing the page table.
-type MAXPHYADDR = 39
-
 // SDM Vol.3B §20.2.3 sets RTM on debug exceptions outside a
 // transaction and preserves BLD unless a bus lock caused the trap.
 // INT1 normally leaves DR6 unchanged. KVM on Emerald Rapids sets
@@ -1209,20 +1205,12 @@ function dispatch_2byte_gpr(op, pfx) = {
           v(RCX) = zero_extend(64, __rdmsr(0xC0000103)[31..0])
         },
 
-        // 0F 01 C1: VMCALL (SDM Vol.3C §31.2.6)
+        // SDM Vol.3C Ch.33. VM functions are unavailable (MSR 48BH).
         193 => exec_vmcall(),
-
-        // 0F 01 C2: VMLAUNCH (SDM Vol.3C §31.2.7)
         194 => exec_vmlaunch(),
-
-        // 0F 01 C3: VMRESUME (SDM Vol.3C §31.2.7)
         195 => exec_vmresume(),
-
-        // 0F 01 C4: VMXOFF (SDM Vol.3C §31.2.2)
-        196 => {
-          vmx_exit_vmx_insn(VMEXIT_VMXOFF);
-          exec_vmxoff()
-        },
+        196 => exec_vmxoff(),
+        212 => raise_UD(), // VMFUNC
 
         // 0F 01 F8: SWAPGS, in 64-bit mode at CPL 0: "IF CS.L ≠ 1 (* Not
         // in 64-Bit Mode *) ... THEN #UD; FI; IF CPL ≠ 0 THEN #GP(0)" (SDM
@@ -2460,19 +2448,9 @@ function dispatch_2byte_gpr(op, pfx) = {
             // NP 0F C7 /6 mem → VMPTRLD
             // 66 0F C7 /6 mem → VMCLEAR
             // F3 0F C7 /6 mem → VMXON
-            if pfx.has_rep then
-              vmx_exit_vmx_insn(VMEXIT_VMXON)
-            else if pfx.has_opsize then
-              vmx_exit_vmx_insn(VMEXIT_VMCLEAR)
-            else
-              vmx_exit_vmx_insn(VMEXIT_VMPTRLD);
-            let addr = seg_linear(m, 8);
-            if pfx.has_rep then
-              exec_vmxon(addr)
-            else if pfx.has_opsize then
-              exec_vmclear(addr)
-            else
-              exec_vmptrld(addr)
+            if mp == MP_F3 then exec_vmxon(m)
+            else if mp == MP_66 then exec_vmclear(m)
+            else exec_vmptrld(m)
           },
         },
         // /7: RDSEED or RDPID (mod=11) or VMPTRST (mod!=11)
@@ -2502,8 +2480,7 @@ function dispatch_2byte_gpr(op, pfx) = {
           },
           RM_mem(m) => {
             // /7 mem: VMPTRST — store current VMCS pointer
-            vmx_exit_vmx_insn(VMEXIT_VMPTRST);
-            exec_vmptrst(seg_linear_write(m, 8))
+            exec_vmptrst(m)
           },
         },
         _ => raise_UD(),
@@ -2531,14 +2508,12 @@ function dispatch_2byte_gpr(op, pfx) = {
     // 0F 78: VMREAD r/m64, r64 (SDM Vol.3C §31.2.4)
     // In 64-bit mode, operand size is always 64 bits.
     120 => {
-      vmx_exit_vmx_insn(VMEXIT_VMREAD);
       let (reg, dest) = fetch_modrm(pfx);
       exec_vmread(pfx, dest, reg.gpr_idx)
     },
 
     // 0F 79: VMWRITE r64, r/m64 (SDM Vol.3C §31.2.5)
     121 => {
-      vmx_exit_vmx_insn(VMEXIT_VMWRITE);
       let (reg, src) = fetch_modrm(pfx);
       exec_vmwrite(pfx, src, reg.gpr_idx)
     },

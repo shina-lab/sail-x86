@@ -71,7 +71,7 @@ let VMEXIT_XSAVES             : dword = 0x0000003F
 let VMEXIT_XRSTORS            : dword = 0x00000040
 
 // =========================================================================
-// VMX Instruction Error Numbers (SDM Vol.3C Table 31-1)
+// VMX Instruction Error Numbers (SDM Vol.3C Table 33-1)
 // =========================================================================
 
 let VMXERR_VMCALL_IN_ROOT              : dword = 0x00000001
@@ -88,6 +88,7 @@ let VMXERR_VMPTRLD_WRONG_REV           : dword = 0x0000000B
 let VMXERR_VMRW_UNSUPPORTED_FIELD      : dword = 0x0000000C
 let VMXERR_VMWRITE_READONLY            : dword = 0x0000000D
 let VMXERR_VMXON_IN_ROOT               : dword = 0x0000000F
+let VMXERR_VMENTRY_MOV_SS              : dword = 0x0000001A
 
 // =========================================================================
 // VMCS revision identifier
