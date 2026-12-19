@@ -628,7 +628,7 @@ function simd_check_masked_addresses(m, mask, nbytes, elem_bytes) = {
 
 // Each selected element is a separate access. An element spanning the
 // canonical boundary faults before paging on either host.
-val simd_masked_load : forall 'vl 'eb, 'vl in {16, 32, 64, 128, 256, 512} & 'eb in {8, 16, 32, 64} & 'eb <= 'vl.
+val simd_masked_load : forall 'vl 'eb, 'vl in {8, 16, 32, 64, 128, 256, 512} & 'eb in {8, 16, 32, 64} & 'eb <= 'vl.
   (implicit('vl), MemRef, qword, int('eb)) -> bits('vl)
 function simd_masked_load(vl, m, mask, eb) = {
   simd_check_masked_addresses(m, mask, vl / 8, eb / 8);

@@ -229,7 +229,121 @@ static void add_packed_immediates(std::vector<TestCase> &tests) {
   }
 }
 
+// A destination mask selects the corresponding input element in each
+// repetition of a broadcast tuple. Check that a later copy alone can
+// request its input, even when other tuple elements are unmapped.
+static void add_broadcast_forms(std::vector<TestCase> &tests) {
+  struct Op {
+    const char *name;
+    u8 opcode;
+    bool w;
+    int elem, bytes, min_ll;
+  };
+  static constexpr Op ops[] = {
+    {"vbroadcastss",    0x18, false, 4,  4, 0},
+    {"vbroadcastsd",    0x19, true,  8,  8, 1},
+    {"vbroadcastf32x2", 0x19, false, 4,  8, 1},
+    {"vbroadcastf32x4", 0x1a, false, 4, 16, 1},
+    {"vbroadcastf64x2", 0x1a, true,  8, 16, 1},
+    {"vbroadcastf32x8", 0x1b, false, 4, 32, 2},
+    {"vbroadcastf64x4", 0x1b, true,  8, 32, 2},
+    {"vpbroadcastb",    0x78, false, 1,  1, 0},
+    {"vpbroadcastw",    0x79, false, 2,  2, 0},
+    {"vpbroadcastd",    0x58, false, 4,  4, 0},
+    {"vpbroadcastq",    0x59, true,  8,  8, 0},
+    {"vbroadcasti32x2", 0x59, false, 4,  8, 0},
+    {"vbroadcasti32x4", 0x5a, false, 4, 16, 1},
+    {"vbroadcasti64x2", 0x5a, true,  8, 16, 1},
+    {"vbroadcasti32x8", 0x5b, false, 4, 32, 2},
+    {"vbroadcasti64x4", 0x5b, true,  8, 32, 2},
+  };
+  for (bool compat : {false, true}) {
+    int mode = compat ? 32 : 64;
+    auto emit = [&](std::string name, std::vector<u8> code, int bytes, int fault = -1)
+        -> TestCase & {
+      TestCase tc{std::move(name), "Broadcast forms", std::move(code)};
+      tc.compat_mode = compat;
+      tc.expect_fault = fault >= 0;
+      tc.expected_vector = fault;
+      tc.enable_paging = true;
+      tc.initial.rdi = DATA_ADDR + 1;
+      tc.init_data.resize(1 + bytes);
+      for (int i = 0; i < bytes; i++) {
+        u8 value = 0x91 + i * 7;
+        tc.init_data[1 + i] = value;
+        if (i < 8) tc.initial.xmm[2].set<u8>(i, value);
+      }
+      return tests.emplace_back(std::move(tc));
+    };
+
+    for (auto [name, opcode, w, elem, bytes, min_ll] : ops) {
+      for (int ll = min_ll; ll <= 2; ll++) {
+        Evex e{.mm = 2, .pp = 1, .W = w, .LL = ll, .aaa = 1, .rm = 2, .opcode = opcode};
+        int lanes = (16 << ll) / elem, inputs = bytes / elem;
+        auto label = std::format("{} {} {}", mode, name, 128 << ll);
+        size_t first = tests.size();
+        // Set only an out-of-range bit, then only the final in-range bit.
+        u64 inactive = lanes == 64 ? 0 : 1ULL << lanes;
+        add_evex_page_tests(tests, "Broadcast masks", label, e, GUEST_MEM_SIZE,
+                            inactive, 1ULL << (lanes - 1));
+        for (int i = 1; i < inputs; i++) {
+          int last = lanes - inputs;
+          e.z = true;
+          add_evex_page_tests(tests, "Broadcast masks", label, e,
+                              GUEST_MEM_SIZE - i * elem, 1ULL << (last + i - 1),
+                              1ULL << (last + i));
+        }
+        for (size_t i = first; i < tests.size(); i++) tests[i].compat_mode = compat;
+
+        for (bool zero : {false, true}) {
+          e.z = zero;
+          auto tag = label + (zero ? " zero" : " merge");
+          auto code = e.encode_rm_mem();
+          code.back() |= 0x40;
+          code.push_back(0xff); // disp8 = -1, scaled by the whole tuple
+          auto &tc = emit(tag + " memory", code, bytes);
+          tc.initial.rdi += bytes;
+          tc.initial.kregs[1] = 0x9696969696969696ULL;
+          if (bytes <= 8)
+            emit(tag + " register", e.encode_rr(), bytes).initial.kregs[1] = 0x6996699669966996ULL;
+        }
+        e.z = false;
+        e.aaa = 0;
+        if (bytes > 8) emit(label + " reserved register", e.encode_rr(), bytes, 6);
+        emit(label + " reserved b", e.encode_rm_bcast(), bytes, 6).initial.rdi = GUEST_MEM_SIZE;
+        e.vvvv = 1;
+        emit(label + " reserved vvvv", e.encode_rm_mem(), bytes, 6).initial.rdi = GUEST_MEM_SIZE;
+        if (ll == min_ll && min_ll) {
+          e.vvvv = 0;
+          e.LL--;
+          emit(label + " short VL", e.encode_rm_mem(), bytes, 6).initial.rdi = GUEST_MEM_SIZE;
+        }
+      }
+    }
+
+    if (!host_has(feature::AVX)) continue;
+    for (u8 op : {0x18, 0x19, 0x1a}) {
+      int bytes = 4 << (op - 0x18);
+      for (bool l : {false, true}) {
+        Vex v{.mm = 2, .pp = 1, .L = l, .rm = 2, .opcode = op};
+        auto name = std::format("{} VEX.{} broadcast m{}", mode, l ? 256 : 128, bytes * 8);
+        if (!l && op != 0x18) {
+          emit(name + " short VL", v.encode_rm_mem(), bytes, 6);
+          continue;
+        }
+        emit(name, v.encode_rm_mem(), bytes);
+        for (int d : {0, 1})
+          emit(name + (d ? " crosses page" : " ends at page"),
+               v.encode_rm_mem(), bytes, d ? 14 : -1).initial.rdi = GUEST_MEM_SIZE - bytes + d;
+        if (host_has(feature::AVX2))
+          emit(name + " register", v.encode_rr(), bytes, op == 0x1a ? 6 : -1);
+      }
+    }
+  }
+}
+
 void add_avx_perm_tests(std::vector<TestCase> &tests) {
+  add_broadcast_forms(tests);
   std::string cat = "AVX perm";
   add_insertps_forms(tests);
   add_packed_immediates(tests);

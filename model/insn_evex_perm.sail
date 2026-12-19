@@ -60,6 +60,26 @@ function avx_vpshufbitqmb(ctrl, src) = {
   r
 }
 
+// VBROADCAST and VPBROADCAST are type E6. A tuple element is read
+// if any of its copies is enabled (SDM Vol. 2C pp. 5-15–19). Fold
+// corresponding mask bits before checking addresses. The low
+// size / eb bits select the elements of the source tuple.
+val evex_broadcast_input : forall 'size 'eb,
+  'size in {8, 16, 32, 64, 128, 256} & 'eb in {8, 16, 32, 64} & 'eb <= 'size.
+  (implicit('size), XRM, Prefixes, int('eb)) -> bits('size)
+function evex_broadcast_input(size, src, pfx, eb) = match src {
+  XRM_reg(xi) => if size > 64 then raise_UD() else ZMM[xi][size - 1 .. 0],
+  XRM_mem(m) if pfx.evex_aaa == 0 => read_mem(size, m),
+  XRM_mem(m) => {
+    let k = read_kreg(pfx.evex_aaa);
+    var mask : qword = zeros();
+    foreach (i from 0 to (evex_vl(pfx) / size - 1)) {
+      mask = mask | (k >> (i * (size / eb)))
+    };
+    simd_masked_load(size, m, mask, eb)
+  },
+}
+
 val dispatch_evex_perm : (range(0, 255), Prefixes) -> unit
 function dispatch_evex_perm(op, pfx) = {
   let mp = get_mandatory_prefix(pfx);
@@ -79,11 +99,11 @@ function dispatch_evex_perm(op, pfx) = {
     if x2 then {
       if op == 25 & vl == 128 then raise_UD();
       let src = modrm_xrm_evex(modrm, pfx, 8);
-      evex_write(dst, evex_wmask(pfx, vl / 32), broadcast(vl, decode_scalar_src(64, src)))
+      evex_write(dst, evex_wmask(pfx, vl / 32), broadcast(vl, evex_broadcast_input(64, src, pfx, 32)))
     } else {
       let eb = evex_elem(pfx);
       let src = modrm_xrm_evex(modrm, pfx, eb / 8);
-      evex_write(dst, evex_wmask(pfx, vl / eb), broadcast(vl, decode_scalar_src(eb, src)))
+      evex_write(dst, evex_wmask(pfx, vl / eb), broadcast(vl, evex_broadcast_input(eb, src, pfx, eb)))
     }
   },
 
@@ -127,15 +147,15 @@ function dispatch_evex_perm(op, pfx) = {
     let src = modrm_xrm_evex(modrm, pfx, if op == 120 then 1 else 2);
     let eb : {8, 16} = if op == 120 then 8 else 16;
     let vl = evex_vl(pfx);
-    evex_write(dst, evex_wmask(pfx, vl / eb), broadcast(vl, decode_scalar_src(eb, src)))
+    evex_write(dst, evex_wmask(pfx, vl / eb), broadcast(vl, evex_broadcast_input(eb, src, pfx, eb)))
   },
 
   // 0F38 1A: VBROADCASTF32X4/F64X2 (66) / 0F38 5A: VBROADCASTI32X4/I64X2 (66)
   op if op == 26 | op == 90 => {
     if mp != MP_66 then raise_UD();
     let (dst, src) = fetch_modrm_evex(pfx, 16);
-    let src : xmmword = match src { XRM_mem(m) => read_mem(m), _ => raise_UD() };
     let eb = evex_elem(pfx);
+    let src : xmmword = evex_broadcast_input(src, pfx, eb);
     match pfx.evex_ll {
       1 => evex_write(dst, evex_wmask(pfx, 256 / eb), src @ src),
       2 => evex_write(dst, evex_wmask(pfx, 512 / eb), src @ src @ src @ src),
@@ -147,8 +167,8 @@ function dispatch_evex_perm(op, pfx) = {
   op if op == 27 | op == 91 => {
     if mp != MP_66 then raise_UD();
     let (dst, src) = fetch_modrm_evex(pfx, 32);
-    let src : ymmword = match src { XRM_mem(m) => read_mem(m), _ => raise_UD() };
     let eb = evex_elem(pfx);
+    let src : ymmword = evex_broadcast_input(src, pfx, eb);
     evex_write(dst, evex_wmask(pfx, 512 / eb), src @ src)
   },
 
