@@ -306,6 +306,58 @@ TEST(simd_compare_host_daz) {
   model.model_fini();
 }
 
+// Check feature and state gates before a deliberately unmapped source.
+// Keep a positive control for every encoding so a bad prefix cannot
+// accidentally satisfy the expected #UD.
+TEST(packed_multiply_controls) {
+  x86::Model m;
+  init_model(m);
+  m.zCR4 |= 1ULL << 18; // OSXSAVE
+  m.zXCR0 = 0xE7;
+  m.zGPR.data[7] = 0x400000;
+  enum Kind { MMX, SSE, VEX, EVEX };
+  struct Case { Kind kind; std::initializer_list<u8> code; bool *feature; };
+  const Case cases[] = {
+    {MMX,  {0x0F,0x38,0x0B,7}, &m.zhas_ssse3},           // PMULHRSW
+    {SSE,  {0x66,0x0F,0x38,0x0B,7}, &m.zhas_ssse3},
+    {SSE,  {0x66,0x0F,0x38,0x28,7}, &m.zhas_sse4_1},     // PMULDQ
+    {SSE,  {0x66,0x0F,0x38,0x40,7}, &m.zhas_sse4_1},     // PMULLD
+    {VEX,  {0xC5,0xF5,0xE5,7}, nullptr},                 // VPMULHW
+    {EVEX, {0x62,0xF1,0x75,0x48,0xE4,7}, &m.zhas_avx512bw}, // VPMULHUW
+    {EVEX, {0x62,0xF1,0x75,0x08,0xD5,7}, &m.zhas_avx512vl}, // VPMULLW
+    {EVEX, {0x62,0xF1,0xF5,0x48,0xF4,7}, &m.zhas_avx512f},  // VPMULUDQ
+    {EVEX, {0x62,0xF2,0xF5,0x48,0x40,7}, &m.zhas_avx512dq}, // VPMULLQ
+  };
+  for (auto &t : cases) {
+    auto vector = [&] {
+      return run_code(m, 0x100000, t.code.begin(), t.code.size(), 1) == RUN_FAULTED
+          ? int(m.zfault_vector) : -1;
+    };
+    ASSERT_EQ(vector(), 14);
+    m.zCR0 |= 8;
+    ASSERT_EQ(vector(), 7);
+    m.zCR0 &= ~8ULL;
+    if (t.feature) {
+      *t.feature = false;
+      ASSERT_EQ(vector(), 6);
+      *t.feature = true;
+    }
+    if (t.kind == MMX || t.kind == SSE) {
+      m.zCR4 &= ~(1ULL << 9); // Only the XMM form requires OSFXSR.
+      ASSERT_EQ(vector(), t.kind == MMX ? 14 : 6);
+      m.zCR4 |= 1ULL << 9;
+      m.zCR0 |= 4;
+      ASSERT_EQ(vector(), 6);
+      m.zCR0 &= ~4ULL;
+    } else {
+      m.zXCR0 = t.kind == EVEX ? 7 : 3;
+      ASSERT_EQ(vector(), 6);
+      m.zXCR0 = 0xE7;
+    }
+  }
+  m.model_fini();
+}
+
 TEST(simd_unmasked_exceptions) {
   x86::Model model;
   init_model(model);
@@ -4746,6 +4798,7 @@ int main() {
   run_test_fp16_reciprocal_status();
   run_test_bf16_dot_product_status();
   run_test_simd_compare_host_daz();
+  run_test_packed_multiply_controls();
   run_test_simd_unmasked_exceptions();
   run_test_fp16_conversion_status();
   run_test_fp16_arithmetic_status();
