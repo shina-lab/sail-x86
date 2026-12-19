@@ -89,6 +89,66 @@ SMI injections again returned to HLT and reported KVM revision
 20064h. See [SDM-819](intel-sdm-issues.md#sdm-819) for the
 visibility of the saved CR4.
 
+### Legacy PAE and NMIs across RSM
+
+[Section 34.5.2](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=223)
+allows the handler to change modes. [Section 5.4.1](https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=126)
+requires four internal PDPTE registers for Intel legacy PAE.
+Leaving them empty after RSM made a later store to the table
+immediately visible in Sail. The [system test](../system-emu/tests/test-smm.cpp)
+failed on both machines with the Intel profile. The [RSM path](../model/smm.sail)
+now reads all four entries at the restored CR3 for Intel PAE.
+The AMD profile still reads entries on demand. See
+[SDM-857](intel-sdm-issues.md#sdm-857) for the unspecified reload
+source and invalid-table handling.
+
+The [standalone probe](../kvm/kvm-test-smm.cpp) runs six fresh guests
+per host. Both memory views map the same RAM. Use the following
+commands from the repository root.
+
+```sh
+c++ -std=c++20 -O2 kvm/kvm-test-smm.cpp -o build/kvm_test_smm
+build/kvm_test_smm --rsm
+```
+
+The first two guests start with all four PDPTEs pointing at the same
+directory. The handler replaces PDPTE1, then the interrupted program
+replaces PDPTE2 after RSM. The old and new mappings read 1111h and
+2222h respectively.
+
+| Guest read | AMD | Intel |
+| --- | --- | --- |
+| 40000120h after the handler store | 2222h | 2222h |
+| 80000120h after the program store, no invalidation | 1111h | 1111h |
+| 80000120h after the program store and INVLPG | 2222h | 1111h |
+| 80000120h after MOV CR3 in either case | 2222h | 2222h |
+
+Sail reads 2222h on AMD even without INVLPG. The APM permits
+translation caching. The guest can see an old mapping until software
+invalidates it. KVM emulates RSM, including setting the incoming CR3,
+CR4 and CR0 in sequence. These checks cannot establish a hardware
+reload rule for a physical SMI.
+
+[SDM Vol. 3C §34.8](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=225)
+and [APM Vol. 2 §10.3.3](https://kib.kiev.ua/x86docs/AMD/AMD64/40332-r4.11.pdf#page=799)
+describe NMI latching and local unblocking by IRET. With IF clear,
+both guests and Sail delivered an NMI queued during SMM before
+the resumed instruction if NMIs were initially unblocked. An
+initial block kept the request pending through the resumed HLT.
+
+The last two guests execute a dummy IRET in SMM and request an NMI
+after RSM. Both guests enter the NMI handler at 12000h even with
+an initial block. Sail restores the initial block per §34.8. Linux
+v7.2 [KVM SMM emulation](https://github.com/torvalds/linux/blob/v7.2/arch/x86/kvm/smm.c#L587-L590)
+clears the mask if it was clear at entry and leaves it alone otherwise.
+Thus an IRET inside SMM can leave the guest unblocked on return.
+Both the original and eight repeat runs returned 1, with 4/6 matches
+on AMD and 5/6 on Intel.
+
+Both hosts passed the 11 SMM, 32 paging, 181 basic and 49 VMX system
+tests at `250fa53b`. The IRET test initializes SP explicitly because
+the Intel handler starts with undefined GPRs.
+
 ### Remaining limits
 
 The model uses the Intel map for both profiles. APM Vol. 2

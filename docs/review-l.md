@@ -305,11 +305,12 @@ the corresponding column above. Fresh and reused VMs agreed.
 
 ### Remaining coverage
 
-**Partial.** These checks cover MOV to CR0, CR3 and CR4. A VMX or
-RSM context switch discards the previous set of internal PDPTEs.
+**Partial.** These checks cover MOV to CR0, CR3 and CR4. A VMX
+transition discards the previous set of internal PDPTEs.
 When no snapshot is available, including directly injected CPU state,
-the walker consults memory. Task-switch, VMX and RSM loading rules
-and their distinct failure paths remain outside this pass.
+the walker consults memory. See [RSM](review-system-s.md#legacy-pae-and-nmis-across-rsm)
+for the Intel reload on return from SMM. Task switches, VMX loading
+rules and invalid state on RSM remain outside this pass.
 
 The modeled CPUID does not advertise PCID. Injected PCIDE state tests
 the CR3 and PG rules without proving PCID-tagged translation behavior.
