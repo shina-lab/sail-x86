@@ -22,7 +22,8 @@ KVM_LIST="$PWD/listing.tsv" kvm/kvm_harness
 ctest -j128 --output-on-failure
 ```
 
-Sum the per-category pass counts in `Testing/Temporary/LastTest.log`
+Sum every slice in `Testing/Temporary/LastTest.log`, including all
+child summaries of each batched KVM category or template,
 and check them against the KVM_LIST header for the corresponding host.
 Count the separate `kvm_vm86_*` results independently. The
 `system_vm86_*` tests run the model alone. The
@@ -135,6 +136,50 @@ instruction from the whole suite. For one such divergence, see the
 [MMX exception reproducer](review-minmax.md#separate-discrepancy-in-the-mmx-template).
 The [MONITOR tests](review-load.md#monitor) also record a difference
 between the default KVM behavior and the disabled feature in Sail.
+
+## Runtime and differential coverage
+
+All times below are elapsed seconds for CTest with 128 jobs. They
+exclude compilation, generating the case listing and registration.
+The suite grew between revisions. These are individual measurements.
+
+| Revision | AMD CTest | Seconds | Intel CTest | Seconds | AMD / Intel 32- and 64-bit KVM comparisons |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `7a429ad2` | 1,051/1,051 | 233.26 | 1,113/1,113 | 119.26 | 801,393 / 883,099 |
+| `3a9d2486` | 1,057/1,089 | 300.81 | 1,164/1,164 | 129.63 | 854,886 / 944,011 |
+| `1f7fd3ba` | interrupted | — | 1,279/1,279 | 97.02 | — / 1,010,771 |
+| `921ed118` | 686/686 | 51.37 | 724/724 | 32.37 | 943,962 / 1,042,651 |
+
+At `3a9d2486` all 32 AMD KVM shards of the separate 16-bit runner
+hit their 300-second timeout. Only 24,704 passes were recorded.
+The Intel run and both model-only runs passed 30,208 cases each.
+On AMD, 118 inputs took 0.28 s in the model alone and 3.26 s with KVM.
+Two sample VM close calls took 61 and 32 ms. Each included guest
+teardown. These samples do not measure instruction latency.
+
+The runner now splits the work 64 ways (`ab783a34`), defers framebuffer
+allocation (`36b531eb`) and reuses a guest per worker (`1f7fd3ba`).
+Clearing XSAVE alone left stale x87 registers in 44 AMD comparisons
+during development. The runner resets them explicitly. The
+`--check-reuse` comparison with fresh guests passed 1,040 inputs per
+host before masking undefined values. The AMD full run at this
+revision was interrupted under heavy load.
+
+Commits `5105e835` and `84f48d17` reuse decoded variant sources and
+share input construction among slices. Each slice still runs in its
+own process with its own VM. With the test inputs from `1f7fd3ba`,
+the batched runner produced byte-identical listings on each host.
+The AMD listing contained 921,646 comparisons and the Intel listing
+1,010,771. CTest now counts several slices under one registration.
+At `921ed118` the [registration checker](../kvm/check-ctest.py)
+accounted for all 1,035 AMD slices in 522 categories and all 1,114
+Intel slices in 541 categories. The sum of the child reports matched
+each listing. Removing a registration made the checker fail. In an
+independent negative control, disabling AVX512F in Sail alone in
+`Variant regs kmask` made the child failures propagate to the parent.
+
+The 16-bit KVM tests at `921ed118` passed 34,836 on AMD and 34,936 on
+Intel. The model-only suite passed 34,936 cases on each machine.
 
 ## Undefined outputs
 
