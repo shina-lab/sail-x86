@@ -14,6 +14,7 @@
 #include "packed-select.h"
 #include "packed-multiply.h"
 #include "packed-shifts.h"
+#include "scalar-conversions.h"
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -2756,6 +2757,28 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         if (over && (legacy || !vm86)) ts.back().vector = 13;
       }
     };
+    if (avx512) {
+      bool fp16 = model_only || (leaf(7).edx & (1u << 23));
+      for (auto op : scalar_conversions) {
+        if (op.map != 1 && !fp16 && !vm86) continue;
+        // W1 on a GPR form still selects a dword outside 64-bit
+        // mode. Use [DI] at the segment boundary to check its width.
+        for (int w = 0; w <= int(op.gpr()); ++w) {
+          u8 p1 = (op.w(w) ? 0x80 : 0) | (op.dst ? 0x74 : 0x7c) | op.pp;
+          Bytes code{0x62, u8(0xf0 | op.map), p1, 8, op.opcode, 0xc2};
+          auto name = std::format("scalar EVEX {} W={}", op.name, int(op.w(w)));
+          add(name + " reg", code, false, op.dst, false);
+          code.back() = 0x05;
+          int bytes = op.src ? op.src : 4;
+          for (int over : {0, 1}) {
+            int pos = 0x10000 - bytes + over;
+            add(name + (over ? " over limit" : " at limit"), code, false, op.dst, true,
+                {0xbf, u8(pos), 0xff}, pos);
+            if (over && !vm86) ts.back().vector = 13;
+          }
+        }
+      }
+    }
     load("ldmxcsr", {0x0f, 0xae, 0x15}, true, 4);
     if (ecx1 & bit_SSE3) load("lddqu", {0xf2, 0x0f, 0xf0, 5}, true, 16);
     if (avx) {
