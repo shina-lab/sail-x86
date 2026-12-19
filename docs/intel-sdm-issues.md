@@ -5753,6 +5753,54 @@ Use the same feature expression as the 213 row. Both review
 machines have AVX512VL, so their executions cannot independently
 resolve this feature requirement.
 
+<a name="sdm-474"></a>
+
+## VFMADDSUB uses the parity rule in Table 5-7
+
+The description on
+[Vol. 2C, p. 5-244](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=250)
+refers to Table 5-10 on
+[p. 5-293](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=299).
+That table gives the opposite signs for VFMSUBADD. Refer to Table
+5-7 immediately below the description. VFMADDSUB subtracts in
+even lanes and adds in odd lanes. The
+[FP16 tests](review-fma16.md#operand-order-and-signs) distinguish
+the two operations at all three vector lengths.
+
+<a name="sdm-475"></a>
+
+## Identify the EVEX operand field in the FP16 FMA tables
+
+The operand tables on Vol. 2C
+[pp. 5-215](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=221),
+[5-229](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=235),
+[5-243](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=249),
+[5-264](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=270),
+[5-279](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=285)
+and [5-292](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=298)
+label operand 2 as VEX.vvvv. All six groups use EVEX. Cite
+EVEX.vvvv with its V' extension in 64-bit mode, as for
+[SDM-372](#sdm-372). The [Xeon KVM tests](../kvm/kvm-tests-avx-fp16.cpp)
+select register 17 with register 1 holding a different value.
+
+<a name="sdm-476"></a>
+
+## Specify MXCSR rounding for packed FP16 FMA memory sources
+
+The memory operations on Vol. 2C
+[pp. 5-216–218](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=222),
+[5-244–246](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=250),
+[5-265–267](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=271)
+and [5-293–295](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=299)
+omit the rounding-mode setup given for the register alternatives.
+Add `SET_RM(MXCSR.RC)` before each memory loop. With a memory source
+EVEX.b requests a broadcast and leaves the rounding mode unchanged.
+
+On a Xeon Platinum 8562Y+, VFMADD213PH with both multiplicands
+equal to 1 and the memory addend equal to 2⁻¹¹ returned 3C01h
+under round-up and 3C00h under the other three modes. Both the
+m512 and m16bcst forms set the precision flag in all four modes.
+
 <a name="sdm-486"></a>
 
 ## Use the same broadcast rule on both parities of VFMSUBADD213PS
