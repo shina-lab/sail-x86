@@ -1202,10 +1202,18 @@ void add_compat_tests(std::vector<TestCase> &tests) {
         ArchState s;
         s.rax = (s.rax & ~0xffULL) | al;
         s.rflags = initial_flags(FL_AF | FL_CF, flags);
-        add(std::format("das AL={:#04x} AF={} CF={}", al, !!(flags & FL_AF), !!(flags & FL_CF)),
-            {0x2F}, s, FL_DAA_DAS);
+        auto args = std::format("AL={:#04x} AF={} CF={}", al, !!(flags & FL_AF), !!(flags & FL_CF));
+        add("daa " + args, {0x27}, s, FL_DAA_DAS);
+        add("das " + args, {0x2F}, s, FL_DAA_DAS);
       }
     }
+
+    // The examples on SDM pp. 3-258 and 3-260. Check the preserved
+    // bytes and both size overrides along with all defined flags.
+    add("66 67 daa 2E", {0x66, 0x67, 0x27},
+        {.rax = 0x1234562E, .rflags = initial_flags(FL_AF | FL_CF, 0)}, FL_DAA_DAS);
+    add("66 67 das EE", {0x66, 0x67, 0x2F},
+        {.rax = 0x123456EE, .rflags = initial_flags(FL_AF | FL_CF, FL_AF | FL_CF)}, FL_DAA_DAS);
 
     // --- DAA (opcode 0x27) ---
     // SDM example: AL=AEh, AF=0, CF=0 -> AL=14h, AF=1, CF=1
@@ -1476,6 +1484,8 @@ void add_compat_tests(std::vector<TestCase> &tests) {
       tests.push_back({.name = "lock " + name, .category = cat, .code = code,
                        .expect_fault = true, .expected_vector = 6, .compat_mode = true});
     };
+    invalid("daa", {0x27});
+    invalid("das", {0x2F});
     invalid("aaa", {0x37});
     invalid("aas", {0x3F});
     invalid("aad 0A", {0xD5, 0x0A});
