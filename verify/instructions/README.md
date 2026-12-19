@@ -9,6 +9,12 @@ the VEX and EVEX widths.
 awk -F '\t' 'NR == 1 || $1 == "3-19"' docs/instruction-forms.tsv
 ```
 
+Run `python3 verify/instructions/check.py` to count headings and
+form keys by status. The status belongs to a whole group. A partial
+group may still have individual forms with no test evidence. The check
+also detects unknown statuses and missing evidence links on rows
+marked Reviewed, Partial or Out of scope.
+
 ## What the index counts
 
 The index joins three different units. Preserve these distinctions when

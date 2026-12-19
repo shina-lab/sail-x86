@@ -3,7 +3,7 @@
 import argparse
 import csv
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import ExitStack
 from itertools import groupby
 from pathlib import Path
@@ -18,18 +18,30 @@ FORMS = DOCS / 'instruction-forms.tsv'
 HEADINGS = DOCS / 'instruction-review.md'
 
 
-def read_index():
+def review_order(text):
+    """Read the status and evidence attached to each ordered group."""
     entries = []
     titles = {}
-    for source, name in re.findall(r'^\| ([^|]+) \| `([^`]+)` \| ', HEADINGS.read_text(), re.M):
+    statuses = {}
+    for source, name, rest in re.findall(r'^\| ([^|]+) \| `([^`]+)` \| (.*)$', text, re.M):
+        status, sep, evidence = rest.partition(' | ')
+        if not sep or status not in ('Pending', 'Partial', 'Reviewed', 'Out of scope'):
+            raise ValueError(f'Invalid review status for {source} {name}: {status}')
+        if status != 'Pending' and not re.search(r'\[[^\]]+\]\([^)]+\)', evidence):
+            raise ValueError(f'Missing evidence link for {source} {name}')
         if re.fullmatch(r'[3-8]-\d+', source):
             entries.append(source)
             titles[source] = name.split(' (')[0]
         else:
             entries.append(name)
+        statuses[entries[-1]] = status
     if len(entries) != len(set(entries)):
         raise ValueError('Duplicate review key')
+    return entries, titles, statuses
 
+
+def read_index():
+    entries, titles, statuses = review_order(HEADINGS.read_text())
     with FORMS.open() as f:
         rows = list(csv.DictReader(f, delimiter='\t'))
     keys = [r['Review'] for r in rows]
@@ -69,6 +81,10 @@ def read_index():
     if totals != (822, 4227, 1163):
         raise ValueError(f'Unexpected SDM heading, opcode row or APM page count {totals}')
     print(f'{len(entries)} groups, {len(rows)} forms, {len(CODES)} iced codes')
+    groups = Counter(statuses.values())
+    forms = Counter(statuses[key] for key in keys)
+    for status in ('Reviewed', 'Partial', 'Out of scope', 'Pending'):
+        print(f'{status}: {groups[status]} groups, {forms[status]} form keys')
     print(f'{totals[0]} SDM headings, {totals[1]} SDM rows, {totals[2]} APM pages')
     return indexed, titles, refs, pages
 

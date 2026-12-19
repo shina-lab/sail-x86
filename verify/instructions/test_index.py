@@ -10,6 +10,19 @@ from cases import decode, index_cases
 
 
 class IndexTests(unittest.TestCase):
+    def test_review_evidence(self):
+        text = ('| 3-1 | `AAA` | Reviewed | [Review](review-a.md) |\n'
+                '| Legacy | `Fence aliases` | Pending |  |\n')
+        entries, titles, statuses = check.review_order(text)
+        self.assertEqual(entries, ['3-1', 'Fence aliases'])
+        self.assertEqual(titles, {'3-1': 'AAA'})
+        self.assertEqual(statuses, {'3-1': 'Reviewed', 'Fence aliases': 'Pending'})
+        with self.assertRaisesRegex(ValueError, 'Invalid review status'):
+            check.review_order(text.replace('Reviewed', 'Reviewd'))
+        for status in ('Partial', 'Reviewed', 'Out of scope'):
+            with self.assertRaisesRegex(ValueError, 'Missing evidence link'):
+                check.review_order(text.replace('Pending', status))
+
     def test_unbookmarked_aesenc(self):
         rows = [row for row in check.read_index()[0].values() if row['Review'] == '3-45']
         self.assertEqual([row['APM'] for row in rows], ['2119'] * 6)
