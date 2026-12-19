@@ -1323,6 +1323,23 @@ void add_system_tests(std::vector<TestCase> &tests) {
     for (u8 op : {0x34, 0x35})
       sys(std::format("lock 0f {:02x}", op), {0xF0,0x0F,op}, {}, {}, 6);
 
+    // SDM Vol. 2D p. 6-9, APM Vol. 2 pp. 177–178. Check the
+    // CPU's maximum width with four-level paging, and read back
+    // the high dword when the MSR accepts the write. KVM also
+    // exposes CSTAR on Intel. AMD uses 32-bit SYSENTER_EIP/ESP.
+    for (u32 msr : {0xC0000100u, 0xC0000101u, 0xC0000102u, MSR_LSTAR, MSR_CSTAR,
+                    MSR_FMASK, MSR_CS, MSR_ESP, MSR_EIP, 0x600u}) {
+      for (u64 value : {0x123456789ABULL, 1ULL << 47, 1ULL << 56, 0xFFFF800000000000ULL}) {
+        bool pointer = msr != MSR_CS && msr != MSR_FMASK &&
+                       !(amd_host() && (msr == MSR_ESP || msr == MSR_EIP));
+        bool bad = value == (1ULL << 56) || (value == (1ULL << 47) && !host_has(feature::LA57));
+        bool fault = (pointer && bad) || (amd_host() && msr == 0x600);
+        sys(std::format("wrmsr {:#x} value {:#x}", msr, value),
+            {0x0F,0x30, 0x0F,0x32}, {.rax = u32(value), .rcx = msr, .rdx = value >> 32},
+            {}, fault ? 13 : -2);
+      }
+    }
+
     // SYSCALL: RCX := next RIP, R11 := RFLAGS, RFLAGS &= ~FMASK, RIP := LSTAR,
     // CPL stays 0.  IF and DF are set at the call so FMASK's effect shows.
     for (u64 fmask : {0ULL, 0x600ULL}) {

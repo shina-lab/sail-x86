@@ -93,11 +93,11 @@ function query_descriptor_valid(sel, hi, lar) = {
   }
 }
 
-// A descriptor base is checked against the processor's supported
-// linear width. Both 57-bit hosts accept bases beyond 48 bits with
-// CR4.LA57 clear (APM Vol. 3 LGDT, LIDT, LLDT and LTR).
-val canonical_descriptor_base : qword -> bool
-function canonical_descriptor_base(base) =
+// Descriptor bases and addresses written to MSRs use the CPU's
+// supported linear width. Both 57-bit hosts accept bases beyond
+// 48 bits with CR4.LA57 clear (SDM Vol. 3A §4.5.3, APM Vol. 3 LGDT).
+val canonical_cpu_address : qword -> bool
+function canonical_cpu_address(base) =
   if has_la57 then base[63..56] == zeros() | base[63..56] == ones()
   else base[63..47] == zeros() | base[63..47] == ones()
 
@@ -135,7 +135,7 @@ function load_system_descriptor(sel, task) = {
     let upper =
       if early_size == 16 then early_upper else read_descriptor_entry(addr + 8);
     let base = upper[31..0] @ desc.seg_base[31..0];
-    if upper[44..40] != 0b00000 | ~(canonical_descriptor_base(base)) then raise_GP(err);
+    if upper[44..40] != 0b00000 | ~(canonical_cpu_address(base)) then raise_GP(err);
     base
   } else desc.seg_base;
   if task then {
@@ -928,6 +928,7 @@ function msr_unavailable(idx, writing) = {
   (idx == 0x000000E1 & ~(has_waitpkg)) |
   ((idx == 0x000001C4 | idx == 0x000001C5) & ~(has_xfd)) |
   (idx == 0x00000D93 & ~(has_enqcmd)) |
+  (idx == 0x00000600 & vendor == Vendor_AMD) |  // IA32_DS_AREA
   (idx == 0xC0000103 & ~(has_rdtscp | has_rdpid))
 }
 
@@ -1225,7 +1226,7 @@ function dispatch_2byte_gpr(op, pfx) = {
                   let limit : word = read_mem(first);
                   let base : qword = if cur_mode == LongMode then {
                     let b : qword = read_mem(second);
-                    if ~(canonical_descriptor_base(b)) then raise_GP0();
+                    if ~(canonical_cpu_address(b)) then raise_GP0();
                     b
                   } else {
                     let b : dword = read_mem(second);
@@ -1541,8 +1542,22 @@ function dispatch_2byte_gpr(op, pfx) = {
       if cur_cpl != 0 then raise_GP0();
       vmx_exit_if_wrmsr();
       let ecx : dword = v(RCX);
-      if msr_unavailable(ecx, true) then raise_GP0();
-      let msr_val : qword = v(32, RDX) @ v(32, RAX);
+      // SDM Vol. 2D p. 6-9, APM Vol. 2 pp. 177–178. A noncanonical
+      // address faults before the MSR or segment cache changes. KVM
+      // also implements the AMD CSTAR register on Intel hosts.
+      let raw : qword = v(32, RDX) @ v(32, RAX);
+      let sysenter_addr = ecx == 0x00000175 | ecx == 0x00000176;
+      let addr_msr = (ecx >=_u 0xC0000100 & ecx <=_u 0xC0000102) |
+                     ecx == 0xC0000082 | ecx == 0x00000600 |
+                     (ecx == 0xC0000083 & (vendor == Vendor_AMD | kvm_guest)) |
+                     (sysenter_addr & vendor == Vendor_Intel);
+      if msr_unavailable(ecx, true) | (addr_msr & ~(canonical_cpu_address(raw))) then raise_GP0();
+      // AMD keeps only 32 bits of SYSENTER_ESP/EIP and SFMASK.
+      // Both guests read back only the low dword of SYSENTER_CS.
+      let narrow = ecx == 0x00000174 |
+                   (vendor == Vendor_AMD & (sysenter_addr | ecx == 0xC0000084));
+      let mask : qword = 0x00000000FFFFFFFF | sign_extend(bool_to_bit(~(narrow)));
+      let msr_val : qword = raw & mask;
 
       // Handle EFER specially since it has a Sail register
       if ecx == 0xC0000080 then {
