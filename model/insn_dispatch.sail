@@ -1373,7 +1373,12 @@ function decode_execute() = {
             v(reg) = sign_extend(64, v(32, src))
           } else {
             let os = opsize(pfx);
-            v(reg) = v(os, src)
+            // With 66h, Zen 4 reads a dword and writes only a word.
+            // Emerald Rapids reads a word (SDM Vol. 2B p. 4-120).
+            if os == 16 & vendor == Vendor_AMD then
+              v(reg) = v(32, src)[15..0]
+            else
+              v(reg) = v(os, src)
           }
         } else if cur_mode == RealMode | cur_mode == Virtual8086Mode then {
           raise_UD()

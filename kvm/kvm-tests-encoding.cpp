@@ -448,9 +448,72 @@ static void add_call_tests(std::vector<TestCase> &tests) {
   test16("call ptr16:32", {0x66, 0x9A, 0x20, 0, 0, 0, 0x38, 0});
 }
 
+// Pair each exact-width read with one that reaches the unmapped page.
+// For 63 /r in 64-bit mode the word form copies only the low 16 bits.
+static void add_extension_tests(std::vector<TestCase> &tests) {
+  struct Op { const char *name; u8 opcode; int bytes; };
+  constexpr Op ops[] = {{"movsx", 0xBE, 1}, {"movsx", 0xBF, 2},
+                        {"movzx", 0xB6, 1}, {"movzx", 0xB7, 2},
+                        {"movsxd", 0x63, 4}};
+  for (auto op : ops) {
+    for (bool compat : {false, true}) {
+      if (compat && op.opcode == 0x63) continue; // ARPL
+      for (int bits : {16, 32, 64}) {
+        if (compat && bits == 64) continue;
+        auto add = [&](std::string name, std::vector<u8> code, ArchState input,
+                       int fault = -1, std::vector<u8> data = {}) {
+          tests.push_back({.name = std::format("{} {:02x} {} {} {}", op.name, op.opcode,
+                                              compat ? 32 : 64, bits, name),
+                           .category = "Extend moves", .code = std::move(code), .initial = input,
+                           .init_data = std::move(data), .expect_fault = fault >= 0,
+                           .expected_vector = fault, .compat_mode = compat, .enable_paging = true});
+        };
+        auto encode = [&](u8 rm, u8 rex = 0) {
+          std::vector<u8> code;
+          if (bits == 16) code.push_back(0x66);
+          if (bits == 64) rex |= 0x48;
+          if (rex) code.push_back(rex);
+          if (op.opcode != 0x63) code.push_back(0x0F);
+          code.insert(code.end(), {op.opcode, rm});
+          return code;
+        };
+        // Exercise sign boundaries, self-aliasing and a destination used
+        // as its own memory base. Include 66 0F BF/B7 (word to word).
+        int bytes = std::min(op.bytes, bits / 8);
+        u64 sign = 1ULL << (8 * bytes - 1);
+        add("positive", encode(0xC3), {.rbx = sign - 1});
+        add("alias", encode(0xC0), {.rax = 0x1234567800000000 | sign});
+        std::vector<u8> data(bytes);
+        data.back() = 0x80;
+        add("memory", encode(0x3F), {.rdi = DATA_ADDR}, -1, data);
+        if (op.opcode == 0x63 && bits == 16) {
+          // On Zen 4 the word destination still requires a dword read.
+          for (int left : {2, 3, 4})
+            add(std::format("{} bytes left", left), encode(0x07),
+                {.rdi = GUEST_MEM_SIZE - left}, amd_host() && left < 4 ? 14 : -1);
+        } else {
+          add("page end", encode(0x07), {.rdi = GUEST_MEM_SIZE - bytes});
+        }
+        add("page fault", encode(0x07), {.rdi = GUEST_MEM_SIZE - bytes + 1}, 14);
+        auto locked = encode(0x07);
+        locked.insert(locked.begin(), 0xF0);
+        add("lock", locked, {.rdi = GUEST_MEM_SIZE}, 6);
+        if (op.bytes != 1) continue;
+        if (bits != 64)
+          add("ah", encode(0xC4), {.rax = 0x8001});
+        if (!compat) {
+          add("spl", encode(0xC4, 0x40), {.rsp = STACK_TOP - 0x70});
+          add("r8 from r9b", encode(0xC1, 0x45), {.r9 = 0x80});
+        }
+      }
+    }
+  }
+}
+
 void add_encoding_tests(std::vector<TestCase> &tests) {
   add_jump_tests(tests);
   add_interrupt_tests(tests);
+  add_extension_tests(tests);
   add_call_tests(tests);
   std::string cat;
   add_bit_string_tests(tests);
@@ -1171,7 +1234,7 @@ void add_encoding_tests(std::vector<TestCase> &tests) {
     tests.push_back({"movsxd rax,ebx pos", cat, {0x48, 0x63, 0xC3},
                       {.rbx = 0x000000007FFFFFFF}, FL_ALL});
 
-    // MOVSXD without REX.W (63 C3): acts as MOV EBX, EBX (no sign extend)
+    // MOVSXD without REX.W (63 C3): acts as MOV EAX, EBX
     tests.push_back({"movsxd eax,ebx no-rex.w", cat, {0x63, 0xC3},
                       {.rbx = 0x0000000080000000}, FL_ALL});
 
