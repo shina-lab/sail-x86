@@ -114,8 +114,9 @@ feature according to the host and guest. INVPCID separately follows
   code treated the secondary enable itself as an exit request.
   The [VMX tests](../system-emu/tests/test-vmx.cpp) cover both
   instructions across the eight combinations of the activate,
-  enable and exit bits (SDM Vol. 3C §§28.1 and 28.3). They do not
-  cover TSC offsetting or scaling.
+  enable and exit bits (SDM Vol. 3C §§28.1 and 28.3). The
+  [timestamp review](review-rd.md#rdtsc-and-rdtscp) adds offset
+  tests. This profile does not support TSC scaling.
 
 The [16-bit tests](../kvm/test-vm86.cpp) run at CPL 3 in protected mode
 and VM86. With CR4.FSGSBASE set both CPUs still reported #UD for all
