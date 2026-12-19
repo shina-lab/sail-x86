@@ -1011,6 +1011,7 @@ function cr_reserved_mask(cr) = match cr {
     mask[16] = bool_to_bit(~(has_fsgsbase));
     mask[18] = bool_to_bit(~(has_xsave));
     mask[21] = bool_to_bit(~(has_smap));
+    mask[22] = bitone; // CR4.PKE requires CPUID.7.0:ECX.PKU[3]
     mask
   },
   8 => 0xFFFFFFFFFFFFFFF0,
@@ -1198,21 +1199,11 @@ function dispatch_2byte_gpr(op, pfx) = {
           if ~(has_serialize) | pfx.has_opsize | pfx.has_repne | pfx.has_rep then raise_UD()
         },
 
-        // 0F 01 EE: RDPKRU — Read Protection Key Rights (ECX must be 0)
-        // Returns PKRU in EAX, 0 in EDX.  We don't implement PKU, so
-        // return 0 (all access allowed).  F3 0F 01 EE is CLUI (SDM
-        // Vol.2A: "#UD if CPUID.07H.00H:EDX.UINTR[5] = 0"), not implemented.
-        238 => {
-          if pfx.has_rep then raise_UD();
-          v(RAX) = 0x00000000;
-          v(RDX) = 0x00000000
-        },
-
-        // 0F 01 EF: WRPKRU — Write Protection Key Rights (NOP, no PKU).
-        // F3 0F 01 EF is STUI (UINTR), not implemented: #UD.
-        239 => {
-          if pfx.has_rep then raise_UD()
-        },
+        // No profile enumerates PKU. CR4.PKE stays clear, so RDPKRU
+        // and WRPKRU fault before checking ECX or EDX. The F3 forms
+        // are CLUI and STUI, also unavailable (no UINTR).
+        238 => raise_UD(),
+        239 => raise_UD(),
 
         // 0F 01 F9: RDTSCP — Read TSC and IA32_TSC_AUX
         // SDM: #GP(0) if CR4.TSD (bit 2) = 1 and CPL > 0

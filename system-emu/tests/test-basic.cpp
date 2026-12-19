@@ -988,7 +988,7 @@ TEST(mov_cr_reserved_bits) {
   m.zCR3 = cr3;
 
   m.zhas_la57 = m.zhas_vmx = m.zhas_fsgsbase = m.zhas_xsave = m.zhas_smap = false;
-  for (int bit : {12, 13, 16, 18, 21}) {
+  for (int bit : {12, 13, 16, 18, 21, 22}) {
     ASSERT_EQ(write(0xE0, cr4 | (1ULL << bit)), RUN_FAULTED);
     ASSERT_EQ(m.zfault_vector, 13);
     ASSERT_EQ(m.zCR4, cr4);

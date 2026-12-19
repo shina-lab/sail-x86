@@ -84,6 +84,15 @@ static void add_invalidate_tests(std::vector<TestCase> &tests) {
 // is validated by KVM's own checks (which agree with the SDM for every case
 // below), and RDPMC is answered by the virtual PMU.
 void add_system_tests(std::vector<TestCase> &tests) {
+  // SDM Vol. 2B p. 4-549. With CR4.PKE clear even invalid input
+  // registers give #UD. The same rule applies to WRPKRU.
+  for (bool compat : {false, true}) for (bool write : {false, true})
+    for (u64 ecx : {0, 1}) for (u64 edx : {0, 1})
+      tests.push_back({.name = std::format("{} {} ECX={} EDX={}", compat ? 32 : 64,
+                                           write ? "wrpkru" : "rdpkru", ecx, edx),
+                       .category = "PKRU disabled", .code = {0x0F,0x01,u8(write ? 0xEF : 0xEE)},
+                       .initial = {.rax = 0, .rcx = ecx, .rdx = edx},
+                       .expect_fault = true, .expected_vector = 6, .compat_mode = compat});
   std::string cat;
 
   // SDM Vol. 2B pp. 4-271, 4-280–281. With PCONFIG absent from
