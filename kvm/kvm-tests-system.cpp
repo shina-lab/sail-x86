@@ -160,6 +160,12 @@ static void add_register_read_tests(std::vector<TestCase> &tests) {
       return tests.back();
     };
 
+    // APM Vol. 3 pp. 652–653. Check the shared CPUID feature bits,
+    // including MSR, independently of the guest's family and model.
+    for (u32 leaf : {1u, 0x80000001u})
+      add(std::format("cpuid {:x} shared EDX bits", leaf),
+          {0x0F,0xA2, 0x31,0xC0, 0x31,0xC9, 0x31,0xDB, 0x81,0xE2,0xFF,0xF3,0x83,0x01},
+          {.rax = leaf});
     for (u8 op : {0x31, 0x32, 0x33})
       add(std::format("lock 0f {:02x}", op), {0xF0,0x0F,op}, {}, 6);
     add("rdpmc bad counter PCE=1", {0x0F,0x33}, {.rcx = 0x12345678}, 13).cr4_override =

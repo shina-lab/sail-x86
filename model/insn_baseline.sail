@@ -172,6 +172,19 @@ function desc_privilege_ok(desc_hi, selector) = {
   is_conforming | (cur_cpl <= dpl & rpl <= dpl)
 }
 
+// APM Vol. 3 pp. 652–653. Fn8000_0001_EDX repeats bits 24:23,
+// 17:12 and 9:0 from Fn0000_0001_EDX on AMD, including MSR and
+// the current APIC global enable. Bit 11 has a different meaning.
+val cpuid_basic_edx : unit -> dword
+function cpuid_basic_edx() = {
+  // FPU, VME, DE, PSE, TSC, MSR, PAE, MCE, CX8, APIC, SEP, MTRR,
+  // PGE, MCA, CMOV, PAT, PSE36, CLFLUSH, MMX, FXSR, SSE, SSE2.
+  // SDM Vol. 1 Table 21-2, APM Vol. 3 Fn0000_0001_EDX.
+  var edx : dword = 0x078BF9FF;
+  edx[9] = __rdmsr(0x0000001B)[11];
+  edx
+}
+
 // CPUID — returns (EAX, EBX, ECX, EDX) for a given leaf/subleaf.
 // Feature-dependent leaves are built from has_* registers and XCR0.
 val cpuid : (dword, dword) -> (dword, dword, dword, dword)
@@ -226,14 +239,7 @@ function cpuid(leaf, subleaf) = {
       if has_f16c       then ecx = ecx | 0x20000000;  // bit 29
       if has_rdrand     then ecx = ecx | 0x40000000;  // bit 30
 
-      // EDX: baseline features (FPU, VME, DE, PSE, TSC, MSR, PAE, MCE, CX8,
-      //       APIC, SEP, MTRR, PGE, MCA, CMOV, PAT, PSE36, CLFLUSH,
-      //       MMX, FXSR, SSE, SSE2)
-      // SDM Vol. 1 Table 21-2, APM Vol. 3 Fn0000_0001_EDX.
-      // Bit 9 tracks the global enable, independent of the APIC SVR.
-      var edx : dword = 0x078BF9FF;
-      edx[9] = __rdmsr(0x0000001B)[11];
-      (eax, ebx, ecx, edx)
+      (eax, ebx, ecx, cpuid_basic_edx())
     },
 
     // Leaf 2: Cache/TLB descriptors
@@ -402,7 +408,8 @@ function cpuid(leaf, subleaf) = {
       // code. AMD also supports SYSCALL in compatibility mode.
       // KVM supplies one CPUID entry across modes on both hosts.
       // SYSCALL still uses check_syscall_mode.
-      var edx : dword = 0x24100000;  // NX(20), PAGE_1GB(26), LM(29)
+      let shared = cpuid_basic_edx() & 0x0183F3FF & sign_extend(bool_to_bit(vendor == Vendor_AMD));
+      var edx : dword = shared | 0x24100000;  // NX(20), PAGE_1GB(26), LM(29)
       edx[27] = bool_to_bit(has_rdtscp);
       edx[11] = bool_to_bit(cur_mode == LongMode) | bool_to_bit(vendor == Vendor_AMD)
               | bool_to_bit(kvm_guest);

@@ -2784,6 +2784,13 @@ TEST(cpuid_control_msrs) {
       ASSERT_EQ(write(0x1B, enabled ? 0xFEE00900 : 0xFEE00100), RUN_OK);
       ASSERT_EQ(query(1), RUN_OK);
       ASSERT_EQ((m.zGPR.data[2] >> 9) & 1, enabled);
+      // APM Vol. 3 pp. 652–653. The repeated bits include MSR,
+      // required for RDMSR and WRMSR, and the live APIC bit.
+      constexpr u32 shared = 0x0183F3FF;
+      u32 basic = m.zGPR.data[2] & shared;
+      ASSERT_EQ((basic >> 5) & 1, 1U);
+      ASSERT_EQ(query(0x80000001), RUN_OK);
+      ASSERT_EQ(m.zGPR.data[2] & shared, vendor == x86::zVendor_AMD ? basic : 0U);
     }
   }
   m.zvendor = x86::zVendor_Intel;
