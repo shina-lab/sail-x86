@@ -467,6 +467,23 @@ void add_exception_tests(std::vector<TestCase> &tests) {
       }
     }
   }
+  // Replace the vector 1 stub with MOV RCX,DR6 followed by HLT.
+  // Read DR6 before delivery too. INT 1 is a software interrupt, in
+  // contrast to the debug exceptions triggered by INT1, TF and GD.
+  for (auto [name, trigger] : std::vector<std::pair<std::string, std::vector<u8>>>{
+           {"int 1", {0xCD, 1}},
+           {"int1", {0xF1}},
+           {"single step", {0x68, 2, 1, 0, 0, 0x9D, 0x90}},
+           {"general detect", {0x0F, 0x23, 0xFB, 0x0F, 0x21, 0xC2}}}) {
+    std::vector<u8> code = {0xC7, 7, 0x0F, 0x21, 0xF1, 0xF4,
+                            0x0F, 0x23, 0xF0, 0x0F, 0x21, 0xF2};
+    code.insert(code.end(), trigger.begin(), trigger.end());
+    ArchState s = {.rax = 0, .rdi = HANDLER_ADDR + 16};
+    if (name == "general detect") s.rbx = 0x2400;
+    tests.push_back({.name = "DR6 before and after " + name, .category = "Move debug delivery",
+                     .code = std::move(code), .initial = s, .flags_mask = FL_NONE,
+                     .enable_paging = true, .system_mode = true});
+  }
   // MOV to DR6/DR7 in 64-bit mode: a 1 in bits 63:32 is #GP(0) (§20.2.6);
   // otherwise the reserved bits read back as fixed values (compared in the
   // final state).

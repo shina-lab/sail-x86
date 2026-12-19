@@ -7,6 +7,18 @@
 // MOV to CR3 checks this same limit before changing the page table.
 let MAXPHYADDR : range(32, 52) = 39
 
+// SDM Vol.3B §20.2.3 sets RTM on debug exceptions outside a
+// transaction and preserves BLD unless a bus lock caused the trap.
+// INT1 normally leaves DR6 unchanged. KVM on Emerald Rapids sets
+// both bits for all three paths (single-step, GD, INT1) even after
+// software clears them. INT n with n=1 does not take this path.
+val dr6_after_db : bool -> qword
+function dr6_after_db(icebp) = {
+  let mask : qword = if kvm_guest then 0x0000000000010800
+                     else if icebp then zeros() else 0x0000000000010000;
+  DR6 | (dr6_writable_extra & mask)
+}
+
 // DR7.GD (SDM Vol.3B §20.2.4, §20.3.1.3): any MOV DR while GD is set raises
 // #DB before the access, with DR6.BD set and GD cleared. A native
 // general-detect fault saves RF=1. For an intercepted MOV DR, KVM
@@ -15,7 +27,7 @@ val general_detect_check : unit -> unit
 function general_detect_check() = {
   if DR7[13] == bitone then {
     DR7[13] = bitzero;
-    DR6 = (DR6 & 0xFFFFFFFFFFFFFFF0) | 0x0000000000002000;
+    DR6 = (dr6_after_db(false) & 0xFFFFFFFFFFFFFFF0) | 0x0000000000002000;
     RF = bool_to_bit(~(kvm_guest));
     throw Fault(EXN_DB, 0x00000000)
   }

@@ -2323,9 +2323,10 @@ function decode_execute() = {
       },
 
       // F1: INT1 / ICEBP — #DB (vector 1) as a trap: the saved RIP points
-      // past the instruction, DR6 is not modified, no error code, and unlike
+      // past the instruction, DR6 is unchanged natively, no error code, and unlike
       // INT n the gate's DPL is not checked (SDM Vol.2A INT n/INTO/INT3/INT1).
       241 => {
+        DR6 = dr6_after_db(true);
         if system_mode then {
           sw_return_rip = Some(decode_pos);
           deliver_exception(EXN_DB, 0x00000000, EV_Exception);

@@ -13,7 +13,7 @@
 // fault, with that RIP.
 val raise_debug_exception : (qword, bits(4)) -> unit
 function raise_debug_exception(status, open) = {
-  DR6 = (DR6 & 0xFFFFFFFFFFFFFFF0) | status | zero_extend((undefined : bits(4)) & open);
+  DR6 = (dr6_after_db(false) & 0xFFFFFFFFFFFFFFF0) | status | zero_extend((undefined : bits(4)) & open);
   if system_mode then {
     try {
       deliver_exception(EXN_DB, 0x00000000, EV_Exception)
