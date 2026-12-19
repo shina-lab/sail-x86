@@ -130,3 +130,19 @@ reproduced the status, vector and CR2 issues above. A W1 probe of the
 four PH/PS conversion instructions gave #UD in 40/40 cases on AMD
 and 64/64 on Intel. The Sail type check passed with the shared
 masked-store change.
+
+## Verification after both store corrections
+
+A11 (`0a867ac9`) passed all focused checks with the same inputs.
+The differential harness compared MXCSR and CR2 without any mask
+changes. The 16-bit runner used the matching A11 headers and system
+library. Its model-only pass also succeeded in all 572 cases.
+
+| Test | Ryzen passed | Xeon passed |
+| --- | ---: | ---: |
+| Packed half conversion | 384/384 | 2,028/2,028 |
+| VCVTPS2PH store faults | 132/132 | 132/132 |
+| Protected 16-bit and VM86 | 572/572 | 572/572 |
+| Independent page-fault priority probe | 360/360 | 360/360 |
+| Independent noncanonical address probe | 360/360 | 360/360 |
+| Independent W1 probe | 40/40 | 64/64 |
