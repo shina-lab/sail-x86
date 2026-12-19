@@ -221,6 +221,10 @@ function deliver_smi() = {
   // DR7 = 00000400H (SDM Table 34-4)
   DR7 = 0x0000000000000400;
 
+  // SDM Vol. 3C §34.8. An IRET in SMM can enable NMIs locally.
+  smm_saved_nmi_blocked = nmi_blocked;
+  nmi_blocked = true;
+
   // Enter SMM
   in_smm = true;
   cur_mode = RealMode;    // SMM execution environment is real-address-like
@@ -344,6 +348,7 @@ function exec_rsm() = {
 
   // Exit SMM, with the relocated SMBASE for the next SMI
   smbase = new_smbase;
+  nmi_blocked = smm_saved_nmi_blocked;
   in_smm = false;
 
   // RIP was already restored above; set next_rip so step() doesn't overwrite it

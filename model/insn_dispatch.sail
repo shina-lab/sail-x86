@@ -2151,7 +2151,14 @@ function decode_execute() = {
       },
 
       // CF: IRET/IRETD/IRETQ
-      207 => { exec_iret(opsize(pfx)); umonitor_armed = false },
+      207 => {
+        // Intel unblocks NMIs when IRET starts, even on a fault (SDM
+        // Vol. 3A §7.7.2). AMD waits for completion (APM Vol. 2 §8.1.4).
+        nmi_blocked = nmi_blocked & vendor == Vendor_AMD;
+        exec_iret(opsize(pfx));
+        nmi_blocked = false;
+        umonitor_armed = false
+      },
 
       // D0: Group 2 — shift r/m8 by 1
       208 => {

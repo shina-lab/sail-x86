@@ -383,9 +383,31 @@ TEST(rsm_restores_virtual_8086_context) {
   model.model_fini();
 }
 
+TEST(rsm_restores_nmi_blocking_after_iret) {
+  for (bool blocked : {false, true}) {
+    x86::Model model;
+    init_model(model);
+    model.znmi_blocked = blocked;
+    model.zdeliver_smi(UNIT);
+    ASSERT_EQ(model.znmi_blocked, true);
+
+    // PUSHF, PUSH CS, PUSH 8006h, IRET, RSM (SDM Vol. 3C §34.8).
+    static const u8 handler[] = {0x9c, 0x0e, 0x68, 6, 0x80, 0xcf, 0x0f, 0xaa};
+    model.phys_mem.write_bytes(SMBASE_DEFAULT + 0x8000, handler, sizeof(handler));
+    for (int i = 0; i < 4; i++) model.zstep(UNIT);
+    ASSERT_EQ(model.zRIP, 0x8006UL);
+    ASSERT_EQ(model.znmi_blocked, false);
+    model.zstep(UNIT);
+    ASSERT_EQ(model.zin_smm, false);
+    ASSERT_EQ(model.znmi_blocked, blocked);
+    model.model_fini();
+  }
+}
+
 int main() {
   printf("SMM tests:\n");
   run_test_smi_saves_state_at_smbase_plus_8000h();
+  run_test_rsm_restores_nmi_blocking_after_iret();
   run_test_smbase_relocation_moves_handler_and_save_area();
   run_test_smi_preserves_mp_and_clears_em();
   run_test_smi_invalidates_translations();

@@ -523,7 +523,7 @@ function deliver_exception(vec, err_code, kind) = {
   // VMX exception bitmap check (SDM §25.2):
   // If in VMX non-root and the exception vector's bit is set in the
   // exception bitmap, cause a VM exit instead of delivering through IDT.
-  if in_vmx_non_root & vec <= 31 then {
+  if in_vmx_non_root & kind != EV_ExternalInt & vec <= 31 then {
     if vmcs.exception_bitmap[vec] == 0b1 then {
       // Qualification: bits 31:0 encode vector (7:0), type (10:8),
       // error-code valid (bit 11), and NMI unblocking (bit 12).

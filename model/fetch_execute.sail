@@ -72,22 +72,25 @@ function step() = {
     return ()
   };
 
-  // Check for pending external interrupts before fetching.
-  // Only deliver if IF=1 (interrupts enabled) and in system mode, and not
-  // in the instruction following STI or MOV SS/POP SS (SDM Vol.3A
-  // §7.8.1 and §7.8.3).
-  if system_mode & IF_flag == 0b1 & ss_shadow == 0 & sti_shadow == 0 then {
-    let irq_vec = __check_pending_irq();
+  // NMIs outrank maskable interrupts and ignore IF (SDM Vol. 3A
+  // §§7.7–7.9). Do not acknowledge a PIC or APIC request for an NMI.
+  let nmi = nmi_pending & ~(nmi_blocked);
+  if system_mode & (nmi | IF_flag == bitone) & ss_shadow == 0 & sti_shadow == 0 then {
+    let irq_vec = if nmi then {
+      nmi_pending = false;
+      nmi_blocked = true;
+      EXN_NMI
+    } else __check_pending_irq();
     if 0 <= irq_vec & irq_vec <= 255 then {
       let vec : exception_vector = irq_vec;
-      // VMX: external interrupt exit (pin_based_controls bit 0)
-      if in_vmx_non_root & vmcs.pin_based_controls[0] == 0b1 then {
-        vmcs.exit_instr_length = 0x00000000;
-        // NMI exit (pin_based_controls bit 3) — vector 2
-        if vec == 2 & vmcs.pin_based_controls[3] == 0b1 then {
-          complete_vm_exit(VMEXIT_EXCEPTION_NMI, 0x0000000000000202);
-          return ()
-        };
+      if in_vmx_non_root & nmi & vmcs.pin_based_controls[3] == bitone then {
+        vmcs.exit_instr_length = zeros();
+        vmcs.exit_interruption_info = 0x80000202;
+        complete_vm_exit(VMEXIT_EXCEPTION_NMI, 0x0000000000000202);
+        return ()
+      };
+      if in_vmx_non_root & ~(nmi) & vmcs.pin_based_controls[0] == bitone then {
+        vmcs.exit_instr_length = zeros();
         complete_vm_exit(VMEXIT_EXTERNAL_INT, zero_extend(to_bits(32, vec)));
         return ()
       };

@@ -702,6 +702,11 @@ register ss_shadow : range(0, 2) = 0
 // unlike MOV SS it does not suppress debug traps.
 register sti_shadow : range(0, 2) = 0
 
+// A pending NMI is distinct from a maskable interrupt using vector 2.
+// An external source sets nmi_pending. Further requests coalesce.
+register nmi_pending : bool = false
+register nmi_blocked : bool = false
+
 // Data-breakpoint bookkeeping (SDM Vol.3B §20.3.1.2), maintained by the
 // memory interface, exec_rep and step():
 //   pending_dbp — Bn of the data breakpoints hit by the current
@@ -1259,6 +1264,7 @@ register delivering_exc_class : ExceptionClass
 // =========================================================================
 
 register in_smm : bool = false
+register smm_saved_nmi_blocked : bool = false
 register smbase : dword = 0x00030000
 
 // =========================================================================

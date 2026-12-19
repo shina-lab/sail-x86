@@ -54,6 +54,11 @@ static constexpr u32 IO_MAP = 0xa0, TSS_LIMIT = IO_MAP + 8192;
 static constexpr u32 ARITH = 0x8d5;
 using Bytes = std::vector<u8>;
 
+struct Nmi {
+  bool blocked, pending;
+  bool operator==(const Nmi &) const = default;
+};
+
 struct Test {
   std::string name;
   Bytes code;
@@ -104,6 +109,7 @@ struct Test {
 
   bool ring1_gate = false;
   bool invalid_ss1 = false;
+  std::optional<Nmi> nmi;
   u16 gdt_limit() const { return ring1_gate ? 71 : (flags & VM_FLAG) ? 31 : 55; }
 };
 
@@ -226,6 +232,7 @@ struct Result {
   Bytes mem;
   Simd simd;
   kvm_fpu fpu{};
+  Nmi nmi{};
 };
 
 static u32 monitor_stack_addr(const Test &t, const Result &r) {
@@ -299,6 +306,10 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill, bool kvm_gues
   m.zRIP = ENTRY;
   m.zwrite_rflags(2);
   m.zRF = 0;
+  if (t.nmi) {
+    m.znmi_blocked = t.nmi->blocked;
+    m.znmi_pending = t.nmi->pending;
+  }
   m.zGDTR_base = GDT;
   m.zGDTR_limit = t.gdt_limit();
   m.zIDTR_base = IDT;
@@ -345,6 +356,7 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill, bool kvm_gues
   r.ip = m.zRIP;
   r.flags = m.zread_rflags(UNIT);
   r.cr2 = m.zCR2;
+  r.nmi = {m.znmi_blocked, m.znmi_pending};
   if (t.xcr0) {
     r.simd.mxcsr = m.z__stmxcsr(UNIT);
     for (int i = 0; i < 8; i++) {
@@ -468,6 +480,13 @@ public:
       checked(ioctl(cpu, KVM_SET_VCPU_EVENTS, &reset_events), "reset events");
     }
     used = true;
+    if (t.nmi) {
+      kvm_vcpu_events events = reset_events;
+      events.flags |= KVM_VCPUEVENT_VALID_NMI_PENDING;
+      events.nmi.masked = t.nmi->blocked;
+      events.nmi.pending = t.nmi->pending;
+      checked(ioctl(cpu, KVM_SET_VCPU_EVENTS, &events), "set NMI state");
+    }
     memcpy(mem, img.data(), MEM_SIZE); // includes tables and accessed bits
     kvm_sregs s{};
     s.efer = t.star != 0;
@@ -545,6 +564,11 @@ public:
              u32(regs.rip), u32(regs.rflags), u32(s.cr2),
              {s.es.selector, s.cs.selector, s.ss.selector, s.ds.selector,
               s.fs.selector, s.gs.selector}, Bytes(mem, mem + MEM_SIZE)};
+    if (t.nmi) {
+      kvm_vcpu_events events{};
+      checked(ioctl(cpu, KVM_GET_VCPU_EVENTS, &events), "get NMI state");
+      r.nmi = {bool(events.nmi.masked), bool(events.nmi.pending)};
+    }
     if (t.x87) checked(ioctl(cpu, KVM_GET_FPU, &r.fpu), "get FPU");
     if (t.xcr0) {
       auto request = xs.size() > sizeof(kvm_xsave) ? KVM_GET_XSAVE2 : KVM_GET_XSAVE;
@@ -554,6 +578,49 @@ public:
     return r;
   }
 };
+
+// Start in the monitor with NMI delivery blocked. A pending request
+// makes the point at which an IRET unblocks NMIs visible in the saved IP.
+static void add_iret_nmi_tests(std::vector<Test> &ts) {
+  for (bool pending : {false, true}) {
+    auto add = [&](Test t, unsigned vector, bool unblocks, bool vm = false) {
+      t.name += pending ? " pending NMI" : " blocked NMI";
+      t.nmi = Nmi{true, pending};
+      t.vector = pending && unblocks ? 2 : vector;
+      t.vm86_frame = vm;
+      ts.push_back(std::move(t));
+    };
+    Test vm{"IRETD to VM86", {}};
+    vm.flags |= 1 << 14; // NT in the image must not cause a task return.
+    add(vm, 3, true, true);
+    Test user{"IRETD outer", {}};
+    user.flags &= ~VM_FLAG;
+    add(user, 3, true);
+
+    // #GP and a contributory fault entering its handler. Intel unblocks
+    // before the first exception, AMD keeps the request pending.
+    user.name = "IRETD null CS";
+    user.patches.push_back({ENTRY_SP + 4, Bytes(4)});
+    add(user, 13, !__builtin_cpu_is("amd"));
+    user.name += " absent #GP gate";
+    user.patches.push_back({IDT + 13 * 8 + 5, {0x6e}});
+    add(user, 8, !__builtin_cpu_is("amd"));
+
+    Test lock{"LOCK IRETD", {}};
+    lock.patches.push_back({ENTRY, {0xf0, 0xcf}});
+    add(lock, 6, false); // decode fault before IRET starts
+  }
+
+  // INT 2 and a true NMI reach the same gate. Only the latter blocks NMIs.
+  for (bool pending : {false, true}) {
+    Test t{pending ? "NMI with IF clear" : "INT 2", {}};
+    t.patches.push_back({ENTRY, {0xcd, 2}});
+    t.nmi = Nmi{false, pending};
+    t.vm86_frame = false;
+    t.vector = 2;
+    ts.push_back(std::move(t));
+  }
+}
 
 // CS.D=0. An immediate byte count can carry out of SP even if every
 // stack access fits. The monitor compares the saved ESP including bits
@@ -2683,6 +2750,7 @@ static std::vector<Test> tests(bool model_only) {
   ts.push_back({"32-bit arithmetic", {0x66,0xb8,0xff,0xff,0xff,0x7f, 0x66,0x40}});
   ts.push_back({"DS memory", {0xa1,0x00,0x01}});
   add_iret_boundary_tests(ts);
+  add_iret_nmi_tests(ts);
   add_gate_tests(ts, false);
   add_task_tests(ts, false);
   if (model_only) add_task_tests(ts, true);
@@ -5381,6 +5449,9 @@ int main(int argc, char **argv) {
       }
       if (!model_only) {
         Result hw = guest->execute(t, mem, fill);
+        // On AMD a queued virtual NMI can survive KVM_SET_VCPU_EVENTS
+        // with pending=0 and enter the next test before its first byte.
+        if (hw.nmi.pending) guest.emplace();
         if (observations) {
           if (task_limit) {
             ok &= check_task_limit(t, hw, mem, fill, true) && m.seg == hw.seg;
@@ -5395,6 +5466,7 @@ int main(int argc, char **argv) {
           Result fresh = Kvm().execute(t, mem, fill);
           if (fresh.gpr != hw.gpr || fresh.ip != hw.ip || fresh.flags != hw.flags ||
               fresh.seg != hw.seg || fresh.cr2 != hw.cr2 || fresh.mem != hw.mem ||
+              fresh.nmi != hw.nmi ||
               fresh.simd.mxcsr != hw.simd.mxcsr || fresh.simd.zmm != hw.simd.zmm ||
               fresh.simd.k != hw.simd.k || memcmp(&fresh.fpu, &hw.fpu, sizeof(hw.fpu))) {
             fprintf(stderr, "%s: fresh and reused KVM states differ\n", t.name.c_str());
@@ -5408,6 +5480,11 @@ int main(int argc, char **argv) {
         }
         bool same = m.gpr == hw.gpr && m.ip == hw.ip && m.flags == hw.flags &&
                     m.seg == hw.seg && m.cr2 == hw.cr2;
+        if (t.nmi && m.nmi != hw.nmi) {
+          fprintf(stderr, "%s: NMI blocked=%d/%d pending=%d/%d\n", t.name.c_str(),
+                  m.nmi.blocked, hw.nmi.blocked, m.nmi.pending, hw.nmi.pending);
+          same = false;
+        }
         if (t.xcr0) {
           if (m.simd.mxcsr != hw.simd.mxcsr) {
             fprintf(stderr, "%s: mxcsr=%x/%x\n", t.name.c_str(), m.simd.mxcsr, hw.simd.mxcsr);
@@ -5458,8 +5535,10 @@ int main(int argc, char **argv) {
         }
         // Ignore page-table A/D bits and descriptor-cache accessed bits.
         // Everything the test or exception handler can write is compared.
-        if (memcmp(m.mem.data() + ENTRY_SP, hw.mem.data() + ENTRY_SP, MEM_SIZE - ENTRY_SP)) {
-          auto [a, b] = std::mismatch(m.mem.begin() + ENTRY_SP, m.mem.end(), hw.mem.begin() + ENTRY_SP);
+        // Include the monitor's own exception frames below its IRET.
+        const u32 start = t.nmi ? ENTRY_SP - 64 : ENTRY_SP;
+        if (memcmp(m.mem.data() + start, hw.mem.data() + start, MEM_SIZE - start)) {
+          auto [a, b] = std::mismatch(m.mem.begin() + start, m.mem.end(), hw.mem.begin() + start);
           fprintf(stderr, "%s: memory[%x] model=%02x hardware=%02x\n",
                   t.name.c_str(), unsigned(a - m.mem.begin()), *a, *b);
           same = false;

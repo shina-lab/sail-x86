@@ -1853,6 +1853,28 @@ TEST(vmcs_np_prefix) {
   }
 }
 
+TEST(nmi_exit_with_if_clear) {
+  x86::Model model;
+  init_vmx_model(model);
+  const u8 guest[] = {0x90};
+  setup_guest_vmcs(model, guest, sizeof(guest));
+  auto &v = model.zvmcs;
+  v.zpin_based_controls = 1U << 3; // NMI exiting alone
+  v.zguest_rflags = 2;
+  const u8 launch[] = {0x0f, 0x01, 0xc2};
+  ASSERT_EQ(run_code(model, CODE_ADDR, launch, sizeof(launch), 1), RUN_OK);
+  ASSERT_TRUE(model.zin_vmx_non_root);
+  model.zsystem_mode = true;
+  model.znmi_pending = true;
+  model.zstep(UNIT);
+  ASSERT_TRUE(!model.zin_vmx_non_root);
+  ASSERT_TRUE(!model.znmi_pending && model.znmi_blocked);
+  ASSERT_EQ(v.zexit_reason, 0U);
+  ASSERT_EQ(v.zexit_interruption_info, 0x80000202U);
+  ASSERT_EQ(v.zguest_rip, GUEST_CODE);
+  model.model_fini();
+}
+
 // SDM Vol.3C §§28.1, 30.2.1, Tables 30-9, 30-14, 30-15.
 // Interception precedes a privilege fault and the [rdi-8] access.
 // Compare only defined bits, including the register numbers on 0F 78/79.
@@ -2180,6 +2202,7 @@ int main() {
   run_test_vmcs_operand_size();
   run_test_vmcs_np_prefix();
   run_test_vmx_guest_intercepts();
+  run_test_nmi_exit_with_if_clear();
   run_test_invept_operands();
   run_test_seam_unavailable();
   run_test_vmx_unsupported_forms();
