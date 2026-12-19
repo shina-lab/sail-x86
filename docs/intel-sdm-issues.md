@@ -4135,6 +4135,96 @@ RCX = 0 on both hosts.
 **Suggested correction.** Include STOSQ with RAX and a step of eight
 bytes. State that the count is in CX, ECX or RCX by address size.
 
+<a name="sdm-281"></a>
+
+## RETF can wrap SP between slots and read just the selector word
+
+[Vol. 2B, p. 4-571](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=579)
+requires the top four or eight bytes to be within stack limits in
+real mode and VM86. In 16-bit code with a 16-bit stack ending at
+FFFFh, both hosts successfully executed `CB` at SP = FFFEh. IP
+came from FFFEh, CS from 0000h and the final SP was 0002h. The same
+wrap occurred with `66 CB` at SP = FFFCh.
+
+With `66 CB` at SP = FFFAh the dword offset fits but only the low
+word of the CS slot fits. The Xeon succeeded and advanced SP by
+eight. Zen 4 delivered #SS. Both delivered #SS at SP = FFFBh.
+In IA-32e mode the Xeon likewise succeeded with two bytes mapped
+in a dword or qword selector slot. This applies to both CS and
+the outer SS. Zen 4 required the full slot.
+
+Distinguish the slot increment from the bytes actually accessed
+and describe the limit check at each access. See the
+[16-bit tests](../kvm/test-vm86.cpp) and
+[IA-32e frames](../kvm/kvm-tests-baseline.cpp).
+
+<a name="sdm-282"></a>
+
+## RETF reports a non-present return stack with #SS(selector)
+
+The [protected-mode exception table, Vol. 2B p. 4-580](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=588)
+lists #SS(0) for a non-present return stack. The 64-bit table on
+p. 4-581 lists #NP(selector). Both conflict with the operation on
+[pp. 4-573](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=581)
+and [4-577](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=585).
+
+Return from CPL 0 to a user code segment with CS = 53h and a
+writable user stack at SS = 5Bh. Clear P on just the stack
+descriptor. Both hosts delivered #SS(58h) on RETF in compatibility
+and 64-bit code. Clearing P on just the code descriptor instead
+gave #NP(50h). Use #SS(selector) for the missing stack in both
+tables. See the [RET frames tests](../kvm/kvm-tests-baseline.cpp).
+
+<a name="sdm-283"></a>
+
+## IA-32e far return restores the full outer RSP
+
+[Vol. 2B, pp. 4-578–579](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=586)
+pops the outer stack pointer into tempESP, then assigns it to ESP
+even for the 64-bit operand case.
+
+Execute `48 CA 08 00` at CPL 0 with a qword offset, user CS, eight
+bytes of arguments, outer RSP of 00000001_00011200h and user SS.
+Place HLT at the return target so the #GP frame captures the user
+stack pointer. Both hosts saved 00000001_00011208h. Specify the
+full RSP transfer for a 64-bit stack before releasing the caller's
+arguments. See AMD APM Vol. 3 p. 315 and the
+[high RSP case](../kvm/kvm-tests-baseline.cpp).
+
+<a name="sdm-284"></a>
+
+## RET target checks in the 32-bit and 64-bit operation paths
+
+[Vol. 2B, pp. 4-570–571](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=578)
+checks a 16-bit near return offset against CS.limit but omits that
+test for a dword offset. The real-mode and VM86 far-return operation
+also omits the dword test. With CS.limit = FFFFh, popping 10000h in
+16-bit code with `66 C2 08 00` or `66 CA 08 00` in VM86 caused
+#GP(0) at the return instruction on both hosts.
+
+The 64-bit near-return path similarly lacks the canonical target
+check. A noncanonical popped RIP produced #GP(0) at RET with the
+old RSP. Add the checks before committing the return, consistent
+with the exception tables on pp. 4-580–581. See the
+[16-bit](../kvm/test-vm86.cpp) and
+[64-bit cases](../kvm/kvm-tests-baseline.cpp).
+
+<a name="sdm-285"></a>
+
+## The RET exception tables omit LOCK and the near-return #CP reason
+
+[Vol. 2B, pp. 4-580–581](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=588)
+does not list #UD for LOCK. With an unmapped stack both hosts
+raised #UD before the stack read on the four LOCK-prefixed RET
+opcodes in compatibility and 64-bit code. Add the LOCK condition
+to the tables. See the [prefix cases](../kvm/kvm-tests-baseline.cpp).
+
+The #CP entries give only the far-return or IRET reason. For a
+near-return address mismatch also list the NEAR_RET reason from
+[the operation on p. 4-570](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=578).
+This second point is a comparison of the manual text. The model
+has CET disabled.
+
 <a name="sdm-289"></a>
 
 ## RSM state map selection and IA32_EFER
@@ -4414,6 +4504,66 @@ corresponding ZMM register, as in the following paragraph. The
 already preserves the entire range. Native `F3 0F 51 C2` with a
 4.0f input changed only the low dword of ZMM0 on both hosts.
 
+<a name="sdm-321"></a>
+
+## The extended register in SLDT uses REX.B
+
+[Vol. 2B p. 4-657](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=665)
+points to REX.R for R8 through R15. The destination is the r/m
+field. The reg field selects /0. On both CPUs, with distinct
+initial values, `41 0F 00 C0` wrote R8D and `44 0F 00 C0` wrote
+EAX. The same distinction held at 16 and 64 bits.
+
+**Suggested correction.** Name REX.B as the extension of the
+register destination.
+
+<a name="sdm-322"></a>
+
+## SLDT and STR opcode tables omit the wide register destinations
+
+The [SLDT table on p. 4-657](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=665)
+and the [STR table on p. 4-680](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=688)
+list only r/m16. Both descriptions discuss wider registers. APM
+Vol. 3 pp. 477 and 484 lists each register width and m16.
+With nonzero bits above AX both processors preserved those bits
+at operand size 16 and cleared them at sizes 32 and 64 in 64-bit
+mode. With REX.W a memory destination ending at the last mapped
+word succeeded.
+
+**Suggested correction.** Include r32/m16 and REX.W r64/m16.
+Qualify the register result by operand size in each operation.
+
+<a name="sdm-323"></a>
+
+## SMSW instruction rows and operation omit high CR0 bits
+
+[Vol. 2B p. 4-659](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=667)
+describes bits 31:16 of r32 as undefined even in the r64 opcode
+row. The operation copies only CR0[15:0]. The examples below the
+table specify CR0[31:0] for a dword and CR0[63:0] for a qword in
+64-bit mode. On both hosts CR0.PG appeared in bit 31 of either
+register result. Memory received only bits 15:0 in every case.
+Both hosts exposed PG in the dword form outside 64-bit mode too,
+where this edition leaves the high word undefined and APM Vol. 3
+p. 479 specifies CR0[31:0].
+
+**Suggested correction.** Separate register and memory writes in
+the operation and limit the undefined result to the modes covered
+by the description. The r64 row should describe a qword result.
+
+<a name="sdm-324"></a>
+
+## The SMSW reference to VMX non-root behavior points to Chapter 27
+
+[Vol. 2B p. 4-659](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=667)
+directs the reader to Chapter 27 for changes to instruction behavior.
+The named section is [Vol. 3C §28.3](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=50).
+Its [SMSW entry on p. 28-12](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=54)
+explains how the read shadow supplies masked bits and how operand
+size limits the result.
+
+**Suggested correction.** Refer to §28.3.
+
 <a name="sdm-327"></a>
 
 ## STI reverses the VIP condition in its description
@@ -4481,6 +4631,49 @@ source 1 and write the single-precision result to bits 31:0. The
 opcode table and the next page's operations agree with both CPUs.
 The final sentence warning about VEX.L=1 should name VSUBSS in both
 places. It switches to VSUBSD halfway through.
+
+<a name="sdm-347"></a>
+
+## The floating-point tile products write an undefined row
+
+[Vol. 2B pp. 4-713–714](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=721)
+for TCMMIMFP16PS and TCMMRLFP16PS,
+[p. 4-716](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=724)
+for TDPBF16PS and
+[p. 4-720](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=728)
+for TDPFP16PS pass an undefined `tmp` to `write_row_and_zero`.
+The preceding loop updates the destination directly, spelling it
+`srcdest` in the FP16 operations and `tsrcdest` in TDPBF16PS.
+The later write could discard the accumulated values.
+
+**Suggested correction.** Follow the [byte dot products on p. 4-718](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=726).
+Copy `tsrcdest.row[m]` to `tmp`, add the horizontal sum to
+`tmp.fp32[n]` and commit that row. The [Xeon BF16 tests](review-tile.md)
+check nonzero accumulators. The FP16 cases are a textual finding.
+
+<a name="sdm-348"></a>
+
+## The restart row can be zero after a tile memory fault
+
+The descriptions of [TILELOADD and TILELOADDT1 on p. 4-724](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=732)
+and [TILESTORED on p. 4-727](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=735)
+say a restartable event leaves a nonzero `TILECFG.start_row`.
+The operations save the current zero-based row index. The
+[Xeon tests](review-tile.md) fault in rows 0, 1 and 2 and observe
+those same indices for all three opcodes.
+
+**Suggested correction.** A fault records the row to retry, which
+can be row zero even after some of its bytes were accessible.
+
+<a name="sdm-349"></a>
+
+## TILESTORED uses an undefined destination tile for the row count
+
+[Vol. 2B p. 4-727](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=735)
+uses `start < tdest.rows` as the loop condition. The destination
+is memory and the sole tile operand is `tsrc`. The data and byte
+count already come from that tile. Use `start < tsrc.rows` to
+store precisely the remaining source rows.
 
 ## Reviewed and set aside
 
