@@ -807,6 +807,8 @@ register has_amx_tile  : bool  // CPUID.07H:EDX[24] — AMX tile architecture (L
 register has_amx_int8  : bool  // CPUID.07H:EDX[25] — TDPBSSD/TDPBSUD/TDPBUSD/TDPBUUD
 register has_amx_bf16  : bool  // CPUID.07H:EDX[22] — TDPBF16PS
 register has_prefetchw : bool  // CPUID.80000001H:ECX[8] — PREFETCHW (0F 0D /1; a NOP either way)
+register has_clflushopt : bool // CPUID.07H:EBX[23] — CLFLUSHOPT (66 0F AE /7)
+register has_clwb      : bool  // CPUID.07H:EBX[24] — CLWB (66 0F AE /6)
 register has_cldemote  : bool  // CPUID.07H:ECX[25] — CLDEMOTE (0F 1C /0; a NOP either way)
 register has_serialize : bool  // CPUID.07H:EDX[14] — SERIALIZE (0F 01 E8)
 register has_waitpkg   : bool  // CPUID.07H:ECX[5] — TPAUSE, UMONITOR, UMWAIT and IA32_UMWAIT_CONTROL
@@ -1020,6 +1022,8 @@ function enable_features_v1() = {
   has_amx_int8 = false;
   has_amx_bf16 = false;
   has_prefetchw = false;
+  has_clflushopt = false;
+  has_clwb = false;
   has_cldemote = false;
   has_serialize = false;
   has_ptwrite = false;
@@ -1076,7 +1080,8 @@ function enable_features_v3() = {
 
 // x86-64-v4 and everything above it that the model implements: AVX-512
 // (F/CD/BW/DQ/VL, IFMA, VBMI, VBMI2, VNNI, BITALG, VPOPCNTDQ,
-// VP2INTERSECT, FP16, BF16), SHA, RDSEED, GFNI, VAES, VPCLMULQDQ, AVX-VNNI
+// VP2INTERSECT, FP16, BF16), CLFLUSHOPT, CLWB, SHA, RDSEED, GFNI, VAES,
+// VPCLMULQDQ and AVX-VNNI
 val enable_features_v4 : unit -> unit
 function enable_features_v4() = {
   enable_features_v3();
@@ -1101,6 +1106,8 @@ function enable_features_v4() = {
   has_avx512_vp2intersect = true;
   has_avx512_fp16 = true;
   has_avx512_bf16 = true;
+  has_clflushopt = true;
+  has_clwb = true;
   has_rdseed = true;
   has_rdpid = true;
   has_sha = true;

@@ -981,6 +981,42 @@ TEST(cli_sti) {
   model.model_fini();
 }
 
+TEST(cache_line_features) {
+  x86::Model model;
+  init_model(model);
+  const u8 cpuid[] = {0x0F, 0xA2};
+  for (unsigned features = 0; features < 4; features++) {
+    // CPUID.(7,0):EBX bits 23 and 24 select separate 66 0F AE forms.
+    model.zhas_clflushopt = features & 1;
+    model.zhas_clwb = features & 2;
+    model.zGPR.data[0] = 7;
+    model.zGPR.data[1] = 0;
+    ASSERT_EQ(run_code(model, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+    ASSERT_EQ((model.zGPR.data[3] >> 23) & 3, features);
+    // CLFLUSH is a baseline instruction, independent of both bits.
+    for (unsigned bit : {0, 1, 2}) {
+      const u8 code[] = {0x66, 0x0F, 0xAE, u8(bit == 2 ? 0x37 : 0x3F)};
+      const int skip = bit == 0;
+      const bool supported = bit == 0 || (features & bit);
+      // The last mapped byte is in a read-only 2 MiB page. A successful
+      // translation sets A and leaves D clear, even for writeback.
+      model.phys_mem.write64(0x3008, 0x200081);
+      model.z__tlb_flush(UNIT);
+      model.zGPR.data[7] = 0x3FFFFF;
+      ASSERT_EQ(run_code(model, 0x100000, code + skip, sizeof(code) - skip, 1),
+                supported ? RUN_OK : RUN_FAULTED);
+      if (!supported) ASSERT_EQ(model.zfault_vector, 6);
+      ASSERT_EQ(model.phys_mem.read64(0x3008), supported ? 0x2000A1 : 0x200081);
+
+      // Without the CPUID bit #UD precedes this byte's #PF.
+      model.zGPR.data[7] = 0x400000;
+      ASSERT_EQ(run_code(model, 0x100000, code + skip, sizeof(code) - skip, 1), RUN_FAULTED);
+      ASSERT_EQ(model.zfault_vector, supported ? 14 : 6);
+    }
+  }
+  model.model_fini();
+}
+
 TEST(serialize_feature_and_prefixes) {
   x86::Model model;
   init_model(model);
@@ -4008,6 +4044,7 @@ int main() {
   run_test_swapgs();
   run_test_cli_sti();
   run_test_wbinvd();
+  run_test_cache_line_features();
   run_test_serialize_feature_and_prefixes();
   run_test_clts();
 

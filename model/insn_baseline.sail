@@ -157,6 +157,8 @@ function cpuid(leaf, subleaf) = {
         if has_rdseed     then ebx = ebx | 0x00040000;  // bit 18
         if has_adx        then ebx = ebx | 0x00080000;  // bit 19
         if has_smap       then ebx = ebx | 0x00100000;  // bit 20 (SMAP)
+        if has_clflushopt then ebx = ebx | 0x00800000;  // bit 23 (CLFLUSHOPT)
+        if has_clwb       then ebx = ebx | 0x01000000;  // bit 24 (CLWB)
         if has_ptwrite    then ebx = ebx | 0x02000000;  // bit 25 (Intel PT: leaf 14H)
         if has_sha        then ebx = ebx | 0x20000000;  // bit 29
         // The x87 pointer rules (regs.sail): FDP_EXCPTN_ONLY (bit 6) and
@@ -1825,8 +1827,9 @@ function dispatch_2byte_gpr(op, pfx) = {
         (MP_NONE, false) => true,
         // LFENCE, MFENCE, SFENCE
         (MP_NONE, true)  => reg_field >= 5,
-        // CLWB m8, CLFLUSHOPT m8
-        (MP_66, false)   => reg_field >= 6,
+        // CLWB m8, CLFLUSHOPT m8. Each needs its own CPUID bit
+        // before the byte access (SDM Vol.2A pp.3-147 and 3-155).
+        (MP_66, false)   => (reg_field == 6 & has_clwb) | (reg_field == 7 & has_clflushopt),
         // TPAUSE r32
         (MP_66, true)    => reg_field == 6,
         // RDFSBASE, RDGSBASE, WRFSBASE, WRGSBASE; UMONITOR; PTWRITE r32/r64

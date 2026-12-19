@@ -1249,6 +1249,8 @@ static void set_model_profile(x86::Model &m) {
   m.zhas_amx_int8 = host_has_amx() && host_has(AMX_INT8);
   m.zhas_amx_bf16 = host_has_amx() && host_has(AMX_BF16);
   m.zhas_prefetchw = host_has(PREFETCHW);
+  m.zhas_clflushopt = host_has(CLFLUSHOPT);
+  m.zhas_clwb = host_has(CLWB);
   m.zhas_cldemote = host_has(CLDEMOTE);
   m.zhas_serializze = host_has(SERIALIZE);
   m.zhas_waitpkg = host_has(WAITPKG);

@@ -71,6 +71,7 @@ static void cpuid_leaf(unsigned leaf, unsigned subleaf,
 
 // CPUID leaf 1, EDX bit positions
 #define EDX_FPU        0
+#define EDX_CLFLUSH   19
 #define EDX_SSE       25
 #define EDX_SSE2      26
 
@@ -82,6 +83,8 @@ static void cpuid_leaf(unsigned leaf, unsigned subleaf,
 #define L7_AVX512DQ   17
 #define L7_RDSEED     18
 #define L7_ADX        19
+#define L7_CLFLUSHOPT 23
+#define L7_CLWB       24
 #define L7_AVX512CD   28
 #define L7_SHA        29
 
@@ -151,6 +154,7 @@ void _main(void) {
     cpuid_leaf(1, 0, &eax, &ebx, &ecx, &edx);
 
     check(HAS(edx, EDX_FPU),  "leaf1 EDX: FPU present");
+    check(HAS(edx, EDX_CLFLUSH), "leaf1 EDX: CLFLUSH");
     check(HAS(edx, EDX_SSE),  "leaf1 EDX: SSE present");
     check(HAS(edx, EDX_SSE2), "leaf1 EDX: SSE2 present");
 
@@ -196,6 +200,8 @@ void _main(void) {
     check(HAS(ebx, L7_AVX512BW) == v4, "leaf7 EBX: AVX-512BW");
     check(HAS(ebx, L7_AVX512VL) == v4, "leaf7 EBX: AVX-512VL");
     check(HAS(ebx, L7_RDSEED)   == v4, "leaf7 EBX: RDSEED");
+    check(HAS(ebx, L7_CLFLUSHOPT) == v4, "leaf7 EBX: CLFLUSHOPT");
+    check(HAS(ebx, L7_CLWB)       == v4, "leaf7 EBX: CLWB");
     check(HAS(ebx, L7_SHA)      == v4, "leaf7 EBX: SHA");
     check(HAS(ebx, L7_AVX512IFMA) == v4, "leaf7 EBX: AVX512_IFMA");
     check(HAS(ecx, L7C_AVX512VBMI)      == v4, "leaf7 ECX: AVX512_VBMI");
