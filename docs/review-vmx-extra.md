@@ -92,6 +92,31 @@ bits for CPL 3 guests (Tables 30-9, 30-14 and 30-15). Undefined fields,
 including displacement bits above the address size (§30.2.1), remain
 undefined in Sail. INVPCID retains its separate privilege check.
 
+## Returning to the host on VM exit
+
+At `9529283c`, Linux 6.19.6 ran a guest with an empty IDT.
+The first exit restored the host IDTR base but left its limit at
+zero. A subsequent interrupt could no longer reach the host's
+handler. The emulator reported fault 18. This happened with both
+`-ips 4` and the paper's `noapic nolapic` command line.
+
+[Vol. 3C §30.5.2](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=131)
+specifies fixed limits for the host. The VMCS contains only the
+bases. The [CPUID exit test](../system-emu/tests/test-vmx.cpp)
+checks that the guest limits survive in the VMCS while the host
+gets FFFFh for GDTR and IDTR and 67h for TR (`d96dbd2d`).
+
+An exit from virtual-8086 mode also left the guest's FFFFh limit in
+a usable host FS. A 64-bit host got CS.D/B = 1. The new
+`vmexit_host_segments` test exercises both host widths and null
+and non-null selectors. The [host-state loader](../model/vmx.sail)
+now sets CS.L and CS.D/B from VM-exit control bit 9 and its inverse
+(`91f12931`, see [SDM-858](intel-sdm-issues.md#sdm-858)).
+As for other segment loads, `seg_present` tracks usability. A null
+selector leaves the unspecified fields undefined, including the
+limit. SS.DPL and SS.B still get their specified values. FS and GS
+load their bases even with null selectors on a 64-bit host.
+
 ## Evidence and limits
 
 In the first pass the baseline library passed 29 groups. Each of the
@@ -113,8 +138,9 @@ capability MSR tests.
 These tests ran inside the software model. No host entered VMX
 operation for them. There is no new hardware or KVM differential result.
 Removing the unknown-field fallback changes the behavior seen by
-software that probes unsupported fields. Linux KVM as a nested
-hypervisor has not been tested with this change.
+software that probes unsupported fields. The later
+[Linux KVM run](review-runs.md#linux-compatibility) covers one
+nested guest and its I/O, memory and halt checks.
 
 Coverage is partial. INVVPID and VMFUNC have disabled-path coverage
 only. INVEPT conservatively invalidates additional translations.

@@ -216,6 +216,35 @@ reached the Linux console banner and shell help text. The diagnostic
 stopped there after 83,152,859 guest instructions. The default-speed
 boot remains unverified.
 
+### Linux KVM guest after the VM-exit fixes
+
+With the same Linux images at `9529283c`, the emulator built with
+the official Sail compiler reached the shell, printed the result of
+`uname -a` and ran `/bin/hello32`. With `-ips 4`, `/bin/kvm-test`
+then stopped at 92,444,604 instructions. The host IDTR still had
+the guest limit of zero. Using the paper's `noapic nolapic` command
+line reproduced the failure at 139,601,000 instructions.
+
+After [loading the host limits](review-vmx-extra.md#returning-to-the-host-on-vm-exit)
+in `d96dbd2d`, the official compiler's output reached the shell in
+687 s and completed the nested guest test in 754 s with `-ips 4`.
+The guest wrote EFh to port 10h and exited on HLT. The test read
+DEADBEEFh at guest physical address 18000h through virtual address
+418000h. The same workload passed at `91f12931` with the emulator
+built by sail-llvm `99da605`, both at `-ips 4` and with the paper's
+command line. The separate 32-bit Linux 6.19.6 image reached an
+i686 shell with both compilers.
+
+These are software emulation tests. The standard CTest run at
+`91f12931` used the official Sail compiler and ran all 50 VMX tests
+on each host. Its KVM comparison counts below are the sums of the
+harness results in the CTest logs. They match each host's case list.
+
+| Host | CTest passed | KVM harness passed |
+| --- | ---: | ---: |
+| AMD Threadripper 7980X | 705/705 | 947,054/947,054 |
+| Intel Xeon Platinum 8562Y+ | 744/744 | 1,045,631/1,045,631 |
+
 ## Second pass through partial entries
 
 At `dd82f278`, 742 of the 881 [entries](instruction-review.md)
