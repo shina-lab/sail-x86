@@ -384,9 +384,114 @@ static void add_pop_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SCAS always subtracts ES:[DI] from the accumulator. STOS writes
+// that same accumulator and neither instruction accepts an override.
+static void add_scan_store_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    for (int bytes : {1, 2, 4, 8}) {
+      if (compat && bytes == 8) continue;
+      for (bool scan : {false, true}) {
+        for (u8 prefix : {0, 0xF3, 0xF2}) {
+          u64 sign = 1ULL << (8 * bytes - 1);
+          auto add = [&](std::string label, u64 addr, int fault = -1) -> TestCase & {
+            TestCase t;
+            t.name = std::format("{} {:02x} {}{} {}", compat ? 32 : 64, prefix,
+                                 scan ? "scas" : "stos", 8 * bytes, label);
+            t.category = "Scan and store";
+            t.compat_mode = compat;
+            t.enable_paging = true;
+            t.expect_fault = fault >= 0;
+            t.expected_vector = fault;
+            if (prefix) {
+              t.code.push_back(prefix);
+              t.initial.rcx = 3;
+            }
+            if (bytes == 2) t.code.push_back(0x66);
+            if (bytes == 8) t.code.push_back(0x48);
+            t.code.push_back(u8((scan ? 0xAE : 0xAA) + (bytes != 1)));
+            t.initial.rax = scan ? sign : 0x123456789ABCDEF0;
+            t.initial.rdi = addr;
+            return tests.emplace_back(std::move(t));
+          };
+          for (bool down : {false, true}) {
+            auto &t = add(down ? "backward" : "forward", DATA_ADDR + 1 + (down ? 2 * bytes : 0));
+            if (down) t.initial.rflags |= FL_DF;
+            t.init_data.resize(2 + 3 * bytes, 0x55);
+            if (scan) {
+              // REPE finds a difference on comparison two. REPNE finds
+              // equality there. Plain SCAS computes signed minimum - 1.
+              for (int i = 0; i < 3; i++) {
+                bool equal = prefix && ((i == 1) == (prefix == 0xF2));
+                u64 value = equal ? sign : 1;
+                memcpy(t.init_data.data() + 1 + i * bytes, &value, bytes);
+              }
+            }
+          }
+          auto &lock = add("LOCK", DATA_ADDR, 6);
+          lock.code.insert(lock.code.begin(), 0xF0);
+          add("first fault", GUEST_MEM_SIZE - bytes + 1, 14);
+          if (!compat) add("noncanonical", 0x0100000000000000, 13);
+          if (!prefix) continue;
+          auto &zero = add("empty", GUEST_MEM_SIZE);
+          zero.initial.rcx = 0;
+          // Only the first two elements fit. REPE scans zeroes here.
+          auto &end = add("third fault", GUEST_MEM_SIZE - 2 * bytes, 14);
+          if (scan && prefix == 0xF3) end.initial.rax = 0;
+          if (scan) {
+            add("stop at page end", GUEST_MEM_SIZE - bytes).initial.rax = prefix == 0xF3;
+            // On the final element, both termination conditions can hold.
+            auto &last = add("both conditions", GUEST_MEM_SIZE - bytes);
+            last.initial.rcx = 1;
+            last.initial.rax = prefix == 0xF3;
+            if (!compat) {
+              auto &wide = add("ECX zero with RCX remaining", DATA_ADDR);
+              wide.initial.rcx = 0x100000001;
+              wide.initial.rax = prefix == 0xF3;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// F2 has no specified conditional-repeat meaning on these opcodes.
+// Compare its count-only behavior with F3, including the I/O log.
+static void add_count_repeat_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true})
+  for (u8 op : {0x6C, 0x6E, 0xA4, 0xAC})
+  for (u8 prefix : {0xF2, 0xF3})
+  for (int bytes : {1, 2, 4, 8}) {
+    bool io = op < 0xA0;
+    if (bytes == 8 && (io || compat)) continue;
+    for (bool down : {false, true}) {
+      TestCase t;
+      t.name = std::format("{} {:02x} {:02x} width={} DF={}", compat ? 32 : 64,
+                           prefix, op, bytes * 8, down);
+      t.category = "Count-only repeat";
+      t.compat_mode = compat;
+      t.code.push_back(prefix);
+      if (bytes == 2) t.code.push_back(0x66);
+      if (bytes == 8) t.code.push_back(0x48);
+      t.code.push_back(op + (bytes != 1));
+      t.initial.rcx = 3;
+      if (down) t.initial.rflags |= FL_DF;
+      if (io) t.initial.rdx = 0x80;
+      int start = down ? 2 * bytes : 0;
+      if (op != 0x6C) t.initial.rsi = DATA_ADDR + start;
+      if (op == 0x6C || op == 0xA4) t.initial.rdi = DATA_ADDR + 32 + start;
+      t.init_data.resize(64);
+      for (int i = 0; i < 64; i++) t.init_data[i] = 0x20 + i;
+      tests.push_back(std::move(t));
+    }
+  }
+}
+
 void add_baseline_tests(std::vector<TestCase> &tests) {
   add_pop_tests(tests);
   add_segment_stack_tests(tests);
+  add_scan_store_tests(tests);
+  add_count_repeat_tests(tests);
   add_move_tests(tests);
   add_direct_store_tests(tests);
   add_debug_move_tests(tests);
