@@ -2051,6 +2051,22 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       }
     }
 
+    // Prefetch hints consume a 16-bit displacement or a 32-bit
+    // address beyond the segment. Neither causes a data fault.
+    for (u8 op : {0x0d, 0x18}) for (int hint = 0; hint < 8; hint++) {
+      auto check = [&](std::string what, Bytes code, bool ud = false) {
+        std::string tag = op == 0x0d ? "prefetchw" : "prefetchh";
+        add(tag + " /" + std::to_string(hint) + " " + what, code, true, false, false);
+        ts.back().simd_reads = 0;
+        if (ud) ts.back().vector = 6;
+      };
+      u8 field = hint << 3;
+      check("disp16", {0x0f, op, u8(field | 6), 0xff, 0xff});
+      check("over limit", {0x67, 0x0f, op, u8(field | 5), 0, 0, 1, 0});
+      check("register", {0x0f, op, u8(field | 0xc0)}, op == 0x0d && __builtin_cpu_is("amd"));
+      check("lock", {0xf0, 0x0f, op, u8(field | 5)}, true);
+    }
+
     // All three fences ignore ModRM.r/m, including in 16-bit code.
     for (int modrm = 0xe8; modrm <= 0xff; modrm++) {
       add("fence modrm=" + std::to_string(modrm), {0x0f, 0xae, u8(modrm)}, true, false, false);

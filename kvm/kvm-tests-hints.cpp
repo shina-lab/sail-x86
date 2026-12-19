@@ -111,6 +111,29 @@ void add_hint_tests(std::vector<TestCase> &tests) {
     check("bndstx mib,bnd1", {0x0F, 0x1B, 0x4C, 0x0F, 0x10}, mib);
   }
 
+  // SDM Vol. 2B pp. 4-414–417, APM Vol. 3 pp. 293–296. Test all
+  // locality fields, including reserved slots and the RIP-relative
+  // instruction hints. No operand fault may escape a prefetch.
+  for (bool compat : {false, true})
+  for (u8 op : {0x0D, 0x18})
+  for (int hint = 0; hint < 8; hint++) {
+    auto check = [&](std::string what, std::vector<u8> code, ArchState state = {},
+                     bool ud = false) {
+      tests.push_back({.name = std::format("{} 0F {:02X} /{} {}", compat ? 32 : 64, op, hint, what),
+                       .category = "Prefetch hints", .code = std::move(code), .initial = state,
+                       .expect_fault = ud, .expected_vector = ud ? 6 : -1,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    u8 field = hint << 3;
+    check("unmapped", {0x0F, op, u8(field | 7)}, {.rdi = GUEST_MEM_SIZE});
+    check("disp32", {0x0F, op, u8(field | 5), 0x01, 0x23, 0x45, 0x67});
+    if (!compat)
+      check("noncanonical", {0x0F, op, u8(field | 7)}, {.rdi = 0x1111111111111111});
+    check("lock", {0xF0, 0x0F, op, u8(field | 7)}, {}, true);
+    // Only AMD rejects the mod=11 form of 0F 0D.
+    check("register", {0x0F, op, u8(field | 0xC0)}, {}, op == 0x0D && amd_host());
+  }
+
   // =====================================================================
   // PREFETCHW m8 — 0F 0D /1 (SDM Vol.2B).  The other /r forms of 0F 0D
   // are reserved NOPs (SDM Vol.3B, "Reserved NOP"); the SDM lists no
@@ -132,10 +155,6 @@ void add_hint_tests(std::vector<TestCase> &tests) {
   add("0F 0D /2 [rdi] (PREFETCHWT1 slot, reserved NOP)", {0x0F, 0x0D, 0x17});
   add("0F 0D /3 [rdi] (reserved NOP)", {0x0F, 0x0D, 0x1F});
   add("0F 0D /7 [rdi] (reserved NOP)", {0x0F, 0x0D, 0x3F});
-  // The register form (mod = 11) has no case: the APM's #UD there ("The
-  // register form of ModRM causes an invalid-opcode exception", Vol.3
-  // PREFETCH, p.293-294) is a fault of one manual only, and the model runs
-  // the SDM's reserved NOP (Vol.3B §25.15).
   // 66/F2/F3 and REX.W prefixes are accepted like on any ModR/M NOP.
   add("66 prefetchw [rdi]", {0x66, 0x0F, 0x0D, 0x0F});
   add("f3 prefetchw [rdi]", {0xF3, 0x0F, 0x0D, 0x0F});

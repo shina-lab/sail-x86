@@ -1617,16 +1617,12 @@ function dispatch_2byte_gpr(op, pfx) = {
       }
     },
 
-    // 0F 0D: PREFETCHW m8 (/1; SDM Vol.2B) and the reserved NOPs of the
-    // opcode's other forms.  Every 0F 0D encoding is decoded with a ModR/M
-    // byte and behaves as NOP (SDM Vol.3B §25.15, "Reserved NOP"): the
-    // hint moves no architectural state and takes no memory fault.  The
-    // APM defines the opcode as PREFETCH/PREFETCHW, where "only the memory
-    // form of ModRM is valid.  The register form of ModRM causes an
-    // invalid-opcode exception" (Vol.3 PREFETCH, p.293-294), a #UD of one
-    // manual only, which the model does not raise.
+    // 0F 0D: PREFETCH and PREFETCHW. APM Vol. 3 pp. 293–294
+    // rejects mod=11 for every hint field. Intel treats these as
+    // reserved NOPs (SDM Vol. 3B §25.15). Neither takes a data fault.
     13 => {
       let modrm = fetch(1);
+      if vendor == Vendor_AMD & modrm[7..6] == 0b11 then raise_UD();
       let _ = modrm_rm(modrm, pfx)
     },
 
