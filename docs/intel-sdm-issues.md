@@ -8297,6 +8297,49 @@ names ENCLS under both real-address and virtual-8086 mode exceptions
 for ENCLU. Both names should read ENCLU. The #UD result agrees with
 the CR0.PE and RFLAGS.VM checks on the preceding page.
 
+<a name="sdm-787"></a>
+
+## FFREE opcode range in the description of DF C0–C7
+
+[Vol. 3B §25.18.9, p. 25-15](https://cdrdv2-public.intel.com/929360/253669-093-sdm-vol-3b.pdf#page=463)
+describes DF C0–C7 as FFREE followed by a pop and gives DD C0–D7
+as the FFREE range. [FFREE, p. 3-339](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=457)
+uses DD C0+i for the eight registers. DD C8–CF selects FXCH under
+the same §25.18.9 and DD D0–D7 selects [FST, p. 3-386](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=504).
+
+**Suggested correction.** Change the upper bound of the FFREE
+range to DD C7. The [compatibility tests](../kvm/kvm-tests-x87-compat.cpp)
+check all eight DF C0+i and DD C8+i encodings on both CPUs.
+
+<a name="sdm-788"></a>
+
+## Group 16 omits the instruction prefetch hints
+
+[Vol. 2D Table A-6, p. A-20](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=178)
+groups 0F 18 memory forms /4 through /7 under Reserved NOP.
+[PREFETCHh, pp. 4-414–415](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=422)
+assigns /6 to PREFETCHIT1 and /7 to PREFETCHIT0 for RIP-relative
+addressing in 64-bit mode with PREFETCHI available.
+
+**Suggested correction.** Mark these two assignments in Group 16
+and refer to the instruction page for the no-op fallback.
+See also [SDM-223](#sdm-223) on the mode column.
+
+<a name="sdm-789"></a>
+
+## The 0F 1E opcode map omits CET assignments
+
+[Vol. 2D Table A-3, p. A-9](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=167)
+labels 0F 1D and 0F 1E together as Reserved-NOP across all four
+prefix rows. With F3, 0F 1E FA and FB select
+[ENDBR64 and ENDBR32, pp. 3-287–288](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=405).
+F3 0F 1E /1 with mod=11 selects
+[RDSSPD or RDSSPQ, p. 4-558](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=566).
+
+**Suggested correction.** Distinguish these F3 encodings in Table A-3
+and refer to the instruction pages for the conditions under which
+each changes architectural state.
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the

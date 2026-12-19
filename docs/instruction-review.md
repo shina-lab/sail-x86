@@ -942,27 +942,27 @@ Keep unimplemented families visible until their scope is recorded.
 | AMD SSE4a | `MOVNTSS` | Reviewed | [SSE4a fields and stores](review-extra-sse.md#amd-sse4a) |
 | AMD SSE4a | `MOVNTSD` | Reviewed | [SSE4a fields and stores](review-extra-sse.md#amd-sse4a) |
 | AMD | `PREFETCH` | Reviewed | [AMD prefetch hint](review-extra-sse.md#amd-prefetch) |
-| x87 | `FENI/FNENI` | Pending | DB E0 with and without WAIT |
-| x87 | `FDISI/FNDISI` | Pending | DB E1 with and without WAIT |
-| x87 | `FSETPM/FNSETPM` | Pending | DB E4 with and without WAIT |
-| x87 | `FFREEP` | Pending | DF C0+i frees and pops · [Compatibility tests](../kvm/kvm-tests-x87-compat.cpp) |
-| x87 | `FSTPNCE` | Pending | D9 D8+i has its own [execution path](../model/insn_x87.sail) |
-| x87 | `x87 aliases` | Pending | Seven register encodings of FCOM, FCOMP, FXCH and FSTP in [dispatch_x87](../model/insn_x87.sail) |
-| Legacy | `Group 1` | Pending | [82 /0–7](../model/insn_dispatch.sail) outside 64-bit mode |
+| x87 | `FENI/FNENI` | Reviewed | [Obsolete x87 controls](review-extra-legacy.md#obsolete-x87-controls) |
+| x87 | `FDISI/FNDISI` | Reviewed | [Obsolete x87 controls](review-extra-legacy.md#obsolete-x87-controls) |
+| x87 | `FSETPM/FNSETPM` | Reviewed | [Obsolete x87 controls](review-extra-legacy.md#obsolete-x87-controls) |
+| x87 | `FFREEP` | Reviewed | [x87 stack operations and aliases](review-extra-legacy.md#x87-stack-operations-and-aliases) |
+| x87 | `FSTPNCE` | Reviewed | [x87 stack operations and aliases](review-extra-legacy.md#x87-stack-operations-and-aliases) |
+| x87 | `x87 aliases` | Reviewed | [x87 stack operations and aliases](review-extra-legacy.md#x87-stack-operations-and-aliases) |
+| Legacy | `Group 1` | Reviewed | [Group 1 and Group 3](review-extra-legacy.md#group-1-and-group-3) |
 | Legacy | `Group 2` | Reviewed | [C0/C1/D0–D3 /6](review-shift.md#legacy-encodings) |
-| Legacy | `Group 3` | Pending | [F6/F7 /1](../model/insn_groups.sail) also selects TEST |
-| Legacy | `Reserved NOPs` | Pending | Check [0F 0D and 0F 18–1F](../model/insn_baseline.sail) against assigned hints |
+| Legacy | `Group 3` | Reviewed | [Group 1 and Group 3](review-extra-legacy.md#group-1-and-group-3) |
+| Legacy | `Reserved NOPs` | Reviewed | [Reserved NOPs](review-extra-legacy.md#reserved-nops) |
 | Legacy | `Fence aliases` | Reviewed | [LFENCE, MFENCE and SFENCE](review-load.md#lfence-mfence-and-fence-aliases) |
-| AMD | `3DNow!` | Pending | Include the extended opcodes |
-| AMD | `FMA4` | Pending | Four operands and both source orders |
-| AMD | `XOP` | Pending | Check the overlap of 8F with POP |
-| AMD | `TBM` | Pending | Includes BEXTR with immediate control |
-| AMD | `LWP` | Pending | LLWPCB, SLWPCB, LWPINS and LWPVAL |
-| AMD | `CLZERO` | Pending | Check address sizes |
-| AMD | `MCOMMIT` | Pending | Check the feature gate |
-| AMD | `MONITORX` | Pending | Check address sizes |
-| AMD | `MWAITX` | Pending | Include timeout control |
-| AMD | `RDPRU` | Pending | Check processor register selection |
+| AMD | `3DNow!` | Out of scope | [Disabled AMD extensions](review-extra-amd.md#disabled-extensions) |
+| AMD | `FMA4` | Out of scope | [Disabled AMD extensions](review-extra-amd.md#disabled-extensions) |
+| AMD | `XOP` | Out of scope | [Disabled AMD extensions](review-extra-amd.md#disabled-extensions) |
+| AMD | `TBM` | Out of scope | [Disabled AMD extensions](review-extra-amd.md#disabled-extensions) |
+| AMD | `LWP` | Out of scope | [Disabled AMD extensions](review-extra-amd.md#disabled-extensions) |
+| AMD | `CLZERO` | Reviewed | [Cache line zeroing](review-extra-amd.md#clzero) |
+| AMD | `MCOMMIT` | Out of scope | [Disabled MCOMMIT and RDPRU](review-extra-amd.md#mcommit-and-rdpru) |
+| AMD | `MONITORX` | Reviewed | [MONITORX and MWAITX](review-extra-amd.md#monitorx-and-mwaitx) |
+| AMD | `MWAITX` | Reviewed | [MONITORX and MWAITX](review-extra-amd.md#monitorx-and-mwaitx) |
+| AMD | `RDPRU` | Out of scope | [Disabled MCOMMIT and RDPRU](review-extra-amd.md#mcommit-and-rdpru) |
 | AMD | `INVLPGB` | Out of scope | [AMD system instructions](review-extra-profiles.md#amd-system-instructions) |
 | AMD | `TLBSYNC` | Out of scope | [AMD system instructions](review-extra-profiles.md#amd-system-instructions) |
 | AMD | `SVM` | Out of scope | [AMD system instructions](review-extra-profiles.md#amd-system-instructions) |
