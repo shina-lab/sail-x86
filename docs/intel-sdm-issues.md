@@ -4763,6 +4763,37 @@ is memory and the sole tile operand is `tsrc`. The data and byte
 count already come from that tile. Use `start < tsrc.rows` to
 store precisely the remaining source rows.
 
+<a name="sdm-354"></a>
+
+## TEST only checks a null segment selector when using that segment
+
+[Vol. 2B, p. 4-722](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=730)
+lists #GP(0) in protected mode if DS, ES, FS or GS contains a null
+selector. State that the instruction must use that register for a
+memory access, as in the [TZCNT entry on p. 4-732](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=740).
+
+With a null DS in a protected 16-bit guest, `85 06 00 10` faults
+with #GP(0) on both hosts. Prefixing the same bytes with 2Eh
+selects readable CS instead. Both hosts complete the instruction
+even with a read-only page. See the [16-bit TEST cases](../kvm/test-vm86.cpp).
+
+<a name="sdm-355"></a>
+
+## UD0 and UD1 decode addressing bytes without reading the data
+
+[Vol. 2B, p. 4-737](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=745)
+marks the ModR/M operands as reads. Clarify that decoding SIB and
+displacement bytes need not entail reading data from that address.
+In 64-bit code both hosts raise #UD for `0F FF 07` and `0F B9 07`
+with a noncanonical RDI. In contrast, when the ModR/M byte itself
+is on a missing page the Xeon raises an instruction-fetch #PF for
+both opcodes. Zen 4 raises #UD in both cases. See the
+[fetch tests](../kvm/kvm-tests-exception.cpp).
+
+In the same table use the operand encoding label ZO for UDB,
+matching UD2 and the operand encoding table. The UDB row prints
+Z0 with a digit.
+
 <a name="sdm-360"></a>
 
 ## Zero operating-system time limit for TPAUSE and UMWAIT
@@ -4964,6 +4995,64 @@ matching the argument types and the declarations in GCC's
 [scalar table on p. 5-23](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=29)
 uses the correct spelling.
 
+<a name="sdm-379"></a>
+
+## VALIGND and VALIGNQ encode the fourth operand in imm8
+
+The operand table on
+[Vol. 2C, p. 5-4](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=10)
+marks operand 4 as N/A. It should say imm8. All six opcode rows end
+in `ib`, and the operations on pp. 5-5–6 use the low bits of that
+byte to select the shift. The [tests](../kvm/kvm-tests-avx-perm.cpp)
+exercise every distinct count at each width.
+
+<a name="sdm-380"></a>
+
+## VBLENDMPS broadcasts one dword
+
+The shared description on
+[Vol. 2C, p. 5-9](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=15)
+gives a 64-bit memory broadcast for both instructions. Use m32bcst
+for VBLENDMPS and m64bcst for VBLENDMPD, as in the opcode table
+and operations. With only the highest mask bit set and four mapped
+bytes left, both processors complete a VBLENDMPS broadcast. Moving
+the address forward one byte causes #PF.
+
+<a name="sdm-381"></a>
+
+## AVX2 allows VEX register sources for VBROADCASTSS and VBROADCASTSD
+
+[Vol. 2C, p. 5-13](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=19)
+describes all VEX.256 register sources as reserved. On both CPUs the
+AVX2 forms listed on p. 5-12 accept an XMM source for VBROADCASTSS
+and VBROADCASTSD. VBROADCASTF128 still requires memory. Among the
+EVEX tuple forms grouped in the next paragraph, only VBROADCASTF32X2
+allows a register. F32X4, F64X2, F32X8 and F64X4 require memory.
+
+<a name="sdm-382"></a>
+
+## VBROADCASTF128 has one vector length and VBROADCASTSS has no legacy form
+
+The width summary on
+[Vol. 2C, p. 5-13](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=19)
+groups VBROADCASTF128 with instructions available at 256 and 512
+bits. VBROADCASTF128 is VEX.256 only. The same opcode with EVEX
+selects VBROADCASTF32X4 or VBROADCASTF64X2. The first operation on
+[p. 5-15](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=21)
+also labels VBROADCASTSS as legacy. That operation is VEX.128.
+The EVEX.128 case belongs to the later masked operation.
+
+<a name="sdm-383"></a>
+
+## VBROADCASTF64X2 clears bits above VL
+
+The operation on
+[Vol. 2C, p. 5-17](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=23)
+ends after the loop over the active vector length. Add
+`DEST[MAXVL−1:VL] := 0` as for VBROADCASTF32X4 immediately above it.
+Both hosts clear bits 511:256 of a YMM destination, including when
+the old ZMM was filled with ones and merging is selected.
+
 <a name="sdm-386"></a>
 
 ## The BF16 conversion intrinsic lists contain a split name and duplicates
@@ -4977,6 +5066,65 @@ The corresponding 128- and 512-bit entries have no internal space.
 lists `_mm_cvtneps_pbh` twice and `_mm256_cvtneps_pbh` twice.
 Each pair differs only in the argument name. The separate VEX
 intrinsics with `_avx_` in their names should remain.
+
+<a name="sdm-394"></a>
+
+## VCVTPH2PSX and VCVTPS2PHX cite the wrong Type E2 table
+
+[VCVTPH2PSX, p. 5-57](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=63)
+and [VCVTPS2PHX, p. 5-73](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=79)
+identify Type E2 but point to Table 2-46.
+[Table 2-46](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=79)
+describes E1 and includes an alignment restriction.
+[Table 2-48](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=81)
+describes E2 and includes SIMD floating-point exceptions.
+
+**Suggested correction.** Change the table number to 2-48 in both
+entries. The older VCVTPH2PS encoding has a separate E11 reference.
+
+<a name="sdm-395"></a>
+
+## VCVTPH2PSX reports denormal input even without a broadcast
+
+The shared [description on p. 5-54](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=60)
+says no denormal exception is reported. The
+[exception list on p. 5-57](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=63)
+associates the denormal exception with the broadcast-capable encoding.
+With a register source containing 0001h in the low word and zeros
+elsewhere, the Xeon set MXCSR.DE for VCVTPH2PSX. It raised #XM with
+MXCSR = 1EC0h (DAZ set, DM clear). VEX and EVEX VCVTPH2PS completed
+without setting DE. AMD APM Vol. 4 p. 889 also distinguishes the
+two instructions.
+
+**Suggested correction.** Scope the claim on p. 5-54 to VCVTPH2PS.
+State that VCVTPH2PSX reports DE for an active subnormal input with
+any source form unless SAE suppresses reporting.
+
+<a name="sdm-396"></a>
+
+## Seven VCVTPS2PH intrinsic signatures omit the immediate
+
+The [opcode table on p. 5-68](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=74)
+requires imm8 for every form. The [intrinsic list on p. 5-71](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=77)
+omits the rounding argument from `_mm512_cvtps_ph` and from the
+`mask` and `maskz` versions of `cvtps_ph` at all three vector lengths.
+GCC 13 rejected those seven calls with too few arguments. Adding
+a final 3 produced VCVTPS2PH with immediate 03h in all seven cases.
+
+**Suggested correction.** Append `const int imm` to those prototypes.
+
+<a name="sdm-397"></a>
+
+## VCVTPS2PHX lists a VEX prefix condition for an EVEX instruction
+
+[VCVTPS2PHX, p. 5-73](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=79)
+lists VEX.W and VEX.vvvv in its additional #UD conditions.
+[All three opcodes on p. 5-72](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=78)
+are EVEX.66.MAP5.W0. On the Xeon, setting EVEX.W caused #UD with
+each vector length in both 32- and 64-bit code.
+
+**Suggested correction.** Identify EVEX.W and EVEX.vvvv as the
+fields constrained here and drop the VEX references.
 
 <a name="sdm-404"></a>
 
@@ -5170,6 +5318,73 @@ accepted the EVEX encoding. Refer to EVEX.W1 alone.
 uses SRC2 to test for a register and SRC1 for the upper XMM bits,
 but reads SRC in both conversions. Use SRC2[63:0] and SRC2[31:0]
 for the ModRM r/m operand as in VCVTUSI2SD.
+
+<a name="sdm-424"></a>
+
+## VCVTTPH2DQ writes integer dwords
+
+[Vol. 2C p. 5-107](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=113)
+uses `DEST.fp32` for an integer conversion, zeroing and merging.
+The description mentions an invalid result above the maximum
+signed dword. Every finite binary16 value fits this integer range,
+but both infinities and NaNs raise invalid. With IM set the Xeon
+returns 80000000h for each. For 1.5 it returns 00000001h.
+
+**Suggested correction.** Use dword elements throughout and cover
+nonfinite input explicitly, as in APM Vol. 4 p. 941.
+
+<a name="sdm-425"></a>
+
+## VCVTUDQ2PD accepts the register encoding with EVEX.b set
+
+The [opcode table on p. 5-131](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=137)
+omits `{er}`. The description says that an attempt to encode it
+is ignored. APM Vol. 4 pp. 967–968 explicitly allows the encoding.
+For `62 F1 7E 18 7A C2` and the other three L'L values, both hosts
+converted eight unsigned dwords into eight doubles. The width is
+implicit even though rounding cannot affect the exact conversion.
+
+**Suggested correction.** Show the accepted 512-bit register
+encoding and distinguish the ignored rounding direction from the
+implied vector length.
+
+<a name="sdm-426"></a>
+
+## The VCVTUQQ2PD intrinsics have the single-precision suffix
+
+[Vol. 2C p. 5-139](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=145)
+uses `_ps` for all twelve double-precision prototypes. The names
+are also used for VCVTUQQ2PS on p. 5-143. GCC 13 with
+`-O2 -march=sapphirerapids` rejects all twelve examples when
+wrapped with their listed argument and return types. Changing
+only the suffix makes all twelve compile to VCVTUQQ2PD.
+
+**Suggested correction.** Replace the final `_ps` with `_pd` in
+the VCVTUQQ2PD entries, including the rounded and masked forms.
+
+<a name="sdm-427"></a>
+
+## VCVTUQQ2PS also takes a broadcast qword
+
+The description on [p. 5-142](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=148)
+lists a register and full-width memory operands. The opcode rows
+and [operation on p. 5-143](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=149)
+also allow m64bcst. Both hosts accepted a broadcast with exactly
+eight mapped bytes for every VL and faulted with seven bytes when
+the last lane was active.
+
+**Suggested correction.** Include the 64-bit broadcast source in
+the description.
+
+<a name="sdm-428"></a>
+
+## The unsigned word conversion helper in VCVTUW2PH is misspelled
+
+The [operation on p. 5-150](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=156)
+uses `Convert_unsignd_integer16_to_fp16`. The dword and qword
+operations on pp. 5-133 and 5-140 use `unsigned`.
+
+**Suggested correction.** Use `Convert_unsigned_integer16_to_fp16`.
 
 ## Reviewed and set aside
 
