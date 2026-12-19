@@ -1827,6 +1827,41 @@ TEST(enqueue_to_memory) {
   }
 }
 
+TEST(x87_real_environment) {
+  x86::Model model;
+  init_model_16(model);
+  model.zload_segment_register(x86::SEG_DS, 0x3FFF);
+  model.zGPR.data[7] = 0x1200;
+  constexpr u64 base = 0x3FFF0 + 0x1200;
+  model.phys_mem.write16(base + 0x40, 0x037B);
+  model.phys_mem.write16(base + 0x44, 0);
+  const u8 code[] = {
+    0xDB,0xE3,                 // fninit
+    0xD9,0x6D,0x40,            // fldcw [di+40h]
+    0xD9,0xE8,                 // fld1
+    0xDE,0x75,0x44,            // fidiv word [di+44h] at 5007h
+    0xD9,0x35,                 // fnstenv [di]
+    0x9B,0x66,0xD9,0x75,0x20,  // fstenv [di+20h]
+    0xF4,
+  };
+  ASSERT_EQ(run_code(model, 0x5000, code, sizeof(code)), RUN_HALTED);
+  // The first image retains ZE and ES. The second shows masked
+  // exceptions, ZE still set and ES cleared by the first FNSTENV.
+  ASSERT_EQ(model.phys_mem.read16(base), 0x037Bu);
+  ASSERT_EQ(model.phys_mem.read16(base + 2), 0xB884u);
+  ASSERT_EQ(model.phys_mem.read16(base + 6), 0x5007u);
+  ASSERT_EQ(model.phys_mem.read16(base + 8), 0x0675u);
+  ASSERT_EQ(model.phys_mem.read16(base + 10), 0x1234u);
+  ASSERT_EQ(model.phys_mem.read16(base + 12), 0x4000u);
+  ASSERT_EQ(model.phys_mem.read16(base + 32), 0x037Fu);
+  ASSERT_EQ(model.phys_mem.read16(base + 36), 0x3804u);
+  ASSERT_EQ(model.phys_mem.read16(base + 44), 0x5007u);
+  ASSERT_EQ(model.phys_mem.read32(base + 48), 0x0675u);
+  ASSERT_EQ(model.phys_mem.read16(base + 52), 0x1234u);
+  ASSERT_EQ(model.phys_mem.read32(base + 56), 0x4000u);
+  model.model_fini();
+}
+
 TEST(f2_string_repetition) {
   // SDM Vol.2A 2.1.1: F2 and F3 repeat string and I/O instructions.
   // Only CMPS/SCAS condition repetition on ZF (Vol.1 7.3.9.2).

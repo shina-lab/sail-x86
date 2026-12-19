@@ -367,6 +367,16 @@ function mmx_touch() = {
   x87_mmx_last = true
 }
 
+// The real and virtual-8086 layouts store linear pointers split around
+// the opcode (SDM Vol.1 §8.1.10, APM Vol.2 Figures 11-5 and 11-7).
+// The selector contributes to the linear address even on a processor
+// that deprecates saving FCS and FDS in the protected-mode layouts.
+val x87_real_env : unit -> bool
+function x87_real_env() = cur_mode == RealMode | cur_mode == Virtual8086Mode
+
+val x87_real_pointer : (qword, word) -> dword
+function x87_real_pointer(offset, selector) = offset[31..0] + zero_extend(selector @ 0x0)
+
 // Save the 28-byte x87 environment in the 32-bit protected-mode format
 // (SDM Vol.1 Figure 8-9 p.8-11; APM Vol.2 Figure 11-4 p.352) as
 // bits(224): FCW, FSW and FTW in the low halves of three doublewords,
@@ -378,17 +388,30 @@ val x87_save_env : unit -> bits(224)
 function x87_save_env() = {
   var buf : bits(224) = zeros();
   buf[15..0] = x87_cw;
-  buf[31..16] = (undefined : word);
   buf[47..32] = x87_sw;
-  buf[63..48] = (undefined : word);
   buf[79..64] = x87_tag_word();
-  buf[95..80] = (undefined : word);
-  buf[127..96] = x87_fip[31..0];
-  buf[143..128] = x87_saved_selector(x87_fcs);
-  buf[154..144] = x87_fop;
-  buf[191..160] = x87_fdp[31..0];
-  buf[207..192] = x87_saved_selector(x87_fds);
-  buf[223..208] = (undefined : word);
+  if x87_real_env() then {
+    let ip = x87_real_pointer(x87_fip, x87_fcs);
+    let dp = x87_real_pointer(x87_fdp, x87_fds);
+    // Both test hosts store ones in the five reserved halfwords.
+    buf[31..16] = 0xFFFF;
+    buf[63..48] = 0xFFFF;
+    buf[95..80] = 0xFFFF;
+    buf[127..96] = 0xFFFF @ ip[15..0];
+    buf[159..128] = 0x0 @ ip[31..16] @ bitzero @ x87_fop;
+    buf[191..160] = 0xFFFF @ dp[15..0];
+    buf[223..192] = 0x0 @ dp[31..16] @ 0x000
+  } else {
+    buf[31..16] = (undefined : word);
+    buf[63..48] = (undefined : word);
+    buf[95..80] = (undefined : word);
+    buf[127..96] = x87_fip[31..0];
+    buf[143..128] = x87_saved_selector(x87_fcs);
+    buf[154..144] = x87_fop;
+    buf[191..160] = x87_fdp[31..0];
+    buf[207..192] = x87_saved_selector(x87_fds);
+    buf[223..208] = (undefined : word)
+  };
   buf
 }
 
@@ -399,11 +422,19 @@ function x87_load_env(buf) = {
   x87_set_cw(buf[15..0]);
   x87_set_sw(buf[47..32]);
   x87_tw = buf[79..64];
-  x87_fip = zero_extend(buf[127..96]);
-  x87_fcs = buf[143..128];
-  x87_fop = buf[154..144];
-  x87_fdp = zero_extend(buf[191..160]);
-  x87_fds = buf[207..192]
+  if x87_real_env() then {
+    x87_fip = zero_extend(buf[155..140] @ buf[111..96]);
+    x87_fcs = zeros();
+    x87_fop = buf[138..128];
+    x87_fdp = zero_extend(buf[219..204] @ buf[175..160]);
+    x87_fds = zeros()
+  } else {
+    x87_fip = zero_extend(buf[127..96]);
+    x87_fcs = buf[143..128];
+    x87_fop = buf[154..144];
+    x87_fdp = zero_extend(buf[191..160]);
+    x87_fds = buf[207..192]
+  }
 }
 
 // The 14-byte environment of a 16-bit operand size in protected mode
@@ -415,19 +446,33 @@ function x87_load_env(buf) = {
 // FOP, which the image does not have, a value: both are undefined.
 val x87_save_env16 : unit -> bits(112)
 function x87_save_env16() =
-  x87_saved_selector(x87_fds) @ x87_fdp[15..0] @ x87_saved_selector(x87_fcs) @ x87_fip[15..0]
-  @ x87_tag_word() @ x87_sw @ x87_cw
+  if x87_real_env() then {
+    let ip = x87_real_pointer(x87_fip, x87_fcs);
+    let dp = x87_real_pointer(x87_fdp, x87_fds);
+    dp[19..16] @ 0x000 @ dp[15..0] @ ip[19..16] @ bitzero @ x87_fop @ ip[15..0]
+    @ x87_tag_word() @ x87_sw @ x87_cw
+  } else
+    x87_saved_selector(x87_fds) @ x87_fdp[15..0] @ x87_saved_selector(x87_fcs) @ x87_fip[15..0]
+    @ x87_tag_word() @ x87_sw @ x87_cw
 
 val x87_load_env16 : bits(112) -> unit
 function x87_load_env16(buf) = {
   x87_set_cw(buf[15..0]);
   x87_set_sw(buf[31..16]);
   x87_tw = buf[47..32];
-  x87_fip = zero_extend((undefined : word) @ buf[63..48]);
-  x87_fcs = buf[79..64];
-  x87_fop = undefined;
-  x87_fdp = zero_extend((undefined : word) @ buf[95..80]);
-  x87_fds = buf[111..96]
+  if x87_real_env() then {
+    x87_fip = zero_extend(buf[79..76] @ buf[63..48]);
+    x87_fcs = zeros();
+    x87_fop = buf[74..64];
+    x87_fdp = zero_extend(buf[111..108] @ buf[95..80]);
+    x87_fds = zeros()
+  } else {
+    x87_fip = zero_extend((undefined : word) @ buf[63..48]);
+    x87_fcs = buf[79..64];
+    x87_fop = undefined;
+    x87_fdp = zero_extend((undefined : word) @ buf[95..80]);
+    x87_fds = buf[111..96]
+  }
 }
 
 // The eight registers that follow the environment in an FSAVE image, in

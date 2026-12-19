@@ -883,6 +883,40 @@ static void add_x87_tests(std::vector<Test> &ts) {
     operands(0xdf, 0x35);
     add("fnclex", {0xd9,0xee, 0xd8,0xf0, 0xdb,0xe2});
     add("fclex", {0xd9,0xee, 0xd8,0xf0, 0x9b,0xdb,0xe2});
+
+    if (vm86) {
+      // A pending divide-by-zero forces FIP, FDP and FOP to be
+      // recorded on both CPUs. In VM86 each address includes the
+      // real-mode segment base, split around FOP or a zero field.
+      for (bool small : {true, false}) {
+        Bytes code{0xd9,0x6d,0x40, 0xd9,0xe8, 0xde,0x75,0x44}; // fldcw; fld1; fidiv
+        if (!small) code.push_back(0x66);
+        code.insert(code.end(), {0xd9,0x35}); // fnstenv [di]
+        add(small ? "fnstenv m14 pending" : "fnstenv m28 pending", code)
+          .patches.push_back({VM_STACK + 0x440, {0x7b,3,0,0,0,0}});
+
+        // Saving with the other operand size tests both directions.
+        // Each nonzero address portion has its own distinctive bits.
+        Bytes env = small ?
+          Bytes{0x7f,3, 0,0, 0xff,0xff, 0xab,0xcd, 0x13,0x71, 0x12,0x34, 0,0x90} :
+          Bytes{0x7f,3,0,0, 0,0,0,0, 0xff,0xff,0,0, 0xab,0xcd,0,0, 0x13,0x71,0x34,2,
+                0x12,0x34,0,0, 0,0x90,0x56,4};
+        env.resize(env.size() + 80, 0);
+        for (bool regs : {false, true}) {
+          for (bool convert : {false, true}) {
+            u8 op = regs ? 0xdd : 0xd9;
+            Bytes seq;
+            if (!small) seq.push_back(0x66);
+            seq.insert(seq.end(), {op,0xa5,0x00,0x01}); // fldenv / frstor [di+100h]
+            if (small == convert) seq.push_back(0x66);
+            seq.insert(seq.end(), {op,0x35}); // fnstenv / fnsave [di]
+            auto name = std::format("{} o{} to o{}", regs ? "frstor" : "fldenv",
+                                    small ? 16 : 32, small == convert ? 32 : 16);
+            add(name, seq).patches.push_back({VM_STACK + 0x500, env});
+          }
+        }
+      }
+    }
   }
 }
 
