@@ -255,8 +255,53 @@ read and write fault codes. Both vendor profiles run on both hosts.
 The same Release binaries passed on the AMD 7980X and Intel 8562Y+.
 The paging suite passed 29/29 groups in 0.04 s and 0.07 s respectively.
 The basic (180/180), VMX (48/48) and SMM (8/8) suites passed on both
-hosts. These are software model checks. The KVM results above cover
-the earlier instruction cases.
+hosts. These are software model checks.
+
+### Legacy PAE in KVM
+
+The [32-bit monitor](../kvm/test-vm86.cpp) enters PAE at CPL 0.
+PDPTE 0 maps the monitor. PDPTE 1 aliases the data at 50100h to
+40050100h. Two cases start with bit 1 set in a present PDPTE 1.
+The others read the alias, rewrite its PDPTE, execute INVLPG and
+try the alias again. CMP EAX,EAX defines the arithmetic flags
+after each successful MOV CR.
+
+| Change | AMD Sail | AMD KVM | Intel Sail | Intel KVM |
+| --- | --- | --- | --- | --- |
+| Enable CR0.PG or CR4.PAE with bit 1 set | #PF(9) | #GP(0) | #GP(0) | #GP(0) |
+| Set bit 1, change CR4.PSE or PGE | #PF(9) | #GP(0) | #GP(0) | #GP(0) |
+| Set bit 1, rewrite the same CR3 | #PF(9) | #PF(9) | #GP(0) | #GP(0) |
+| Set bit 1, then no MOV CR, same CR0 or change CR4.OSFXSR | #PF(9) | #PF(9) | Load | Load |
+| Set bit 1, change CR0.WP in either direction | #PF(9) | #PF(9) | Load | #GP(0) |
+| Clear P, set CR0.WP | #PF(0) | #PF(0) | Load | #PF(0) |
+| Clear P, rewrite the same CR3 | #PF(0) | #PF(0) | #PF(0) | #PF(0) |
+
+A #GP saves the MOV CR address. A #PF saves the load address
+and sets CR2 to 40050100h. A successful load returns 89ABCDEFh
+and reaches INT3.
+
+On AMD (7.2.11-4.fastload.generic), the four early faults match
+the checks for intercepted writes in upstream Linux v7.2.
+[CR0](https://github.com/torvalds/linux/blob/v7.2/arch/x86/kvm/x86.c#L1158-L1161)
+and [CR4](https://github.com/torvalds/linux/blob/v7.2/arch/x86/kvm/x86.c#L1353-L1356)
+call [load_pdptrs](https://github.com/torvalds/linux/blob/v7.2/arch/x86/kvm/x86.c#L1053-L1058)
+without a vendor check. [SVM with nested paging](https://github.com/torvalds/linux/blob/v7.2/arch/x86/kvm/svm/svm.c#L1222-L1231)
+lets the guest write CR3 directly.
+
+On the Xeon (6.8.0-147-generic), changing only WP appears to
+reload the table. Upstream Linux v6.8 excludes WP from its
+[reload mask](https://github.com/torvalds/linux/blob/v6.8/arch/x86/kvm/kvm_cache_regs.h#L7-L14)
+and [VMX with EPT](https://github.com/torvalds/linux/blob/v6.8/arch/x86/kvm/vmx/vmx.h#L634-L649)
+allows the guest to change WP directly. These are guest observations.
+Neither the exact distribution kernel paths nor bare-metal behavior
+were confirmed. Sail follows the SDM and APM.
+
+With both register fills, `kvm_vm86 --pae` returned 1 on both
+hosts. AMD had 16 matches and 8 differences. Intel had 18 matches
+and 6 differences. The model-only run and `--check-pae --check-reuse`
+passed 24/24 each on both hosts. The latter checks each saved
+frame, CR2, registers, the PDPT and application memory against
+the corresponding column above. Fresh and reused VMs agreed.
 
 ### Remaining coverage
 
