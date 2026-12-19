@@ -1233,6 +1233,133 @@ static void add_packed_dot_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// Scale by floor of the second operand. In particular, a negative
+// subnormal exponent can halve the first operand without raising DE.
+static void add_scalef_tests(std::vector<TestCase> &tests) {
+  auto forms = [&]<class T>(char suffix, T sign, T inf, T one, T quiet, T up, T down) {
+    constexpr int bytes = sizeof(T);
+    T min_normal = 2 * quiet;
+    T neg_one = sign | one;
+    T nan = sign | inf | quiet | 3;
+    T snan = inf | 2;
+    for (bool scalar : {false, true}) {
+      for (int ll = 0; ll <= (scalar ? 0 : 2); ll++) {
+        int width = scalar ? bytes : 16 << ll;
+        Evex e{.mm = bytes == 2 ? 6 : 2, .pp = 1, .W = bytes == 8, .LL = ll, .reg = 1,
+               .vvvv = 2, .rm = 3, .opcode = u8(scalar ? 0x2d : 0x2c)};
+        auto add = [&](std::string label, Evex op, T x, T y, u32 csr = 0x1f80,
+                       int fault = -1) -> TestCase & {
+          TestCase t;
+          t.name = std::format("vscalef{}{} {} {}", scalar ? 's' : 'p', suffix, 128 << ll, label);
+          t.category = "Scale FP";
+          t.code = op.encode_rr();
+          t.expect_fault = fault >= 0;
+          t.expected_vector = fault;
+          t.initial.mxcsr = csr;
+          auto &a = t.initial.xmm[op.vvvv];
+          a = {};
+          t.initial.xmm[3] = {};
+          if (scalar) a.q[1] = 0x1122334455667788;
+          for (int i = 0; i < width / bytes; i++) {
+            a.set(i, x);
+            t.initial.xmm[3].set(i, y);
+          }
+          return tests.emplace_back(std::move(t));
+        };
+        auto high = e;
+        high.vvvv = 18;
+        high.reg = 3;
+        add("alias, high source", high, one, neg_one + 1);
+        add("floor", e, one, neg_one + 1).compat_mode = true;
+        auto k = e;
+        k.aaa = 1;
+        for (bool zero : {false, true}) {
+          k.z = zero;
+          auto &t = add(zero ? "zero" : "merge", k, one, one, 0);
+          t.initial.xmm[2].set(0, snan);
+          t.initial.kregs[1] = 2;
+        }
+        if (scalar) {
+          for (int length = 1; length <= 3; length++) {
+            auto lig = e;
+            lig.LL = length;
+            add(std::format("LL={}", length), lig, one, one, 0x1f80, length == 3 ? 6 : -1);
+          }
+        } else {
+          auto &t = add("invalid and overflow", e, inf - 1, one, 0, 19);
+          t.initial.xmm[2].set(0, snan);
+        }
+        if (scalar || ll == 2) {
+          // The factor 2^up overflows and 2^down rounds to zero in
+          // this precision. The scaled results are both normal.
+          add("scale minimum subnormal", e, 1, up);
+          add("scale maximum finite", e, inf - 1, down);
+
+          for (T x : {T(0), sign, inf, T(sign | inf), nan, snan, T(1), neg_one}) {
+            for (T y : {inf, T(sign | inf), T(inf | quiet | 5), snan})
+              add(std::format("x={:#x} y={:#x}", x, y), e, x, y);
+          }
+          add("DM=0 exponent", e, one, sign | 1, 0x1e80);
+          add("DM=0 value", e, 1, one, 0x1e80, 19);
+          add("DM=0 value, NaN", e, 1, nan, 0x1e80);
+          add("DAZ exponent", e, one, sign | 1, 0x9fc0);
+          add("DAZ value", e, sign | 1, one, 0x9fc0);
+          add("FTZ", e, min_normal, neg_one, 0x9f80);
+          add("IM=0", e, 0, inf, 0x1f00, 19);
+          add("OM=0", e, inf - 1, one, 0x1b80, 19);
+          add("UM=0 exact", e, min_normal, neg_one, 0x1780, 19);
+          add("UM=0 inexact", e, min_normal + 1, neg_one, 0x1780, 19);
+          add("PM=0", e, min_normal + 1, neg_one, 0x0f80, 19);
+          for (int rc = 0; rc < 4; rc++) {
+            auto er = e;
+            er.b = true;
+            er.LL = rc;
+            add(std::format("overflow RC={}", rc), e, inf - 1, one, 0x1f80 | (rc << 13));
+            add(std::format("overflow ER={}", rc), er, inf - 1, one, 4);
+            add(std::format("tiny ER={}", rc), er, min_normal + 1, neg_one, 4);
+            add(std::format("invalid ER={}", rc), er, snan, one, 4);
+          }
+        }
+        auto memory = [&](std::string name, Evex op, u64 address, int fault = -1) -> TestCase & {
+          auto &t = add(name, op, one, 0, 0x1f80, fault);
+          t.code = op.encode_rm_mem();
+          t.enable_paging = true;
+          t.initial.rdi = address;
+          return t;
+        };
+        memory("last", e, GUEST_MEM_SIZE - width);
+        memory("cross", e, GUEST_MEM_SIZE - width + 1, 14);
+        memory("off", k, GUEST_MEM_SIZE).initial.kregs[1] = 0;
+        memory("first", k, GUEST_MEM_SIZE - bytes).initial.kregs[1] = 1;
+        if (!scalar) memory("second", k, GUEST_MEM_SIZE - bytes, 14).initial.kregs[1] = 2;
+        for (bool bc : {false, true}) {
+          auto op = e;
+          op.b = bc;
+          if (scalar && bc) {
+            memory("reserved broadcast", op, GUEST_MEM_SIZE, 6);
+            continue;
+          }
+          int n = bc ? bytes : width;
+          auto &t = memory(bc ? "broadcast disp8" : "disp8", op, DATA_ADDR - n);
+          t.code[5] |= 0x40;
+          t.code.push_back(1);
+          t.init_data.resize(n);
+          memcpy(t.init_data.data(), &neg_one, bytes);
+          if (bc) memory("broadcast last", op, GUEST_MEM_SIZE - bytes);
+        }
+        memory("XCR0", e, GUEST_MEM_SIZE, 6).xcr0_override = 7;
+      }
+    }
+  };
+  // up is the negated exponent of the least subnormal, down is -up-2.
+  forms('d', u64(0x8000000000000000), u64(0x7ff0000000000000),
+        u64(0x3ff0000000000000), u64(0x0008000000000000),
+        u64(0x4090c80000000000), u64(0xc090d00000000000));
+  forms('h', u16(0x8000), u16(0x7c00), u16(0x3c00), u16(0x0200), u16(0x4e00), u16(0xce80));
+  forms('s', u32(0x80000000), u32(0x7f800000), u32(0x3f800000), u32(0x00400000),
+        u32(0x43150000), u32(0xc3170000));
+}
+
 // VGETMANT uses the low two immediate bits for the interval and
 // the next two for sign control. Test each exception in isolation.
 static void add_getmant_tests(std::vector<TestCase> &tests) {
@@ -1729,6 +1856,7 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
   add_fixup_tests(tests);
   add_range_tests(tests);
   add_getmant_tests(tests);
+  add_scalef_tests(tests);
   add_fpclass_tests(tests);
   add_packed_dot_tests(tests);
   add_compress_conflict_tests(tests);
