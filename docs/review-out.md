@@ -166,7 +166,7 @@ on the count or the transferred data.
 
 ### SS override in 64-bit mode
 
-**Eight of 64 separate comparisons failed on each host.** The
+**Before the KVM profile fix, eight of 64 separate comparisons failed on each host.** The
 64-bit source was 0100000000000000h. For 36 6E and 36 6F with or
 without F3, both KVM guests raised #SS(0) and Sail raised #GP(0).
 Both initial fills gave this result. Unprefixed OUTS and all
@@ -188,10 +188,11 @@ returns #SS on a noncanonical SS reference.
 
 SDM Vol. 1 §3.3.7.1 and APM Vol. 3 §1.2.4 say to ignore 36h in
 64-bit mode. The [prefix scanner](../model/insn_prefixes.sail)
-keeps DS and the [system test](../system-emu/tests/test-basic.cpp)
+keeps DS outside the KVM profile and the [system test](../system-emu/tests/test-basic.cpp)
 expects #GP. Native OUTS without interception remains untested.
 
-To reproduce, insert the following in `add_misc_instruction_tests`
+To reproduce with the A6b model, insert the following in
+`add_misc_instruction_tests`
 in a separate build and run with `KVM_FILTERS='SS probe'`.
 The ordinary comparison reports all eight differences.
 
@@ -209,6 +210,44 @@ for (u8 op : {0x6E, 0x6F, 0xAC, 0xAD, 0xA4, 0xA5, 0xA6, 0xA7})
                      .expect_fault = true, .expected_vector = 13, .enable_paging = true});
   }
 ```
+
+### Segment prefix order in 64-bit mode
+
+The A9 full runs exposed a second consequence of the KVM behavior.
+`64 outsd from fs:[rsi] [prefix 2Eh]` executes F3 48 0F AE D3
+(WRFSBASE RBX) followed by 64 2E 6F. With RSI = 3, FS.base set to
+the mapped data page and page zero absent, both guests raised #PF
+with error 0 at 10005h. Sail completed the instruction. The variant
+uses a zero initial fill. It remains in the normal comparison.
+
+A separate probe on the same two hosts used the A6b model
+(`210dbf3f`). It varied the first base (64h or 65h), second
+prefix (26h, 2Eh, 36h or 3Eh), prefix order, opcode and initial
+fill. The WRGSBASE version starts with F3 48 0F AE DB. The counters
+below are the changes in `io_exits` and `insn_emulation` per case.
+
+| Instruction | Last override | Cases per host | Both counters | Guest vs. A6b |
+| --- | --- | ---: | ---: | --- |
+| 6E, 6F | ES, CS, SS or DS | 32 | +1 | #PF vs. completion |
+| 6E, 6F | FS or GS | 32 | +1 | Both completed |
+| AC, AD, A4, A5, A6, A7 | Either order | 192 | 0 | Both completed |
+
+Linux `arch/x86/kvm/emulate.c` at `50d05c7c76c9` lines
+4920–4942 repeatedly replaces `seg_override` during decoding.
+Lines 4713–4718 use that final value for OpSI. Replacing FS with
+CS changes the address from FS.base + 3 to 3. Reversing the
+prefixes restores the mapped address. The counter measurements,
+the reverse-order control and the unaffected ordinary loads
+distinguish KVM emulation from a general prefix decoding rule.
+
+The [prefix scanner](../model/insn_prefixes.sail) retains the
+last override separately and applies it only to 6E/6F in 64-bit
+mode with `kvm_guest` set. It depends solely on the instruction
+bytes and execution environment. The [port output cases](../kvm/kvm-tests-misc.cpp)
+compare the two orders, SS faults, and LODS controls. The
+[system tests](../system-emu/tests/test-basic.cpp) also exercise
+the normal model with KVM disabled. No comparison mask, fault
+policy or variant generator changed.
 
 ## Test runs
 
