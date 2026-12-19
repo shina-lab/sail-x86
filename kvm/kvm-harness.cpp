@@ -1227,6 +1227,11 @@ static void set_model_profile(x86::Model &m) {
   m.zenable_features_v1(UNIT);  // every feature off
   m.zvendor = amd_host() ? x86::zVendor_AMD : x86::zVendor_Intel;
   m.zkvm_guest = true;
+  // Guest CPUID.80000001h enumerates SVM (ECX[2]) and FFXSR
+  // (EDX[25]). KVM accepts the corresponding EFER bits on AMD.
+  const auto ext = guest_cpuid(0x80000001, 0);
+  m.zefer_guest_controls = ((ext[CPUID_ECX] & (1u << 2)) ? 1u << 12 : 0) |
+                           ((ext[CPUID_EDX] & (1u << 25)) ? 1u << 14 : 0);
   // Guest CPUID alone does not determine DR6 write semantics. On
   // Emerald Rapids, clearing BLD in guest CPUID leaves DR6.BLD
   // writable and DR6.RTM is writable even with host RTM hidden.

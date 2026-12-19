@@ -941,6 +941,21 @@ function msr_unavailable(idx, writing) = {
   (idx == 0xC0000103 & ~(has_rdtscp | has_rdpid))
 }
 
+// SDM Vol. 3A §5.1.1, APM Vol. 2 pp. 57–58 and Table 14-5.
+// Modifying LME with paging enabled faults. Intel ignores the input
+// LMA and AMD requires its old value. KVM ignores it on both hosts.
+// AMD marks bits 7:1 read-as-zero. KVM rejects them on both hosts.
+val invalid_efer_write : qword -> bool
+function invalid_efer_write(raw) = {
+  let native_amd = vendor == Vendor_AMD & ~(kvm_guest);
+  let raz : qword = 0x00000000000000FE & sign_extend(bool_to_bit(native_amd));
+  let extra : qword = efer_guest_controls & sign_extend(bool_to_bit(kvm_guest));
+  let allowed : qword = 0x0000000000000D01 | raz | extra;
+  (raw & ~(allowed)) != zeros() |
+  (CR0[31] == bitone & raw[8] != EFER[8]) |
+  (native_amd & raw[10] != EFER[10])
+}
+
 // MOV CR and MOV DR use 32-bit operands outside 64-bit mode, even
 // with a 16-bit default or a 66h prefix (SDM Vol.2B). The high half
 // of a GPR is unspecified there and must not reach the CR/DR checks.
@@ -1558,17 +1573,22 @@ function dispatch_2byte_gpr(op, pfx) = {
                      ecx == 0xC0000082 | ecx == 0x00000600 |
                      (ecx == 0xC0000083 & (vendor == Vendor_AMD | kvm_guest)) |
                      (sysenter_addr & vendor == Vendor_Intel);
-      if msr_unavailable(ecx, true) | (addr_msr & ~(canonical_cpu_address(raw))) then raise_GP0();
+      // Intel reserves the high half of IA32_TSC_AUX. AMD accepts a
+      // qword write but reads back only the low dword.
+      let aux = ecx == 0xC0000103;
+      if msr_unavailable(ecx, true) | (addr_msr & ~(canonical_cpu_address(raw))) |
+         (ecx == 0xC0000080 & invalid_efer_write(raw)) |
+         (aux & vendor == Vendor_Intel & raw[63..32] != zeros()) then raise_GP0();
       // AMD keeps only 32 bits of SYSENTER_ESP/EIP and SFMASK.
       // Both guests read back only the low dword of SYSENTER_CS.
-      let narrow = ecx == 0x00000174 |
+      let narrow = ecx == 0x00000174 | aux |
                    (vendor == Vendor_AMD & (sysenter_addr | ecx == 0xC0000084));
       let mask : qword = 0x00000000FFFFFFFF | sign_extend(bool_to_bit(~(narrow)));
       let msr_val : qword = raw & mask;
 
       // Handle EFER specially since it has a Sail register
       if ecx == 0xC0000080 then {
-        EFER = msr_val
+        EFER = msr_val[63..11] @ EFER[10] @ msr_val[9..8] @ 0b0000000 @ msr_val[0]
       } else if ecx == 0x0000003A then {
         // IA32_FEATURE_CONTROL: #GP(0) if lock bit (bit 0) is already set
         if ia32_feature_control[0] == 0b1 then raise_GP0();

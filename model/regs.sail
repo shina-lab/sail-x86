@@ -743,6 +743,10 @@ let EFER_LME : int = 8   // Long Mode Enable
 let EFER_LMA : int = 10  // Long Mode Active
 let EFER_NXE : int = 11  // No-Execute Enable
 
+// Optional EFER controls exposed by the KVM guest. Native profiles
+// do not enumerate SVM or FFXSR.
+register efer_guest_controls : qword = 0x0000000000000000
+
 // =========================================================================
 // Extended Control Register 0 (XCR0) and CPUID feature flags
 //

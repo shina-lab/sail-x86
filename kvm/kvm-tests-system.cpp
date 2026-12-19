@@ -297,6 +297,54 @@ static void add_system_store_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2D pp. 6-8–16. Supply nonzero high halves of all three
+// implicit inputs. Read each successful write back with the same ECX.
+static void add_register_write_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState init = {},
+                   int fault = -1) {
+      tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name),
+                       .category = "Register writes", .code = std::move(code),
+                       .initial = init, .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    auto write = [&](u32 msr, u64 value, int fault = -1) {
+      add(std::format("wrmsr {:x} value {:x}", msr, value), {0x0F,0x30,0x0F,0x32},
+          {.rax = 0xBBBBCCCC00000000ULL | u32(value), .rcx = 0xAAAA555500000000ULL | msr,
+           .rdx = 0xDDDD111100000000ULL | (value >> 32), .rflags = 0x8D7}, fault);
+    };
+    // The initial EFER is 500h. LMA is preserved and LME is fixed
+    // while paging is enabled. The guest may have SVM or FFXSR.
+    for (u64 value : {0x500, 0x100, 0xD01, 0x901}) write(0xC0000080, value);
+    for (u64 value : {0ULL, 0x400ULL, 0x502ULL, 0x700ULL, 0x2500ULL, 0x8500ULL,
+                      0x10500ULL, 0x8000000000000500ULL, 0x100000500ULL})
+      write(0xC0000080, value, 13);
+    write(0xC0000080, 0x1500, host_has(0x80000001, 0, CPUID_ECX, 2) ? -1 : 13);
+    write(0xC0000080, 0x4500, host_has(0x80000001, 0, CPUID_EDX, 25) ? -1 : 13);
+    if (host_has(feature::RDTSCP) || host_has(feature::RDPID)) {
+      write(0xC0000103, 0xFFFFFFFF);
+      for (u64 value : {0x100000001ULL, 0xFFFFFFFFFFFFFFFFULL})
+        write(0xC0000103, value, amd_host() ? -1 : 13);
+    }
+    write(0xC0000081, 0x0123456789ABCDEF);
+    add("wrmsr 66 STAR", {0x66,0x0F,0x30,0x0F,0x32},
+        {.rax = 0x98765432, .rcx = 0xC0000081, .rdx = 0x76543210});
+    add("lock wrmsr", {0xF0,0x0F,0x30}, {.rcx = 0xC0000081}, 6);
+    if (!host_has(7, 1, CPUID_EAX, 19))
+      add("wrmsrns implicit", {0x0F,0x01,0xC6}, {.rcx = 0xC0000081}, 6);
+    if (compat || !host_has(7, 1, CPUID_ECX, 5))
+      add("wrmsrns immediate", {0xC4,0xE7,0x7A,0xF6,0xC3,0x81,0,0,0xC0}, {}, 6);
+    if (compat || !host_has(7, 1, CPUID_EAX, 27)) {
+      add("wrmsrlist empty", {0xF3,0x0F,0x01,0xC6}, {.rcx = 0}, 6);
+      add("wrmsrlist inaccessible", {0xF3,0x0F,0x01,0xC6},
+          {.rcx = 1, .rsi = GUEST_MEM_SIZE, .rdi = GUEST_MEM_SIZE + 1}, 6);
+    }
+    add("lock wrpkru", {0xF0,0x0F,0x01,0xEF}, {}, 6);
+    add("wrpkru high inputs", {0x0F,0x01,0xEF},
+        {.rax = 1, .rcx = 1ULL << 32, .rdx = 1ULL << 32}, 6);
+  }
+}
+
 void add_system_tests(std::vector<TestCase> &tests) {
   // SDM Vol. 2B p. 4-549. With CR4.PKE clear even invalid input
   // registers give #UD. The same rule applies to WRPKRU.
@@ -309,6 +357,7 @@ void add_system_tests(std::vector<TestCase> &tests) {
                        .expect_fault = true, .expected_vector = 6, .compat_mode = compat});
   add_system_store_tests(tests);
   add_register_read_tests(tests);
+  add_register_write_tests(tests);
   add_selector_store_tests(tests);
   std::string cat;
 

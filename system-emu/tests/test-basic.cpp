@@ -1540,6 +1540,39 @@ TEST(msr_features) {
     }
 }
 
+TEST(wrmsr_controls) {
+  for (bool amd : {false, true}) for (bool guest : {false, true}) {
+    x86::Model m;
+    init_model(m);
+    m.zvendor = amd ? x86::zVendor_AMD : x86::zVendor_Intel;
+    m.zkvm_guest = guest;
+    auto write = [&](u32 msr, u64 val, bool fault) {
+      const u8 code[] = {0x0F, 0x30};
+      m.zGPR.data[0] = u32(val);
+      m.zGPR.data[1] = msr;
+      m.zGPR.data[2] = val >> 32;
+      ASSERT_EQ(run_code(m, 0x100000, code, sizeof(code), 1), fault ? RUN_FAULTED : RUN_OK);
+      if (fault) ASSERT_EQ(m.zfault_vector, 13);
+    };
+    // With paging enabled, LME cannot change. On a native AMD
+    // profile the source must also preserve LMA.
+    bool native_amd = amd && !guest;
+    m.zEFER = 0x500;
+    for (u64 bad : {0x400, 0x700, 0x1500, 0x4500}) {
+      write(0xC0000080, bad, true);
+      ASSERT_EQ(m.zEFER, 0x500);
+    }
+    write(0xC0000080, 0x502, !native_amd);
+    ASSERT_EQ(m.zEFER, 0x500);
+    write(0xC0000080, 0x901, native_amd);
+    ASSERT_EQ(m.zEFER, native_amd ? 0x500 : 0xD01);
+    write(0xC0000103, 0x12345678, false);
+    write(0xC0000103, 0x10ABCDEF0, !amd);
+    ASSERT_EQ(m.z__rdmsr(0xC0000103), amd ? 0xABCDEF0 : 0x12345678);
+    m.model_fini();
+  }
+}
+
 TEST(wrmsr_rdmsr_star) {
   x86::Model model;
   init_model(model);
@@ -5506,6 +5539,7 @@ int main() {
   run_test_lgdt_sgdt();
   run_test_lidt_sidt();
   run_test_msr_features();
+  run_test_wrmsr_controls();
   run_test_wrmsr_rdmsr_star();
   run_test_wrmsr_rdmsr_efer();
   run_test_swapgs();
