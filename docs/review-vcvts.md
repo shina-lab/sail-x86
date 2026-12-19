@@ -117,3 +117,13 @@ first, including all FP16 forms on AMD. The subsets passed
 240/240 on AMD and 336/336 on Intel. Real mode was inspected
 in the decoder only. These runs sample rounding boundaries and
 exceptions without claiming exhaustive floating-point coverage.
+
+A separate native Xeon sweep compared the ten FP16 input helpers
+against register instructions. For each of the 65,536 input bit
+patterns it checked f32 and f64 widening, plus rounded and truncated
+conversion to each of i32, i64, u32 and u64. Each combination ran
+at all four MXCSR rounding settings with DAZ and FTZ both clear
+and both set, traps masked and initial sticky bits clear. All
+5,242,880 result and exception flag comparisons matched. This
+exhausts the input bits for those helper settings only. Decoding,
+memory accesses, masking and trap delivery use the KVM tests above.
