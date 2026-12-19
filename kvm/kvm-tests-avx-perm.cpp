@@ -1,5 +1,6 @@
 #include "kvm-avx-encoder.h"
 #include "two-table.h"
+#include "permute-forms.h"
 
 // Helper: add reg-reg tests starting from a specific VL
 static void add_evex_rr_tests_vl(
@@ -24,6 +25,111 @@ static void add_evex_rr_tests_vl(
                        with_merge_input(init, xmm_inputs, base.reg), FL_ALL, ~0U, false});
     }
   }
+}
+
+static void add_permutation_forms(std::vector<TestCase> &tests) {
+  permute_forms(host_has(feature::AVX), host_has(feature::AVX2), host_has_avx512(),
+                host_has(feature::AVX512VL), host_has(feature::AVX512BW),
+                host_has(feature::AVX512_VBMI), [&](PermuteForm f) {
+    int map = f.imm ? 3 : 2;
+    Vex v{.mm = map, .pp = 1, .W = f.w, .L = bool(f.ll), .vvvv = f.has_v(), .rm = 2, .opcode = f.opcode};
+    Evex e{.mm = map, .pp = 1, .W = f.w, .LL = f.ll, .vvvv = f.has_v(), .rm = 2, .opcode = f.opcode};
+    int bytes = 16 << f.ll;
+    ArchState input;
+    input.mxcsr = 4; // sticky ZE, unmasked exceptions including invalid
+    // Distinct bytes across all lanes. In variable VPERMIL, r/m is
+    // the control operand. Other variable forms get indices from vvvv.
+    int data = f.in_lane() && !f.imm ? 1 : 2;
+    for (int i = 0; i < 64; ++i) {
+      input.xmm[data].set<u8>(i, 0x31 + i);
+      input.xmm[3 - data].set<u8>(i, 0xdf - i);
+    }
+    if (f.elem == 4) input.xmm[data].set<u32>(0, 0xff800001);
+    if (f.elem == 8) input.xmm[data].set<u64>(0, 0x7ff0000000000042ULL);
+    if (!f.imm) {
+      int n = bytes / f.elem;
+      for (int i = 0; i < n; ++i) {
+        // Repeat indices, cross the midpoint, set ignored high bits
+        // and distinguish control bit 1 from bit 0 in VPERMILPD.
+        int idx = f.in_lane() ? (i ^ 2) & 3 : i < 2 ? n - 1 : (i * 5) % n;
+        input.xmm[3 - data].set<u8>(i * f.elem, 0xc0 | idx);
+      }
+    }
+    for (bool compat : {false, true}) {
+      auto add = [&](std::string label, std::vector<u8> code, int fault = -1, u8 imm = 0x39) -> TestCase & {
+        if (f.imm) code.push_back(imm);
+        TestCase t{std::format("{} {} {}", compat ? 32 : 64, f.name, label),
+                   "Permutation", std::move(code), input};
+        t.compat_mode = compat;
+        t.enable_paging = true;
+        t.expect_fault = fault >= 0;
+        t.expected_vector = fault;
+        return tests.emplace_back(std::move(t));
+      };
+      auto reg = f.evex ? e.encode_rr() : v.encode_rr();
+      add("reg", reg);
+      for (int r = f.has_v() ? 1 : 2; r <= 2; ++r) {
+        auto alias = reg;
+        alias.back() |= r << 3;
+        add(std::format("alias {}", r), alias);
+      }
+      if (f.imm) {
+        for (int imm : {0, 0x1b, 0x44, 0x88, 0xff})
+          add(std::format("imm {:02x}", imm), reg, -1, imm);
+        if (!f.pair()) {
+          auto bad = reg;
+          bad[2] ^= 8;
+          add("reserved vvvv", bad, 6);
+        }
+      }
+      if (f.evex) {
+        auto k = e;
+        k.aaa = 1;
+        add("merge", k.encode_rr()).initial.kregs[1] = 0x5555555555555555ULL;
+        k.z = true;
+        add("zero", k.encode_rr()).initial.kregs[1] = 0xaaaaaaaaaaaaaaaaULL;
+        if (f.elem < 4) {
+          k.b = true;
+          add("reserved broadcast", k.encode_rm_mem(), 6).initial.rdi = GUEST_MEM_SIZE;
+        }
+      }
+      if (f.ll == 1 && !f.in_lane() && f.elem >= 4) {
+        auto bad = reg;
+        if (f.evex) bad[3] &= ~0x20;
+        else bad[2] &= ~4;
+        add("reserved 128", bad, 6);
+      }
+      for (bool b : {false, true}) {
+        if (b && !f.broadcast()) continue;
+        int size = b ? f.elem : bytes;
+        auto m = e;
+        m.b = b;
+        auto mem = [&](std::string label, u64 addr, int fault = -1) -> TestCase & {
+          auto code = f.evex ? m.encode_rm_mem() : v.encode_rm_mem();
+          auto &t = add((b ? "broadcast " : "memory ") + label, std::move(code), fault);
+          t.initial.rdi = addr;
+          return t;
+        };
+        auto &t = mem("disp8", DATA_ADDR + 1 - (f.evex ? size : 1));
+        t.code[t.code.size() - 1 - f.imm] |= 0x40;
+        t.code.insert(t.code.end() - f.imm, 1);
+        t.init_data.resize(size + 1);
+        memcpy(t.init_data.data() + 1, input.xmm[2].q, size);
+        if (!f.evex && f.in_lane()) continue; // covered by VPERMIL width
+        mem("at page end", GUEST_MEM_SIZE - size);
+        if (f.evex) m.aaa = 1;
+        auto &cross = mem("crossing", GUEST_MEM_SIZE - size + 1, 14);
+        // E4NF still reads the whole operand, even for an empty
+        // writemask. VPERM2 still reads both halves when zeroing both.
+        if (f.pair()) cross.code.back() = 0x88;
+        if (f.evex) {
+          cross.initial.kregs[1] = 1;
+          m.z = true;
+          mem("empty mask", GUEST_MEM_SIZE, 14).initial.kregs[1] = 0;
+        }
+      }
+    }
+  });
 }
 
 // SDM Vol. 2A pp. 3-461 to 3-463. ZMask acts after insertion.
@@ -843,6 +949,7 @@ void add_avx_perm_tests(std::vector<TestCase> &tests) {
       }
     }
 
+  add_permutation_forms(tests);
   add_insertps_forms(tests);
   add_packed_immediates(tests);
 
