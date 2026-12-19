@@ -1708,6 +1708,55 @@ TEST(real_mode_mov_ax_hlt) {
   model.model_fini();
 }
 
+TEST(bit_scans_and_bswap_16bit) {
+  for (auto mode : {x86::zRealMode, x86::zProtectedMode, x86::zVirtual8086Mode}) {
+    x86::Model m;
+    init_model_16(m);
+    m.zcur_mode = mode;
+    if (mode != x86::zRealMode) m.zCR0 |= 1;
+    if (mode == x86::zProtectedMode) m.zSegReg.data[x86::SEG_DS] = 0x10;
+    if (mode == x86::zVirtual8086Mode) {
+      m.zcur_cpl = 3;
+      for (int i = 0; i < 6; ++i) m.zSegCache.data[i].zseg_dpl = 3;
+    }
+    m.zGPR.data[3] = 0x800;
+    m.phys_mem.write32(0x800, 0x80004004);
+    for (u8 op : {0xBC, 0xBD}) {
+      const u8 scan[] = {0x66, 0x0F, op, 0x07}; // BSF/BSR (E)AX,[BX]
+      m.zGPR.data[0] = 0x12345678;
+      ASSERT_EQ(run_code(m, 0x1000, scan + 1, 3, 1), RUN_OK);
+      ASSERT_EQ(m.zGPR.data[0] & 0xFFFFFFFF, op == 0xBC ? 0x12340002 : 0x1234000E);
+      ASSERT_EQ(m.zZF, 0u);
+      ASSERT_EQ(run_code(m, 0x1000, scan, 4, 1), RUN_OK);
+      ASSERT_EQ(m.zGPR.data[0] & 0xFFFFFFFF, op == 0xBC ? 2 : 31);
+
+      // Without BMI1 or LZCNT, F3 still selects the bit scan. With
+      // the feature enabled a zero source instead yields the width.
+      const u8 count[] = {0xF3, 0x0F, op, 0xC1}; // (T/L)ZCNT AX,CX
+      for (bool enabled : {false, true}) {
+        m.zhas_bmi1 = op == 0xBC ? enabled : !enabled;
+        m.zhas_lzzcnt = op == 0xBD ? enabled : !enabled;
+        m.zGPR.data[1] = 0xFFFF0000;
+        m.zGPR.data[0] = 0x12345678;
+        ASSERT_EQ(run_code(m, 0x1000, count, 4, 1), RUN_OK);
+        ASSERT_EQ(m.zGPR.data[0] & 0xFFFFFFFF, enabled ? 0x12340010 : 0x12345678);
+        ASSERT_EQ(m.zZF, !enabled);
+        if (enabled) ASSERT_EQ(m.zCF, 1u);
+      }
+    }
+    const u8 swap[] = {0x66, 0x0F, 0xC8}; // BSWAP (E)AX
+    m.zGPR.data[0] = 0x12345678;
+    u64 flags = m.zread_rflags(UNIT);
+    ASSERT_EQ(run_code(m, 0x1000, swap, 3, 1), RUN_OK);
+    ASSERT_EQ(m.zGPR.data[0] & 0xFFFFFFFF, 0x78563412);
+    ASSERT_EQ(m.zread_rflags(UNIT), flags);
+    ASSERT_EQ(run_code(m, 0x1000, swap + 1, 2, 1), RUN_OK);
+    ASSERT_EQ(m.zGPR.data[0] & 0xFFFF0000, 0x78560000);
+    ASSERT_EQ(m.zread_rflags(UNIT), flags);
+    m.model_fini();
+  }
+}
+
 TEST(xlat_segmented_table) {
   // SDM Vol.2D, XLAT: the table is DS:(E)BX, with segment overrides.
   // A nonzero segment base caught ScanDisk's printf lookup reading DOS
@@ -3995,6 +4044,7 @@ int main() {
   run_test_real_mode_mov_ax_hlt();
   run_test_legacy_opcode82_group1();
   run_test_double_shift_operand_width();
+  run_test_bit_scans_and_bswap_16bit();
   run_test_xlat_segmented_table();
   run_test_xlat_address_size_and_segment_limit();
   run_test_real_mode_far_jmp_ea();
