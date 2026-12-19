@@ -465,8 +465,154 @@ static void add_vector_operand_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2C pp. 5-191–206 and APM Vol. 4 pp. 1024–1032.
+// The r/m input is a table, one nibble per class in its low dword.
+// In particular, only the vvvv input is subject to DAZ.
+static void add_fixup_tests(std::vector<TestCase> &tests) {
+  constexpr u32 single[] = {0xffc01234, 0x7f800023, 0x80000000, 0x3f800000,
+                            0xff800000, 0x7f800000, 0xc0123456, 0x40123456};
+  constexpr u64 dbl[] = {0xfff8000000001234, 0x7ff0000000000023, 0x8000000000000000,
+                         0x3ff0000000000000, 0xfff0000000000000, 0x7ff0000000000000,
+                         0xc0023456789abcde, 0x40023456789abcde};
+  for (bool w : {false, true}) for (bool scalar : {false, true}) {
+    int bytes = w ? 8 : 4;
+    auto put = [&](ZmmVal &v, int i, u64 data) {
+      if (w) v.q[i] = data;
+      else v.set<u32>(i, data);
+    };
+    ArchState s;
+    for (int i = 0; i < 64 / bytes; ++i) {
+      put(s.xmm[0], i, 0x8000000080000001 + i);
+      put(s.xmm[1], i, w ? dbl[i % 8] : single[i % 8]);
+      put(s.xmm[2], i, 0xdeadbeef76543210ULL ^ (0x11111111U * i));
+    }
+    const char *suffix = scalar ? (w ? "SD" : "SS") : (w ? "PD" : "PS");
+    for (bool compat : {false, true}) {
+      for (int ll = 0; ll <= (scalar ? 3 : 2); ++ll) {
+        auto name = std::format("{} VFIXUPIMM{} LL={} ", compat ? 32 : 64, suffix, ll);
+        Evex e{.mm = 3, .pp = 1, .W = w, .LL = ll, .vvvv = 1, .rm = 2,
+               .opcode = u8(scalar ? 0x55 : 0x54)};
+        auto add = [&](std::string label, std::vector<u8> code, int fault = -1) -> TestCase & {
+          TestCase t{name + label, "VFIXUPIMM", std::move(code), s};
+          t.compat_mode = compat;
+          // Even LLIG reserves L'L = 11 without SAE (APM Vol. 4
+          // §3.2.4). Check #UD before any memory access.
+          if (ll == 3) fault = 6;
+          t.expect_fault = fault >= 0;
+          t.expected_vector = fault;
+          return tests.emplace_back(std::move(t));
+        };
+        add("register", e.encode_rr_imm(0xff));
+        for (int alias : {1, 2}) {
+          Evex a = e;
+          a.reg = alias;
+          a.aaa = 1;
+          a.z = alias == 2;
+          auto &t = add(alias == 1 ? "merge src1" : "zero table", a.encode_rr_imm(0xff));
+          t.initial.kregs[1] = 0x6996;
+          if (scalar) {
+            put(t.initial.xmm[1], 0, w ? dbl[1] : single[1]);
+            t.initial.mxcsr = 0x1f00; // inactive SNaN, IM clear
+          }
+        }
+        int n = scalar ? 1 : (16 << ll) / bytes;
+        u64 last = 1ULL << (n - 1);
+        for (bool broadcast : {false, true}) {
+          Evex m = e;
+          m.aaa = 1;
+          m.b = broadcast;
+          int scale = bytes * (broadcast ? 1 : n);
+          auto mem = [&](const char *label, u64 addr, u64 mask, int fault = -1) {
+            auto code = m.encode_rm_mem_imm(3);
+            code[5] |= 0x40;
+            code.insert(code.begin() + 6, 1); // disp8
+            auto &t = add(std::string(broadcast ? "broadcast " : "memory ") + label,
+                          std::move(code), fault);
+            t.enable_paging = true;
+            t.initial.rdi = addr - scale;
+            t.initial.kregs[1] = mask;
+            put(t.initial.xmm[1], 0, 0);
+            if (addr == DATA_ADDR + 1) {
+              t.init_data.resize(scale + 1);
+              memcpy(t.init_data.data() + 1, s.xmm[2].q, scale);
+            }
+          };
+          if (scalar && broadcast) {
+            mem("reserved", GUEST_MEM_SIZE, 1, 6);
+            continue;
+          }
+          mem("disp8", DATA_ADDR + 1, ~0ULL);
+          mem("page end", GUEST_MEM_SIZE - scale, last);
+          mem("inactive tail", GUEST_MEM_SIZE - scale + 1, broadcast ? 0 : last - 1);
+          mem("active tail", GUEST_MEM_SIZE - scale + 1, ~0ULL, 14);
+          tests.back().initial.mxcsr = 0x1d00; // #PF precedes IE and ZE
+          m.z = true;
+          mem("inactive", GUEST_MEM_SIZE, last << 1);
+          tests.back().initial.mxcsr = 0x1d00;
+        }
+        if (ll != (scalar ? 0 : 2)) continue;
+
+        // The mask bits in MXCSR control #XM on both processors.
+        // Zero and +1 can each request IE and ZE at once.
+        constexpr int token[] = {2, 2, 3, 3, 1, 4, 6, 5};
+        for (int bit = 0; bit < 8; ++bit) {
+          int j = token[bit];
+          int flag = bit == 0 || bit == 2 ? 4 : 1;
+          auto &t = add(std::format("imm bit {}", bit), e.encode_rr_imm(1 << bit), 19);
+          put(t.initial.xmm[1], 0, w ? dbl[j] : single[j]);
+          t.initial.mxcsr = (0x1fa0 | flag) & ~(flag << 7); // sticky flag already set
+        }
+        for (int unmask : {0, 1, 4, 5}) {
+          auto &t = add(std::format("IE and ZE unmask {}", unmask), e.encode_rr_imm(3),
+                        unmask ? 19 : -1);
+          put(t.initial.xmm[1], 0, 0);
+          t.initial.mxcsr = 0x1fa0 & ~(unmask << 7);
+        }
+        auto &ud = add("OSXMMEXCPT clear", e.encode_rr_imm(3), 6);
+        put(ud.initial.xmm[1], 0, 0);
+        ud.initial.mxcsr = 0x1d00;
+        ud.cr4_override = guest_cr4() & ~(1ULL << 10);
+        for (int i = 0; i < 4; ++i) {
+          Evex sae = e;
+          sae.b = true;
+          sae.LL = i;
+          auto &t = add(std::format("SAE LL={}", i), sae.encode_rr_imm(0xff));
+          put(t.initial.xmm[1], 0, 0);
+          t.initial.mxcsr = 0x1d20;
+        }
+
+        // DAZ retains the sign. Without DAZ a negative subnormal
+        // selects the negative-value nibble and can request IE.
+        Evex masked = e;
+        masked.aaa = 1;
+        for (bool daz : {false, true}) for (int response : {1, 2, 6}) {
+          for (u8 imm : {1, 0x40}) {
+            auto &t = add(std::format("negative tiny DAZ={} response={} imm={}", daz, response, imm),
+                          masked.encode_rr_imm(imm), daz == (imm == 1) ? 19 : -1);
+            put(t.initial.xmm[1], 0, w ? 0x8000000000000001ULL : 0x80000001);
+            put(t.initial.xmm[2], 0, response * 0x11111111U);
+            t.initial.kregs[1] = 1;
+            t.initial.mxcsr = 0x1c00 | (daz ? 0x40 : 0); // IM, DM and ZM clear
+          }
+        }
+        if (scalar) continue;
+        // Rotate the response assigned to each class, covering every
+        // token/response pair and ignoring the upper table dword.
+        for (int offset = 0; offset < 16; ++offset) {
+          u32 table = 0;
+          for (int j = 0; j < 8; ++j) table |= u32((j + offset) % 16) << (4 * j);
+          auto &t = add(std::format("responses {}", offset), e.encode_rr_imm(0xff));
+          for (int i = 0; i < n; ++i)
+            put(t.initial.xmm[2], i, 0xdeadbeef00000000ULL | table);
+        }
+      }
+    }
+  }
+}
+
 void add_avx_special_tests(std::vector<TestCase> &tests) {
   add_vector_operand_tests(tests);
+  add_fixup_tests(tests);
   add_bf16_conversion_tests(tests);
   add_aes_operand_tests(tests);
   add_gfni_page_tests(tests);

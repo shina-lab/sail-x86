@@ -3301,6 +3301,33 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     ts.back().simd_reads = 0;
     ts.back().vector = 6;
 
+    // VFIXUPIMM's table is the r/m operand. With a scalar encoding
+    // only the low table element is read, even when LL is nonzero.
+    if (avx512) for (bool w : {false, true}) for (bool scalar : {false, true}) {
+      int bytes = w ? 8 : 4;
+      for (int ll = 0; ll <= (scalar ? 3 : 2); ++ll) {
+        if (!scalar && ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
+        std::string name = std::format("vfixupimm{}{} LL={}", scalar ? 's' : 'p', w ? 'd' : 's', ll);
+        Bytes code{0x62,0xf3,u8(w ? 0xf5 : 0x75),u8(8 | (ll << 5)),u8(scalar ? 0x55 : 0x54),
+                   0xc2,0xff};
+        add(name + " reg", code, false, true, false);
+        if (ll == 3) ts.back().vector = 6;
+        code[5] = 5; // [di]
+        for (bool broadcast : {false, true}) {
+          if (scalar && broadcast) continue;
+          if (broadcast) code[3] |= 0x10;
+          int size = scalar || broadcast ? bytes : 16 << ll;
+          for (bool over : {false, true}) {
+            int pos = 0x10000 - size + over;
+            add(name + (broadcast ? " broadcast" : " memory") + (over ? " over limit" : " at limit"),
+                code, false, true, true, {0xbf,u8(pos),0xff}, pos);
+            if (ll == 3) ts.back().vector = 6;
+            else if (over && !vm86) ts.back().vector = 13;
+          }
+        }
+      }
+    }
+
     // VL names the wider operand. Even with CS.D=0, an EVEX.128
     // widening conversion takes two singles from the last eight bytes.
     if (avx512) for (auto op : packed_conversions) {
