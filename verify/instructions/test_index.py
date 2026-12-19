@@ -24,6 +24,16 @@ class IndexTests(unittest.TestCase):
             self.assertEqual(alias['Review'], 'Vendor encodings')
             self.assertEqual(alias['Modes'], '32')
 
+    def test_unlisted_string_prefixes(self):
+        indexed = check.read_index()[0]
+        for opcode in (0x6c, 0xac, 0xa4, 0x6e, 0xaa):
+            normal, = decode(64, bytes([0x67, 0xf3, opcode]), False)
+            alias, = decode(64, bytes([0x67, 0xf2, opcode]), False)
+            self.assertNotEqual(normal, alias)
+            self.assertEqual(indexed[alias[0]]['Rows'], '-')
+            self.assertEqual(indexed[alias[0]]['Opcode'], f'F2 {opcode:02X}')
+            self.assertEqual(indexed[normal[0]]['Opcode'], f'F3 {opcode:02X}')
+
     def test_addps(self):
         rows = [row for row in check.read_index()[0].values() if row['Review'] == '3-19']
         self.assertEqual(len(rows), 6)

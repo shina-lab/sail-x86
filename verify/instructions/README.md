@@ -31,7 +31,7 @@ updating a review.
   [iced-x86 1.21.0](https://pypi.org/project/iced-x86/1.21.0/)
   ([license](iced-LICENSE.txt)). It also records separate prefixes,
   REP strings, GETSEC leaves, additional SDM and APM entries, and raw
-  inputs that require vendor or mode context. The 5,013 keys include
+  inputs that require vendor or mode context. The 5,018 keys include
   historical encodings and features outside the model. Use the stable
   **Code** key when citing results. The row position can change.
 
@@ -41,6 +41,12 @@ execution or agreement with the manual. The review must still check
 these cases individually. In particular, the index does not enumerate
 every immediate, address expression, prefix permutation or invalid byte
 sequence.
+
+The [first-fault tests](../../kvm/kvm-tests-misc.cpp) include F2 on
+INSB, LODSB, MOVSB, OUTSB and STOSB. The five additional keys in
+4-563 have no SDM table row. Their REPNE_ prefix identifies the F2
+byte in the input, without implying a ZF termination condition or
+claiming coverage of the documented F3 encoding.
 
 ## KVM snapshot
 
