@@ -1,9 +1,9 @@
 # Intel SDM findings
 
 These potential corrections and questions concern SDM revision 093
-(September 2026). Page numbers refer to the printed manual.
-Reporting decisions are pending unless recorded in the entry or under
-“Reviewed and set aside.”
+(September 2026). Page numbers refer to the printed manual unless a
+footer is itself in question. Reporting decisions are pending unless
+recorded in the entry or under “Reviewed and set aside.”
 
 The native results below come from an Intel Xeon Platinum 8562Y+ and,
 where indicated, an AMD Ryzen Threadripper 7980X. CPU observations alone
@@ -252,6 +252,24 @@ C0 C8 01    ROR AL,1
 
 **Suggested correction.** Change r/m16 to r/m8 in that description.
 The [decoder](../model/insn_dispatch.sail) already selects eight bits.
+
+<a name="sdm-11"></a>
+
+## Incorrect page footers for RDMSRLIST and SALC
+
+Three pages of Vol. 2B identify themselves as Vol. 2A. The
+[contents in Vol. 2A](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf)
+place RDMSRLIST and SALC in chapter 4. The instruction titles and
+the surrounding page numbers in Vol. 2B agree with the contents.
+
+| Instruction | PDF page in Vol. 2B | Printed footer | Suggested footer |
+| --- | --- | --- | --- |
+| RDMSRLIST | [554](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=554) | Vol. 2A 3-546 | Vol. 2B 4-546 |
+| RDMSRLIST | [555](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=555) | Vol. 2A 3-547 | Vol. 2B 4-547 |
+| SALC | [616](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=616) | Vol. 2A 3-608 | Vol. 2B 4-608 |
+
+The [instruction review list](instruction-review.md) uses the numbers
+from the contents. This is an editorial issue with no model impact.
 
 ## Reviewed and set aside
 

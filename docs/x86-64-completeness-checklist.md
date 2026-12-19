@@ -1,6 +1,10 @@
 # x86-64 ISA Completeness Checklist
 
-Derived from Intel SDM (835 instruction pages, 1208 unique mnemonics).
+Use the [instruction review list](instruction-review.md) to work through
+the SDM in order. Collect potential manual errors and open questions in
+[Intel SDM findings](intel-sdm-issues.md). The counts and check marks
+below describe the earlier ISA inventory.
+
 Each item is testable: verify the Sail spec implements it, or explicitly
 documents it as out-of-scope. Refer to the SDM for exact semantics.
 

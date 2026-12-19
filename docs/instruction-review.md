@@ -1,0 +1,909 @@
+# Instruction review order
+
+Start at the first Pending or Partial entry. Work down the list in
+page order. The [Intel SDM revision 093 contents](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=4)
+supply 822 instruction headings in chapters 3–8. One heading can cover
+many mnemonics and encodings. Page numbers distinguish repeated names.
+The [supplement](#supplement) tracks additional families outside those
+headings. The [ISA checklist](x86-64-completeness-checklist.md) remains
+useful for shared behavior and earlier coverage. The pages below follow
+the contents where a printed footer is wrong.
+
+## Recording a review
+
+* **Pending** means this pass has no review record yet. Existing
+  implementations and tests can supply evidence.
+* **Partial** means some evidence is available. Record the forms and
+  modes checked, remaining gaps and any blockers. If a case is blocked,
+  leave it visible and continue with the next entry.
+* **Reviewed** means the record accounts for all in-scope forms and
+  explains the evidence and limits. **Out of scope** needs a reason.
+  Link the record or commit in the last column.
+
+For each entry, enumerate its opcode rows, aliases, widths, modes and
+register or memory forms. Compare the description, operation, flags and
+exceptions with the decoder and execution path. Check defined outputs
+and preserved state, including writes on zero counts and fault paths.
+Document any undefined bits. Record which cases ran on AMD and Intel
+and the scope of any independent proof. Keep hardware gaps explicit.
+When a bug is found, add a regression and check callers of the same
+helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.md).
+
+## Chapter 3 · A–L (239)
+
+| Page | Instruction | Review | Evidence or remaining work |
+| --- | --- | --- | --- |
+| 3-1 | `AAA` | Pending |  |
+| 3-3 | `AAD` | Pending |  |
+| 3-5 | `AAM` | Pending |  |
+| 3-7 | `AAS` | Pending |  |
+| 3-9 | `ADC` | Pending |  |
+| 3-12 | `ADCX` | Pending |  |
+| 3-14 | `ADD` | Pending |  |
+| 3-16 | `ADDPD` | Pending |  |
+| 3-19 | `ADDPS` | Pending |  |
+| 3-22 | `ADDSD` | Pending |  |
+| 3-24 | `ADDSS` | Pending |  |
+| 3-26 | `ADDSUBPD` | Pending |  |
+| 3-28 | `ADDSUBPS` | Pending |  |
+| 3-31 | `ADOX` | Pending |  |
+| 3-33 | `AESDEC` | Pending |  |
+| 3-35 | `AESDEC128KL` | Pending |  |
+| 3-37 | `AESDEC256KL` | Pending |  |
+| 3-39 | `AESDECLAST` | Pending |  |
+| 3-41 | `AESDECWIDE128KL` | Pending |  |
+| 3-43 | `AESDECWIDE256KL` | Pending |  |
+| 3-45 | `AESENC` | Pending |  |
+| 3-47 | `AESENC128KL` | Pending |  |
+| 3-49 | `AESENC256KL` | Pending |  |
+| 3-51 | `AESENCLAST` | Pending |  |
+| 3-53 | `AESENCWIDE128KL` | Pending |  |
+| 3-55 | `AESENCWIDE256KL` | Pending |  |
+| 3-57 | `AESIMC` | Pending |  |
+| 3-58 | `AESKEYGENASSIST` | Pending |  |
+| 3-60 | `AND` | Pending |  |
+| 3-62 | `ANDN` | Pending |  |
+| 3-63 | `ANDNPD` | Pending |  |
+| 3-66 | `ANDNPS` | Pending |  |
+| 3-69 | `ANDPD` | Pending |  |
+| 3-72 | `ANDPS` | Pending |  |
+| 3-75 | `ARPL` | Pending |  |
+| 3-77 | `BEXTR` | Pending |  |
+| 3-78 | `BLENDPD` | Pending |  |
+| 3-80 | `BLENDPS` | Pending |  |
+| 3-82 | `BLENDVPD` | Pending |  |
+| 3-84 | `BLENDVPS` | Pending |  |
+| 3-87 | `BLSI` | Pending |  |
+| 3-88 | `BLSMSK` | Pending |  |
+| 3-89 | `BLSR` | Pending |  |
+| 3-90 | `BNDCL` | Pending |  |
+| 3-92 | `BNDCU/BNDCN` | Pending |  |
+| 3-94 | `BNDLDX` | Pending |  |
+| 3-97 | `BNDMK` | Pending |  |
+| 3-99 | `BNDMOV` | Pending |  |
+| 3-102 | `BNDSTX` | Pending |  |
+| 3-105 | `BOUND` | Pending |  |
+| 3-107 | `BSF` | Pending |  |
+| 3-109 | `BSR` | Pending |  |
+| 3-111 | `BSWAP` | Pending |  |
+| 3-112 | `BT` | Pending |  |
+| 3-114 | `BTC` | Pending |  |
+| 3-116 | `BTR` | Pending |  |
+| 3-118 | `BTS` | Pending |  |
+| 3-120 | `BZHI` | Pending |  |
+| 3-121 | `CALL` | Pending |  |
+| 3-138 | `CBW/CWDE/CDQE` | Pending |  |
+| 3-139 | `CLAC` | Pending |  |
+| 3-140 | `CLC` | Pending |  |
+| 3-141 | `CLD` | Pending |  |
+| 3-142 | `CLDEMOTE` | Pending |  |
+| 3-144 | `CLFLUSH` | Pending |  |
+| 3-146 | `CLFLUSHOPT` | Pending |  |
+| 3-148 | `CLI` | Pending |  |
+| 3-150 | `CLRSSBSY` | Pending |  |
+| 3-152 | `CLTS` | Pending |  |
+| 3-153 | `CLUI` | Pending |  |
+| 3-154 | `CLWB` | Pending |  |
+| 3-156 | `CMC` | Pending |  |
+| 3-157 | `CMOVcc` | Pending |  |
+| 3-161 | `CMP` | Pending |  |
+| 3-163 | `CMPccXADD` | Pending |  |
+| 3-168 | `CMPPD` | Pending |  |
+| 3-175 | `CMPPS` | Pending |  |
+| 3-181 | `CMPS/CMPSB/CMPSW/CMPSD/CMPSQ` | Pending |  |
+| 3-185 | `CMPSD` | Pending |  |
+| 3-189 | `CMPSS` | Pending |  |
+| 3-194 | `CMPXCHG` | Pending |  |
+| 3-196 | `CMPXCHG8B/CMPXCHG16B` | Pending |  |
+| 3-199 | `COMISD` | Pending |  |
+| 3-201 | `COMISS` | Pending |  |
+| 3-203 | `CPUID` | Pending |  |
+| 3-205 | `CRC32` | Pending |  |
+| 3-208 | `CVTDQ2PD` | Pending |  |
+| 3-211 | `CVTDQ2PS` | Pending |  |
+| 3-214 | `CVTPD2DQ` | Pending |  |
+| 3-218 | `CVTPD2PI` | Pending |  |
+| 3-219 | `CVTPD2PS` | Pending |  |
+| 3-223 | `CVTPI2PD` | Pending |  |
+| 3-224 | `CVTPI2PS` | Pending |  |
+| 3-225 | `CVTPS2DQ` | Pending |  |
+| 3-228 | `CVTPS2PD` | Pending |  |
+| 3-231 | `CVTPS2PI` | Pending |  |
+| 3-232 | `CVTSD2SI` | Pending |  |
+| 3-234 | `CVTSD2SS` | Pending |  |
+| 3-236 | `CVTSI2SD` | Pending |  |
+| 3-238 | `CVTSI2SS` | Pending |  |
+| 3-240 | `CVTSS2SD` | Pending |  |
+| 3-242 | `CVTSS2SI` | Pending |  |
+| 3-244 | `CVTTPD2DQ` | Pending |  |
+| 3-248 | `CVTTPD2PI` | Pending |  |
+| 3-249 | `CVTTPS2DQ` | Pending |  |
+| 3-252 | `CVTTPS2PI` | Pending |  |
+| 3-253 | `CVTTSD2SI` | Pending |  |
+| 3-255 | `CVTTSS2SI` | Pending |  |
+| 3-257 | `CWD/CDQ/CQO` | Pending |  |
+| 3-258 | `DAA` | Pending |  |
+| 3-260 | `DAS` | Pending |  |
+| 3-262 | `DEC` | Pending |  |
+| 3-264 | `DIV` | Pending |  |
+| 3-267 | `DIVPD` | Pending |  |
+| 3-270 | `DIVPS` | Pending |  |
+| 3-273 | `DIVSD` | Pending |  |
+| 3-275 | `DIVSS` | Pending |  |
+| 3-277 | `DPPD` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
+| 3-279 | `DPPS` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
+| 3-282 | `EMMS` | Pending |  |
+| 3-283 | `ENCODEKEY128` | Pending |  |
+| 3-285 | `ENCODEKEY256` | Pending |  |
+| 3-287 | `ENDBR32` | Pending |  |
+| 3-288 | `ENDBR64` | Pending |  |
+| 3-289 | `ENQCMD` | Pending |  |
+| 3-292 | `ENQCMDS` | Pending |  |
+| 3-295 | `ENTER` | Pending |  |
+| 3-298 | `ERETS` | Pending |  |
+| 3-301 | `ERETU` | Pending |  |
+| 3-305 | `EXTRACTPS` | Pending |  |
+| 3-307 | `F2XM1` | Pending |  |
+| 3-309 | `FABS` | Pending |  |
+| 3-311 | `FADD/FADDP/FIADD` | Pending |  |
+| 3-314 | `FBLD` | Pending |  |
+| 3-316 | `FBSTP` | Pending |  |
+| 3-318 | `FCHS` | Pending |  |
+| 3-320 | `FCLEX/FNCLEX` | Pending |  |
+| 3-322 | `FCMOVcc` | Pending |  |
+| 3-324 | `FCOM/FCOMP/FCOMPP` | Partial | [SDM-02](intel-sdm-issues.md#sdm-02) |
+| 3-327 | `FCOMI/FCOMIP/FUCOMI/FUCOMIP` | Partial | [SDM-01](intel-sdm-issues.md#sdm-01), [SDM-02](intel-sdm-issues.md#sdm-02) |
+| 3-330 | `FCOS` | Pending |  |
+| 3-332 | `FDECSTP` | Pending |  |
+| 3-333 | `FDIV/FDIVP/FIDIV` | Pending |  |
+| 3-336 | `FDIVR/FDIVRP/FIDIVR` | Pending |  |
+| 3-339 | `FFREE` | Pending |  |
+| 3-340 | `FICOM/FICOMP` | Pending |  |
+| 3-342 | `FILD` | Pending |  |
+| 3-344 | `FINCSTP` | Pending |  |
+| 3-345 | `FINIT/FNINIT` | Pending |  |
+| 3-347 | `FIST/FISTP` | Pending |  |
+| 3-350 | `FISTTP` | Pending |  |
+| 3-352 | `FLD` | Pending |  |
+| 3-354 | `FLD1/FLDL2T/FLDL2E/FLDPI/FLDLG2/FLDLN2/FLDZ` | Pending |  |
+| 3-356 | `FLDCW` | Pending |  |
+| 3-358 | `FLDENV` | Pending |  |
+| 3-360 | `FMUL/FMULP/FIMUL` | Pending |  |
+| 3-363 | `FNOP` | Pending |  |
+| 3-364 | `FPATAN` | Pending |  |
+| 3-366 | `FPREM` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
+| 3-368 | `FPREM1` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
+| 3-370 | `FPTAN` | Pending |  |
+| 3-372 | `FRNDINT` | Pending |  |
+| 3-373 | `FRSTOR` | Pending |  |
+| 3-375 | `FSAVE/FNSAVE` | Pending |  |
+| 3-378 | `FSCALE` | Pending |  |
+| 3-380 | `FSIN` | Pending |  |
+| 3-382 | `FSINCOS` | Pending |  |
+| 3-384 | `FSQRT` | Pending |  |
+| 3-386 | `FST/FSTP` | Pending |  |
+| 3-388 | `FSTCW/FNSTCW` | Pending |  |
+| 3-390 | `FSTENV/FNSTENV` | Pending |  |
+| 3-392 | `FSTSW/FNSTSW` | Pending |  |
+| 3-394 | `FSUB/FSUBP/FISUB` | Pending |  |
+| 3-397 | `FSUBR/FSUBRP/FISUBR` | Pending |  |
+| 3-400 | `FTST` | Pending |  |
+| 3-402 | `FUCOM/FUCOMP/FUCOMPP` | Partial | [SDM-02](intel-sdm-issues.md#sdm-02) |
+| 3-405 | `FXAM` | Pending |  |
+| 3-407 | `FXCH` | Pending |  |
+| 3-409 | `FXRSTOR` | Pending |  |
+| 3-412 | `FXSAVE` | Pending |  |
+| 3-420 | `FXTRACT` | Pending |  |
+| 3-422 | `FYL2X` | Pending |  |
+| 3-424 | `FYL2XP1` | Pending |  |
+| 3-426 | `GF2P8AFFINEINVQB` | Pending |  |
+| 3-429 | `GF2P8AFFINEQB` | Pending |  |
+| 3-431 | `GF2P8MULB` | Pending |  |
+| 3-433 | `HADDPD` | Pending |  |
+| 3-436 | `HADDPS` | Pending |  |
+| 3-439 | `HLT` | Pending |  |
+| 3-440 | `HRESET` | Pending |  |
+| 3-442 | `HSUBPD` | Pending |  |
+| 3-445 | `HSUBPS` | Pending |  |
+| 3-448 | `IDIV` | Pending |  |
+| 3-451 | `IMUL` | Pending |  |
+| 3-455 | `IN` | Pending |  |
+| 3-457 | `INC` | Pending |  |
+| 3-459 | `INCSSPD/INCSSPQ` | Pending |  |
+| 3-461 | `INSERTPS` | Pending |  |
+| 3-464 | `INS/INSB/INSW/INSD` | Pending |  |
+| 3-467 | `INT n/INTO/INT3/INT1` | Pending |  |
+| 3-483 | `INVD` | Pending |  |
+| 3-485 | `INVLPG` | Pending |  |
+| 3-487 | `INVPCID` | Pending |  |
+| 3-490 | `IRET/IRETD/IRETQ` | Pending |  |
+| 3-499 | `Jcc` | Pending |  |
+| 3-504 | `JMP` | Pending |  |
+| 3-513 | `KADDW/KADDB/KADDQ/KADDD` | Pending |  |
+| 3-515 | `KANDNW/KANDNB/KANDNQ/KANDND` | Pending |  |
+| 3-516 | `KANDW/KANDB/KANDQ/KANDD` | Pending |  |
+| 3-517 | `KMOVW/KMOVB/KMOVQ/KMOVD` | Pending |  |
+| 3-519 | `KNOTW/KNOTB/KNOTQ/KNOTD` | Pending |  |
+| 3-520 | `KORTESTW/KORTESTB/KORTESTQ/KORTESTD` | Pending |  |
+| 3-522 | `KORW/KORB/KORQ/KORD` | Pending |  |
+| 3-523 | `KSHIFTLW/KSHIFTLB/KSHIFTLQ/KSHIFTLD` | Pending |  |
+| 3-525 | `KSHIFTRW/KSHIFTRB/KSHIFTRQ/KSHIFTRD` | Pending |  |
+| 3-527 | `KTESTW/KTESTB/KTESTQ/KTESTD` | Pending |  |
+| 3-529 | `KUNPCKBW/KUNPCKWD/KUNPCKDQ` | Pending |  |
+| 3-530 | `KXNORW/KXNORB/KXNORQ/KXNORD` | Pending |  |
+| 3-531 | `KXORW/KXORB/KXORQ/KXORD` | Pending |  |
+| 3-532 | `LAHF` | Pending |  |
+| 3-533 | `LAR` | Pending |  |
+| 3-537 | `LDDQU` | Pending |  |
+| 3-539 | `LDMXCSR` | Pending |  |
+| 3-540 | `LDS/LES/LFS/LGS/LSS` | Pending |  |
+| 3-544 | `LDTILECFG` | Pending |  |
+| 3-547 | `LEA` | Pending |  |
+| 3-550 | `LEAVE` | Pending |  |
+| 3-552 | `LFENCE` | Pending |  |
+| 3-553 | `LGDT/LIDT` | Pending |  |
+| 3-556 | `LKGS` | Pending |  |
+| 3-558 | `LLDT` | Pending |  |
+| 3-560 | `LMSW` | Pending |  |
+| 3-562 | `LOADIWKEY` | Pending |  |
+| 3-565 | `LOCK` | Pending |  |
+| 3-567 | `LODS/LODSB/LODSW/LODSD/LODSQ` | Pending |  |
+| 3-570 | `LOOP/LOOPcc` | Pending |  |
+| 3-573 | `LSL` | Pending |  |
+| 3-576 | `LTR` | Pending |  |
+| 3-578 | `LZCNT` | Pending |  |
+
+## Chapter 4 · M–U (253)
+
+| Page | Instruction | Review | Evidence or remaining work |
+| --- | --- | --- | --- |
+| 4-1 | `MASKMOVDQU` | Pending |  |
+| 4-3 | `MASKMOVQ` | Pending |  |
+| 4-5 | `MAXPD` | Pending |  |
+| 4-8 | `MAXPS` | Pending |  |
+| 4-11 | `MAXSD` | Pending |  |
+| 4-13 | `MAXSS` | Pending |  |
+| 4-15 | `MFENCE` | Pending |  |
+| 4-16 | `MINPD` | Pending |  |
+| 4-19 | `MINPS` | Pending |  |
+| 4-22 | `MINSD` | Pending |  |
+| 4-24 | `MINSS` | Pending |  |
+| 4-26 | `MONITOR` | Pending |  |
+| 4-28 | `MOV (data transfer)` | Pending |  |
+| 4-32 | `MOV (control registers)` | Pending |  |
+| 4-35 | `MOV (debug registers)` | Pending |  |
+| 4-37 | `MOVAPD` | Pending |  |
+| 4-41 | `MOVAPS` | Pending |  |
+| 4-45 | `MOVBE` | Pending |  |
+| 4-47 | `MOVDDUP` | Pending |  |
+| 4-50 | `MOVDIR64B` | Pending |  |
+| 4-52 | `MOVDIRI` | Pending |  |
+| 4-54 | `MOVD/MOVQ` | Pending |  |
+| 4-58 | `MOVDQ2Q` | Pending |  |
+| 4-59 | `MOVDQA,VMOVDQA32/64` | Pending |  |
+| 4-64 | `MOVDQU,VMOVDQU8/16/32/64` | Pending |  |
+| 4-72 | `MOVHLPS` | Pending |  |
+| 4-74 | `MOVHPD` | Pending |  |
+| 4-76 | `MOVHPS` | Pending |  |
+| 4-78 | `MOVLHPS` | Pending |  |
+| 4-80 | `MOVLPD` | Pending |  |
+| 4-82 | `MOVLPS` | Pending |  |
+| 4-84 | `MOVMSKPD` | Pending |  |
+| 4-86 | `MOVMSKPS` | Pending |  |
+| 4-88 | `MOVNTDQ` | Pending |  |
+| 4-90 | `MOVNTDQA` | Pending |  |
+| 4-92 | `MOVNTI` | Pending |  |
+| 4-94 | `MOVNTPD` | Pending |  |
+| 4-96 | `MOVNTPS` | Pending |  |
+| 4-98 | `MOVNTQ` | Pending |  |
+| 4-99 | `MOVQ` | Pending |  |
+| 4-102 | `MOVQ2DQ` | Pending |  |
+| 4-104 | `MOVS/MOVSB/MOVSW/MOVSD/MOVSQ` | Pending |  |
+| 4-108 | `MOVSD` | Pending |  |
+| 4-111 | `MOVSHDUP` | Pending |  |
+| 4-114 | `MOVSLDUP` | Pending |  |
+| 4-117 | `MOVSS` | Pending |  |
+| 4-120 | `MOVSX/MOVSXD` | Pending |  |
+| 4-122 | `MOVUPD` | Pending |  |
+| 4-126 | `MOVUPS` | Pending |  |
+| 4-130 | `MOVZX` | Pending |  |
+| 4-132 | `MPSADBW` | Pending |  |
+| 4-140 | `MUL` | Pending |  |
+| 4-142 | `MULPD` | Pending |  |
+| 4-145 | `MULPS` | Pending |  |
+| 4-148 | `MULSD` | Pending |  |
+| 4-150 | `MULSS` | Pending |  |
+| 4-152 | `MULX` | Pending |  |
+| 4-154 | `MWAIT` | Pending |  |
+| 4-158 | `NEG` | Pending |  |
+| 4-160 | `NOP` | Pending |  |
+| 4-161 | `NOT` | Pending |  |
+| 4-163 | `OR` | Pending |  |
+| 4-165 | `ORPD` | Pending |  |
+| 4-168 | `ORPS` | Pending |  |
+| 4-171 | `OUT` | Pending |  |
+| 4-173 | `OUTS/OUTSB/OUTSW/OUTSD` | Pending |  |
+| 4-177 | `PABSB/PABSW/PABSD/PABSQ` | Pending |  |
+| 4-183 | `PACKSSWB/PACKSSDW` | Pending |  |
+| 4-191 | `PACKUSDW` | Pending |  |
+| 4-196 | `PACKUSWB` | Pending |  |
+| 4-201 | `PADDB/PADDW/PADDD/PADDQ` | Pending |  |
+| 4-208 | `PADDSB/PADDSW` | Pending |  |
+| 4-212 | `PADDUSB/PADDUSW` | Pending |  |
+| 4-216 | `PALIGNR` | Pending |  |
+| 4-220 | `PAND` | Pending |  |
+| 4-223 | `PANDN` | Pending |  |
+| 4-226 | `PAUSE` | Pending |  |
+| 4-227 | `PAVGB/PAVGW` | Pending |  |
+| 4-231 | `PBLENDVB` | Pending |  |
+| 4-235 | `PBLENDW` | Pending |  |
+| 4-238 | `PBNDKB` | Pending |  |
+| 4-242 | `PCLMULQDQ` | Pending |  |
+| 4-245 | `PCMPEQB/PCMPEQW/PCMPEQD` | Pending |  |
+| 4-251 | `PCMPEQQ` | Pending |  |
+| 4-254 | `PCMPESTRI` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
+| 4-256 | `PCMPESTRM` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
+| 4-258 | `PCMPGTB/PCMPGTW/PCMPGTD` | Pending |  |
+| 4-264 | `PCMPGTQ` | Pending |  |
+| 4-267 | `PCMPISTRI` | Pending |  |
+| 4-269 | `PCMPISTRM` | Pending |  |
+| 4-271 | `PCONFIG` | Pending |  |
+| 4-282 | `PDEP` | Pending |  |
+| 4-284 | `PEXT` | Pending |  |
+| 4-286 | `PEXTRB/PEXTRD/PEXTRQ` | Pending |  |
+| 4-289 | `PEXTRW` | Pending |  |
+| 4-292 | `PHADDSW` | Pending |  |
+| 4-294 | `PHADDW/PHADDD` | Pending |  |
+| 4-298 | `PHMINPOSUW` | Pending |  |
+| 4-300 | `PHSUBSW` | Pending |  |
+| 4-302 | `PHSUBW/PHSUBD` | Pending |  |
+| 4-305 | `PINSRB/PINSRD/PINSRQ` | Pending |  |
+| 4-308 | `PINSRW` | Pending |  |
+| 4-310 | `PMADDUBSW` | Pending |  |
+| 4-313 | `PMADDWD` | Pending |  |
+| 4-316 | `PMAXSB/PMAXSW/PMAXSD/PMAXSQ` | Pending |  |
+| 4-323 | `PMAXUB/PMAXUW` | Pending |  |
+| 4-328 | `PMAXUD/PMAXUQ` | Pending |  |
+| 4-332 | `PMINSB/PMINSW` | Pending |  |
+| 4-337 | `PMINSD/PMINSQ` | Pending |  |
+| 4-341 | `PMINUB/PMINUW` | Pending |  |
+| 4-346 | `PMINUD/PMINUQ` | Pending |  |
+| 4-350 | `PMOVMSKB` | Pending |  |
+| 4-352 | `PMOVSX` | Pending |  |
+| 4-362 | `PMOVZX` | Pending |  |
+| 4-372 | `PMULDQ` | Pending |  |
+| 4-375 | `PMULHRSW` | Pending |  |
+| 4-379 | `PMULHUW` | Pending |  |
+| 4-383 | `PMULHW` | Pending |  |
+| 4-387 | `PMULLD/PMULLQ` | Pending |  |
+| 4-391 | `PMULLW` | Pending |  |
+| 4-395 | `PMULUDQ` | Pending |  |
+| 4-398 | `POP` | Pending |  |
+| 4-403 | `POPA/POPAD` | Pending |  |
+| 4-405 | `POPCNT` | Pending |  |
+| 4-407 | `POPF/POPFD/POPFQ` | Pending |  |
+| 4-411 | `POR` | Pending |  |
+| 4-414 | `PREFETCHh` | Pending |  |
+| 4-416 | `PREFETCHW` | Pending |  |
+| 4-418 | `PSADBW` | Pending |  |
+| 4-422 | `PSHUFB` | Pending |  |
+| 4-426 | `PSHUFD` | Pending |  |
+| 4-430 | `PSHUFHW` | Pending |  |
+| 4-433 | `PSHUFLW` | Pending |  |
+| 4-436 | `PSHUFW` | Pending |  |
+| 4-437 | `PSIGNB/PSIGNW/PSIGND` | Pending |  |
+| 4-441 | `PSLLDQ` | Pending |  |
+| 4-443 | `PSLLW/PSLLD/PSLLQ` | Pending |  |
+| 4-455 | `PSRAW/PSRAD/PSRAQ` | Pending |  |
+| 4-465 | `PSRLDQ` | Pending |  |
+| 4-467 | `PSRLW/PSRLD/PSRLQ` | Pending |  |
+| 4-479 | `PSUBB/PSUBW/PSUBD` | Pending |  |
+| 4-487 | `PSUBQ` | Pending |  |
+| 4-490 | `PSUBSB/PSUBSW` | Pending |  |
+| 4-494 | `PSUBUSB/PSUBUSW` | Pending |  |
+| 4-498 | `PTEST` | Pending |  |
+| 4-500 | `PTWRITE` | Pending |  |
+| 4-502 | `PUNPCKHBW/PUNPCKHWD/PUNPCKHDQ/PUNPCKHQDQ` | Pending |  |
+| 4-512 | `PUNPCKLBW/PUNPCKLWD/PUNPCKLDQ/PUNPCKLQDQ` | Pending |  |
+| 4-522 | `PUSH` | Pending |  |
+| 4-526 | `PUSHA/PUSHAD` | Pending |  |
+| 4-528 | `PUSHF/PUSHFD/PUSHFQ` | Pending |  |
+| 4-530 | `PXOR` | Pending |  |
+| 4-533 | `RCL/RCR/ROL/ROR` | Partial | [Rotate checks](rotate-verification.md) · [SDM-05](intel-sdm-issues.md#sdm-05), [SDM-06](intel-sdm-issues.md#sdm-06), [SDM-07](intel-sdm-issues.md#sdm-07), [SDM-08](intel-sdm-issues.md#sdm-08), [SDM-09](intel-sdm-issues.md#sdm-09), [SDM-10](intel-sdm-issues.md#sdm-10) |
+| 4-538 | `RCPPS` | Pending |  |
+| 4-540 | `RCPSS` | Pending |  |
+| 4-542 | `RDFSBASE/RDGSBASE` | Pending |  |
+| 4-544 | `RDMSR` | Pending |  |
+| 4-546 | `RDMSRLIST` | Pending | [SDM-11](intel-sdm-issues.md#sdm-11) covers the footer only |
+| 4-548 | `RDPID` | Pending |  |
+| 4-549 | `RDPKRU` | Pending |  |
+| 4-551 | `RDPMC` | Pending |  |
+| 4-554 | `RDRAND` | Pending |  |
+| 4-556 | `RDSEED` | Pending |  |
+| 4-558 | `RDSSPD/RDSSPQ` | Pending |  |
+| 4-559 | `RDTSC` | Pending |  |
+| 4-561 | `RDTSCP` | Pending |  |
+| 4-563 | `REP` | Partial | [SDM-04](intel-sdm-issues.md#sdm-04) |
+| 4-565 | `REPE/REPZ` | Partial | [SDM-04](intel-sdm-issues.md#sdm-04) |
+| 4-567 | `REPNE/REPNZ` | Partial | [SDM-04](intel-sdm-issues.md#sdm-04) |
+| 4-569 | `RET` | Pending |  |
+| 4-582 | `RORX` | Pending |  |
+| 4-583 | `ROUNDPD` | Pending |  |
+| 4-586 | `ROUNDPS` | Pending |  |
+| 4-588 | `ROUNDSD` | Pending |  |
+| 4-590 | `ROUNDSS` | Pending |  |
+| 4-592 | `RSM` | Pending |  |
+| 4-594 | `RSQRTPS` | Pending |  |
+| 4-596 | `RSQRTSS` | Pending |  |
+| 4-598 | `RSTORSSP` | Pending |  |
+| 4-601 | `SAHF` | Pending |  |
+| 4-603 | `SAL/SAR/SHL/SHR` | Partial | [Shift checks](shift-verification.md) · [SDM-08](intel-sdm-issues.md#sdm-08) |
+| 4-608 | `SALC` | Pending | [SDM-11](intel-sdm-issues.md#sdm-11) covers the footer only |
+| 4-609 | `SARX/SHLX/SHRX` | Pending |  |
+| 4-611 | `SAVEPREVSSP` | Pending |  |
+| 4-613 | `SBB` | Pending |  |
+| 4-616 | `SCAS/SCASB/SCASW/SCASD` | Pending |  |
+| 4-620 | `SENDUIPI` | Pending |  |
+| 4-622 | `SERIALIZE` | Pending |  |
+| 4-623 | `SETcc` | Pending |  |
+| 4-626 | `SETSSBSY` | Pending |  |
+| 4-628 | `SFENCE` | Pending |  |
+| 4-629 | `SGDT` | Pending |  |
+| 4-631 | `SHA1MSG1` | Pending |  |
+| 4-632 | `SHA1MSG2` | Pending |  |
+| 4-633 | `SHA1NEXTE` | Pending |  |
+| 4-634 | `SHA1RNDS4` | Pending |  |
+| 4-636 | `SHA256MSG1` | Pending |  |
+| 4-637 | `SHA256MSG2` | Pending |  |
+| 4-638 | `SHA256RNDS2` | Pending |  |
+| 4-640 | `SHLD` | Partial | [Shift checks](shift-verification.md) |
+| 4-643 | `SHRD` | Partial | [Shift checks](shift-verification.md) |
+| 4-646 | `SHUFPD` | Pending |  |
+| 4-651 | `SHUFPS` | Pending |  |
+| 4-655 | `SIDT` | Pending |  |
+| 4-657 | `SLDT` | Pending |  |
+| 4-659 | `SMSW` | Pending |  |
+| 4-661 | `SQRTPD` | Pending |  |
+| 4-664 | `SQRTPS` | Pending |  |
+| 4-667 | `SQRTSD` | Pending |  |
+| 4-669 | `SQRTSS` | Pending |  |
+| 4-671 | `STAC` | Pending |  |
+| 4-672 | `STC` | Pending |  |
+| 4-673 | `STD` | Pending |  |
+| 4-674 | `STI` | Pending |  |
+| 4-676 | `STMXCSR` | Pending |  |
+| 4-677 | `STOS/STOSB/STOSW/STOSD/STOSQ` | Pending |  |
+| 4-680 | `STR` | Pending |  |
+| 4-682 | `STTILECFG` | Pending |  |
+| 4-684 | `STUI` | Pending |  |
+| 4-685 | `SUB` | Pending |  |
+| 4-687 | `SUBPD` | Pending |  |
+| 4-690 | `SUBPS` | Pending |  |
+| 4-693 | `SUBSD` | Pending |  |
+| 4-695 | `SUBSS` | Pending |  |
+| 4-697 | `SWAPGS` | Pending |  |
+| 4-699 | `SYSCALL` | Pending |  |
+| 4-702 | `SYSENTER` | Pending |  |
+| 4-706 | `SYSEXIT` | Pending |  |
+| 4-709 | `SYSRET` | Pending |  |
+| 4-712 | `TCMMIMFP16PS/TCMMRLFP16PS` | Pending |  |
+| 4-715 | `TDPBF16PS` | Pending |  |
+| 4-717 | `TDPBSSD/TDPBSUD/TDPBUSD/TDPBUUD` | Pending |  |
+| 4-719 | `TDPFP16PS` | Pending |  |
+| 4-721 | `TEST` | Pending |  |
+| 4-723 | `TESTUI` | Pending |  |
+| 4-724 | `TILELOADD/TILELOADDT1` | Pending |  |
+| 4-726 | `TILERELEASE` | Pending |  |
+| 4-727 | `TILESTORED` | Pending |  |
+| 4-728 | `TILEZERO` | Pending |  |
+| 4-729 | `TPAUSE` | Pending |  |
+| 4-731 | `TZCNT` | Pending |  |
+| 4-733 | `UCOMISD` | Pending |  |
+| 4-735 | `UCOMISS` | Pending |  |
+| 4-737 | `UD` | Pending |  |
+| 4-738 | `UIRET` | Pending |  |
+| 4-740 | `UMONITOR` | Pending |  |
+| 4-742 | `UMWAIT` | Pending |  |
+| 4-744 | `UNPCKHPD` | Pending |  |
+| 4-748 | `UNPCKHPS` | Pending |  |
+| 4-752 | `UNPCKLPD` | Pending |  |
+| 4-756 | `UNPCKLPS` | Pending |  |
+| 4-760 | `URDMSR` | Pending |  |
+| 4-762 | `UWRMSR` | Pending |  |
+
+## Chapter 5 · V (272)
+
+| Page | Instruction | Review | Evidence or remaining work |
+| --- | --- | --- | --- |
+| 5-1 | `VADDPH` | Pending |  |
+| 5-3 | `VADDSH` | Pending |  |
+| 5-4 | `VALIGND/VALIGNQ` | Pending |  |
+| 5-7 | `VBCSTNEBF162PS` | Pending |  |
+| 5-8 | `VBCSTNESH2PS` | Pending |  |
+| 5-9 | `VBLENDMPD/VBLENDMPS` | Pending |  |
+| 5-12 | `VBROADCAST` | Pending |  |
+| 5-20 | `VCMPPH` | Pending |  |
+| 5-22 | `VCMPSH` | Pending |  |
+| 5-24 | `VCOMISH` | Pending |  |
+| 5-26 | `VCOMPRESSPD` | Pending |  |
+| 5-28 | `VCOMPRESSPS` | Pending |  |
+| 5-30 | `VCVTDQ2PH` | Pending |  |
+| 5-32 | `VCVTNE2PS2BF16` | Pending |  |
+| 5-34 | `VCVTNEEBF162PS` | Pending |  |
+| 5-35 | `VCVTNEEPH2PS` | Pending |  |
+| 5-36 | `VCVTNEOBF162PS` | Pending |  |
+| 5-37 | `VCVTNEOPH2PS` | Pending |  |
+| 5-38 | `VCVTNEPS2BF16` | Pending |  |
+| 5-40 | `VCVTPD2PH` | Pending |  |
+| 5-42 | `VCVTPD2QQ` | Pending |  |
+| 5-44 | `VCVTPD2UDQ` | Pending |  |
+| 5-47 | `VCVTPD2UQQ` | Pending |  |
+| 5-50 | `VCVTPH2DQ` | Pending |  |
+| 5-52 | `VCVTPH2PD` | Pending |  |
+| 5-54 | `VCVTPH2PS/VCVTPH2PSX` | Pending |  |
+| 5-58 | `VCVTPH2QQ` | Pending |  |
+| 5-60 | `VCVTPH2UDQ` | Pending |  |
+| 5-62 | `VCVTPH2UQQ` | Pending |  |
+| 5-64 | `VCVTPH2UW` | Pending |  |
+| 5-66 | `VCVTPH2W` | Pending |  |
+| 5-68 | `VCVTPS2PH` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
+| 5-72 | `VCVTPS2PHX` | Pending |  |
+| 5-74 | `VCVTPS2QQ` | Pending |  |
+| 5-76 | `VCVTPS2UDQ` | Pending |  |
+| 5-79 | `VCVTPS2UQQ` | Pending |  |
+| 5-81 | `VCVTQQ2PD` | Pending |  |
+| 5-83 | `VCVTQQ2PH` | Pending |  |
+| 5-85 | `VCVTQQ2PS` | Pending |  |
+| 5-87 | `VCVTSD2SH` | Pending |  |
+| 5-88 | `VCVTSD2USI` | Pending |  |
+| 5-90 | `VCVTSH2SD` | Pending |  |
+| 5-91 | `VCVTSH2SI` | Pending |  |
+| 5-93 | `VCVTSH2SS` | Pending |  |
+| 5-94 | `VCVTSH2USI` | Pending |  |
+| 5-96 | `VCVTSI2SH` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
+| 5-98 | `VCVTSS2SH` | Pending |  |
+| 5-99 | `VCVTSS2USI` | Pending |  |
+| 5-101 | `VCVTTPD2QQ` | Pending |  |
+| 5-103 | `VCVTTPD2UDQ` | Pending |  |
+| 5-105 | `VCVTTPD2UQQ` | Pending |  |
+| 5-107 | `VCVTTPH2DQ` | Pending |  |
+| 5-109 | `VCVTTPH2QQ` | Pending |  |
+| 5-111 | `VCVTTPH2UDQ` | Pending |  |
+| 5-113 | `VCVTTPH2UQQ` | Pending |  |
+| 5-115 | `VCVTTPH2UW` | Pending |  |
+| 5-117 | `VCVTTPH2W` | Pending |  |
+| 5-119 | `VCVTTPS2QQ` | Pending |  |
+| 5-121 | `VCVTTPS2UDQ` | Pending |  |
+| 5-123 | `VCVTTPS2UQQ` | Pending |  |
+| 5-125 | `VCVTTSD2USI` | Pending |  |
+| 5-127 | `VCVTTSH2SI` | Pending |  |
+| 5-128 | `VCVTTSH2USI` | Pending |  |
+| 5-129 | `VCVTTSS2USI` | Pending |  |
+| 5-131 | `VCVTUDQ2PD` | Pending |  |
+| 5-133 | `VCVTUDQ2PH` | Pending |  |
+| 5-135 | `VCVTUDQ2PS` | Pending |  |
+| 5-138 | `VCVTUQQ2PD` | Pending |  |
+| 5-140 | `VCVTUQQ2PH` | Pending |  |
+| 5-142 | `VCVTUQQ2PS` | Pending |  |
+| 5-144 | `VCVTUSI2SD` | Pending |  |
+| 5-146 | `VCVTUSI2SH` | Pending |  |
+| 5-148 | `VCVTUSI2SS` | Pending |  |
+| 5-150 | `VCVTUW2PH` | Pending |  |
+| 5-152 | `VCVTW2PH` | Pending |  |
+| 5-154 | `VDBPSADBW` | Pending |  |
+| 5-157 | `VDIVPH` | Pending |  |
+| 5-159 | `VDIVSH` | Pending |  |
+| 5-160 | `VDPBF16PS` | Pending |  |
+| 5-162 | `VERR/VERW` | Pending |  |
+| 5-164 | `VEXPANDPD` | Pending |  |
+| 5-166 | `VEXPANDPS` | Pending |  |
+| 5-168 | `VEXTRACTF128/VEXTRACTF32x4/VEXTRACTF64x2/VEXTRACTF32x8/VEXTRACTF64x4` | Pending |  |
+| 5-174 | `VEXTRACTI128/VEXTRACTI32x4/VEXTRACTI64x2/VEXTRACTI32x8/VEXTRACTI64x4` | Pending |  |
+| 5-180 | `VFCMADDCPH/VFMADDCPH` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
+| 5-183 | `VFCMADDCSH/VFMADDCSH` | Pending |  |
+| 5-185 | `VFCMULCPH/VFMULCPH` | Pending |  |
+| 5-189 | `VFCMULCSH/VFMULCSH` | Pending |  |
+| 5-191 | `VFIXUPIMMPD` | Pending |  |
+| 5-195 | `VFIXUPIMMPS` | Pending |  |
+| 5-199 | `VFIXUPIMMSD` | Pending |  |
+| 5-203 | `VFIXUPIMMSS` | Pending |  |
+| 5-207 | `VFMADD132PD/VFMADD213PD/VFMADD231PD` | Pending |  |
+| 5-214 | `VF[,N]MADD[132,213,231]PH` | Pending |  |
+| 5-220 | `VFMADD132PS/VFMADD213PS/VFMADD231PS` | Pending |  |
+| 5-226 | `VFMADD132SD/VFMADD213SD/VFMADD231SD` | Pending |  |
+| 5-229 | `VF[,N]MADD[132,213,231]SH` | Pending |  |
+| 5-232 | `VFMADD132SS/VFMADD213SS/VFMADD231SS` | Pending |  |
+| 5-235 | `VFMADDSUB132PD/VFMADDSUB213PD/VFMADDSUB231PD` | Pending |  |
+| 5-243 | `VFMADDSUB132PH/VFMADDSUB213PH/VFMADDSUB231PH` | Pending |  |
+| 5-248 | `VFMADDSUB132PS/VFMADDSUB213PS/VFMADDSUB231PS` | Pending |  |
+| 5-256 | `VFMSUB132PD/VFMSUB213PD/VFMSUB231PD` | Pending |  |
+| 5-263 | `VF[,N]MSUB[132,213,231]PH` | Pending |  |
+| 5-269 | `VFMSUB132PS/VFMSUB213PS/VFMSUB231PS` | Pending |  |
+| 5-276 | `VFMSUB132SD/VFMSUB213SD/VFMSUB231SD` | Pending |  |
+| 5-279 | `VF[,N]MSUB[132,213,231]SH` | Pending |  |
+| 5-282 | `VFMSUB132SS/VFMSUB213SS/VFMSUB231SS` | Pending |  |
+| 5-285 | `VFMSUBADD132PD/VFMSUBADD213PD/VFMSUBADD231PD` | Pending |  |
+| 5-292 | `VFMSUBADD132PH/VFMSUBADD213PH/VFMSUBADD231PH` | Pending |  |
+| 5-297 | `VFMSUBADD132PS/VFMSUBADD213PS/VFMSUBADD231PS` | Pending |  |
+| 5-305 | `VFNMADD132PD/VFNMADD213PD/VFNMADD231PD` | Pending |  |
+| 5-312 | `VFNMADD132PS/VFNMADD213PS/VFNMADD231PS` | Pending |  |
+| 5-319 | `VFNMADD132SD/VFNMADD213SD/VFNMADD231SD` | Pending |  |
+| 5-322 | `VFNMADD132SS/VFNMADD213SS/VFNMADD231SS` | Pending |  |
+| 5-325 | `VFNMSUB132PD/VFNMSUB213PD/VFNMSUB231PD` | Pending |  |
+| 5-332 | `VFNMSUB132PS/VFNMSUB213PS/VFNMSUB231PS` | Pending |  |
+| 5-339 | `VFNMSUB132SD/VFNMSUB213SD/VFNMSUB231SD` | Pending |  |
+| 5-342 | `VFNMSUB132SS/VFNMSUB213SS/VFNMSUB231SS` | Pending |  |
+| 5-345 | `VFPCLASSPD` | Pending |  |
+| 5-348 | `VFPCLASSPH` | Pending |  |
+| 5-351 | `VFPCLASSPS` | Pending |  |
+| 5-353 | `VFPCLASSSD` | Pending |  |
+| 5-355 | `VFPCLASSSH` | Pending |  |
+| 5-356 | `VFPCLASSSS` | Pending |  |
+| 5-358 | `VGATHERDPD/VGATHERQPD` | Pending |  |
+| 5-362 | `VGATHERDPS/VGATHERDPD` | Pending |  |
+| 5-365 | `VGATHERDPS/VGATHERQPS` | Pending |  |
+| 5-369 | `VGATHERQPS/VGATHERQPD` | Pending |  |
+| 5-372 | `VGETEXPPD` | Pending |  |
+| 5-376 | `VGETEXPPH` | Pending |  |
+| 5-379 | `VGETEXPPS` | Pending |  |
+| 5-383 | `VGETEXPSD` | Pending |  |
+| 5-385 | `VGETEXPSH` | Pending |  |
+| 5-387 | `VGETEXPSS` | Pending |  |
+| 5-389 | `VGETMANTPD` | Pending |  |
+| 5-393 | `VGETMANTPH` | Pending |  |
+| 5-397 | `VGETMANTPS` | Pending |  |
+| 5-400 | `VGETMANTSD` | Pending |  |
+| 5-402 | `VGETMANTSH` | Pending |  |
+| 5-404 | `VGETMANTSS` | Pending |  |
+| 5-406 | `VINSERTF128/VINSERTF32x4/VINSERTF64x2/VINSERTF32x8/VINSERTF64x4` | Pending |  |
+| 5-411 | `VINSERTI128/VINSERTI32x4/VINSERTI64x2/VINSERTI32x8/VINSERTI64x4` | Pending |  |
+| 5-416 | `VMASKMOV` | Pending |  |
+| 5-419 | `VMAXPH` | Pending |  |
+| 5-421 | `VMAXSH` | Pending |  |
+| 5-423 | `VMINPH` | Pending |  |
+| 5-425 | `VMINSH` | Pending |  |
+| 5-427 | `VMOVSH` | Pending |  |
+| 5-429 | `VMOVW` | Pending |  |
+| 5-430 | `VMULPH` | Pending |  |
+| 5-432 | `VMULSH` | Pending |  |
+| 5-433 | `VP2INTERSECTD/VP2INTERSECTQ` | Pending |  |
+| 5-435 | `VPBLENDD` | Pending |  |
+| 5-437 | `VPBLENDMB/VPBLENDMW` | Pending |  |
+| 5-439 | `VPBLENDMD/VPBLENDMQ` | Pending |  |
+| 5-442 | `VPBROADCAST` | Pending |  |
+| 5-451 | `VPBROADCASTB/W/D/Q` | Pending |  |
+| 5-454 | `VPBROADCASTM` | Pending |  |
+| 5-456 | `VPCMPB/VPCMPUB` | Pending |  |
+| 5-459 | `VPCMPD/VPCMPUD` | Pending |  |
+| 5-462 | `VPCMPQ/VPCMPUQ` | Pending |  |
+| 5-465 | `VPCMPW/VPCMPUW` | Pending |  |
+| 5-468 | `VPCOMPRESSB/VCOMPRESSW` | Pending |  |
+| 5-471 | `VPCOMPRESSD` | Pending |  |
+| 5-473 | `VPCOMPRESSQ` | Pending |  |
+| 5-475 | `VPCONFLICTD/Q` | Pending |  |
+| 5-478 | `VPDPB[SU,UU,SS]D[,S]` | Pending |  |
+| 5-481 | `VPDPBUSD` | Pending |  |
+| 5-484 | `VPDPBUSDS` | Pending |  |
+| 5-487 | `VPDPWSSD` | Pending |  |
+| 5-489 | `VPDPWSSDS` | Pending |  |
+| 5-491 | `VPDPW[SU,US,UU]D[,S]` | Pending |  |
+| 5-494 | `VPERM2F128` | Pending |  |
+| 5-496 | `VPERM2I128` | Pending |  |
+| 5-498 | `VPERMB` | Pending |  |
+| 5-500 | `VPERMD/VPERMW` | Pending |  |
+| 5-503 | `VPERMI2B` | Pending |  |
+| 5-505 | `VPERMI2W/D/Q/PS/PD` | Pending |  |
+| 5-511 | `VPERMILPD` | Pending |  |
+| 5-517 | `VPERMILPS` | Pending |  |
+| 5-522 | `VPERMPD` | Pending |  |
+| 5-526 | `VPERMPS` | Pending |  |
+| 5-529 | `VPERMQ` | Pending |  |
+| 5-533 | `VPERMT2B` | Pending |  |
+| 5-535 | `VPERMT2W/D/Q/PS/PD` | Pending |  |
+| 5-541 | `VPEXPANDB/VPEXPANDW` | Pending |  |
+| 5-544 | `VPEXPANDD` | Pending |  |
+| 5-546 | `VPEXPANDQ` | Pending |  |
+| 5-548 | `VPGATHERDD/VPGATHERDQ` | Pending |  |
+| 5-551 | `VPGATHERDD/VPGATHERQD` | Pending |  |
+| 5-555 | `VPGATHERDQ/VPGATHERQQ` | Pending |  |
+| 5-559 | `VPGATHERQD/VPGATHERQQ` | Pending |  |
+| 5-562 | `VPLZCNTD/Q` | Pending |  |
+| 5-565 | `VPMADD52HUQ` | Pending |  |
+| 5-568 | `VPMADD52LUQ` | Pending |  |
+| 5-571 | `VPMASKMOV` | Pending |  |
+| 5-574 | `VPMOVB2M/VPMOVW2M/VPMOVD2M/VPMOVQ2M` | Pending |  |
+| 5-577 | `VPMOVDB/VPMOVSDB/VPMOVUSDB` | Pending |  |
+| 5-581 | `VPMOVDW/VPMOVSDW/VPMOVUSDW` | Pending |  |
+| 5-585 | `VPMOVM2B/VPMOVM2W/VPMOVM2D/VPMOVM2Q` | Pending |  |
+| 5-588 | `VPMOVQB/VPMOVSQB/VPMOVUSQB` | Pending |  |
+| 5-592 | `VPMOVQD/VPMOVSQD/VPMOVUSQD` | Pending |  |
+| 5-596 | `VPMOVQW/VPMOVSQW/VPMOVUSQW` | Pending |  |
+| 5-600 | `VPMOVWB/VPMOVSWB/VPMOVUSWB` | Pending |  |
+| 5-604 | `VPMULTISHIFTQB` | Pending |  |
+| 5-606 | `VPOPCNT` | Pending |  |
+| 5-610 | `VPROLD/VPROLVD/VPROLQ/VPROLVQ` | Pending |  |
+| 5-614 | `VPRORD/VPRORVD/VPRORQ/VPRORVQ` | Pending |  |
+| 5-618 | `VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ` | Pending |  |
+| 5-622 | `VPSHLD` | Pending |  |
+| 5-625 | `VPSHLDV` | Pending |  |
+| 5-628 | `VPSHRD` | Pending |  |
+| 5-631 | `VPSHRDV` | Pending |  |
+| 5-634 | `VPSHUFBITQMB` | Pending |  |
+| 5-636 | `VPSLLVW/VPSLLVD/VPSLLVQ` | Pending |  |
+| 5-641 | `VPSRAVW/VPSRAVD/VPSRAVQ` | Pending |  |
+| 5-646 | `VPSRLVW/VPSRLVD/VPSRLVQ` | Pending |  |
+| 5-651 | `VPTERNLOGD/VPTERNLOGQ` | Pending |  |
+| 5-654 | `VPTESTMB/VPTESTMW/VPTESTMD/VPTESTMQ` | Pending |  |
+| 5-657 | `VPTESTNMB/W/D/Q` | Pending |  |
+| 5-661 | `VRANGEPD` | Pending |  |
+| 5-665 | `VRANGEPS` | Pending |  |
+| 5-668 | `VRANGESD` | Pending |  |
+| 5-671 | `VRANGESS` | Pending |  |
+| 5-674 | `VRCP14PD` | Pending |  |
+| 5-676 | `VRCP14PS` | Pending |  |
+| 5-678 | `VRCP14SD` | Pending |  |
+| 5-680 | `VRCP14SS` | Pending |  |
+| 5-682 | `VRCPPH` | Pending |  |
+| 5-684 | `VRCPSH` | Pending |  |
+| 5-685 | `VREDUCEPD` | Partial | [SDM-03](intel-sdm-issues.md#sdm-03) |
+| 5-688 | `VREDUCEPH` | Pending |  |
+| 5-691 | `VREDUCEPS` | Partial | [SDM-03](intel-sdm-issues.md#sdm-03) |
+| 5-693 | `VREDUCESD` | Partial | [SDM-03](intel-sdm-issues.md#sdm-03) |
+| 5-695 | `VREDUCESH` | Pending |  |
+| 5-697 | `VREDUCESS` | Partial | [SDM-03](intel-sdm-issues.md#sdm-03) |
+| 5-699 | `VRNDSCALEPD` | Pending |  |
+| 5-702 | `VRNDSCALEPH` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
+| 5-705 | `VRNDSCALEPS` | Pending |  |
+| 5-708 | `VRNDSCALESD` | Pending |  |
+| 5-710 | `VRNDSCALESH` | Pending |  |
+| 5-712 | `VRNDSCALESS` | Pending |  |
+| 5-714 | `VRSQRT14PD` | Pending |  |
+| 5-716 | `VRSQRT14PS` | Pending |  |
+| 5-718 | `VRSQRT14SD` | Pending |  |
+| 5-720 | `VRSQRT14SS` | Pending |  |
+| 5-722 | `VRSQRTPH` | Pending |  |
+| 5-724 | `VRSQRTSH` | Pending |  |
+| 5-725 | `VSCALEFPD` | Pending |  |
+| 5-728 | `VSCALEFPH` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
+| 5-731 | `VSCALEFPS` | Pending |  |
+| 5-734 | `VSCALEFSD` | Pending |  |
+| 5-736 | `VSCALEFSH` | Pending |  |
+| 5-738 | `VSCALEFSS` | Pending |  |
+| 5-740 | `VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD` | Pending |  |
+| 5-744 | `VSHA512MSG1` | Pending |  |
+| 5-746 | `VSHA512MSG2` | Pending |  |
+| 5-748 | `VSHA512RNDS2` | Pending |  |
+| 5-750 | `VSHUFF32x4/VSHUFF64x2/VSHUFI32x4/VSHUFI64x2` | Pending |  |
+| 5-755 | `VSM3MSG1` | Pending |  |
+| 5-757 | `VSM3MSG2` | Pending |  |
+| 5-759 | `VSM3RNDS2` | Pending |  |
+| 5-761 | `VSM4KEY4` | Pending |  |
+| 5-763 | `VSM4RNDS4` | Pending |  |
+| 5-765 | `VSQRTPH` | Pending |  |
+| 5-767 | `VSQRTSH` | Pending |  |
+| 5-768 | `VSUBPH` | Pending |  |
+| 5-770 | `VSUBSH` | Pending |  |
+| 5-771 | `VTESTPD/VTESTPS` | Pending |  |
+| 5-774 | `VUCOMISH` | Pending |  |
+| 5-775 | `VZEROALL` | Pending |  |
+| 5-776 | `VZEROUPPER` | Pending |  |
+
+## Chapter 6 · W–Z (31)
+
+| Page | Instruction | Review | Evidence or remaining work |
+| --- | --- | --- | --- |
+| 6-1 | `WAIT/FWAIT` | Pending |  |
+| 6-2 | `WBINVD` | Pending |  |
+| 6-4 | `WBNOINVD` | Pending |  |
+| 6-6 | `WRFSBASE/WRGSBASE` | Pending |  |
+| 6-8 | `WRMSR` | Pending |  |
+| 6-10 | `WRMSRLIST` | Pending |  |
+| 6-12 | `WRMSRNS` | Pending |  |
+| 6-15 | `WRPKRU` | Pending |  |
+| 6-17 | `WRSSD/WRSSQ` | Pending |  |
+| 6-19 | `WRUSSD/WRUSSQ` | Pending |  |
+| 6-21 | `XABORT` | Pending |  |
+| 6-23 | `XACQUIRE/XRELEASE` | Pending |  |
+| 6-27 | `XADD` | Pending |  |
+| 6-29 | `XBEGIN` | Pending |  |
+| 6-32 | `XCHG` | Pending |  |
+| 6-34 | `XEND` | Pending |  |
+| 6-36 | `XGETBV` | Pending |  |
+| 6-38 | `XLAT/XLATB` | Pending |  |
+| 6-40 | `XOR` | Pending |  |
+| 6-42 | `XORPD` | Pending |  |
+| 6-45 | `XORPS` | Pending |  |
+| 6-48 | `XRESLDTRK` | Pending |  |
+| 6-49 | `XRSTOR` | Pending |  |
+| 6-54 | `XRSTORS` | Pending |  |
+| 6-58 | `XSAVE` | Pending |  |
+| 6-61 | `XSAVEC` | Pending |  |
+| 6-64 | `XSAVEOPT` | Pending |  |
+| 6-67 | `XSAVES` | Pending |  |
+| 6-70 | `XSETBV` | Pending |  |
+| 6-72 | `XSUSLDTRK` | Pending |  |
+| 6-73 | `XTEST` | Pending |  |
+
+## Chapter 7 · GETSEC leaves (8)
+
+| Page | Instruction | Review | Evidence or remaining work |
+| --- | --- | --- | --- |
+| 7-7 | `GETSEC[CAPABILITIES]` | Pending |  |
+| 7-10 | `GETSEC[ENTERACCS]` | Pending |  |
+| 7-18 | `GETSEC[EXITAC]` | Pending |  |
+| 7-22 | `GETSEC[SENTER]` | Pending |  |
+| 7-31 | `GETSEC[SEXIT]` | Pending |  |
+| 7-34 | `GETSEC[PARAMETERS]` | Pending |  |
+| 7-38 | `GETSEC[SMCTRL]` | Pending |  |
+| 7-41 | `GETSEC[WAKEUP]` | Pending |  |
+
+## Chapter 8 · Xeon Phi (19)
+
+| Page | Instruction | Review | Evidence or remaining work |
+| --- | --- | --- | --- |
+| 8-2 | `PREFETCHWT1` | Pending |  |
+| 8-4 | `V4FMADDPS/V4FNMADDPS` | Pending |  |
+| 8-6 | `V4FMADDSS/V4FNMADDSS` | Pending |  |
+| 8-8 | `VEXP2PD` | Pending |  |
+| 8-10 | `VEXP2PS` | Pending |  |
+| 8-12 | `VGATHERPF0DPS/VGATHERPF0QPS/VGATHERPF0DPD/VGATHERPF0QPD` | Pending |  |
+| 8-14 | `VGATHERPF1DPS/VGATHERPF1QPS/VGATHERPF1DPD/VGATHERPF1QPD` | Pending |  |
+| 8-16 | `VP4DPWSSDS` | Pending |  |
+| 8-18 | `VP4DPWSSD` | Pending |  |
+| 8-20 | `VRCP28PD` | Pending |  |
+| 8-22 | `VRCP28SD` | Pending |  |
+| 8-24 | `VRCP28PS` | Pending |  |
+| 8-26 | `VRCP28SS` | Pending |  |
+| 8-28 | `VRSQRT28PD` | Pending |  |
+| 8-30 | `VRSQRT28SD` | Pending |  |
+| 8-32 | `VRSQRT28PS` | Pending |  |
+| 8-34 | `VRSQRT28SS` | Pending |  |
+| 8-36 | `VSCATTERPF0DPS/VSCATTERPF0QPS/VSCATTERPF0DPD/VSCATTERPF0QPD` | Pending |  |
+| 8-38 | `VSCATTERPF1DPS/VSCATTERPF1QPS/VSCATTERPF1DPD/VSCATTERPF1QPD` | Pending |  |
+
+## Supplement
+
+These entries are outside the chapter count. Add further vendor-specific
+or separately documented instructions here when reconciling the decoder
+and [ISA checklist](x86-64-completeness-checklist.md) with the table.
+
+| Source | Instruction | Review | Evidence or remaining work |
+| --- | --- | --- | --- |
+| VMX | `INVEPT` | Pending | [VMX model](../model/insn_vmx.sail) |
+| VMX | `INVVPID` | Pending | [VMX model](../model/insn_vmx.sail) |
+| VMX | `VMCALL` | Pending | [VMX model](../model/insn_vmx.sail) |
+| VMX | `VMCLEAR` | Pending | [VMX model](../model/insn_vmx.sail) |
+| VMX | `VMFUNC` | Pending | [VMX model](../model/insn_vmx.sail) |
+| VMX | `VMLAUNCH` | Pending | [VMX model](../model/insn_vmx.sail) |
+| VMX | `VMPTRLD` | Pending | [VMX model](../model/insn_vmx.sail) |
+| VMX | `VMPTRST` | Pending | [VMX model](../model/insn_vmx.sail) |
+| VMX | `VMREAD` | Pending | [VMX model](../model/insn_vmx.sail) |
+| VMX | `VMRESUME` | Pending | [VMX model](../model/insn_vmx.sail) |
+| VMX | `VMWRITE` | Pending | [VMX model](../model/insn_vmx.sail) |
+| VMX | `VMXOFF` | Pending | [VMX model](../model/insn_vmx.sail) |
+| VMX | `VMXON` | Pending | [VMX model](../model/insn_vmx.sail) |
+| SGX | `ENCLS` | Pending | Confirm scope against the ISA checklist |
+| SGX | `ENCLU` | Pending | Confirm scope against the ISA checklist |
+| SGX | `ENCLV` | Pending | Confirm scope against the ISA checklist |
+| AMD SSE4a | `EXTRQ` | Pending | [SSE4a model](../model/insn_sse_int.sail) |
+| AMD SSE4a | `INSERTQ` | Pending | [SSE4a model](../model/insn_sse_int.sail) |
