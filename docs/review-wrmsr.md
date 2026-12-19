@@ -49,8 +49,60 @@ MSR for an intercepted write. A read-only intercept bit lets
 174h and C0000081h reach the following CPUID (exit reason 10)
 and lets the unsupported endpoints 1FFFh and C0001FFFh fault.
 Index 2000h always exits outside the bitmap ranges. These are
-direct Sail tests. The remaining MSR-specific rules, side effects
-and serialization are outside this pass.
+direct Sail tests.
+
+### PAT and MTRR writes
+
+WRMSR faults if the value specifies an unsupported memory type or
+sets a reserved bit in these MSRs.
+The old path checked only that the MSR existed, then wrote the raw
+value. SDM Vol. 3A §§14.11.2 and 14.12.2 and APM Vol. 2 Tables 7-6
+and 7-9 permit types 0, 1, 4, 5 and 6. Only PAT also permits 7.
+The new path checks all eight type bytes together for IA32_PAT and
+the fixed MTRRs. For the variable pairs, the base carries a type and
+the mask carries V at bit 11. Their address fields run from bit 12
+through MAXPHYADDR − 1. IA32_MTRR_DEF_TYPE permits the low type
+byte and enable bits 10 and 11.
+
+The [system regression](../system-emu/tests/test-basic.cpp) tries
+each possible byte in all eight positions of PAT and a fixed MTRR.
+It also tries one set bit at every position of the first and last
+variable pairs and the default-type MSR. A failed write must give
+#GP(0) at the original RIP and preserve the whole old register.
+
+SDM Vol. 2D p. 6-8 and Vol. 3A §14.9 require a TLB flush on MTRR
+writes, including global mappings. With CR4.PGE set, the old model
+still mapped linear 209123h to physical 209123h after a page-table
+change and a successful WRMSR. The
+[flush test](../system-emu/tests/test-basic.cpp) checks that the
+next lookup uses 9123h for each MTRR class. This
+is a direct model test. KVM virtualizes the memory-type MSRs.
+
+An extra KVM write/readback sweep in 32- and 64-bit code used both
+register fills. Both guests raised #GP(0) on 2,332 of 4,008 inputs
+that Sail had accepted. The sweep covered PAT, 200h, 201h, 20Eh,
+20Fh, 250h, 258h, 259h, 268h, 26Fh and 2FFh. After the fix,
+3,800 of 4,008 comparisons passed on each host. All 208 remaining
+differences were writes with just one of bits 39–51 set in 200h,
+201h, 20Eh or 20Fh. CPUID.80000008h:EAX[7:0] gives 52 in both
+guests and 39 in [Sail](../model/core_types.sail). The guests
+accepted each such address bit and Sail raised #GP(0). A separate
+run changing only the guest's physical address width to 39 passed
+all 4,008 comparisons on both hosts.
+
+The [regular KVM cases](../kvm/kvm-tests-system.cpp) include
+reserved types in both halves and invalid control and address
+bits. With the original guest profiles, Register writes passed
+208/208 on each host. The system template passed 8,806/8,806 on
+AMD and 8,634/8,634 on Intel. The WAITPKG template passed 210/210
+and 271/271 after moving the UMWAIT_CONTROL checks into the common
+validation. Both new direct tests failed on the old model. The
+basic system suite now passes 178/178 on both hosts.
+
+Effective cache types on accesses, AMD's optional extended
+fixed-range encodings, other MSR-specific rules and serialization
+remain outside this pass. See [SDM-829](intel-sdm-issues.md#sdm-829)
+for the list of exceptions to serialization.
 
 ## WRMSRLIST
 
