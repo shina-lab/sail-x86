@@ -2550,6 +2550,53 @@ TEST(cmpccxadd) {
   m.model_fini();
 }
 
+// SDM Vol. 1 §21.1.3 distinguishes a hole inside a CPUID range
+// from a query beyond its end. The highest basic leaf changes with
+// the AMX profile, and the extended range uses the same fallback.
+TEST(cpuid_leaf_ranges) {
+  x86::Model model;
+  init_model(model);
+  auto query = [&](u32 leaf, u32 sub = 0) {
+    const u8 cpuid[] = {0x0F, 0xA2};
+    model.zGPR.data[0] = 0xFFFFFFFF00000000ULL | leaf;
+    model.zGPR.data[1] = 0xFFFFFFFF00000000ULL | sub;
+    return run_code(model, 0x100000, cpuid, sizeof(cpuid), 1);
+  };
+  for (bool amx : {true, false}) {
+    if (!amx) model.zenable_features_v1(UNIT);
+    const u32 last = amx ? 0x1E : 0x16;
+    for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
+      model.zvendor = vendor;
+      ASSERT_EQ(query(0), RUN_OK);
+      ASSERT_EQ(model.zGPR.data[0], last);
+      ASSERT_EQ(query(0x80000000), RUN_OK);
+      ASSERT_EQ(model.zGPR.data[0], 0x80000008U);
+      ASSERT_EQ(query(last), RUN_OK);
+      const auto &r = model.zGPR.data;
+      ASSERT_EQ(r[3], amx ? 0x4010 : 1000);
+      const u64 expected[] = {r[0], r[1], r[2], r[3]};
+      for (u32 leaf : {last + 1, 0x7FFFFFFFU, 0x80000009U, 0xFFFFFFFFU}) {
+        ASSERT_EQ(query(leaf), RUN_OK);
+        for (unsigned i = 0; i < 4; i++)
+          ASSERT_EQ(r[i], vendor == x86::zVendor_Intel ? expected[i] : 0);
+      }
+      // The last extended leaf remains reachable. MONITOR, XSAVE and
+      // processor trace expose no information in the v1 profile.
+      ASSERT_EQ(query(0x80000008), RUN_OK);
+      ASSERT_EQ(r[0] & 0xFF, 39);
+      ASSERT_EQ(query(7, 2), RUN_OK);
+      ASSERT_EQ(r[0] | r[1] | r[2] | r[3], 0);
+      if (!amx) {
+        for (u32 leaf : {5, 0xD, 0x14}) {
+          ASSERT_EQ(query(leaf), RUN_OK);
+          ASSERT_EQ(r[0] | r[1] | r[2] | r[3], 0);
+        }
+      }
+    }
+  }
+  model.model_fini();
+}
+
 TEST(cpuid_profile_reset) {
   x86::Model model;
   init_model(model);
@@ -6166,6 +6213,7 @@ int main() {
   run_test_cpuid_rdtscp();
   run_test_group9_read_features();
   run_test_cpuid_monitor_mwait_disabled();
+  run_test_cpuid_leaf_ranges();
   run_test_cpuid_profile_reset();
   run_test_cmpccxadd();
   run_test_crc32_sse42();

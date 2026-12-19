@@ -163,7 +163,15 @@ function desc_privilege_ok(desc_hi, selector) = {
 // Feature-dependent leaves are built from has_* registers and XCR0.
 val cpuid : (dword, dword) -> (dword, dword, dword, dword)
 function cpuid(leaf, subleaf) = {
-  let leaf_val : range(0, 4294967295) = unsigned(leaf);
+  // SDM Vol. 1 §21.1.3: above either maximum, Intel returns the
+  // highest basic leaf with the original ECX. Keep the 4xxxxxxxH
+  // software range separate. Zen 4 returns zero above both maxima.
+  let max_basic : dword = if has_amx_tile then 0x0000001E else 0x00000016;
+  let max_extended : dword = 0x80000008;
+  let limit = blend(max_basic, max_extended, leaf[31]);
+  let fallback = bool_to_bit(vendor == Vendor_Intel)
+               & is_ne(leaf[31..28], 0x4) & is_gt_u(leaf, limit);
+  let leaf_val : range(0, 4294967295) = unsigned(blend(leaf, max_basic, fallback));
   let sub_val : range(0, 4294967295) = unsigned(subleaf);
 
   match leaf_val {
@@ -173,7 +181,7 @@ function cpuid(leaf, subleaf) = {
     // select code paths based on the vendor string. Presenting as a
     // genuine Intel CPU ensures the same feature negotiation that would
     // happen on real hardware.
-    0 => (if has_amx_tile then 0x0000001E else 0x00000016, 0x756E6547, 0x6C65746E, 0x49656E69),
+    0 => (max_basic, 0x756E6547, 0x6C65746E, 0x49656E69),
 
     // Leaf 1: Family/Model/Stepping, feature bits
     1 => {
@@ -357,7 +365,7 @@ function cpuid(leaf, subleaf) = {
     22 => (0x000003E8, 0x000003E8, 0x00000064, 0x00000000),
 
     // Leaf 0x80000000: Max extended leaf
-    2147483648 => (0x80000008, 0x00000000, 0x00000000, 0x00000000),
+    2147483648 => (max_extended, 0x00000000, 0x00000000, 0x00000000),
 
     // Leaf 0x80000001: Extended feature bits
     2147483649 => {
