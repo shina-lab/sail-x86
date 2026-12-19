@@ -13,6 +13,7 @@
 #include "packed-dot.h"
 #include "packed-conversions.h"
 #include "vector-moves.h"
+#include "vpmov.h"
 #include "packed-select.h"
 #include "half-fma.h"
 #include "two-table.h"
@@ -3735,6 +3736,34 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         if (elem == 2 && !fp16) for (size_t i = start; i < ts.size(); i++) {
           ts[i].has_avx512_fp16 = false;
           ts[i].vector = 6;
+        }
+      }
+    }
+
+    if (avx512) for (int ll = 0; ll < 3; ll++) {
+      if (ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
+      for (auto op : vpmov_masks) {
+        if (!(ebx7 & (op.bytes <= 2 ? bit_AVX512BW : bit_AVX512DQ))) continue;
+        Bytes code{0x62,0xf2,u8(op.w() ? 0xfe : 0x7e),u8(8 | (ll << 5)),op.opcode,0xca};
+        add(std::format("{} {}", op.name, 128 << ll), code, false, false, false);
+        if (!op.to_mask()) ts.back().simd_reads = 0;
+      }
+      for (auto op : vpmov_narrow) {
+        if (op.src == 2 && !(ebx7 & bit_AVX512BW)) continue;
+        auto name = std::format("{} {} ", op.name, 128 << ll);
+        Bytes code{0x62,0xf2,0x7e,u8(8 | (ll << 5)),op.opcode,0xc8};
+        add(name + "reg", code, false, true, false);
+        // ModR/M.reg is the source. Store to writable DS=SS at
+        // the last fitting offset and then one byte past it.
+        int bytes = op.lanes(ll) * op.dst;
+        code.back() = 0x0d;
+        for (int over : {0, 1}) {
+          int pos = 65536 - bytes + over;
+          add(name + (over ? "over limit" : "at limit"), code, false, true, true,
+              {0x16,0x1f, 0xbf,u8(pos),0xff}, pos);
+          auto &t = ts.back();
+          t.patches = {{VM_STACK + pos - 1, Bytes(bytes + 2, 0x5a)}};
+          if (over && !vm86) t.vector = 13;
         }
       }
     }

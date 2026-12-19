@@ -1,4 +1,140 @@
 #include "kvm-avx-encoder.h"
+#include "vpmov.h"
+
+// K0 here holds ordinary mask data. A lane with only its top bit set
+// must give the opposite result to a lane with every other bit set.
+static void add_vpmov_masks(std::vector<TestCase> &tests) {
+  for (auto op : vpmov_masks) for (int ll : {0, 1, 2}) for (bool compat : {false, true}) {
+    auto label = std::format("{} {} mode{} ", op.name, 128 << ll, compat ? 32 : 64);
+    int v = compat ? 3 : 27;
+    Evex e;
+    e.mm = 2;
+    e.pp = 2;
+    e.W = op.w();
+    e.LL = ll;
+    e.opcode = op.opcode;
+    e.reg = op.to_mask() ? 0 : v;
+    e.rm = op.to_mask() ? v : 0;
+    ArchState s;
+    u64 bits = 0x8582F0F15A5A6C39;
+    if (op.to_mask()) {
+      for (int i = 0; i < 64 / op.bytes; i++) {
+        u64 msb = 1ULL << (8 * op.bytes - 1);
+        u64 x = (bits >> i & 1) ? msb : msb - 1;
+        memcpy(reinterpret_cast<u8 *>(s.xmm[v].q) + i * op.bytes, &x, op.bytes);
+      }
+    } else {
+      s.kregs[0] = bits;
+      s.kregs[7] = ~bits;
+    }
+    auto add = [&](const char *name, Evex form, int fault = -1, bool mem = false) {
+      auto code = mem ? form.encode_rm_mem() : form.encode_rr();
+      TestCase t{label + name, "VPMOV mask", std::move(code), s};
+      t.compat_mode = compat;
+      t.enable_paging = true;
+      t.initial.rdi = GUEST_MEM_SIZE;
+      t.expect_fault = fault >= 0;
+      t.expected_vector = fault;
+      tests.push_back(std::move(t));
+    };
+    add("k0", e);
+    auto k7 = e;
+    if (op.to_mask()) k7.reg = 7;
+    else k7.rm = 7;
+    add("k7", k7);
+    add("memory", e, 6, true);
+    auto bad = e;
+    bad.aaa = 1;
+    add("writemask", bad, 6);
+    bad = e;
+    bad.z = true;
+    add("zeroing", bad, 6);
+    bad = e;
+    bad.vvvv = 1;
+    add("reserved vvvv", bad, 6);
+    if (!compat) {
+      for (int high : {8, 16}) {
+        auto ext = e;
+        if (op.to_mask()) ext.reg = high;
+        else ext.rm = high;
+        add(high == 8 ? "extend k by 8" : "extend k by 16", ext, op.to_mask() ? 6 : -1);
+      }
+    }
+  }
+}
+
+static void add_vpmov_narrowing(std::vector<TestCase> &tests) {
+  for (auto op : vpmov_narrow) for (int ll : {0, 1, 2}) for (bool compat : {false, true}) {
+    auto label = std::format("{} {} mode{} ", op.name, 128 << ll, compat ? 32 : 64);
+    int n = op.lanes(ll), size = n * op.dst;
+    Evex e;
+    e.mm = 2;
+    e.pp = 2;
+    e.LL = ll;
+    e.opcode = op.opcode;
+    e.reg = compat ? 1 : 25;
+    e.rm = compat ? 0 : 22;
+    ArchState s;
+    auto add = [&](std::string desc, std::vector<u8> code, int fault = -1, u64 mask = ~0ULL,
+                   u64 addr = DATA_ADDR) -> TestCase & {
+      TestCase t{label + desc, "VPMOV narrowing", std::move(code), s};
+      t.compat_mode = compat;
+      t.enable_paging = true;
+      t.initial.kregs[1] = mask;
+      t.initial.rdi = addr;
+      t.expect_fault = fault >= 0;
+      t.expected_vector = fault;
+      return tests.emplace_back(std::move(t));
+    };
+    // The US forms saturate unsigned inputs, including high-bit-set
+    // patterns that would be negative under signed saturation.
+    u64 hi = 1ULL << (8 * op.dst - 1);
+    const u64 values[] = {hi - 1, hi, -hi, -hi - 1, 2 * hi - 1, 2 * hi,
+                          ~0ULL, 1ULL << (8 * op.src - 1), 0, 0x1122334455667788};
+    auto fill = [&](int first) {
+      auto p = reinterpret_cast<u8 *>(s.xmm[e.reg].q);
+      for (int i = 0; i < n; i++)
+        memcpy(p + i * op.src, &values[(first + i) % std::size(values)], op.src);
+    };
+    for (int first = 0; first < int(std::size(values)); first += n) {
+      fill(first);
+      add(std::format("limits {}", first), e.encode_rr());
+    }
+    fill(0);
+    e.aaa = 1;
+    auto alias = e;
+    alias.rm = alias.reg;
+    add("alias merge", alias.encode_rr(), -1, 0xA5A55A5A);
+    alias.z = true;
+    add("alias zero", alias.encode_rr(), -1, 0x5A5AA5A5);
+    add("clear above output", e.encode_rr(), -1, 1ULL << n);
+
+    // disp8=-1 scales by the full result size irrespective of the mask.
+    auto code = e.encode_rm_mem();
+    code.back() |= 0x40;
+    code.push_back(0xff);
+    add("disp8=-1", code, -1, 0x59A6A55A, DATA_ADDR + 1 + size).init_data.resize(66, 0xcd);
+    auto page = [&](int available, u64 k, int fault = -1) {
+      add(std::format("mapped={} k={:x}", available, k), e.encode_rm_mem(), fault, k,
+          GUEST_MEM_SIZE - available);
+    };
+    page(0, 1ULL << n);
+    page(op.dst, 1);
+    page(op.dst - 1, 1, 14);
+    page(size, 1ULL << (n - 1));
+    page(size - 1, (1ULL << (n - 1)) | 1, 14);
+    auto bad = e;
+    bad.z = true;
+    add("zeroing store", bad.encode_rm_mem(), 6, 0, GUEST_MEM_SIZE);
+    bad = e;
+    bad.W = true;
+    add("reserved W", bad.encode_rr(), 6);
+    bad = e;
+    bad.vvvv = 1;
+    add("reserved vvvv", bad.encode_rm_mem(), 6, 0, GUEST_MEM_SIZE);
+  }
+}
+
 
 void add_avx_narrow_tests(std::vector<TestCase> &tests) {
   std::string cat = "AVX narrow";
@@ -15,49 +151,22 @@ void add_avx_narrow_tests(std::vector<TestCase> &tests) {
   // Note: src is in modrm.reg, dst is in modrm.rm (reversed from usual).
   // =====================================================================
 
-  struct NarrowEntry {
-    const char *name;
-    u8 opcode;
-    int src_eb;  // for filling source data
-  };
+  add_vpmov_masks(tests);
+  add_vpmov_narrowing(tests);
 
-  // Word→Byte
-  static const NarrowEntry wb_entries[] = {
-    {"VPMOVWB",   0x30, 16}, {"VPMOVSWB",  0x20, 16}, {"VPMOVUSWB", 0x10, 16},
-  };
-  // DWord→Byte
-  static const NarrowEntry db_entries[] = {
-    {"VPMOVDB",   0x31, 32}, {"VPMOVSDB",  0x21, 32}, {"VPMOVUSDB", 0x11, 32},
-  };
-  // QWord→Byte
-  static const NarrowEntry qb_entries[] = {
-    {"VPMOVQB",   0x32, 64}, {"VPMOVSQB",  0x22, 64}, {"VPMOVUSQB", 0x12, 64},
-  };
-  // DWord→Word
-  static const NarrowEntry dw_entries[] = {
-    {"VPMOVDW",   0x33, 32}, {"VPMOVSDW",  0x23, 32}, {"VPMOVUSDW", 0x13, 32},
-  };
-  // QWord→Word
-  static const NarrowEntry qw_entries[] = {
-    {"VPMOVQW",   0x34, 64}, {"VPMOVSQW",  0x24, 64}, {"VPMOVUSQW", 0x14, 64},
-  };
-  // QWord→DWord
-  static const NarrowEntry qd_entries[] = {
-    {"VPMOVQD",   0x35, 64}, {"VPMOVSQD",  0x25, 64}, {"VPMOVUSQD", 0x15, 64},
-  };
-
-  auto add_narrow = [&](const NarrowEntry *entries, int count, ArchState s, u32 kmask) {
-    for (int e = 0; e < count; e++) {
+  auto add_narrow = [&](int src, int dst, ArchState s, u32 kmask) {
+    for (auto op : vpmov_narrow) {
+      if (op.src != src || op.dst != dst) continue;
       // VPMOV: src is reg field, dst is rm field (reversed)
       // EVEX.F3.0F38.W0
       Evex ev;
-      ev.mm = 2; ev.pp = 2; ev.W = false; ev.opcode = entries[e].opcode;
+      ev.mm = 2; ev.pp = 2; ev.W = false; ev.opcode = op.opcode;
       ev.reg = 1;   // src = zmm1
       ev.vvvv = 0;  // unused (must be 0)
       ev.rm = 0;    // dst = zmm0
 
       // reg-reg: test all VLs with writemask
-      add_evex_rr_tests(tests, cat, entries[e].name, ev, s, 0x2, kmask);
+      add_evex_rr_tests(tests, cat, op.name, ev, s, 0x2, kmask);
     }
   };
 
@@ -66,42 +175,42 @@ void add_avx_narrow_tests(std::vector<TestCase> &tests) {
     ArchState s;
     for (int i = 0; i < 32; i++) s.xmm[1].set<u16>(i, i * 17);  // 0..527
     for (int i = 0; i < 8; i++) s.xmm[0].q[i] = 0xDEADDEADDEADDEAD;
-    add_narrow(wb_entries, 3, s, 0xAAAAAAAA);
+    add_narrow(2, 1, s, 0xAAAAAAAA);
   }
   // DWord→Byte
   {
     ArchState s;
     for (int i = 0; i < 16; i++) s.xmm[1].set<u32>(i, i * 37);
     for (int i = 0; i < 8; i++) s.xmm[0].q[i] = 0xDEADDEADDEADDEAD;
-    add_narrow(db_entries, 3, s, 0xAAAA);
+    add_narrow(4, 1, s, 0xAAAA);
   }
   // QWord→Byte
   {
     ArchState s;
     for (int i = 0; i < 8; i++) s.xmm[1].q[i] = i * 47;
     for (int i = 0; i < 8; i++) s.xmm[0].q[i] = 0xDEADDEADDEADDEAD;
-    add_narrow(qb_entries, 3, s, 0x55);
+    add_narrow(8, 1, s, 0x55);
   }
   // DWord→Word
   {
     ArchState s;
     for (int i = 0; i < 16; i++) s.xmm[1].set<u32>(i, i * 5000);
     for (int i = 0; i < 8; i++) s.xmm[0].q[i] = 0xDEADDEADDEADDEAD;
-    add_narrow(dw_entries, 3, s, 0xAAAA);
+    add_narrow(4, 2, s, 0xAAAA);
   }
   // QWord→Word
   {
     ArchState s;
     for (int i = 0; i < 8; i++) s.xmm[1].q[i] = i * 10000;
     for (int i = 0; i < 8; i++) s.xmm[0].q[i] = 0xDEADDEADDEADDEAD;
-    add_narrow(qw_entries, 3, s, 0x55);
+    add_narrow(8, 2, s, 0x55);
   }
   // QWord→DWord
   {
     ArchState s;
     for (int i = 0; i < 8; i++) s.xmm[1].q[i] = 0x100000000ULL * (i + 1);
     for (int i = 0; i < 8; i++) s.xmm[0].q[i] = 0xDEADDEADDEADDEAD;
-    add_narrow(qd_entries, 3, s, 0x55);
+    add_narrow(8, 4, s, 0x55);
   }
 
   // =====================================================================
