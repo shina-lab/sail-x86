@@ -49,8 +49,77 @@ static void add_maskmov_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2B pp. 4-54, 58, 99 and 102. FLDPI leaves MM7's physical
+// register nonempty with TOP=7. The x87 comparison checks the transition
+// to MMX, the upper 16 bits of MMX destinations and fault atomicity.
+static void add_mmx_move_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState s, int fault = -1) {
+      tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name),
+                       .category = "MMX transfers", .code = std::move(code), .initial = s,
+                       .init_data = {1, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x55},
+                       .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    for (u8 op : {0x6e, 0x6f, 0x7e, 0x7f}) {
+      bool store = op & 0x10;
+      bool gpr = !(op & 1);
+      for (bool w : {false, true}) {
+        if (w && (!gpr || compat)) continue;
+        int bytes = gpr && !w ? 4 : 8;
+        auto move = [&](u64 addr, int fault = -1) {
+          ArchState s;
+          if (addr) s.rdi = addr;
+          else if (op == 0x6e) s.rdx = 0x8123456789abcdef;
+          std::vector<u8> code = {0xd9, 0xeb};
+          if (w) code.push_back(0x48);
+          // MM7 is the source for stores and for the 6F register copy.
+          u8 rm = addr ? 7 : op == 0x6f ? 0xc7 : 0xc2;
+          code.insert(code.end(), {0x0f, op, u8((store ? 0x38 : 0) | rm)});
+          add(std::format("MMX {:02x} W{} r/m={:#x}", op, int(w), addr), code, s, fault);
+        };
+        move(0);
+        move(DATA_ADDR + 1);
+        move(GUEST_MEM_SIZE - bytes);
+        move(GUEST_MEM_SIZE - bytes + 1, 14);
+      }
+    }
+
+    // The other MMX stores differ on a fault. MOVNTQ follows MOVQ.
+    // MASKMOVQ updates both TOP and the tags before the memory check.
+    for (u8 op : {0xe7, 0xf7}) {
+      std::string name = op == 0xe7 ? "MOVNTQ" : "MASKMOVQ";
+      for (u64 addr : {DATA_ADDR, GUEST_MEM_SIZE}) {
+        add(std::format("{} MM7 {:#x}", name, addr),
+            {0xd9, 0xeb, 0x0f, op, u8(op == 0xe7 ? 0x3f : 0xff)},
+            {.rdi = addr}, addr == DATA_ADDR ? -1 : 14);
+      }
+    }
+
+    // F2 D6 encodes the XMM source in r/m, F3 D6 the XMM destination
+    // in reg. Only that field takes a REX extension.
+    for (u8 pp : {0xf2, 0xf3}) {
+      std::string name = pp == 0xf2 ? "MOVDQ2Q" : "MOVQ2DQ";
+      for (u8 rex : {0, 0x41, 0x44}) {
+        if (rex && compat) continue;
+        std::vector<u8> code = {0xd9, 0xeb, pp};
+        if (rex) code.push_back(rex);
+        code.insert(code.end(), {0x0f, 0xd6, 0xc7});
+        ArchState s;
+        if (pp == 0xf2)
+          s.xmm[rex == 0x41 ? 15 : 7].lo = 0x123456789abcdef0;
+        add(std::format("{} rex={:#x}", name, rex), code, s);
+      }
+      add(name + " memory", {pp, 0x0f, 0xd6, 0x07}, {.rdi = GUEST_MEM_SIZE}, 6);
+      add(name + " OSFXSR=0", {pp, 0x0f, 0xd6, 0xc7}, {}, 6);
+      tests.back().cr4_override = guest_cr4() & ~CR4_OSFXSR;
+    }
+  }
+}
+
 void add_mmx_tests(std::vector<TestCase> &tests) {
   add_maskmov_tests(tests);
+  add_mmx_move_tests(tests);
   std::string cat;
 
   // MMX results are read back to GPRs via REX.W 0F 7E (MOVQ r64, mm).

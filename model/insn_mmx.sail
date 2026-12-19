@@ -16,6 +16,14 @@ function mmx_read_rm(modrm, src) = {
   }
 }
 
+// MOVD, MOVQ and MOVNTQ stores clear TOP before a memory fault on
+// Emerald Rapids and only after success on Zen 4. Both CPUs preserve
+// the tags on a fault. KVM #GP and #PF and native #PF agree.
+// Keep this after decoding the whole operand and checking pending #MF.
+val mmx_begin_store : unit -> unit
+function mmx_begin_store() =
+  if vendor == Vendor_Intel then x87_set_top(0)
+
 // MMX dispatch helpers — absorb common modrm + read + write + touch pattern
 val mmx_exec_binop : (PackedBinOp, {8, 16, 32, 64}, Prefixes) -> unit
 function mmx_exec_binop(op, eb, pfx) = {
@@ -184,6 +192,7 @@ function dispatch_mmx(op, pfx) = {
       let dest = modrm_rm(modrm, pfx);
       let x : qword = x87_ST[src][63..0];
       let os : {32, 64} = if pfx.rex_w then 64 else 32;
+      mmx_begin_store();
       v(dest) = x[os - 1 .. 0]
     },
 
@@ -195,7 +204,7 @@ function dispatch_mmx(op, pfx) = {
       let x : qword = x87_ST[src][63..0];
       match dest {
         RM_reg(_) => x87_ST[unsigned(modrm[2..0])] = ones(16) @ (x),
-        RM_mem(m) => v(m) = x,
+        RM_mem(m) => { mmx_begin_store(); v(m) = x },
       }
     },
 
@@ -295,6 +304,7 @@ function dispatch_mmx(op, pfx) = {
       let modrm = fetch(1);
       let src = unsigned(modrm[5..3]);
       let dest = modrm_rm(modrm, pfx);
+      mmx_begin_store();
       rm_mem(dest) = x87_ST[src][63..0]
     },
 
@@ -350,6 +360,8 @@ function dispatch_mmx(op, pfx) = {
         RM_reg(_) => {
           let data : qword = x87_ST[src][63..0];
           let mask : qword = x87_ST[mask_reg][63..0];
+          // MASKMOVQ sets TOP and all tags even on a fault on both hosts.
+          mmx_touch();
           maskmov_store(data, mask, pfx)
         },
         RM_mem(_) => raise_UD(),
@@ -370,7 +382,7 @@ function dispatch_mmx(op, pfx) = {
     _ => raise_UD(),
   };
 
-  mmx_touch()
+  if op != 247 then mmx_touch()
 }
 
 // =========================================================================
