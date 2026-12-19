@@ -5791,16 +5791,6 @@ int main(int argc, char **argv) {
         // On AMD a queued virtual NMI can survive KVM_SET_VCPU_EVENTS
         // with pending=0 and enter the next test before its first byte.
         if (hw.nmi.pending) guest.emplace();
-        if (observations && !pae) {
-          if (task_limit) {
-            ok &= check_task_limit(t, hw, mem, fill, true) && m.seg == hw.seg;
-          } else if (verw) ok &= check_verw(t, hw, mem, fill, true);
-          else if (int_target) ok &= check_int_target(t, hw, mem, fill, true);
-          else ok &= check_gate_rf(t, hw, mem, fill, true);
-          if (!task_limit) ok &= m.gpr == hw.gpr && m.seg == hw.seg;
-          ok ? passed++ : failed++;
-          continue;
-        }
         if (check_reuse) {
           // Check the reset before normalizing any undefined fields.
           Result fresh = Kvm().execute(t, mem, fill);
@@ -5812,6 +5802,16 @@ int main(int argc, char **argv) {
             fprintf(stderr, "%s: fresh and reused KVM states differ\n", t.name.c_str());
             ok = false;
           }
+        }
+        if (observations && !pae) {
+          if (task_limit) {
+            ok &= check_task_limit(t, hw, mem, fill, true) && m.seg == hw.seg;
+          } else if (verw) ok &= check_verw(t, hw, mem, fill, true);
+          else if (int_target) ok &= check_int_target(t, hw, mem, fill, true);
+          else ok &= check_gate_rf(t, hw, mem, fill, true);
+          if (!task_limit) ok &= m.gpr == hw.gpr && m.seg == hw.seg;
+          ok ? passed++ : failed++;
+          continue;
         }
         if (pae && observations) {
           const auto &p = pae_cases[index - 1];
