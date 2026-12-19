@@ -5057,7 +5057,7 @@ static bool check_gate_rf(const Test &t, const Result &r, Bytes mem, u32 fill, b
   const auto [a, b] = std::mismatch(mem.begin() + ENTRY_SP, mem.end(), r.mem.begin() + ENTRY_SP);
   bool ok = a == mem.end() && r.ip == HANDLERS + t.vector * 16 + 1 &&
             r.gpr[4] == KERNEL_SP - sizeof(frame) && r.cr2 == 0 && r.flags == flags;
-  printf("%s %s %s expected #%u error=%x RF=%d\n",
+  printf("  RF frame %s %s %s expected #%u error=%x RF=%d\n",
          ok ? "PASS" : "FAIL", hardware ? "KVM" : "Sail", t.name.c_str(), t.vector, t.error, rf);
   if (a != mem.end())
     fprintf(stderr, "  memory[%x] expected=%02x actual=%02x\n", unsigned(a - mem.begin()), *a, *b);
