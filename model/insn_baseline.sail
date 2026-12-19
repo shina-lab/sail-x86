@@ -1256,7 +1256,9 @@ function dispatch_2byte_gpr(op, pfx) = {
             r if r <= 3 => match dest {
               RM_reg(_) => raise_UD(),
               RM_mem(m) => {
-                if r >= 2 & cur_cpl != 0 then raise_GP0();
+                // SDM Vol. 2B pp. 4-630, 4-656. UMIP makes both
+                // stores privileged before even the limit is written.
+                if cur_cpl != 0 & (r >= 2 | CR4[11] == bitone) then raise_GP0();
                 let first = {m with addr = fixup_addr(m.addr)};
                 rip_rel_pending = false;
                 let second = next_mem_field(first, get_address_size(pfx), 2);

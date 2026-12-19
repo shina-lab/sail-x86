@@ -1505,6 +1505,15 @@ static void add_system_store_tests(std::vector<Test> &ts, bool model_only) {
       store(0xfffb, 12);
       store(0xfffe, 3);
       store(0xffff, 12);
+      if (!wide && (model_only || (leaf(7).ecx & (1u << 2)))) {
+        // UMIP rejects both a valid store and an operand which would
+        // otherwise fault on the second field after writing the first.
+        for (u16 off : {0x0400, 0xfffb}) {
+          store(off, 13);
+          ts.back().name += " UMIP";
+          ts.back().cr4 |= 1u << 11;
+        }
+      }
     }
   }
 }
