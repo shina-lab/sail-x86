@@ -1860,6 +1860,84 @@ format in [Table 30-9](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol
 In the [canonicality discussion of INVVPID](https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=111),
 the type and descriptor appear under the name INVPCID.
 
+<a name="sdm-112"></a>
+
+## LEA omits a valid combination of operand and address sizes
+
+[Vol. 2A, p. 3-548](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=666)
+has no operation for a 64-bit destination and 32-bit address. In
+[Table 3-58](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=665),
+the effective address wraps at 32 bits and is zero-extended to 64.
+For example, with EBX = FFFFFFF0h and ECX = 1234h, both KVM guests
+get RAX = 48B0h from `67 48 8D 44 8B F0`, which computes
+EBX + 4 × ECX − 16. In the 32-bit destination, 64-bit address case,
+the operation selects bits 31 through 0 but calls the result 16 bits.
+
+<a name="sdm-113"></a>
+
+## LEAVE can raise a page fault or a stack fault
+
+[Vol. 2A, p. 3-551](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=669)
+omits #PF from the 64-bit list. A pop that crosses into an unmapped
+page faults with #PF on both KVM hosts, for both C9 and 66 C9. The
+original stack and frame pointers survive the fault.
+
+The real and virtual-8086 lists give #GP for an address outside
+0000h–FFFFh. APM Vol. 3 p. 220 specifies #SS for a stack limit
+violation. With BP = FFFEh in virtual-8086 mode, both KVM guests
+complete C9 and fault with #SS(0) on 66 C9. The word fits exactly,
+whereas the dword crosses the stack limit. The corresponding
+[16-bit tests](../kvm/test-vm86.cpp) also check protected mode.
+The real-mode entry warrants the same review.
+
+<a name="sdm-114"></a>
+
+## XCHG locks a memory operand without requiring a bus signal
+
+[LOCK, Vol. 2A, p. 3-565](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=683)
+says XCHG always asserts LOCK#. Two qualifications are missing.
+[XCHG, Vol. 2D, p. 6-32](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=35)
+invokes the locking protocol for an exchange involving memory. The
+compatibility note on p. 3-565 explains how a cache can enforce
+atomicity without asserting LOCK#. The wording could say that a memory
+XCHG always uses the locking protocol, with or without F0. Both KVM
+guests accept `F0 87 0F` with mapped memory and reject `F0 87 CF`
+with #UD. These checks observe prefix legality only.
+
+<a name="sdm-115"></a>
+
+## LODS tests assignments in place of operand widths
+
+[Vol. 2A, p. 3-568](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=686)
+puts assignments to AL, AX, EAX and RAX in the four conditions and
+then duplicates the byte load. The word branch ends with IF in place
+of FI. The operation should select the operand width, load the
+corresponding accumulator once and advance or retreat the source
+index by that width in bytes.
+
+Address size selects SI, ESI or RSI for all four operations, including
+the narrow loads in 64-bit mode. The same rule selects the REP count
+register. The paragraph on REP lists only ECX and widths up to a
+dword. The [opcode table](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=685)
+includes LODSQ. Both KVM guests repeat `F3 48 AD` and `F3 67 48 AD`
+in both directions, using eight-byte steps.
+
+<a name="sdm-116"></a>
+
+## The LOOP target depends on operand size
+
+[Vol. 2A, p. 3-571](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=689)
+omits the plus sign between EIP and the sign-extended displacement.
+The real-mode exception list, also used for virtual-8086 mode,
+attributes a target beyond FFFFh to an address-size override.
+In 16-bit code 67h selects ECX, while 66h gives the branch a 32-bit
+target. The operand-size comparison also lacks an equals sign.
+
+With the selected counter set to 2, both KVM guests in virtual-8086
+mode raise #GP(0) on `66 E2 10` at FFF3h. The target is 10006h.
+The fault leaves the counter at 2. At FFF6h, `67 E2 10` instead
+reaches 0009h and ECX becomes 1. See the [16-bit tests](../kvm/test-vm86.cpp).
+
 <a name="sdm-118"></a>
 
 ## LDMXCSR and subsequent ZMM exceptions
@@ -2211,6 +2289,55 @@ XMM2 to XMM0 on both CPUs. The operand encoding tables on pp. 4-108
 and 4-117 could show both VEX.vvvv and EVEX.vvvv on rows B and E,
 as both prefix families use each row.
 
+<a name="sdm-155"></a>
+
+## MOVS pointer updates and REP MOVSQ
+
+[Vol. 2B pp. 4-104–106](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=112)
+lists MOVSQ but stops at doublewords in the prose on index updates and
+REP. The pseudocode closes the DF test before its ELSE for word,
+doubleword and quadword copies. APM Vol. 3 p. 259 includes a step of
+eight. In both directions on both CPUs, F3 48 A5 updates RSI and RDI
+by eight per completed copy and decrements RCX once. With 67h the
+count is ECX and the indices are ESI and EDI.
+
+<a name="sdm-156"></a>
+
+## Word-to-word MOVSX and MOVZX
+
+The [MOVSX](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=128)
+and [MOVZX](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=138)
+tables on Vol. 2B pp. 4-120 and 4-130 omit the 16-bit operand size for
+0F BF and 0F B7. Both CPUs copy the word and retain the rest of the
+destination in 16-, 32- and 64-bit code. A word at the end of a mapped
+page succeeds and a word spanning the boundary faults. The MOVSX
+description also lists only 16- and 32-bit results despite the REX.W rows.
+
+**Question for Intel.** Are the two word-copy encodings guaranteed?
+
+<a name="sdm-157"></a>
+
+## VMPSADBW with VEX.L=1
+
+[Vol. 2B pp. 4-132–133](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=140)
+says that VEX.L=1 raises #UD immediately after describing the AVX2
+VEX.256 operation. The table's 256-bit summary also uses 128-bit
+operands, and the VEX.128 description gives an empty bit range
+127:128 for upper clearing. APM Vol. 4 pp. 354–355 distinguishes
+AVX from AVX2. On both CPUs the AVX2 form accepts all 64 pairs of
+lane selectors and a missing last byte of m256 faults even when
+imm8 is zero. VEX.128 clears the bits above bit 127.
+
+<a name="sdm-158"></a>
+
+## REX.B selects the extended MUL source
+
+[Vol. 2B p. 4-140](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=148)
+attributes R8–R15 selection to REX.R. ModRM.reg contains the /4 opcode
+extension. The explicit operand is ModRM.r/m. On both CPUs 41 F7 E1
+uses R9D and 44 F7 E1 uses ECX. Table 4-9 also includes the quadword
+form omitted from the description of the implicit source and result.
+
 <a name="sdm-161"></a>
 
 ## MULPS describes double-precision results
@@ -2273,6 +2400,26 @@ order. Both the product and the copied elements select XMM17.
 
 **Suggested correction.** Specify VEX.vvvv for VEX and EVEX.vvvv
 with EVEX.V′ for EVEX.
+
+<a name="sdm-171"></a>
+
+## MOV to CR3 retains ignored bits and MOV to CR4 checks reserved bits
+
+[Vol. 2B, p. 4-32](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=40)
+says attempts to set CR3 bits 11:5 and 2:0 are ignored when PCIDs are
+disabled. Does this describe only their effect on address translation?
+On each KVM host, in 64-bit and compatibility modes with PCIDE clear,
+the guest ORs FE7h into its current CR3 value, writes CR3 and reads
+it back. The low twelve bits read as FE7h. KVM can intercept control
+register accesses, so this observation concerns what the guest can
+read and leaves native readback open.
+
+The same page specifies #GP(0) for reserved bits in CR4. The
+[compatibility-mode list on p. 4-33](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=41)
+omits this condition, although the protected and 64-bit lists include
+it. Setting bit 15 in the guest's CR4 gives #GP(0) on both hosts in
+both tested modes. The [System CR tests](../kvm/kvm-tests-system.cpp)
+cover both questions.
 
 ## Reviewed and set aside
 
