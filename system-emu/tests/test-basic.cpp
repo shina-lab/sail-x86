@@ -1419,6 +1419,30 @@ TEST(cpuid_rdtscp) {
   }
 }
 
+// The default KVM quirk treats MONITOR and MWAIT as hints at CPL 0.
+// Check the model's disabled path against the CPUID bits directly.
+TEST(cpuid_monitor_mwait_disabled) {
+  x86::Model model;
+  init_model(model);
+  const u8 cpuid[] = {0x0F, 0xA2};
+  model.zGPR.data[0] = 1;
+  ASSERT_EQ(run_code(model, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+  ASSERT_EQ((model.zGPR.data[1] >> 3) & 1, 0UL);
+  model.zGPR.data[0] = 7;
+  model.zGPR.data[1] = 1;
+  ASSERT_EQ(run_code(model, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+  ASSERT_EQ((model.zGPR.data[2] >> 23) & 1, 0UL);
+  for (u8 op : {0xC8, 0xC9}) {
+    const u8 code[] = {0x0F, 0x01, op};
+    model.zGPR.data[0] = op == 0xC8 ? 0x100000 : 0;
+    model.zGPR.data[1] = model.zGPR.data[2] = 0;
+    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code), 1), RUN_FAULTED);
+    ASSERT_EQ(model.zfault_vector, 6);
+    ASSERT_EQ(model.zRIP, 0x100000UL);
+  }
+  model.model_fini();
+}
+
 TEST(cpuid_profile_reset) {
   x86::Model model;
   init_model(model);
@@ -1528,6 +1552,27 @@ TEST(outsb_single) {
   int kind = run_code(model, 0x100000, code, sizeof(code));
   ASSERT_EQ(kind, RUN_HALTED);
   ASSERT_EQ((u64)model.zGPR.data[6], 0x200001UL); // RSI incremented by 1
+}
+
+// SDM Vol. 1 §3.3.7.1 and APM Vol. 3 §1.2.4 ignore the SS override
+// in 64-bit mode. The KVM emulator preserves it for string I/O.
+// See docs/review-out.md for the differential probe and counters.
+TEST(outs_ignored_ss_override) {
+  x86::Model model;
+  init_model(model);
+  constexpr u64 bad = 0x0100000000000000;
+  for (u8 op : {0x6E, 0x6F}) for (bool rep : {false, true}) {
+    const u8 code[] = {0xF3, 0x36, op};
+    model.zGPR.data[1] = 2;
+    model.zGPR.data[2] = 0x80;
+    model.zGPR.data[6] = bad;
+    ASSERT_EQ(run_code(model, 0x100000, code + !rep, sizeof(code) - !rep, 1), RUN_FAULTED);
+    ASSERT_EQ(model.zfault_vector, 13);
+    ASSERT_EQ(model.zRIP, 0x100000UL);
+    ASSERT_EQ(model.zGPR.data[1], 2UL);
+    ASSERT_EQ(model.zGPR.data[6], bad);
+  }
+  model.model_fini();
 }
 
 TEST(outs_reads_only_operand_width) {
@@ -4745,6 +4790,7 @@ int main() {
   run_test_cpuid_syscall_mode();
   run_test_cpuid_fsgsbase();
   run_test_cpuid_rdtscp();
+  run_test_cpuid_monitor_mwait_disabled();
   run_test_cpuid_profile_reset();
   run_test_crc32_sse42();
   run_test_wbinvd();
@@ -4755,6 +4801,7 @@ int main() {
   printf("\nString I/O tests:\n");
   run_test_insb_single();
   run_test_outsb_single();
+  run_test_outs_ignored_ss_override();
   run_test_outs_reads_only_operand_width();
   run_test_rep_insb();
   run_test_rep_outsb();
