@@ -309,6 +309,29 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   fetch_boundary("82 XOR before immediate", {0x82,0x34,0x25,0,0,0x30,0}, true);
   fetch_boundary("82 XOR unmapped", {0x82,0x34,0x25,0,0,0x30,0,1}, false);
 
+  // Reserved three-byte VEX maps (SDM Vol. 2A Table 2-10).
+  // Zen 4 fetches ModR/M and the address. Xeon uses the low two
+  // map bits to determine how many bytes precede #UD.
+  cat = "Reserved VEX fetch";
+  for (u8 map : {0,4,5,6,11,31}) {
+    auto name = std::format("VEX map {}", map);
+    u8 b = 0xe0 | map;
+    bool address = amd_host() || (map & 3) != 0;
+    bool imm = !amd_host() && (map & 3) == 3;
+    fetch_boundary(name + " before opcode", {0xc4,b,0x7a}, address);
+    fetch_boundary(name + " LOCK before SIB", {0xf0,0xc4,b,0x7a,0xf6,4}, address);
+    fetch_boundary(name + " after ModRM", {0xc4,b,0x7a,0xf6,0xc3}, imm);
+    fetch_boundary(name + " complete", {0xc4,b,0x7a,0xf6,0xc3,1}, false);
+  }
+  // C4 04 25 has the length of LES with a SIB and disp32 on Xeon.
+  fetch_boundary("map 4 LES displacement", {0xc4,4,0x25,0xf6,0xc3}, !amd_host());
+  fetch_boundary("map 4 LES complete", {0xc4,4,0x25,0xf6,0xc3,0,0}, false);
+  fetch_boundary("map 5 no ModRM", {0xc4,0xe5,0x7a,0x77}, amd_host());
+  fetch_boundary("map 5 ignore mod", {0xc4,0xe5,0x7a,0x20,4}, amd_host());
+  fetch_boundary("map 5 imm8", {0xc4,0xe5,0x7a,0x70,0xc3}, !amd_host());
+  fetch_boundary("map 5 rel32", {0x66,0xc4,0xe5,0x79,0x80,0xc3,0,0}, !amd_host());
+  fetch_boundary("map 5 complete rel32", {0xc4,0xe5,0x79,0x80,0xc3,0,0,0}, false);
+
   // Both CPUs finish decoding these encodings before rejecting
   // LOCK. Neither may touch the memory operand through RDI first.
   cat = "Invalid LOCK fetch";

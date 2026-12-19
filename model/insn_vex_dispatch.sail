@@ -766,6 +766,37 @@ function vex_check_form(map, opcode, pfx) = {
 // Must come after dispatch_vex_0f/0f38/0f3a definitions.
 // =========================================================================
 
+// On Xeon a reserved C4 map ending in 01 uses 0F instruction lengths
+// before #UD. Only instruction bytes are read. In particular, 20-23
+// ignore ModR/M.mod and 80-8F use the default near branch width even
+// with a preceding 66 or VEX.pp = 01.
+val fetch_reserved_vex_0f : (byte, Prefixes) -> unit
+function fetch_reserved_vex_0f(opcode, pfx) = {
+  let op = unsigned(opcode);
+  if (4 <= op & op <= 12) | op == 14 | op == 15 | (36 <= op & op <= 39)
+     | (48 <= op & op <= 63) | op == 119 | (160 <= op & op <= 162)
+     | (168 <= op & op <= 170) | (200 <= op & op <= 207) then ()
+  else if 32 <= op & op <= 35 then {
+    let _ : byte = fetch(1);
+    ()
+  } else if 128 <= op & op <= 143 then {
+    if cur_mode != LongMode & get_cs_db() == bitzero then {
+      let _ : bits(16) = fetch(2);
+      ()
+    } else {
+      let _ : bits(32) = fetch(4);
+      ()
+    }
+  } else {
+    let _ = fetch_modrm_raw(pfx);
+    if (112 <= op & op <= 115) | op == 164 | op == 172 | op == 186
+       | op == 194 | (196 <= op & op <= 198) then {
+      let _ : byte = fetch(1);
+      ()
+    }
+  }
+}
+
 // Dispatch VEX-encoded instruction when the second byte has already been
 // fetched (needed for C4/C5 in non-64-bit mode where the second byte is
 // peeked at to distinguish VEX from LES/LDS).  lpfx holds the legacy
@@ -774,18 +805,19 @@ function vex_check_form(map, opcode, pfx) = {
 // operand as in any other instruction.
 val dispatch_vex_with_byte2 : (byte, byte, Prefixes) -> unit
 function dispatch_vex_with_byte2(first_byte, b1, lpfx) = {
-  // On Zen 4 a REX immediately before C4 gives the invalid LES
-  // encoding its legacy length. The map byte acts as a ModR/M and
-  // any SIB and displacement are fetched before #UD.
-  if vendor == Vendor_AMD & first_byte == 0xC4 & lpfx.has_rex then {
+  // SDM Vol.2A Table 2-10 reserves map 0 and maps 4-31, except
+  // for the immediate MSR forms on MAP7 (Vol.2D pp.6-12, 6-14).
+  // These profiles reject all of them. Fetch faults may precede #UD
+  // even in VM86 or after an invalid legacy prefix.
+  let unavailable = first_byte == 0xC4 & (b1[4..0] == 0b00000 | b1[4..2] != 0b000);
+  // The map byte acts as a legacy LES ModR/M on Zen 4 with an
+  // effective REX, and on Xeon for maps with both low bits clear.
+  if first_byte == 0xC4 & ((vendor == Vendor_AMD & lpfx.has_rex)
+                            | (vendor == Vendor_Intel & b1[1..0] == 0b00)) then {
     let _ = modrm_rm(b1, lpfx);
     raise_UD()
   };
-  // The immediate MSR forms use MAP7 (SDM Vol.2D pp.6-12, 6-14).
-  // Both hosts fetch the addressing bytes before #UD, even in VM86
-  // or after an invalid legacy prefix.
-  let map7 = first_byte == 0xC4 & b1[4..0] == 0b00111;
-  if ~(map7) & (vex_after_legacy_prefix(lpfx) | cur_mode == RealMode | cur_mode == Virtual8086Mode) then
+  if ~(unavailable) & (vex_after_legacy_prefix(lpfx) | cur_mode == RealMode | cur_mode == Virtual8086Mode) then
     raise_UD();
   let (pfx, map) : (Prefixes, range(0, 31)) =
     if first_byte == 0xC5 then {
@@ -798,14 +830,18 @@ function dispatch_vex_with_byte2(first_byte, b1, lpfx) = {
   let pfx = { pfx with seg_override = lpfx.seg_override, has_adsize = lpfx.has_adsize };
 
   let opcode = fetch(1);
-  if map7 then {
-    // No profile supports MSR_IMM or USER_MSR. Xeon fetches one
-    // additional byte even for imm32. No data operand is accessed.
+  if unavailable then {
+    // Xeon uses the 0F, 0F38 or 0F3A length rules selected by the
+    // low two bits. Zen 4 always fetches the addressing bytes here.
     // See docs/review-wrmsr.md for the boundary observations.
-    let _ = fetch_modrm_raw(pfx);
-    if vendor == Vendor_Intel then {
-      let _ : byte = fetch(1);
-      ()
+    if vendor == Vendor_Intel & b1[1..0] == 0b01 then
+      fetch_reserved_vex_0f(opcode, pfx)
+    else {
+      let _ = fetch_modrm_raw(pfx);
+      if vendor == Vendor_Intel & b1[1..0] == 0b11 then {
+        let _ : byte = fetch(1);
+        ()
+      }
     };
     raise_UD()
   };

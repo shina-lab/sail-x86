@@ -850,6 +850,21 @@ static void add_test_and_ud_tests(std::vector<Test> &ts, bool model_only) {
       t.vector = vec;
       return ts.emplace_back(std::move(t));
     };
+    // Reserved VEX maps, with the fragment ending at CS.limit.
+    // Map 5 opcode 80 uses the default 16-bit displacement on Xeon
+    // even with 66h. Zen 4 treats the byte after 80 as ModR/M.
+    auto reserved = [&](std::string name, Bytes code, bool more) {
+      u16 start = 0x10000 - code.size();
+      add("reserved VEX " + name, std::move(code), more ? 13 : 6).ip = start;
+    };
+    bool amd = __builtin_cpu_is("amd");
+    reserved("map 0", {0xc4,0xe0}, amd);
+    reserved("map 4 LOCK", {0xf0,0xc4,0xe4,0x7a}, amd);
+    reserved("map 5 rel16", {0x66,0xc4,0xe5,0x79,0x80,0xc3}, !amd);
+    reserved("map 5 complete", {0x66,0xc4,0xe5,0x79,0x80,0xc3,0}, false);
+    reserved("map 6 disp16", {0xc4,0xe6,0x7a,0xf6,6,0}, true);
+    reserved("map 6 address override", {0x67,0xc4,0xe6,0x7a,0xf6,6}, false);
+    reserved("map 11 imm8", {0xc4,0xeb,0x7a,0xf6,6,0,0}, !amd);
     for (int size : {1, 2, 4}) {
       for (bool count : {false, true}) {
         if (count && (size == 1 || (!model_only && !(leaf(7).ebx & 8)))) continue;
