@@ -590,6 +590,48 @@ void add_system_tests(std::vector<TestCase> &tests) {
          !compat && task && !amd_host() ? 13 : 11);
   }
 
+  // Read GDTR and IDTR back with SGDT and SIDT. The store checks
+  // both fields even when 66h limits the loaded base to 24 bits.
+  for (bool compat : {false, true}) for (bool idt : {false, true}) {
+    for (bool o16 : {false, true}) {
+      auto add = [&](std::string name, std::vector<u8> code, ArchState in,
+                     int fault = -1, std::vector<u8> data = {}) {
+        tests.push_back({.name = std::format("{} {} {} {}", compat ? 32 : 64,
+                             idt ? "IDT" : "GDT", o16 ? "66h" : "default", name),
+                         .category = "Descriptor tables", .code = std::move(code),
+                         .initial = in, .init_data = std::move(data),
+                         .expect_fault = fault >= 0, .expected_vector = fault,
+                         .compat_mode = compat, .enable_paging = true});
+      };
+      u8 load = idt ? 0x1F : 0x17;
+      u8 store = idt ? 0x0F : 0x07;
+      std::vector<u8> roundtrip;
+      if (o16) roundtrip.push_back(0x66);
+      roundtrip.insert(roundtrip.end(), {0x0F,1,load, 0x0F,1,u8(store | 0x40),16});
+      std::vector<u8> data = {0x5F,0,0x76,0x54,0x32,0x10,0xCD,0x12,0,0};
+      add("round trip", roundtrip, {.rdi = DATA_ADDR}, -1, data);
+      add("last base byte missing", roundtrip, {.rdi = GUEST_MEM_SIZE - (compat ? 5 : 9)}, 14);
+      if (compat) continue;
+      data[9] = 1;
+      add("noncanonical base", roundtrip, {.rdi = DATA_ADDR}, 13, data);
+      if (host_has(feature::LA57)) {
+        data[9] = 0;
+        data[8] = 1;
+        add("57-bit base", roundtrip, {.rdi = DATA_ADDR}, -1, data);
+      }
+      if (!host_has(feature::FSGSBASE)) continue;
+      for (u8 modrm : {load, store}) {
+        // WRFSBASE RSI. FS:FFFFFFFEh maps the limit to DATA_ADDR,
+        // and FS:0 maps the base outside the guest's identity map.
+        std::vector<u8> code = {0xF3,0x48,0x0F,0xAE,0xD6, 0x64,0x67};
+        if (o16) code.push_back(0x66);
+        code.insert(code.end(), {0x0F,1,modrm});
+        add(modrm == load ? "load wrap" : "store wrap", code,
+            {.rsi = DATA_ADDR - 0xFFFFFFFEULL, .rdi = 0xFFFFFFFE}, 14);
+      }
+    }
+  }
+
   // =====================================================================
   // LTR r/m16 (0F 00 /3) and STR (0F 00 /1)
   // =====================================================================

@@ -1257,80 +1257,46 @@ function dispatch_2byte_gpr(op, pfx) = {
           // Group 7: dispatch by reg_field, then check memory vs register
           let dest = modrm_rm(modrm, pfx);
           match reg_field {
-            // 0F 01 /0: SGDT m — Store GDTR (memory only)
-            // Non-64-bit: 6 bytes (2 limit + 4 base).
-            // 64-bit: 10 bytes (2 limit + 8 base). SDM Vol.2A LGDT/LIDT.
-            0 => match dest {
-              RM_mem(m) => {
-                if cur_mode == LongMode then
-                  write_mem(80, m, GDTR_base @ GDTR_limit)
-                else
-                  write_mem(48, m, GDTR_base[31..0] @ GDTR_limit)
-              },
+            // SGDT/SIDT and LGDT/LIDT have two fields. The effective
+            // address of the base wraps at the address size. Resolve
+            // IP-relative addressing once, before adding two bytes.
+            r if r <= 3 => match dest {
               RM_reg(_) => raise_UD(),
-            },
-
-            // 0F 01 /1: SIDT m — Store IDTR (memory only)
-            1 => match dest {
               RM_mem(m) => {
-                if cur_mode == LongMode then
-                  write_mem(80, m, IDTR_base @ IDTR_limit)
-                else
-                  write_mem(48, m, IDTR_base[31..0] @ IDTR_limit)
+                if r >= 2 & cur_cpl != 0 then raise_GP0();
+                let first = {m with addr = fixup_addr(m.addr)};
+                rip_rel_pending = false;
+                let second = next_mem_field(first, get_address_size(pfx), 2);
+                if r < 2 then {
+                  // A fault on the second store leaves the limit in
+                  // memory on Zen 4 and Emerald Rapids.
+                  let limit = if r == 0 then GDTR_limit else IDTR_limit;
+                  let base = if r == 0 then GDTR_base else IDTR_base;
+                  write_mem(16, first, limit);
+                  if cur_mode == LongMode then write_mem(64, second, base)
+                  else write_mem(32, second, base[31..0])
+                } else {
+                  // SDM Vol. 2A pp. 3-553–555. Long mode forces a
+                  // qword base. A legacy o16 load reads all six bytes
+                  // but retains only the low 24 bits of the base.
+                  let limit : word = read_mem(first);
+                  let base : qword = if cur_mode == LongMode then {
+                    let b : qword = read_mem(second);
+                    if ~(canonical_descriptor_base(b)) then raise_GP0();
+                    b
+                  } else {
+                    let b : dword = read_mem(second);
+                    if opsize(pfx) == 16 then zero_extend(b[23..0]) else zero_extend(b)
+                  };
+                  if r == 2 then {
+                    GDTR_limit = limit;
+                    GDTR_base = base
+                  } else {
+                    IDTR_limit = limit;
+                    IDTR_base = base
+                  }
+                }
               },
-              RM_reg(_) => raise_UD(),
-            },
-
-            // 0F 01 /2: LGDT m — Load GDTR (memory only, requires CPL=0)
-            // SDM Vol.2A §LGDT Operation:
-            //   16: Limit := SRC[0:15]; Base := SRC[16:47] AND 00FFFFFFH;
-            //   32: Limit := SRC[0:15]; Base := SRC[16:47];
-            //   64: Limit := SRC[0:15]; Base := SRC[16:79];
-            // 16 and 32 both read 6 bytes (2 limit + 4 base); 16
-            // masks the base to 24 bits. 64 reads 10 bytes (2 + 8).
-            // In 64-bit mode, the operand size is forced to 64-bit
-            // regardless of REX.W (SDM: "In 64-bit mode, the instruction's
-            // operand size is fixed at 8+2 bytes").
-            2 => {
-              match dest {
-                RM_mem(m) => {
-                  if cur_cpl != 0 then raise_GP0();
-                  if cur_mode == LongMode then {
-                    let d : bits(80) = read_mem(m);
-                    GDTR_base = d[79..16];
-                    GDTR_limit = d[15..0]
-                  } else {
-                    let d : bits(48) = read_mem(m);
-                    GDTR_base = if opsize(pfx) == 16
-                      then zero_extend(d[39..16])
-                      else zero_extend(d[47..16]);
-                    GDTR_limit = d[15..0]
-                  }
-                },
-                RM_reg(_) => raise_UD(),
-              }
-            },
-
-            // 0F 01 /3: LIDT m — Load IDTR (memory only, requires CPL=0)
-            // Same operand-size semantics as LGDT.
-            3 => {
-              match dest {
-                RM_mem(m) => {
-                  if cur_cpl != 0 then raise_GP0();
-                  if cur_mode == LongMode then {
-                    let d : bits(80) = read_mem(m);
-                    IDTR_base = d[79..16];
-                    IDTR_limit = d[15..0]
-                  } else {
-                    let d : bits(48) = read_mem(m);
-                    IDTR_base = if opsize(pfx) == 16
-                      then zero_extend(d[39..16])
-                      else zero_extend(d[47..16]);
-                    IDTR_limit = d[15..0]
-                  }
-                },
-                RM_reg(_) => raise_UD(),
-              }
             },
 
             // 0F 01 /4: SMSW r/m16 — Store Machine Status Word
