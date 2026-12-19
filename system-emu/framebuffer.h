@@ -59,7 +59,9 @@ public:
   static constexpr unsigned VRAM_SIZE = 16 * 1024 * 1024;
   u32 lfb_base = 0xE0000000;
   bool memory_enabled = true;
-  std::vector<u8> vram = std::vector<u8>(VRAM_SIZE);
+  // Most short-lived CPU models never touch video memory. An empty
+  // buffer represents the power-on image until a write or mode set.
+  std::vector<u8> vram;
 
   bool enabled() const { return regs[4] & 1; }
   bool dac8() const { return regs[4] & 0x20; }
@@ -89,7 +91,8 @@ public:
       if ((value & 1) && !enabled()) {
         if (!regs[1] || !regs[2] || !regs[3]) return;
         regs[6] = regs[1]; regs[8] = regs[9] = 0;
-        if (!(value & 0x80)) std::fill(vram.begin(), vram.end(), 0);
+        if (vram.empty()) vram.resize(VRAM_SIZE);
+        else if (!(value & 0x80)) std::fill(vram.begin(), vram.end(), 0);
       }
       regs[4] = value & 0xE3;
       break;
@@ -109,8 +112,11 @@ public:
     return memory_enabled && ((addr >= lfb_base && addr - lfb_base < VRAM_SIZE) ||
            (enabled() && addr >= 0xA0000 && addr < 0xB0000));
   }
-  u8 read_mem(u64 addr) const { return vram[offset(addr)]; }
-  void write_mem(u64 addr, u8 value) { vram[offset(addr)] = value; }
+  u8 read_mem(u64 addr) const { return vram.empty() ? 0 : vram[offset(addr)]; }
+  void write_mem(u64 addr, u8 value) {
+    if (vram.empty()) vram.resize(VRAM_SIZE);
+    vram[offset(addr)] = value;
+  }
   std::vector<u8> rgb(const u8 palette[256][3], u8 dac_mask) const {
     if (!enabled()) return {};
     std::vector<u8> image(size_t(width()) * height() * 3);

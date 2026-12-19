@@ -153,6 +153,35 @@ TEST(div64_unsigned_dividend_and_overflow) {
   }
 }
 
+TEST(vbe_lazy_framebuffer) {
+  BochsVBE vbe;
+  auto set = [&](u16 reg, u16 value) {
+    vbe.write(0x1ce, reg);
+    vbe.write(0x1cf, value);
+  };
+  auto base = vbe.lfb_base;
+  ASSERT_EQ(vbe.read_mem(base), 0);
+  ASSERT_EQ(vbe.vram.empty(), true);
+  // An LFB write before enabling graphics survives a no-clear mode set.
+  vbe.write_mem(base, 0x12);
+  ASSERT_EQ(vbe.read_mem(base + BochsVBE::VRAM_SIZE - 1), 0);
+  set(1, 1);
+  set(2, 1);
+  set(3, 32);
+  set(4, 0x81);
+  ASSERT_EQ(vbe.read_mem(0xa0000), 0x12);
+  set(4, 0);
+  set(4, 1);
+  ASSERT_EQ(vbe.read_mem(base), 0);
+  // Enabling a fresh device must also provide zeroed scanout storage.
+  vbe = BochsVBE{};
+  set(1, 1);
+  set(2, 1);
+  set(3, 32);
+  set(4, 0x81);
+  ASSERT_EQ(vbe.rgb(nullptr, 0xff) == std::vector<u8>(3), true);
+}
+
 TEST(phys_mem_read_write) {
   PhysicalMemory mem;
   assert(mem.init(4096));
@@ -5422,6 +5451,7 @@ TEST(legacy_opcode82_group1) {
 int main() {
   printf("System emulator tests:\n");
 
+  run_test_vbe_lazy_framebuffer();
   run_test_phys_mem_read_write();
   run_test_phys_mem_bulk();
   run_test_mov_eax_imm32_hlt();
