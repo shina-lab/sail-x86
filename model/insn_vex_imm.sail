@@ -139,6 +139,20 @@ function vperm2_select(a, b, sel, zero) = {
   selected & sign_extend(~(zero))
 }
 
+// Zen 4 checks the VCVTPS2PH destination before updating MXCSR or
+// raising #XM. Emerald Rapids reports SIMD exceptions first. For an
+// EVEX store with a mask, only selected halfwords can fault.
+val check_vcvtps2ph_store : (XRM, int, kreg_idx) -> unit
+function check_vcvtps2ph_store(dst, nbytes, aaa) = {
+  if vendor == Vendor_AMD then match dst {
+    XRM_reg(_) => (),
+    XRM_mem(m) => {
+      if aaa == 0 then check_crossing_pages(seg_linear_write(m, nbytes), nbytes, PT_Write)
+      else simd_check_masked_store(m, read_kreg(aaa), nbytes, 2)
+    },
+  }
+}
+
 // VEX 0F3A map dispatch
 val dispatch_vex_0f3a : (byte, Prefixes) -> unit
 function dispatch_vex_0f3a(opcode, pfx) = {
@@ -267,6 +281,7 @@ function dispatch_vex_0f3a(opcode, pfx) = {
     let (src, dest, imm) = vex_fetch_xrm_imm(pfx);
     let rc : bits(2) = if imm[2] == 0b0 then imm[1..0] else __stmxcsr()[14..13];
     let vl = vex_vl(pfx);
+    check_vcvtps2ph_store(dest, vl / 16, 0);
     let (res, flags) = avx_vcvtps2ph(read_simd(vl, src), rc, ones());
     report_simd_exceptions(flags);
     match dest {

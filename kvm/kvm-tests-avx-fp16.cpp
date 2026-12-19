@@ -3,11 +3,8 @@
 #include <cstdint>
 #include <cstring>
 
-// AVX-512 FP16 (EVEX opcode maps 5 and 6, plus the FP16 forms in map 3).
-//
-// The AMD development host has no FP16, so the harness skips this category
-// there (CPUID.(7,0):EDX[23]); the templates were run against an Intel Xeon
-// Platinum 8562Y+ (Emerald Rapids).
+// The harness checks AVX-512 FP16 availability per encoding. The
+// F16C and AVX-512F conversions also run on hosts without AVX-512 FP16.
 
 namespace {
 
@@ -247,8 +244,50 @@ void add_fp16_add_compare(std::vector<TestCase> &tests) {
 
 }  // namespace
 
+// VCVTPS2PH is the packed conversion that writes an FP result directly
+// to memory. A fault there competes with SIMD exception reporting.
+static void add_half_store_fault_tests(std::vector<TestCase> &tests) {
+  for (bool vex : {true, false}) {
+    if (vex && !host_has(feature::F16C)) continue;
+    for (int ll = 0; ll <= (vex ? 1 : 2); ll++) {
+      for (int mask : {0, 1, 3}) {
+        if (vex && mask) continue;
+        for (bool invalid : {false, true}) {
+          auto check = [&](const char *label, u64 addr, int mem_fault) {
+            TestCase t;
+            t.category = "VCVTPS2PH store faults";
+            t.name = std::format("{}{} {} k={} invalid={}", vex ? "VEX" : "EVEX",
+                                 128 << ll, label, mask, invalid);
+            t.enable_paging = true;
+            if (vex) t.code = {0xc4, 0xe3, u8(0x79 | (ll << 2)), 0x1d, 0x17, 0};
+            else {
+              Evex e{.mm = 3, .pp = 1, .LL = ll, .aaa = mask ? 1 : 0, .reg = 2, .opcode = 0x1d};
+              t.code = e.encode_rm_mem_imm(0);
+              if (mask) t.initial.kregs[1] = mask;
+            }
+            // Only lane 1 contains an SNaN. k=1 removes both the SNaN
+            // and the second store at the page boundary.
+            t.initial.xmm[2] = {};
+            t.initial.xmm[2].q[0] = 0x7f8012343f800000;
+            t.initial.rdi = addr;
+            t.initial.mxcsr = invalid ? 0x1f04 : 0x1f84;
+            bool xm = invalid && mask != 1;
+            t.expected_vector = xm && (!amd_host() || mem_fault < 0) ? 19 : mem_fault;
+            t.expect_fault = t.expected_vector >= 0;
+            tests.push_back(std::move(t));
+          };
+          check("valid", DATA_ADDR, -1);
+          check("page", GUEST_MEM_SIZE - 2, mask == 1 ? -1 : 14);
+          check("noncanonical", 0x0100000000000000, 13);
+        }
+      }
+    }
+  }
+}
+
 void add_avx_fp16_tests(std::vector<TestCase> &tests) {
   add_fp16_add_compare(tests);
+  add_half_store_fault_tests(tests);
   std::string cat = "AVX-512 FP16";
 
   // @@BLOCK fp16_exceptions

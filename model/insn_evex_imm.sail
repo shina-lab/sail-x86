@@ -642,6 +642,7 @@ function dispatch_evex_imm(op, pfx) = {
     let imm = fetch(1);
     let rc : bits(2) = if imm[2] == 0b0 then imm[1..0] else __stmxcsr()[14..13];
     let vl = ll_to_vl(evex_sae_ll(pfx, dest));
+    check_vcvtps2ph_store(dest, vl / 16, pfx.evex_aaa);
     let (res, flags) = avx_vcvtps2ph(read_simd(vl, src), rc, evex_kmask64(pfx));
     if ~(pfx.evex_b) then report_simd_exceptions(flags);
     evex_write_rm(dest, pfx, evex_wmask(pfx, vl / 32), res)
