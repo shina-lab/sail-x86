@@ -1871,6 +1871,36 @@ static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
       ts.back().has_ptwrite = ptwrite;
       ts.back().vector = !ptwrite ? 6 : low == 0xfc ? 3 : 12;
     }
+    // PTWRITE checks segment access before #AC, then translates the
+    // dword. Keep the second page absent with either value of AM.
+    auto pt_mem = [&](const char *name, u8 seg, u16 off, unsigned vector) -> Test & {
+      add(std::string("ptwrite ") + name, {seg,0xf3,0x0f,0xae,0x26,u8(off),u8(off >> 8)});
+      auto &t = ts.back();
+      t.has_ptwrite = ptwrite;
+      t.flags |= 1u << 18;
+      t.alignment_mask = true;
+      t.vector = ptwrite ? vector : 6;
+      return t;
+    };
+    pt_mem("unaligned CS limit", 0x2e, 0xfffd, 13);
+    pt_mem("unaligned SS limit", 0x36, 0xfffd, 12);
+    for (bool am : {false, true}) {
+      auto &t = pt_mem(am ? "split AM" : "split", 0x36, 0xffd, am ? 17 : 14);
+      t.alignment_mask = am;
+      t.error = t.vector == 14 ? 4 : 0;
+      t.patches.push_back({PT + (VM_STACK / 4096 + 1) * 4, Bytes(4)});
+    }
+    if (!vm86) {
+      // With SS.base misaligned, the aligned displacement faults and
+      // the displacement ending in 3 yields an aligned linear address.
+      for (u16 off : {0x100, 0x103}) {
+        auto &t = pt_mem(off == 0x100 ? "unaligned SS base" : "aligned sum",
+                         0x36, off, off == 0x100 ? 17 : 3);
+        Bytes entry(8);
+        store<u64>(entry, 0, descriptor(VM_STACK + 1, 0xffff, 0xf3, 0));
+        t.patches.push_back({GDT + 40, std::move(entry)});
+      }
+    }
     add("66 ptwrite eax", {0x66,0xf3,0x0f,0xae,0xe0});
     ts.back().has_ptwrite = ptwrite;
     ts.back().vector = 6;

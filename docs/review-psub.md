@@ -90,9 +90,38 @@ the feature enabled, noncanonical addresses gave #GP before #AC.
 The complete hints template passed 1,789 cases on the Threadripper
 and 1,726 on the Xeon.
 
+### Fault priority with tracing disabled
+
+The [16-bit monitor](../kvm/test-vm86.cpp) now tests PTWRITE at
+CS:FFFDh and SS:FFFDh with AM and AC set. On the Xeon the segment
+violations give #GP and #SS respectively. At SS:0FFDh with a missing
+second page, the same dword access gives #AC with AM set and #PF(4)
+with AM clear. Moving the SS base by one byte in protected mode
+moves the aligned offset from 100h to 103h, confirming that the
+linear address determines alignment. AMD gives #UD in all of these
+cases. Both hosts agreed with Sail on all 36 PTWRITE comparisons,
+including 20 new ones.
+
+Additional sweeps ran both register fills. All counts are per host.
+An absent feature on AMD tests rejection. The disabled-tracing path
+executes only on the Xeon.
+
+| Inputs | Agreed on AMD and Intel |
+| --- | ---: |
+| Protected 16-bit and VM86, CS or SS, 16- or 32-bit offsets, AM and AC, segment and page boundaries | 1,984 |
+| Protected 16-bit, execute-only or readable CS, low two bits of SS base, limits, alignment and paging | 2,048 |
+| All 16 REX values, 15 legacy prefix sequences, register and page-edge memory operands | 5,760 |
+| Lengths 13–18 in compatibility and 64-bit modes, four ModR/M forms with and without 66h | 192 |
+| All combinations of CR0.EM, TS and MP, both widths, register and memory operands, LOCK and 66h | 576 |
+
+In the length sweep, once the instruction exceeded 15 bytes, #GP
+took precedence over #UD and operand faults. Repeated or conflicting
+prefixes in these probes describe the tested CPUs only. PTW and FUP
+packet emission with tracing enabled remains open.
+
 ## Checks and limits
 
-The [packed tests](../kvm/kvm-tests-avx-int.cpp) and
+In the initial pass, the [packed tests](../kvm/kvm-tests-avx-int.cpp) and
 [PTWRITE tests](../kvm/kvm-tests-hints.cpp) passed on Threadripper
 7980X and Xeon Platinum 8562Y+ in 32-bit compatibility and 64-bit
 mode with both register fills.
@@ -119,4 +148,5 @@ and [EVEX](../model/insn_evex_forms.sail) paths share state checks
 including TS, EM for legacy, OSFXSR for XMM, and OSXSAVE and XCR0
 for VEX and EVEX. MMX waits for pending x87 exceptions. VM86 rejects
 VEX and EVEX. These runs omit real mode, CPL3 #AC, AVX10 and CPU
-profiles separating AVX from AVX2. The model lacks #AC.
+profiles separating AVX from AVX2. Sail omits #AC for
+these packed SIMD paths.
