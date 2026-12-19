@@ -28,10 +28,10 @@ keeps all 64 bits in the comparison. Both KVM hosts agreed.
 ### Leaf coverage
 
 Leaf numbers are hexadecimal. The [profile tests](../test/cpuid-test.c)
-cover feature groups in 1 and 7.0–1 for v1 through v4. For other leaves
-the checks below are source comparisons unless a test is named.
+cover feature groups in 1 and 7.0–1 for v1 through v4. The additional
+profile checks below use the same CPUID instruction path.
 
-* 0 reports a maximum of 16 or 1E with AMX. EBX, EDX, ECX spell
+* 0 normally reports a maximum of 16 or 1E with AMX. EBX, EDX, ECX spell
   GenuineIntel even when `vendor` selects AMD instruction semantics.
   The APM's AuthenticAMD identity and its repetition at 80000000
   are outside this virtual CPU profile. See [SDM-49](intel-sdm-issues.md#sdm-49).
@@ -41,6 +41,11 @@ the checks below are source comparisons unless a test is named.
   7.0 reports the maximum subleaf and the feature bits. 7.1 reports
   AVX-VNNI, AVX512_BF16 and [CMPCCXADD](review-cmov.md#cmpccxadd)
   when configured.
+* 5 reports 64-byte minimum and maximum line sizes, ECX = 3 and
+  EDX = 11h under the AMD MONITORX profile. That profile sets
+  80000001.ECX[29] independently of 1.ECX[3], which stays clear.
+  Without MONITORX, 5 returns zeros. See
+  [SDM-795](intel-sdm-issues.md#sdm-795).
 * The AVX bit in 1.ECX and AVX2 bit in 7.0.EBX incorrectly tracked
   XCR0.YMM. Both now follow hardware support for YMM. All current
   YMM profiles support both features. Only 1.ECX.OSXSAVE follows
@@ -56,22 +61,27 @@ the checks below are source comparisons unless a test is named.
   set XCR0 to 3, exercise ignored 66 and REX.W prefixes and check LOCK.
   [AMX tests](../kvm/kvm-tests-amx.cpp) cover D.1, D.11 and D.12
   (decimal 17 and 18) where tile state is available.
-* 14.0 exposes PTWRITE conditionally. 15 and 16 describe a 25 MHz
+* 14.0 exposes PTWRITE with 7.0.EBX[25]. Sail supplies only subleaf
+  0 ([SDM-796](intel-sdm-issues.md#sdm-796)). 15 and 16 describe a 25 MHz
   crystal, a ratio of 40 and a nominal 1000 MHz. With AMX, 1D.0–1
   describe palette 1, eight 1024-byte tiles with 16 rows of 64 bytes.
   1E.0 reports TMUL limits of 16 and 64 (Tables 21-67–69).
 * 80000000 reports 80000008 as maximum. 80000001 covers LAHF, LZCNT,
-  optional AMD SSE extensions, PREFETCHW, SYSCALL, NX, RDTSCP and
-  long mode.
+  optional AMD SSE extensions, MONITORX, PREFETCHW, SYSCALL, NX,
+  1 GiB pages, RDTSCP and long mode.
   On the Xeon, native 32-bit and 64-bit probes differ only in EDX[11].
   The Threadripper keeps that bit set in both modes. Sail always set
   the bit before this review. It now follows the vendor and execution
   mode. A system test checks both vendor settings in real, protected,
   compatibility and 64-bit code, including NX at bit 20
-  ([SDM-48](intel-sdm-issues.md#sdm-48)).
+  ([SDM-48](intel-sdm-issues.md#sdm-48)). The Xeon KVM guest
+  returned EDX = 2C100800h in both code widths. KVM supplies one
+  feature entry. The guest profile now preserves bit 11 across the
+  mode change. [SYSCALL](review-syscall.md) still checks the mode
+  independently.
 * 80000002–4 give the brand string `Sail x86-64 Emulator`. 80000007
   advertises invariant TSC and 80000008 reports 39 physical and
-  48 or 57 linear address bits, plus AMD's optional RstrFpErrPtrs bit.
+  48 or 57 linear address bits, plus AMD's CLZERO and RstrFpErrPtrs bits.
 
 ### Feature checks and execution
 
@@ -127,13 +137,86 @@ The [64-bit and compatibility tests](../kvm/kvm-tests-misc.cpp) for
 FSGSBASE passed all 56 cases on both hosts, including 16 mismatches
 reproduced with the old model.
 
-**Remaining work.** The feature audit is partial. APIC and maximum-leaf
-values do not track the control MSRs in Table 21-2. Direct MSR writes
-to FS.base and GS.base need a separate CPU canonicality check in WRMSR.
-Unimplemented leaves return zero, including out-of-range inputs for
-which §21.1.3 describes the highest basic leaf. Cache and topology
-data are synthetic. The tests make no claim of exact CPU identity or
-full coverage of every CPUID field and reserved input.
+### Range limits and control MSRs
+
+[SDM Vol. 1 §21.1.3](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=440)
+specifies the highest **basic** leaf for Intel queries above either
+maximum. Before the fix 1F.0 returned EBX = 0 even when AMX made
+1E the highest basic leaf with EBX = 4010h. The decoder now
+selects the leaf with bit masks before the existing dispatch and
+retains the ECX input. The 40000000–4FFFFFFF software range remains
+empty on the synthetic CPU. An invalid subleaf within range follows
+its own table. For example, 7.2 returns zero at a maximum subleaf
+of 1. The [system tests](../system-emu/tests/test-basic.cpp) cover
+both maxima, disabled MONITOR, XSAVE and Intel PT, and invalid 7.2.
+
+APM Vol. 3 §E.2 gives the two maxima. Native Threadripper reported
+10h and 80000028h and returned zero for 11h and 80000029h with
+ECX = 0 or 1. Leaf 10 itself returned nonzero data. Sail retains this AMD
+behavior. Native Xeon reported 20 and 80000008. Leaf 20 and the
+out-of-range queries were all zero, so this CPU alone could not
+distinguish the old implementation. Under KVM the Xeon had a nonzero
+last leaf (see below).
+
+[Table 21-2](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=441)
+ties two previously fixed results to software controls. Clearing
+IA32_APIC_BASE[11] now clears 1.EDX[9] on both vendors. The user
+emulator starts with the same enabled APIC base as the system
+emulator. On Intel, IA32_MISC_ENABLE[22] limits the basic range to
+0–2 without changing the extended maximum. CPUIDMAXVAL_LIM_RMV
+(7.1.EBX[3]) is clear. The new WRMSR and CPUID sequences previously
+read APIC = 1 after disabling it and MAX_LEAF = 1E after limiting
+it. They also check restoration. These writes ran in Sail only.
+
+### Additional profile evidence
+
+Both machines passed 170 [system cases](../system-emu/tests/test-basic.cpp),
+25 paging cases, the APIC CPU test and all four user profiles. New
+cases check the APIC and PAGE_1GB bits at all four levels. The
+[paging tests](../system-emu/tests/test-paging.cpp)
+fetch CPUID through a 1 GiB mapping under both four-level and
+five-level paging. Both page walks succeeded before the change
+while CPUID denied support. Both now report the capability.
+
+A temporary run of 2,994 CPUID instructions checked both vendor
+settings and all five built-in levels. It covered the range endpoints,
+the frequency and brand leaves, D.2–3F, AMX palette data and invalid
+indices. The run also varied PTWRITE, MONITORX, CLZERO, SSE4a,
+MisAlignSse, RstrFpErrPtrs and LA57 in all 128 combinations for each
+vendor. It checked both halves of the results, including the zeros
+above bit 31. The combinations test enumeration in isolation.
+
+Using the existing KVM guest profile, 126 comparisons passed on
+Threadripper and 152 on Xeon. They include the XSAVE cases, plus
+temporary 32-bit and 64-bit probes of 5, 7, D and 14, and of 1D and
+1E where AMX was available. Invalid subleaf tests included FFFFFFFFh.
+Both register fills ran. KVM used the harness's MONITORX and PTWRITE
+entries. The probe used the unmodified guest tables.
+
+A separate probe recorded all four raw outputs for 13 leaves with
+ECX = 0. In each code width, 7 leaves differed on Threadripper and
+8 on Xeon. The guest and Sail profiles have different identities,
+feature sets and last basic leaves. These differences are separate
+from the comparison counts above.
+
+| Leaves | Threadripper guest versus Sail | Xeon guest versus Sail |
+|---|---|---|
+| 0, 1, 7 | Basic limit 10 vs 16, vendor, signature, topology and features | Basic limit 1F vs 1E, signature, topology and features |
+| 5, 14, 1E | Equal | Equal |
+| 1F, 7FFFFFFF, FFFFFFFF | Equal zeros | Guest topology leaf 1F vs Sail TMUL leaf 1E, including both out-of-range queries |
+| 40000000 | Guest KVM signature vs zeros | Guest KVM signature vs zeros |
+| 80000000 | 80000022 and vendor vs 80000008 and zeros | Equal |
+| 80000001 | AMD identity, duplicated feature bits and unmodeled capabilities | Equal after correcting PAGE_1GB and guest SYSCALL |
+| 80000008 | Physical width 52 vs 39, topology and feature bits | Physical width 52 vs 39 and feature bits |
+
+**Limits.** SDM Vol. 2A p. 3-203 and Vol. 1 §21.1.6 reserve results
+without a more specific rule. A reserved value need not be stable
+across processors. For example, 1E requires ECX = 0. With ECX = 1
+the native Xeon repeated EBX = 4010h and Sail returned zero. No
+architectural assertion depends on that input. This review covers
+the exposed virtual profiles. Exact cache descriptors, topology,
+other processor identities and a complete audit of each advertised
+capability against its users remain open.
 
 ## CRC32
 
