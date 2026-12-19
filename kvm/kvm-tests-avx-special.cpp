@@ -610,9 +610,144 @@ static void add_fixup_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// VGETMANT uses the low two immediate bits for the interval and
+// the next two for sign control. Test each exception in isolation.
+static void add_getmant_tests(std::vector<TestCase> &tests) {
+  auto forms = [&]<class T>(char suffix, T sign, T inf, T one, T half) {
+    constexpr int bytes = sizeof(T);
+    // half is the high fraction bit. one + half encodes 1.5.
+    T values[] = {T(one + half - 1), T(one + half), T(one + 2 * half),
+                  T(sign | one), T(sign | (one - 2 * half)), T(1), T(half - 1), T(sign | inf)};
+    for (bool scalar : {false, true}) {
+      for (int ll = 0; ll <= (scalar ? 0 : 2); ll++) {
+        int width = scalar ? bytes : 16 << ll;
+        Evex e{.mm = 3, .pp = bytes == 2 ? 0 : 1, .W = bytes == 8, .LL = ll, .reg = 1,
+               .vvvv = scalar ? 2 : 0, .rm = 3, .opcode = u8(scalar ? 0x27 : 0x26)};
+        auto add = [&](std::string label, std::vector<u8> code, int fault = -1) -> TestCase & {
+          TestCase t;
+          t.name = std::format("vgetmant{}{} {} {}", scalar ? 's' : 'p', suffix, 128 << ll, label);
+          t.category = "Mantissa controls";
+          t.code = std::move(code);
+          t.enable_paging = true;
+          t.expect_fault = fault >= 0;
+          t.expected_vector = fault;
+          if (scalar) {
+            t.initial.xmm[2].q[0] = 0x1122334455667788;
+            t.initial.xmm[2].q[1] = 0x99aabbccddeeff00;
+          }
+          return tests.emplace_back(std::move(t));
+        };
+        auto reg = [&](std::string label, Evex op, int imm, T low, int fault = -1) -> TestCase & {
+          auto &t = add(label, op.encode_rr_imm(imm), fault);
+          t.initial.xmm[3] = {};
+          t.initial.xmm[3].set(0, low);
+          return t;
+        };
+        // Set the unused bits while covering all four-bit controls.
+        for (int imm = 0; imm < 16; imm++) {
+          auto &t = reg(std::format("interval/sign {}", imm), e, 0xf0 | imm, T(one + half));
+          for (int i = 1; i < width / bytes; i++) t.initial.xmm[3].set(i, values[i % 8]);
+          t.compat_mode = true;
+        }
+        T snan = sign | inf | 0x15;
+        auto alias = e;
+        alias.reg = 3;
+        reg("in place", alias, 3, T(one + half - 1));
+        auto masked = e;
+        masked.aaa = 1;
+        for (bool z : {false, true}) {
+          masked.z = z;
+          auto &t = reg(z ? "zero" : "merge", masked, 8, snan);
+          t.initial.kregs[1] = 2; // scalar uses only bit zero
+          t.initial.mxcsr = 0;
+        }
+        if (scalar) {
+          // Scalar forms ignore LL=1 and 2. LL=3 requires SAE.
+          // The result always clears bits above the low XMM.
+          for (int length = 1; length <= 3; length++) {
+            auto lig = e;
+            lig.LL = length;
+            reg(std::format("LL={}", length), lig, 3, T(one + half), length == 3 ? 6 : -1);
+            lig.b = true;
+            reg(std::format("SAE LL={}", length), lig, 3, snan).initial.mxcsr = 0;
+          }
+        }
+        if (scalar || ll == 2) {
+          for (T x : {T(0), sign, inf, T(sign | inf), T(sign | inf | half | 7), snan,
+                      T(sign | 1), T(sign | half), T(sign | one), T(one + half - 1)}) {
+            for (int sc = 0; sc < 4; sc++) {
+              auto &t = reg(std::format("bits={:#x} sc={}", x, sc), e, (sc << 2) | 1, x);
+              t.initial.mxcsr = 0x1f84;
+            }
+          }
+          for (bool daz : {false, true}) {
+            bool de = bytes == 2 || !daz;
+            auto &t = reg(std::format("DM=0 DAZ={}", daz), e, 1, 1, de ? 19 : -1);
+            t.initial.mxcsr = daz ? 0x1ec0 : 0x1e80;
+          }
+          reg("SNaN IM=0", e, 0, snan, 19).initial.mxcsr = 0x1f00;
+          reg("negative IM=0", e, 8, T(sign | one), 19).initial.mxcsr = 0x1f00;
+          reg("negative zero IM=0", e, 8, sign).initial.mxcsr = 0x1f00;
+          auto sae = e;
+          sae.b = true;
+          sae.LL = 0;
+          reg("SAE invalid", sae, 0, snan).initial.mxcsr = 0x04;
+          reg("SAE denormal", sae, 1, 1).initial.mxcsr = 0x04;
+        }
+        auto memory = [&](std::string name, Evex op, u64 addr, int fault = -1) -> TestCase & {
+          auto &t = add(name, op.encode_rm_mem_imm(3), fault);
+          t.initial.rdi = addr;
+          return t;
+        };
+        memory("last", e, GUEST_MEM_SIZE - width);
+        memory("cross", e, GUEST_MEM_SIZE - width + 1, 14);
+        memory("no active elements", masked, GUEST_MEM_SIZE).initial.kregs[1] = 0;
+        memory("one active", masked, GUEST_MEM_SIZE - bytes).initial.kregs[1] = 1;
+        if (!scalar)
+          memory("second faults", masked, GUEST_MEM_SIZE - bytes, 14).initial.kregs[1] = 2;
+        for (bool bc : {false, true}) {
+          auto op = e;
+          op.b = bc;
+          if (scalar && bc) {
+            memory("illegal broadcast", op, GUEST_MEM_SIZE, 6);
+            continue;
+          }
+          int n = bc ? bytes : width;
+          auto &t = memory(bc ? "broadcast disp8" : "disp8", op, DATA_ADDR - n);
+          t.code[5] |= 0x40;
+          t.code.insert(t.code.begin() + 6, 1);
+          t.init_data.resize(n);
+          for (int i = 0; i < n / bytes; i++)
+            memcpy(t.init_data.data() + bytes * i, &values[i % 8], bytes);
+          if (bc) memory("broadcast last", op, GUEST_MEM_SIZE - bytes);
+        }
+        if (!scalar) {
+          auto mixed = e;
+          mixed.aaa = 1;
+          auto &t = reg("masked invalid", mixed, 0x08, snan);
+          t.initial.xmm[3].set(1, T(one + half));
+          t.initial.kregs[1] = 2;
+          t.initial.mxcsr = 0;
+          mixed.b = true;
+          memory("broadcast masked", mixed, GUEST_MEM_SIZE).initial.kregs[1] = 0;
+          auto reserved = e;
+          reserved.vvvv = 1;
+          memory("reserved vvvv", reserved, GUEST_MEM_SIZE, 6);
+        }
+        memory("opmask state disabled", e, GUEST_MEM_SIZE, 6).xcr0_override = 7;
+      }
+    }
+  };
+  forms('d', u64(0x8000000000000000), u64(0x7ff0000000000000),
+        u64(0x3ff0000000000000), u64(0x0008000000000000));
+  forms('h', u16(0x8000), u16(0x7c00), u16(0x3c00), u16(0x0200));
+  forms('s', u32(0x80000000), u32(0x7f800000), u32(0x3f800000), u32(0x00400000));
+}
+
 void add_avx_special_tests(std::vector<TestCase> &tests) {
   add_vector_operand_tests(tests);
   add_fixup_tests(tests);
+  add_getmant_tests(tests);
   add_bf16_conversion_tests(tests);
   add_aes_operand_tests(tests);
   add_gfni_page_tests(tests);

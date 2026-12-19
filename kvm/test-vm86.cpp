@@ -3088,6 +3088,32 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         }
       }
     }
+    // VGETMANT uses the full memory tuple for packed inputs and
+    // just the low element for scalar inputs. The latter also read
+    // the upper part of XMM1 through EVEX.vvvv.
+    if (avx512) {
+      for (int elem : {2, 4, 8}) {
+        for (bool scalar : {false, true}) {
+          for (int ll = 0; ll <= (scalar ? 0 : 2); ll++) {
+            if (!scalar && ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
+            int bytes = scalar ? elem : 16 << ll;
+            u8 p1 = (elem == 8 ? 0x80 : 0) | (scalar ? 0x74 : 0x7c) | (elem != 2);
+            for (int pos : {0, 65536 - bytes, 65537 - bytes}) {
+              bool mem = pos != 0;
+              Bytes op{0x62, 0xf3, p1, u8(8 | (ll << 5)), u8(scalar ? 0x27 : 0x26),
+                       u8(mem ? 0x05 : 0xc2), 0xf3};
+              auto name = std::format("vgetmant{}{} {} pos={:#x}", scalar ? 's' : 'p',
+                                      elem == 2 ? 'h' : elem == 4 ? 's' : 'd', 128 << ll, pos);
+              add(name, op, false, scalar, mem, {0xbf, u8(pos), u8(pos >> 8)}, pos);
+              auto &t = ts.back();
+              t.has_avx512_fp16 = fp16;
+              if (elem == 2 && !fp16) t.vector = 6;
+              else if (!vm86 && pos + bytes > 65536) t.vector = 13;
+            }
+          }
+        }
+      }
+    }
     // [DI] addresses the last complete operand, then one byte beyond
     // the segment limit. A VEX prefix in VM86 takes #UD first.
     auto load = [&](std::string name, Bytes code, bool legacy, int bytes) {
