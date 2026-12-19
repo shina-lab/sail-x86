@@ -177,10 +177,12 @@ Variants run with the model translating through the guest's page tables, an
 identity map of the low 2MB, so that an access outside it faults on both
 sides rather than reaching the harness's own memory. The map leaves out the
 first 64KB, which the harness process cannot map (`vm.mmap_min_addr`): an
-access through a zeroed base register is a #PF on both sides. The guest's
-page tables lie there, reached physically, and its descriptor tables and
-exception handlers are above it, at the same addresses and with the same
-contents as the model's.
+access through a zeroed base register is a #PF on both sides. When both sides translate, each starts with a fresh
+copy of the tables at physical address 0x15000. Even an instruction
+sequence interrupted immediately after reading CR3 sees the same root.
+With model paging off the guest uses its own tables below 64KB. The
+descriptor tables and exception handlers have the same addresses and
+contents on both sides.
 
 Floating-point arithmetic is left to the model's externs, so the kinds that
 change operand values, the rounding mode or the immediate leave it out, and

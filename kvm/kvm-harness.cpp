@@ -799,6 +799,13 @@ struct KvmVm {
       environment_error("KVM_GET_SREGS");
     reset_descriptor_tables(sregs_tmp);
     sregs_tmp.cr0 = 0x80000011;  // PE + PG + ET, as in init and the model's start
+    // MOV from CR3 can expose the root itself, including at an
+    // intervening fault. Use the same physical address when both
+    // sides walk page tables. Rebuild the guest-visible copy after
+    // each test so stores and A/D bits cannot carry over.
+    sregs_tmp.cr3 = tc.enable_paging ? SHARED_PML4_ADDR : PML4_ADDR;
+    if (tc.enable_paging)
+      write_page_tables(guest_mem, SHARED_PML4_ADDR);
     sregs_tmp.cr4 = guest_cr4();
     // TPR, as the model starts every run with it.  KVM on AMD also keeps a
     // guest's CR8 write in the VMCB, which this does not reach, so a
@@ -1459,8 +1466,8 @@ ArchState run_sail(const TestCase &tc, MemPages *pages_out, FaultInfo *fault_out
   // translation and #PF enable the same mapping in the model, so both
   // sides translate — and fault — on the same addresses.
   if (tc.enable_paging) {
-    write_page_tables(nullptr, SAIL_PML4_ADDR);  // fresh tables (A/D bits)
-    model.zCR3 = SAIL_PML4_ADDR;
+    write_page_tables(nullptr, SHARED_PML4_ADDR);  // fresh tables (A/D bits)
+    model.zCR3 = SHARED_PML4_ADDR;
     model.zCR0 = 0x80000011;  // PG + ET + PE, as in the KVM guest; EFER.LME + LMA above
   }
 

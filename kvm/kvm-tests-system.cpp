@@ -300,6 +300,11 @@ void add_system_tests(std::vector<TestCase> &tests) {
       write_read(mode + "mov cr0 ET stays set", CR0_GUEST & ~0x10ULL, mov_cr0_rax, mov_rbx_cr0);
       tests.back().compat_mode = compat;
 
+      // Observe the full CR3 value at a fault, before any masking.
+      add_fault(mode + "mov rdx,cr3 before invalid LOCK OR",
+                {0x0F,0x20,0xDA, 0x89,0xD0, 0xF0,0x83,0xC8,7}, {}, 6);
+      tests.back().compat_mode = compat;
+
       // Preserve the guest's page table base and restore CR3 before
       // comparing bits 11:5 and 2:0, ignored by address translation.
       add_paged(mode + "mov cr3 low bits readback",

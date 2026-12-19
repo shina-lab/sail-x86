@@ -56,7 +56,7 @@ inline void bytes_to_xmm(lbits *out, const u8 *in) { bytes_to_zmm(out, in); }
 //   0x10000 - 0x10FFF  Test code (instructions + HLT)
 //   0x11000 - 0x11FFF  Test data (for memory operands)
 //   0x14000 - 0x14FFF  GDT, with the TSS at 0x14800
-//   0x15000 - 0x18FFF  Model page tables (enable_paging): PML4, PDPT, PD, PT
+//   0x15000 - 0x18FFF  Both page tables (enable_paging): PML4, PDPT, PD, PT
 //   0x19000 - 0x19FFF  IDT
 //   0x1A000 - 0x1AFFF  Exception handlers
 //   0x1B000 - 0x1B027  Fault information the handlers record
@@ -69,7 +69,7 @@ static constexpr u64 CODE_ADDR      = 0x10000;
 static constexpr u64 DATA_ADDR      = 0x11000;
 static constexpr u64 GDT_ADDR       = 0x14000;
 static constexpr u64 TSS_ADDR       = 0x14800;  // 64-bit TSS (104 bytes, within GDT page)
-static constexpr u64 SAIL_PML4_ADDR = 0x15000;
+static constexpr u64 SHARED_PML4_ADDR = 0x15000;
 static constexpr u64 IDT_ADDR        = 0x19000;
 static constexpr u64 HANDLER_ADDR    = 0x1A000;
 static constexpr u64 COMMON_HANDLER  = HANDLER_ADDR + 32 * 16;  // 0x1A200
