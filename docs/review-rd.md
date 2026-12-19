@@ -53,8 +53,9 @@ register. SDM pp. 4-544–545 require #GP(0). Both instructions now
 use the same explicit set of platform registers and feature gates,
 including VMX for IA32_FEATURE_CONTROL on these profiles. The
 bitmap still controls interception independently. Extended addresses
-cover EFER through FMASK, FS_BASE through TSC_AUX and the platform
-stub at C0010117h.
+cover EFER through FMASK and FS_BASE through TSC_AUX. See the
+[VM_HSAVE_PA correction](#shared-cpuid-fields-and-msr-availability)
+for the former stub at C0010117h.
 
 IA32_MTRRCAP = 508h allows eight variable ranges (200h–20Fh)
 and the fixed ranges (250h, 258h–259h, 268h–26Fh). The PAT at
@@ -294,3 +295,64 @@ below remain open.
 Both hosts passed all 169 basic and 38 VMX direct tests, including
 the address, fault and interception cases above. For the ordinary
 system template, see the [CR3 and CR4 results](review-l.md#mov-control-registers).
+
+## Shared CPUID fields and MSR availability
+
+APM Vol. 3 pp. 438 and 515 refer to the MSR flag in both leaf 1
+and leaf 80000001h. The [extended leaf](https://kib.kiev.ua/x86docs/AMD/AMD64/40332-r4.11.pdf#page=1976)
+repeats EDX bits 24–23, 17–12 and 9–0 from leaf 1. Sail omitted
+all 18 bits on AMD, including MSR (bit 5). The two leaves now share
+the same calculation, so disabling the local APIC also changes
+both copies of bit 9. EDX[11] remains independent. It reports SEP
+in the basic leaf and SYSCALL in the extended leaf.
+
+* Native CPUID with ECX = 0–255 gave 0183F3FFh in those positions
+  on both basic leaves and on the Threadripper's extended leaf.
+  The Xeon's extended leaf gave zero for all 256 inputs.
+* The [KVM regression](../kvm/kvm-tests-system.cpp) extracts these
+  bits in guest code. Four of eight comparisons failed on AMD
+  before the change. All eight now pass per host. The [system test](../system-emu/tests/test-basic.cpp)
+  also writes IA32_APIC_BASE and queries both leaves with each
+  vendor selected.
+* The independent, full-register comparison still differs in all
+  eight AMD cases and the four Intel leaf 1 cases. The [profile
+  differences](review-cpuid.md) include the signature, topology
+  and other feature bits. In the AMD extended leaf, EDX is
+  2FD3FBFFh in KVM and 2D93FBFFh in Sail. The remaining differences
+  there are FFXSR and MmxExt.
+
+APM Vol. 2 [Table A-7](https://kib.kiev.ua/x86docs/AMD/AMD64/40332-r4.11.pdf#page=1236)
+assigns C0010117h to VM_HSAVE_PA for SVM.
+[Table A-11](https://kib.kiev.ua/x86docs/AMD/AMD64/40332-r4.11.pdf#page=1238)
+assigns VIRT_SPEC_CTRL to C001011Fh. The emulator confused these
+addresses and permitted arbitrary reads and writes of C0010117h
+on both profiles. Neither feature is modeled. Both addresses now
+give #GP(0), even if a value is present in the platform store.
+
+The following KVM comparisons used both initial fills in 64-bit
+and compatibility mode. Each entry counts differences. In the MSR
+and PMC probes both sides had to agree on completion or #GP as
+well as on the resulting state.
+
+| Probe | Cases | AMD before / after | Intel before / after |
+| --- | ---: | ---: | ---: |
+| RDMSR 17h, 34h, 48h, 49h, 122h, 140h, 600h, C0010114h–C0010118h and C001011Fh | 52 | 8 / 12 | 0 / 4 |
+| WRMSR C0010117h with 0, 1, 8000h or bit 60 | 16 | 8 / 8 | 0 / 16 |
+| RDPMC 0–9, 40000000h–40000003h, 80000000h, C0000000h and FFFFFFFFh | 68 | 24 / 24 | 52 / 52 |
+
+The AMD guest advertises SVM and reads VM_CR, VM_HSAVE_PA and
+VIRT_SPEC_CTRL. For VM_HSAVE_PA it accepted both aligned values
+in range and rejected the other two as in
+[§15.30.4](https://kib.kiev.ua/x86docs/AMD/AMD64/40332-r4.11.pdf#page=1072).
+Sail previously accepted all four values and now rejects all four.
+The Intel guest read zero at C0010117h and accepted all four
+writes despite its SVM bit being clear. Linux v6.8 KVM's common
+MSR handlers in `arch/x86/kvm/x86.c` return zero and ignore
+writes for this address. This explains the Intel guest result
+without implying SVM support on the Xeon.
+
+RDPMC completed for 0–5 on AMD and for 0–7, 40000000h–40000002h,
+80000000h and C0000000h on Intel. These counters remain absent
+in Sail. The complete system KVM template passed 9,130 cases on
+AMD and 8,958 on Intel. All 181 basic and 49 VMX tests passed on
+each host.

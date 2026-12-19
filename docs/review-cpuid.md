@@ -68,7 +68,8 @@ profile checks below use the same CPUID instruction path.
   1E.0 reports TMUL limits of 16 and 64 (Tables 21-67–69).
 * 80000000 reports 80000008 as maximum. 80000001 covers LAHF, LZCNT,
   optional AMD SSE extensions, MONITORX, PREFETCHW, SYSCALL, NX,
-  1 GiB pages, RDTSCP and long mode.
+  1 GiB pages, RDTSCP and long mode. On AMD it also repeats
+  [18 feature bits from leaf 1](review-rd.md#shared-cpuid-fields-and-msr-availability).
   On the Xeon, native 32-bit and 64-bit probes differ only in EDX[11].
   The Threadripper keeps that bit set in both modes. Sail always set
   the bit before this review. It now follows the vendor and execution
@@ -206,7 +207,7 @@ from the comparison counts above.
 | 1F, 7FFFFFFF, FFFFFFFF | Equal zeros | Guest topology leaf 1F vs Sail TMUL leaf 1E, including both out-of-range queries |
 | 40000000 | Guest KVM signature vs zeros | Guest KVM signature vs zeros |
 | 80000000 | 80000022 and vendor vs 80000008 and zeros | Equal |
-| 80000001 | AMD identity, duplicated feature bits and unmodeled capabilities | Equal after correcting PAGE_1GB and guest SYSCALL |
+| 80000001 | AMD identity, [missing feature flags fixed in the RDMSR review](review-rd.md#shared-cpuid-fields-and-msr-availability) and unmodeled capabilities | Equal after correcting PAGE_1GB and guest SYSCALL |
 | 80000008 | Physical width 52 vs 39, topology and feature bits | Physical width 52 vs 39 and feature bits |
 
 ### Control registers, capability MSRs and CMPccXADD
