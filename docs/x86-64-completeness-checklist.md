@@ -700,7 +700,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 #### 1.25.6 Privilege
 - [x] STI, CLI (interrupt flag) — verified: FA (CLI), FB (STI)
 - [x] STAC, CLAC (alignment check in SMAP) — verified: 0F 01 CA (CLAC), 0F 01 CB (STAC)
-- [x] RDPKRU, WRPKRU (protection key rights) — verified: 0F 01 EE/EF, returns 0 (no PKU)
+- [x] RDPKRU, WRPKRU (protection key rights) — 0F 01 EE/EF raise #UD with CR4.PKE reserved
 - [N/A] RDPMC (read performance counter) — performance counters not modeled
 - [N/A] RDPID (read processor ID) — delegates to TSC_AUX which is already implemented via RDTSCP
 
@@ -927,7 +927,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [x] NX (no-execute) bit support (IA32_EFER.NXE) — verified: XD bit[63] checked when EFER.NXE=1
 - [N/A] SMEP (CR4.SMEP — supervisor can't execute user pages) — access control checks not fully modeled; Linux boots with noapic/nolapic
 - [N/A] SMAP (CR4.SMAP — supervisor can't access user pages unless AC=1) — STAC/CLAC implemented but SMAP check not enforced in page walk
-- [N/A] PKU (protection keys for user pages) — RDPKRU/WRPKRU return 0; PKU enforcement not modeled
+- [N/A] PKU (protection keys for user pages) — CR4.PKE is reserved and RDPKRU/WRPKRU raise #UD
 - [N/A] PKS (protection keys for supervisor pages) — not modeled
 - [N/A] PAT (page attribute table — memory type per page) — memory types not modeled in sequential model
 
