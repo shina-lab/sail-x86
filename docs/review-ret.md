@@ -83,6 +83,12 @@ See [slot boundaries](intel-sdm-issues.md#sdm-281),
   at FFFAh and an offset of 10080h in a dword far frame, Zen 4
   delivered #SS and the Xeon #GP. The [real-mode regression](../system-emu/tests/test-basic.cpp)
   covers both profiles.
+- The fixed `f9a0035` libraries passed 396/396 RET frames on Zen 4,
+  400/400 on the Xeon and 260/260 VM86 and 16-bit comparisons per
+  host. The Xeon has four extra noncanonical-target comparisons
+  because its 66h near returns still consume a qword. Both hosts
+  also passed all 14 selected system tests covering real-mode
+  stack limits, call gates, RETF and IRET.
 
 These tests sample descriptor and stack faults. They do not cover
 every call-gate transition, conforming descriptor, expand-down
