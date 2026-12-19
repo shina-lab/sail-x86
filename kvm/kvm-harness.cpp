@@ -1466,8 +1466,11 @@ ArchState run_sail(const TestCase &tc, MemPages *pages_out, FaultInfo *fault_out
 
   // System mode: the model delivers exceptions through the guest's IDT, and
   // its handlers record them at FAULT_INFO_ADDR and halt, as the guest's do.
-  if (tc.system_mode)
+  if (tc.system_mode) {
     model.zsystem_mode = true;
+    // The guest maps both MiB independently, including the last page.
+    model.za20_enabled = true;
+  }
 
   // Set ZMM registers and MXCSR
   model.mxcsr_state.mxcsr = tc.initial.mxcsr;

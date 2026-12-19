@@ -245,6 +245,9 @@ static void add_interrupt_tests(std::vector<TestCase> &tests) {
                        .expected_vector = fault, .compat_mode = compat, .enable_paging = true,
                        .system_mode = true});
     };
+    // A20 must be enabled when the harness switches to system mode.
+    // Check the last page against KVM even after exception delivery.
+    add("int3 after high store", {0xc6, 0x07, 0x5a, 0xcc}, 3, {.rdi = GUEST_MEM_SIZE - 1});
     add("int3", {0xcc}, 3);
     add("int 3", {0xcd, 3}, 3);
     add("int1", {0xf1}, 1);
