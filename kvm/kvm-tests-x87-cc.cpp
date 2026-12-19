@@ -78,8 +78,10 @@ TestCase x87_case(const std::string &category, const std::string &name, std::vec
 // FRSTOR preloads a nonzero TOP. The harness compares the live FSW, tags
 // and every occupied register even for instructions that do not pop.
 static void add_x87_operand_tests(std::vector<TestCase> &tests) {
-  const F80 one = f80(1);
+  const F80 zero = f80(0), one = f80(1), inf{INT_BIT, 0x7fff};
+  const F80 qnan{0xc000000000000007ull, 0x7fff}, snan{INT_BIT + 3, 0x7fff};
   using Stack = std::vector<std::optional<F80>>;
+  const Stack full{f80(-7), f80(3), one, f80(5), f80(8), f80(-2), f80(-3), f80(-4)};
   for (bool compat : {false, true}) {
     auto add = [&](std::string name, std::vector<u8> op, const Stack &st, u16 cw = 0x37f,
                    u16 sw = 0x4700) -> TestCase & {
@@ -89,6 +91,81 @@ static void add_x87_operand_tests(std::vector<TestCase> &tests) {
       return tests.emplace_back(std::move(tc));
     };
 
+    // ST(i) ranges over the full logical stack, including aliasing ST(0)
+    // and wrapping through physical register zero.
+    for (u8 i = 0; i < 8; i++) {
+      const struct { const char *name; u8 op, base; } ops[] = {
+        {"fadd", 0xd8, 0xc0}, {"fadd to", 0xdc, 0xc0}, {"faddp", 0xde, 0xc0},
+        {"fdiv", 0xd8, 0xf0}, {"fdiv to", 0xdc, 0xf8}, {"fdivp", 0xde, 0xf8},
+        {"fdivr", 0xd8, 0xf8}, {"fdivr to", 0xdc, 0xf0}, {"fdivrp", 0xde, 0xf0},
+        {"fcom", 0xd8, 0xd0}, {"fcomp", 0xd8, 0xd8},
+        {"fcomi", 0xdb, 0xf0}, {"fcomip", 0xdf, 0xf0},
+        {"fucomi", 0xdb, 0xe8}, {"fucomip", 0xdf, 0xe8}, {"ffree", 0xdd, 0xc0},
+      };
+      for (auto [name, op, base] : ops)
+        add(std::format("{} st({})", name, i), {op, u8(base + i)}, full);
+
+      for (u8 n = 0; n < 8; n++) {
+        constexpr u64 inputs[] = {FL_CF, FL_ZF, FL_CF | FL_ZF, FL_PF};
+        u64 bits = inputs[n % 4];
+        for (u64 flags : {u64(0), FL_CF, FL_PF, FL_ZF, FL_CF | FL_ZF}) {
+          if (flags & ~bits) continue;
+          auto &tc = add(std::format("fcmov cc={} st({}) flags={:x}", n, i, flags),
+                         {u8(0xda + n / 4), u8(0xc0 + n % 4 * 8 + i)}, full);
+          tc.initial.rflags = initial_flags(bits, flags);
+        }
+      }
+    }
+    add("fcompp", {0xde, 0xd9}, full);
+    add("fdecstp wrap", {0xd9,0xf6, 0xd9,0xf6, 0xd9,0xf6, 0xd9,0xf6}, full);
+
+    // FABS and FCHS only change the sign bit, including on unsupported
+    // encodings. Keep F2XM1 inside its specified closed interval.
+    for (F80 v : {zero, f80(-0.L), f80(-1), f80(1), f80(0.5L), F80{1,0}, F80{1,0x8000}}) {
+      for (u16 cw : {0x037f, 0x037d}) {
+        add(std::format("f2xm1 {:04x}:{:016x}", v.se, v.m), {0xd9,0xf0}, {v}, cw);
+        add(std::format("fcos {:04x}:{:016x}", v.se, v.m), {0xd9,0xff}, {v}, cw);
+      }
+    }
+    for (F80 v : {f80(-0.L), inf, snan, qnan, F80{5,0xc141}, F80{3,0x8000}}) {
+      auto arg = std::format("{:04x}:{:016x}", v.se, v.m);
+      add("fabs " + arg, {0xd9,0xe1}, {v}, 0x37c);
+      add("fchs " + arg, {0xd9,0xe0}, {v}, 0x37c);
+    }
+    for (F80 numerator : {zero, one, inf, qnan, snan}) {
+      auto arg = std::format("{:04x}:{:016x} / 0", numerator.se, numerator.m);
+      for (u16 cw : {0x037f, 0x037a}) {
+        add("fdivp " + arg, {0xde,0xf9}, {zero, numerator}, cw);
+        add("fdivrp " + arg, {0xde,0xf1}, {numerator, zero}, cw);
+      }
+    }
+
+    // D8/DC operate on binary32/64, DA/DE on signed dwords/words.
+    // The low word of -65535 is +1. A page split checks each access size.
+    for (u8 op : {0xd8,0xdc,0xda,0xde,0xdf}) {
+      int bytes = op == 0xdf ? 10 : op == 0xdc ? 8 : op == 0xde ? 2 : 4;
+      for (u8 reg : {0,2,3,4,6,7}) {
+        if (op == 0xdf ? reg != 4 && reg != 6 : reg == 4) continue;
+        auto name = std::format("{:02x} /{} m{}", op, reg, bytes * 8);
+        auto &tc = add(name, {op, u8(8 * reg + 7)}, {f80(3), one});
+        if (op == 0xdf) {
+          std::fill_n(tc.init_data.begin(), 9, 0x99);
+          tc.init_data[9] = 0x80; // -999999999999999999
+        } else {
+          u64 v = op == 0xdc ? 0xbff8000000000000ull : op == 0xd8 ? 0xbfc00000 : 0xffff0001;
+          memcpy(tc.init_data.data(), &v, bytes);
+        }
+        if (op == 0xdf && reg == 6) continue; // FBSTP below
+        for (bool over : {false, true}) {
+          auto &edge = add(name + (over ? " across page" : " at page"),
+                           {op, u8(8 * reg + 6)}, {f80(3), one});
+          edge.initial.rsi = GUEST_MEM_SIZE - bytes + over;
+          edge.enable_paging = true;
+          edge.expect_fault = over;
+          edge.expected_vector = over ? 14 : -1;
+        }
+      }
+    }
     // Check all splits, including eight or nine writable bytes on
     // Emerald Rapids, where the first eight are committed before #PF.
     for (bool packed : {false, true}) {
@@ -102,6 +179,52 @@ static void add_x87_operand_tests(std::vector<TestCase> &tests) {
         edge.expected_vector = avail < 10 ? 14 : -1;
       }
     }
+    for (u16 cw : {0x037f, 0x037e}) {
+      for (u8 op : {0xde, 0xda}) {
+        for (u8 modrm : {0x17, 0x1f})
+          add(std::format("ficom qnan {:02x} {:02x}", op, modrm), {op,modrm}, {qnan}, cw, 0);
+      }
+      add("fbld full stack", {0xdf,0x27}, full, cw);
+      add("fbstp empty", {0xdf,0x37}, {}, cw);
+      add("fbstp qnan", {0xdf,0x37}, {qnan,one}, cw);
+      add("fbstp 19 digits", {0xdf,0x37}, {f80(1e18L),one}, cw);
+    }
+    add("fbld negative zero", {0xdf,0x27}, {}).init_data[9] = 0x80;
+    for (u16 cw : {0x037f, 0x077f, 0x0b7f, 0x0f7f, 0x035f})
+      for (long double v : {-0.L, 0.5L, -1.5L, 999999999999999999.5L})
+        add(std::format("fbstp {:.1f}", v), {0xdf,0x37}, {f80(v),one}, cw);
+
+    // Enable CR0.NE and define the arithmetic flags with CMP after
+    // MOV CR0. Restore a sticky IE, masked or pending. The waiting
+    // instructions must deliver #MF even before an unmapped operand.
+    auto sticky = [&](std::string name, std::vector<u8> op, bool pending, bool wait) {
+      auto &tc = add(name, op, full, pending ? 0x37e : 0x37f, 0x477f);
+      tc.code.insert(tc.code.begin(), {0x0f,0x22,0xc0, 0x39,0xc9});
+      tc.initial.rax = 0x80000031;
+      tc.initial.rcx = 0;
+      tc.initial.rsi = GUEST_MEM_SIZE;
+      tc.initial.mxcsr = 0x1fbf;
+      tc.enable_paging = true;
+      if (pending && wait) {
+        tc.expect_fault = true;
+        tc.expected_vector = 16;
+      }
+    };
+    for (bool pending : {false, true}) {
+      sticky("fclex", {0x9b,0xdb,0xe2}, pending, true);
+      sticky("fnclex", {0xdb,0xe2}, pending, false);
+    }
+    sticky("f2xm1 pending", {0xd9,0xf0}, true, true);
+    sticky("fabs pending", {0xd9,0xe1}, true, true);
+    sticky("fchs pending", {0xd9,0xe0}, true, true);
+    sticky("fcmovb pending", {0xda,0xc1}, true, true);
+    sticky("fadd pending", {0xd8,0x06}, true, true);
+    sticky("fbld pending", {0xdf,0x26}, true, true);
+    sticky("fbstp pending", {0xdf,0x36}, true, true);
+    sticky("fcom pending", {0xd8,0x16}, true, true);
+    sticky("fidiv pending", {0xde,0x36}, true, true);
+    sticky("fidivr pending", {0xda,0x3e}, true, true);
+    sticky("ficom pending", {0xde,0x16}, true, true);
   }
 }
 
