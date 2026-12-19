@@ -3248,6 +3248,66 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         }
       }
     }
+    // The EVEX integer forms read full tuples. The VEX encodings of
+    // VPMADD52 require the independent AVX-IFMA bit.
+    for (u8 op : {0x44, 0xb4, 0xb5}) {
+      bool count = op == 0x44;
+      for (bool q : {false, true}) {
+        if (!q && !count) continue;
+        std::string name = count ? (q ? "vplzcntq" : "vplzcntd") :
+                           op == 0xb4 ? "vpmadd52luq" : "vpmadd52huq";
+        for (bool vex : {false, true}) {
+          if (vex && (count || !avx)) continue;
+          if (!vex && (!avx512 || !(ebx7 & (count ? bit_AVX512CD : bit_AVX512IFMA)))) continue;
+          for (int ll = 0; ll <= (vex ? 1 : 2); ll++) {
+            if (!vex && ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
+            int bytes = 16 << ll;
+            for (int pos : {0, 65536 - bytes, 65537 - bytes}) {
+              bool mem = pos != 0;
+              Bytes code = vex ? Bytes{0xc4, 0xe2, u8(0xf1 | (ll << 2))}
+                               : Bytes{0x62, 0xf2, u8((q << 7) | (count ? 0x7d : 0x75)),
+                                       u8(8 | (ll << 5))};
+              code.insert(code.end(), {op, u8(mem ? 0x05 : 0xc2)});
+              auto desc = std::format("{} {}{} pos={:#x}", name, vex ? "VEX" : "EVEX", 128 << ll, pos);
+              add(desc, code, false, !count, mem, {0xbf, u8(pos), u8(pos >> 8)}, pos);
+              auto &t = ts.back();
+              if (!vm86 && !count) t.simd_reads |= 1; // accumulator
+              if (vex && (model_only || !(leaf(7, 1).eax & (1u << 23)))) t.vector = 6;
+              else if (!vm86 && pos + bytes > 65536) t.vector = 13;
+            }
+          }
+        }
+      }
+    }
+    // The blend mask in XMM1 selects dwords 1 and 2, or qword 0.
+    // Let the last selected element end at the limit before crossing it.
+    if (avx && (ebx7 & bit_AVX2)) {
+      for (bool q : {false, true}) {
+        for (int ll : {0, 1}) {
+          int end = ll ? 32 : q ? 8 : 12;
+          for (bool store : {false, true}) {
+            for (int delta : {0, 1, 2}) {
+              bool off = delta == 2;
+              int pos = off ? 0xffff : 65536 - end + delta;
+              Bytes op{0xc4, 0xe2, u8((q << 7) | 0x71 | (ll << 2)), u8(store ? 0x8e : 0x8c), 0x15};
+              auto name = std::format("vpmaskmov{} {} {} {}", q ? 'q' : 'd', 128 << ll,
+                                      store ? "store" : "load", off ? "off" : delta ? "over" : "last");
+              add(name, op, false, true, true, {0xbf, u8(pos), u8(pos >> 8)}, pos);
+              auto &t = ts.back();
+              if (!vm86) {
+                if (!off) t.blend_mask = 1;
+                if (delta == 1) t.vector = 13;
+                if (store) {
+                  t.simd_reads |= 4;
+                  t.code[0] = 0x16; // push ss in place of push cs
+                  t.patches[0].first = VM_STACK + pos;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
     // [DI] addresses the last complete operand, then one byte beyond
     // the segment limit. A VEX prefix in VM86 takes #UD first.
     auto load = [&](std::string name, Bytes code, bool legacy, int bytes) {
