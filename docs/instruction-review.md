@@ -248,22 +248,22 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 3-420 | `FXTRACT` | Pending |  |
 | 3-422 | `FYL2X` | Pending |  |
 | 3-424 | `FYL2XP1` | Pending |  |
-| 3-426 | `GF2P8AFFINEINVQB` | Pending |  |
-| 3-429 | `GF2P8AFFINEQB` | Pending |  |
-| 3-431 | `GF2P8MULB` | Pending |  |
-| 3-433 | `HADDPD` | Pending |  |
-| 3-436 | `HADDPS` | Pending |  |
-| 3-439 | `HLT` | Pending |  |
-| 3-440 | `HRESET` | Pending |  |
-| 3-442 | `HSUBPD` | Pending |  |
-| 3-445 | `HSUBPS` | Pending |  |
-| 3-448 | `IDIV` | Pending |  |
-| 3-451 | `IMUL` | Pending |  |
-| 3-455 | `IN` | Pending |  |
-| 3-457 | `INC` | Pending |  |
-| 3-459 | `INCSSPD/INCSSPQ` | Pending |  |
-| 3-461 | `INSERTPS` | Pending |  |
-| 3-464 | `INS/INSB/INSW/INSD` | Pending |  |
+| 3-426 | `GF2P8AFFINEINVQB` | Reviewed | [GFNI](review-horizontal.md#gfni) |
+| 3-429 | `GF2P8AFFINEQB` | Reviewed | [GFNI](review-horizontal.md#gfni) |
+| 3-431 | `GF2P8MULB` | Reviewed | [GFNI](review-horizontal.md#gfni) |
+| 3-433 | `HADDPD` | Reviewed | [Horizontal arithmetic](review-horizontal.md#horizontal-arithmetic) |
+| 3-436 | `HADDPS` | Reviewed | [Horizontal arithmetic](review-horizontal.md#horizontal-arithmetic) |
+| 3-439 | `HLT` | Reviewed | [HLT](review-integer.md#hlt-and-disabled-extensions) |
+| 3-440 | `HRESET` | Out of scope | [HRESET and CET disabled](review-integer.md#hlt-and-disabled-extensions) |
+| 3-442 | `HSUBPD` | Reviewed | [Horizontal arithmetic](review-horizontal.md#horizontal-arithmetic) |
+| 3-445 | `HSUBPS` | Reviewed | [Horizontal arithmetic](review-horizontal.md#horizontal-arithmetic) |
+| 3-448 | `IDIV` | Reviewed | [IDIV, IMUL and INC](review-integer.md#idiv-imul-and-inc) |
+| 3-451 | `IMUL` | Reviewed | [IDIV, IMUL and INC](review-integer.md#idiv-imul-and-inc) |
+| 3-455 | `IN` | Reviewed | [IN](review-io.md#in) |
+| 3-457 | `INC` | Reviewed | [IDIV, IMUL and INC](review-integer.md#idiv-imul-and-inc) |
+| 3-459 | `INCSSPD/INCSSPQ` | Out of scope | [HRESET and CET disabled](review-integer.md#hlt-and-disabled-extensions) |
+| 3-461 | `INSERTPS` | Reviewed | [INSERTPS](review-mask.md#insertps) |
+| 3-464 | `INS/INSB/INSW/INSD` | Partial | [REP INS discrepancy](review-io.md#open-kvm-difference) |
 | 3-467 | `INT n/INTO/INT3/INT1` | Pending |  |
 | 3-483 | `INVD` | Pending |  |
 | 3-485 | `INVLPG` | Pending |  |
@@ -271,19 +271,19 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 3-490 | `IRET/IRETD/IRETQ` | Pending |  |
 | 3-499 | `Jcc` | Pending |  |
 | 3-504 | `JMP` | Pending |  |
-| 3-513 | `KADDW/KADDB/KADDQ/KADDD` | Pending |  |
-| 3-515 | `KANDNW/KANDNB/KANDNQ/KANDND` | Pending |  |
-| 3-516 | `KANDW/KANDB/KANDQ/KANDD` | Pending |  |
-| 3-517 | `KMOVW/KMOVB/KMOVQ/KMOVD` | Pending |  |
-| 3-519 | `KNOTW/KNOTB/KNOTQ/KNOTD` | Pending |  |
-| 3-520 | `KORTESTW/KORTESTB/KORTESTQ/KORTESTD` | Pending |  |
-| 3-522 | `KORW/KORB/KORQ/KORD` | Pending |  |
-| 3-523 | `KSHIFTLW/KSHIFTLB/KSHIFTLQ/KSHIFTLD` | Pending |  |
-| 3-525 | `KSHIFTRW/KSHIFTRB/KSHIFTRQ/KSHIFTRD` | Pending |  |
-| 3-527 | `KTESTW/KTESTB/KTESTQ/KTESTD` | Pending |  |
-| 3-529 | `KUNPCKBW/KUNPCKWD/KUNPCKDQ` | Pending |  |
-| 3-530 | `KXNORW/KXNORB/KXNORQ/KXNORD` | Pending |  |
-| 3-531 | `KXORW/KXORB/KXORQ/KXORD` | Pending |  |
+| 3-513 | `KADDW/KADDB/KADDQ/KADDD` | Reviewed | [Opmask registers](review-mask.md#opmask-registers) |
+| 3-515 | `KANDNW/KANDNB/KANDNQ/KANDND` | Reviewed | [Opmask registers](review-mask.md#opmask-registers) |
+| 3-516 | `KANDW/KANDB/KANDQ/KANDD` | Reviewed | [Opmask registers](review-mask.md#opmask-registers) |
+| 3-517 | `KMOVW/KMOVB/KMOVQ/KMOVD` | Reviewed | [Opmask registers](review-mask.md#opmask-registers) |
+| 3-519 | `KNOTW/KNOTB/KNOTQ/KNOTD` | Reviewed | [Opmask registers](review-mask.md#opmask-registers) |
+| 3-520 | `KORTESTW/KORTESTB/KORTESTQ/KORTESTD` | Reviewed | [Opmask registers](review-mask.md#opmask-registers) |
+| 3-522 | `KORW/KORB/KORQ/KORD` | Reviewed | [Opmask registers](review-mask.md#opmask-registers) |
+| 3-523 | `KSHIFTLW/KSHIFTLB/KSHIFTLQ/KSHIFTLD` | Reviewed | [Opmask registers](review-mask.md#opmask-registers) |
+| 3-525 | `KSHIFTRW/KSHIFTRB/KSHIFTRQ/KSHIFTRD` | Reviewed | [Opmask registers](review-mask.md#opmask-registers) |
+| 3-527 | `KTESTW/KTESTB/KTESTQ/KTESTD` | Reviewed | [Opmask registers](review-mask.md#opmask-registers) |
+| 3-529 | `KUNPCKBW/KUNPCKWD/KUNPCKDQ` | Reviewed | [Opmask registers](review-mask.md#opmask-registers) |
+| 3-530 | `KXNORW/KXNORB/KXNORQ/KXNORD` | Reviewed | [Opmask registers](review-mask.md#opmask-registers) |
+| 3-531 | `KXORW/KXORB/KXORQ/KXORD` | Reviewed | [Opmask registers](review-mask.md#opmask-registers) |
 | 3-532 | `LAHF` | Pending |  |
 | 3-533 | `LAR` | Pending |  |
 | 3-537 | `LDDQU` | Pending |  |
