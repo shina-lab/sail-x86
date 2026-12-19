@@ -1656,6 +1656,63 @@ TEST(serialize_feature_and_prefixes) {
   model.model_fini();
 }
 
+// Low byte F0h, CCh, AAh enumerates all three-input combinations
+// in order. Every result byte must be the truth table itself.
+TEST(vptest_masks) {
+  x86::Model m;
+  init_model(m);
+  m.zCR4 |= 1U << 18;
+  m.zXCR0 = 0xe7;
+  auto fill = [&](int i, u64 q) {
+    u64 src[8];
+    for (u64 &x : src) x = q;
+    x86::bytes_to_bits(&m.zZMM.data[i], reinterpret_cast<const u8 *>(src), 64, 512);
+  };
+  fill(1, 0xcccccccccccccccc);
+  fill(2, 0xaaaaaaaaaaaaaaaa);
+  for (int ll : {0, 1, 2}) for (u8 p1 : {0x75, 0xf5}) {
+    u8 code[] = {0x62, 0xf3, p1, u8(8 | (ll << 5)), 0x25, 0xc2, 0};
+    m.zhas_avx512vl = false;
+    if (ll < 2) {
+      ASSERT_EQ(run_code(m, 0x100000, code, sizeof(code), 1), RUN_FAULTED);
+      ASSERT_EQ(m.zfault_vector, 6);
+      m.zhas_avx512vl = true;
+    }
+    for (int imm = 0; imm < 256; imm++) {
+      code[6] = imm;
+      fill(0, 0xf0f0f0f0f0f0f0f0);
+      ASSERT_EQ(run_code(m, 0x100000, code, sizeof(code), 1), RUN_OK);
+      u8 out[64];
+      x86::bits_to_bytes(m.zZMM.data[0], out, 64);
+      for (int i = 0; i < 64; i++) ASSERT_EQ(out[i], i < (16 << ll) ? imm : 0);
+    }
+  }
+  m.zhas_avx512vl = true;
+  // VPTESTNMD with a broadcast still writes one bit per dword.
+  // The AND results alternate between 1 and 0. Replace k1 using
+  // the old k1 as the input mask and clear all bits above KL.
+  m.zGPR.data[7] = 0x200000;
+  m.phys_mem.write64(0x200000, 1);
+  fill(1, 0x0000000200000001);
+  for (u8 p1 : {0x75, 0x76}) {
+    const u8 test[] = {0x62, 0xf2, p1, 0x59, 0x27, 0x0f};
+    m.zKREG.data[1] = 0xffffffffffff3333;
+    ASSERT_EQ(run_code(m, 0x100000, test, sizeof(test), 1), RUN_OK);
+    ASSERT_EQ(m.zKREG.data[1], p1 == 0x75 ? 0x1111 : 0x2222);
+  }
+  for (u8 op : {0x8f, 0x26, 0x27}) {
+    const u8 code[] = {0x62, 0xf2, 0x75, 0x48, op, 0xc2};
+    bool &enabled = op == 0x8f ? m.zhas_avx512_bitalg :
+                    op == 0x26 ? m.zhas_avx512bw : m.zhas_avx512f;
+    enabled = false;
+    ASSERT_EQ(run_code(m, 0x100000, code, sizeof(code), 1), RUN_FAULTED);
+    ASSERT_EQ(m.zfault_vector, 6);
+    enabled = true;
+    ASSERT_EQ(run_code(m, 0x100000, code, sizeof(code), 1), RUN_OK);
+  }
+  m.model_fini();
+}
+
 // VEX.128 VPCLMULQDQ checks a different CPUID bit from VEX.256
 // and EVEX. The 128- and 256-bit EVEX forms also require AVX512VL.
 TEST(packed_integer_extensions) {
@@ -5423,6 +5480,7 @@ int main() {
   run_test_wrmsr_rdmsr_efer();
   run_test_swapgs();
   run_test_cli_sti();
+  run_test_vptest_masks();
   run_test_packed_integer_extensions();
   run_test_cpuid_avx_state();
   run_test_cpuid_syscall_mode();
