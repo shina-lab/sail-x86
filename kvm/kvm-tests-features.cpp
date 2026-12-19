@@ -26,6 +26,63 @@ void add_feature_tests(std::vector<TestCase> &tests) {
 
   cat = "Feature gating";
 
+  // CR4.OSFXSR controls legacy XMM instructions, including those with
+  // an MMX operand. Pure MMX forms and VEX/EVEX arithmetic still work.
+  {
+    auto osfxsr = [&](const char *name, std::vector<u8> code, bool ud,
+                      ArchState init = {}) {
+      TestCase tc = {name, "CR4.OSFXSR", std::move(code), init};
+      tc.cr4_override = guest_cr4() & ~CR4_OSFXSR;
+      tc.enable_paging = true;
+      tc.expect_fault = ud;
+      if (ud) tc.expected_vector = 6;
+      tests.push_back(std::move(tc));
+    };
+    ArchState unmapped = {.rdi = GUEST_MEM_SIZE};
+    osfxsr("addps xmm0,xmm1", {0x0F, 0x58, 0xC1}, true);
+    osfxsr("addsd xmm0,xmm1", {0xF2, 0x0F, 0x58, 0xC1}, true);
+    osfxsr("paddb xmm0,xmm1", {0x66, 0x0F, 0xFC, 0xC1}, true);
+    osfxsr("cvtpi2ps xmm0,mm1", {0x0F, 0x2A, 0xC1}, true);
+    osfxsr("cvttps2pi mm0,xmm1", {0x0F, 0x2C, 0xC1}, true);
+    osfxsr("movdq2q mm0,xmm1", {0xF2, 0x0F, 0xD6, 0xC1}, true);
+    osfxsr("ldmxcsr [rdi] unmapped", {0x0F, 0xAE, 0x17}, true, unmapped);
+    osfxsr("stmxcsr [rdi] unmapped", {0x0F, 0xAE, 0x1F}, true, unmapped);
+    if (host_has(feature::AESNI)) {
+      osfxsr("aesdec xmm0,[rdi] unmapped", {0x66, 0x0F, 0x38, 0xDE, 0x07}, true, unmapped);
+      osfxsr("aeskeygenassist xmm0,xmm1,0x80", {0x66, 0x0F, 0x3A, 0xDF, 0xC1, 0x80}, true);
+    }
+    if (host_has(feature::SHA)) {
+      osfxsr("sha1nexte xmm0,xmm1", {0x0F, 0x38, 0xC8, 0xC1}, true);
+      osfxsr("sha1rnds4 xmm0,xmm1,0", {0x0F, 0x3A, 0xCC, 0xC1, 0}, true);
+    }
+    if (host_has(feature::SSE4A))
+      osfxsr("extrq xmm0,xmm1", {0x66, 0x0F, 0x79, 0xC1}, true);
+
+    // Load and read back MM0 around each operation. EMMS frees the tags.
+    auto mmx = [&](const char *name, std::vector<u8> op) {
+      std::vector<u8> code = {0x48, 0x0F, 0x6E, 0xC0};
+      code.insert(code.end(), op.begin(), op.end());
+      code.insert(code.end(), {0x48, 0x0F, 0x7E, 0xC0, 0x0F, 0x77});
+      osfxsr(name, std::move(code), false, {.rax = 0x0706050403020100});
+    };
+    mmx("paddb mm0,mm0", {0x0F, 0xFC, 0xC0});
+    if (host_has(feature::SSSE3)) {
+      mmx("pshufb mm0,mm0", {0x0F, 0x38, 0x00, 0xC0});
+      mmx("palignr mm0,mm0,3", {0x0F, 0x3A, 0x0F, 0xC0, 3});
+      osfxsr("pshufb xmm0,xmm1", {0x66, 0x0F, 0x38, 0x00, 0xC1}, true);
+      osfxsr("palignr xmm0,xmm1,3", {0x66, 0x0F, 0x3A, 0x0F, 0xC1, 3}, true);
+    }
+    ArchState v;
+    v.xmm[1] = xmm_from_u64(1, 2);
+    v.xmm[2] = xmm_from_u64(3, 4);
+    if (host_has(feature::AVX)) {
+      osfxsr("vpaddb xmm0,xmm1,xmm2", {0xC5, 0xF1, 0xFC, 0xC2}, false, v);
+      osfxsr("vldmxcsr [rdi]", {0xC5, 0xF8, 0xAE, 0x17}, false, {.rdi = DATA_ADDR});
+      osfxsr("vstmxcsr [rdi]", {0xC5, 0xF8, 0xAE, 0x1F}, false, {.rdi = DATA_ADDR});
+    }
+    osfxsr("vpaddd zmm0,zmm1,zmm2", {0x62, 0xF1, 0x75, 0x48, 0xFE, 0xC2}, false, v);
+  }
+
   // --- AVX disabled (XCR0=0x03: x87+SSE only, no AVX) ---
   add_ud("VADDPS with AVX disabled", {0xC5, 0xF0, 0x58, 0xC2}, {}, 0x03);
   add_ud("VPXOR with AVX disabled", {0xC5, 0xF1, 0xEF, 0xC2}, {}, 0x03);
