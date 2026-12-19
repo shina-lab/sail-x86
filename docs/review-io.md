@@ -76,8 +76,9 @@ virtual-8086 modes passed 44 cases per host. These exercise every
 IN width with both encodings, REP INS at all widths and a denied
 word transfer spanning two permission-map bytes. They compare
 registers, memory and interrupt frames. Only the main KVM harness
-compares port logs. Real mode, ring-3 #AC, hardware VMX interception
-and asynchronous interruption remain untested. There is no symbolic
+compares port logs. Real mode, hardware VMX interception and
+asynchronous interruption remain untested. See the [ring-3 #AC
+checks](#string-io-alignment) below. There is no symbolic
 proof for this group.
 
 ## Open KVM difference
@@ -186,3 +187,118 @@ RCX, RDI and memory, maps the page and resumes at the saved RIP.
 A sentinel detects replay of an already completed store. All six
 cases passed on both hosts. This checks Sail against the restart
 rule independently of KVM. It does not measure physical port I/O.
+
+## Third pass
+
+### String I/O alignment
+
+SDM Vol. 2A pp. 3-465–466, Vol. 2B pp. 4-175–176 and APM
+Vol. 3 pp. 193, 279 specify #AC(0) for an unaligned INS
+destination or OUTS source with alignment checking enabled.
+SDM Vol. 3A Table 7-7 requires 2-byte alignment for a word
+and 4-byte alignment for a dword. The old handlers went through
+the ordinary memory helpers, which skipped this check.
+
+[Both handlers](../model/insn_dispatch.sail) now apply the
+existing alignment check to the linear address at CPL 3 with
+CR0.AM and RFLAGS.AC set. Permission and segment checks precede
+#AC. INS can still read the port before a store fault. OUTS
+checks the entire source before writing the port. A zero repeat
+count skips the memory reference. The [system test](../system-emu/tests/test-basic.cpp)
+`string_io_alignment` failed on the old model and passed after
+the change. It checks the saved IP, count, index, CR2, memory
+and PCI address register, plus controls for CPL, AM and AC.
+
+The [16-bit monitor](../kvm/test-vm86.cpp) has two independent
+commands. Run them from the build directory.
+
+```sh
+kvm/kvm_vm86 --model-only --io-ac
+kvm/kvm_vm86 --io-ac
+```
+
+The port is E0h. Both protected mode (IOPL 0) and virtual-8086
+mode (IOPL 3) allow all four port bytes. The test varies INS and
+OUTS, all three widths, unprefixed and REP with CX = 1, both
+initial register fills and both AC values with AM set. ES and DS
+have base 30000h and limit FFFFh. The offsets are 1, 2, 4, FFFh,
+1001h and FFFFh with the page at 31000h absent.
+
+| Result on each host | Cases | Sail | KVM |
+|---|---:|---|---|
+| Agreed | 448 | Same frame, registers and memory | Same |
+| AC set, unaligned and mapped | 48 | #AC(0) | Completed |
+| AC set, unaligned and page missing | 64 | #AC(0) | #PF |
+| AC clear, split INS store at FFFh | 16 | #PF(6), no store | #PF(6), first byte stored |
+
+The model-only check passed 576/576. The direct comparison
+returned status 1 on both hosts, with the same 128 failures
+when checking VM reuse. The 16 split stores left 00h in Sail
+and FFh in KVM at 30FFFh. Both sides reported CR2 = 31000h.
+This can occur on a single word or dword even without REP.
+
+### Separating interception from alignment
+
+In an instrumented run the 48 mapped differences all reached
+KVM_EXIT_IO. So did all 32 faulting INS cases with AC set.
+The other 32 AC-enabled page faults were OUTS source reads and
+never reached a userspace output exit. With guest port 80h and
+no REP, the 72 mapped cases at offsets 1, 2 and 4 also all
+reached KVM_EXIT_IO. No host port was accessed. Of these 144
+port-80h comparisons including faulting addresses, 56 had the
+same exception differences and 12 aligned word or dword reads
+differed in data. The monitor returns FFh for every port byte.
+The system model has DMA page registers at 81h through 83h.
+All 68 differences were counted as failures.
+
+Replacing the unprefixed instructions with ordinary MOV loads
+and stores kept the same addresses, widths and privilege.
+Both KVM guests raised #AC on all 56 unaligned cases within
+the segment, including 32 with an absent page. Sail's ordinary
+MOV still completed 24 and raised #PF on 32. The remaining 88
+comparisons agreed, including #GP at FFFFh for a word or dword.
+The string I/O fix uses this observed ordering. SDM Vol. 3A
+§7.9 excludes faults during execution from Table 7-2, and APM
+Vol. 2 Table 8-9 groups data #PF and #AC at priority 7. The
+order for physical string I/O without interception is unverified.
+
+### TSS limits and permission bits
+
+SDM Vol. 1 §20.5.2 and APM Vol. 2 pp. 377–378 describe the
+two-byte read and the final FFh byte. Two independent 16-bit
+sweeps used the same modes, IOPLs and initial fills as above.
+
+* For INS, 456/456 comparisons agreed on each host. Ports E5h,
+  E7h, FFFCh, FFFDh and FFFFh covered the three widths, a TSS
+  limit before, at and after the first map byte, denial in the
+  next byte and map bases DFFFh, E000h and FFFFh. At E7h a
+  separate layout put the second map byte on the absent page
+  at B000h. Even a byte transfer and a denied first bit gave
+  a supervisor #PF when the pair fit the TSS. A short limit
+  gave #GP(0) first. Totals were 228 completions, 204 #GP and
+  24 #PF. Both guests could read beyond TSS offset FFFFh when
+  the limit allowed it. The last two bases exceed the APM's
+  stated DFFFh bound for a full map. These are diagnostic cases.
+* At E5h, E6h, E7h and FFFCh, an INS and OUTS sweep set each
+  bit in the field in turn, then tried its immediate neighbors.
+  All 416 comparisons agreed on each host, with 192 completions
+  and 224 #GP(0) faults. The final FFh byte stayed set.
+
+### Restart and regression results
+
+An independent extension of `rep_ins_restart` passed all 36
+cases on both hosts. It varied width, DF, address size and
+whether zero or one element completed before #PF(2). The
+boundary was 400000h. In compatibility mode ES:8000h mapped to
+the boundary with 16-bit addressing. Long mode used 32- and
+64-bit addressing. The test seeded bits above CX and DI or ECX
+and EDI, checked CR2 and the saved count and index, then mapped
+the missing page and resumed from the same RIP. A sentinel in
+the previously mapped page detected replay in either direction.
+
+Both hosts passed the 181 system tests in `system_test_basic`
+and the focused KVM groups Port input (106), Port output (130)
+and System I/O (64). The independent REP INS probe still failed
+360 of 396 comparisons on each host. REP OUTS (396), SS (64)
+and segment order (256) passed. The direct differences above
+remain outside CTest.
