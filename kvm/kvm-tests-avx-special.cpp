@@ -1,5 +1,6 @@
 #include "kvm-avx-encoder.h"
 #include "ne-convert.h"
+#include "packed-dot.h"
 #include <cpuid.h>
 
 // Register forms reuse the r/m input as the destination. Memory forms
@@ -844,6 +845,97 @@ static void add_fixup_tests(std::vector<TestCase> &tests) {
   }
 }
 
+static void add_packed_dot_tests(std::vector<TestCase> &tests) {
+  for (auto op : packed_dots) for (bool vex : {false, true}) {
+    if (!vex && (!op.vnni() || !host_has_avx512() || !host_has(feature::AVX512_VNNI))) continue;
+    // AVX_VNNI_INT8 and INT16 are absent from the model. Verify #UD
+    // only on hosts that also lack the corresponding extension.
+    if (!op.vnni() && host_has(7, 1, CPUID_EDX, op.extension_bit())) continue;
+    bool enabled = !vex || (op.vnni() && host_has(feature::AVX_VNNI));
+    ArchState s;
+    s.rflags = 0x8D7;
+    s.mxcsr = 0x9FE5;
+    // All four lanes occur even in XMM. The first two overflow in
+    // opposite directions. The third checks cancellation across
+    // products. In the last word case, (-32768)^2 twice plus -1
+    // fits exactly even though the sum of the products does not.
+    const u32 acc[] = {0x7FFFFFFF, 0x80000000, 0x7FFFFFFE, 0xFFFFFFFF};
+    const u32 bytes[] = {0x7F7F7F7F, 0x80808080, 0x80807F7F, 0x7F0180FE};
+    const u32 words[] = {0x80008000, 0x7FFF7FFF, 0x7FFF8000, 0x80008000};
+    for (int i = 0; i < 16; ++i) {
+      s.xmm[0].set<u32>(i, acc[i % 4]);
+      s.xmm[1].set<u32>(i, op.opcode < 0x52 ? 0xFFFFFFFF : 0x80008000);
+      s.xmm[2].set<u32>(i, (op.opcode < 0x52 ? bytes : words)[i % 4] ^ (i / 4));
+    }
+    for (bool compat : {false, true}) for (int ll = 0; ll <= (vex ? 1 : 2); ++ll) {
+      if (!vex && ll < 2 && !host_has(feature::AVX512VL)) continue;
+      auto label = std::format("{} {} {}.{} ", compat ? 32 : 64, op.name,
+                               vex ? "VEX" : "EVEX", 128 << ll);
+      Vex v{.mm=2, .pp=op.pp, .L=bool(ll), .vvvv=1, .rm=2, .opcode=op.opcode};
+      Evex e{.mm=2, .pp=1, .LL=ll, .vvvv=1, .rm=2, .opcode=op.opcode};
+      auto rr = [&] { return vex ? v.encode_rr() : e.encode_rr(); };
+      auto mem = [&] { return vex ? v.encode_rm_mem() : e.encode_rm_mem(); };
+      auto add = [&](std::string desc, std::vector<u8> code, int fault = -1,
+                     u64 addr = DATA_ADDR, u64 mask = ~0ULL) -> TestCase & {
+        TestCase t{label + desc, "Packed dot product", std::move(code), s};
+        t.compat_mode = compat;
+        t.enable_paging = true;
+        t.initial.rdi = addr;
+        t.initial.kregs[1] = mask;
+        t.init_data.resize(65);
+        memcpy(t.init_data.data() + (addr == DATA_ADDR + 1), s.xmm[2].q, 64);
+        t.expect_fault = fault >= 0;
+        t.expected_vector = fault;
+        return tests.emplace_back(std::move(t));
+      };
+      if (!enabled) {
+        add("disabled", rr(), 6);
+        add("disabled before page fault", mem(), 6, GUEST_MEM_SIZE);
+        continue;
+      }
+      add("limits", rr());
+      v.rm = e.rm = 0;
+      add("alias destination", rr());
+      v.rm = e.rm = 2;
+      v.vvvv = e.vvvv = 0;
+      add("alias accumulator", rr());
+      v.vvvv = e.vvvv = 1;
+      int width = 16 << ll;
+      add("unaligned", mem(), -1, DATA_ADDR + 1);
+      add("last", mem(), -1, GUEST_MEM_SIZE - width);
+      add("crossing", mem(), 14, GUEST_MEM_SIZE - width + 1);
+      add("disabled state", mem(), 6, GUEST_MEM_SIZE).xcr0_override = vex ? 3 : 7;
+      v.W = e.W = true;
+      add("reserved W", mem(), 6, GUEST_MEM_SIZE);
+      if (vex) continue;
+      e.W = false;
+      if (!compat) {
+        e.vvvv = 17;
+        auto &t = add("V' source", rr());
+        t.initial.xmm[17] = s.xmm[2];
+        e.vvvv = 1;
+      }
+      e.b = true;
+      // Zen 4 ignores b on a register form that supports a memory
+      // broadcast. Intel rejects the same encoding before execution.
+      add("register b", rr(), amd_host() ? -1 : 6);
+      add("broadcast", mem());
+      add("last broadcast", mem(), -1, GUEST_MEM_SIZE - 4);
+      add("crossing broadcast", mem(), 14, GUEST_MEM_SIZE - 3);
+      e.aaa = 1;
+      add("suppress broadcast", mem(), -1, GUEST_MEM_SIZE, 0);
+      e.b = false;
+      add("suppress tail", mem(), -1, GUEST_MEM_SIZE - 4, 1);
+      add("fault lane 1", mem(), 14, GUEST_MEM_SIZE - 4, 2);
+      add("merge", rr(), -1, DATA_ADDR, 0x5555);
+      e.z = true;
+      add("zero", rr(), -1, DATA_ADDR, 0xAAAA);
+      e.aaa = 0;
+      add("zero without mask", mem(), 6, GUEST_MEM_SIZE);
+    }
+  }
+}
+
 // VGETMANT uses the low two immediate bits for the interval and
 // the next two for sign control. Test each exception in isolation.
 static void add_getmant_tests(std::vector<TestCase> &tests) {
@@ -983,6 +1075,7 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
   add_fixup_tests(tests);
   add_getmant_tests(tests);
   add_fpclass_tests(tests);
+  add_packed_dot_tests(tests);
   add_bf16_conversion_tests(tests);
   add_aes_operand_tests(tests);
   add_gfni_page_tests(tests);
