@@ -463,20 +463,15 @@ void add_encoding_tests(std::vector<TestCase> &tests) {
     // sets PF from the source's parity and clears the others, but "On some
     // older processors, the CF, OF, SF, AF, and PF flags are unmodified"
     // (Vol.2A BSF p.3-107 and BSR p.3-109, footnote 2), and the APM marks
-    // all five U (Vol.3 BSF p.123, BSR p.124).  For a zero source the
-    // destination keeps its value, but "use of a 32-bit operand size may
-    // clear the upper 32 bits of a 64-bit destination while leaving the
-    // lower 32 bits unmodified" (footnote 1): those bits are undefined.
-    // RAX holds the case's initial fill.
-    auto add = [&](const std::string &name, std::vector<u8> code, u64 rbx,
-                   bool upper_undefined = false) {
-      TestCase tc{name, cat, std::move(code), {.rbx = rbx}, FL_ZF};
-      if (upper_undefined) tc.undefined.gpr[0] = 0xFFFFFFFF00000000;
-      tests.push_back(std::move(tc));
+    // all five U (Vol.3 BSF p.123, BSR p.124). Both test CPUs keep the
+    // entire destination for a zero source, including the upper half in
+    // the 32-bit form. Check that behavior on both fills.
+    auto add = [&](const std::string &name, std::vector<u8> code, u64 rbx) {
+      tests.push_back({name, cat, std::move(code), {.rbx = rbx}, FL_ZF});
     };
     add("bsf eax,ebx lsb", {0x0F, 0xBC, 0xC3}, 1);
     add("bsf eax,ebx msb", {0x0F, 0xBC, 0xC3}, 0x80000000);
-    add("bsf eax,ebx zero", {0x0F, 0xBC, 0xC3}, 0, true);
+    add("bsf eax,ebx zero", {0x0F, 0xBC, 0xC3}, 0);
     add("bsf rax,rbx zero", {0x48, 0x0F, 0xBC, 0xC3}, 0);
     add("bsf ax,bx zero", {0x66, 0x0F, 0xBC, 0xC3}, 0xDEAD000000000000);
     add("bsf rax,rbx bit32", {0x48, 0x0F, 0xBC, 0xC3}, 0x0000000100000000);
@@ -484,10 +479,55 @@ void add_encoding_tests(std::vector<TestCase> &tests) {
 
     add("bsr eax,ebx lsb", {0x0F, 0xBD, 0xC3}, 1);
     add("bsr eax,ebx msb", {0x0F, 0xBD, 0xC3}, 0x80000000);
-    add("bsr eax,ebx zero", {0x0F, 0xBD, 0xC3}, 0, true);
+    add("bsr eax,ebx zero", {0x0F, 0xBD, 0xC3}, 0);
     add("bsr rax,rbx zero", {0x48, 0x0F, 0xBD, 0xC3}, 0);
     add("bsr rax,rbx bit63", {0x48, 0x0F, 0xBD, 0xC3}, 0x8000000000000000);
     add("bsr eax,ebx 0xFF", {0x0F, 0xBD, 0xC3}, 0xFF);
+
+    for (bool compat : {false, true}) {
+      for (u8 op : {0xBC, 0xBD}) {
+        for (int bits : {16, 32, 64}) {
+          if (compat && bits == 64) continue;
+          auto scan = [&](std::string label, std::vector<u8> code, ArchState s,
+                          int fault = -1, std::vector<u8> data = {}) {
+            if (bits == 16) code.insert(code.begin(), 0x66);
+            if (bits == 64) code.insert(code.begin(), 0x48);
+            if (fault == 6) code.insert(code.begin(), 0xF0);
+            auto name = std::format("{} {} mode{} {}", op == 0xBC ? "bsf" : "bsr",
+                                    bits, compat ? 32 : 64, label);
+            tests.push_back({.name = name, .category = cat, .code = std::move(code),
+                             .initial = s, .flags_mask = fault >= 0 ? FL_ALL : FL_ZF,
+                             .init_data = std::move(data), .expect_fault = fault >= 0,
+                             .expected_vector = fault, .compat_mode = compat, .enable_paging = true});
+          };
+          // Every possible index. Aliasing the inputs tests both the
+          // source read and the part of the old register that survives.
+          for (int i = 0; i < bits; i++)
+            scan(std::format("bit {}", i), {0x0F, op, 0xC0}, {.rax = 1ULL << i});
+          scan("zero", {0x0F, op, 0xC3}, {.rbx = 0});
+          scan("zero alias", {0x0F, op, 0xC0}, {.rax = bits == 64 ? 0 : ~0ULL << bits});
+
+          // The low and high set bits are in different bytes. Crossing
+          // the end of the mapping by just one byte must fault before
+          // either the destination or the flags change.
+          std::vector<u8> data(bits / 8 + 1);
+          data[1] = 4;
+          data.back() = 0x40;
+          std::vector<u8> mem = {0x0F, op, 0x07};
+          scan("misaligned", mem, {.rdi = DATA_ADDR + 1}, -1, data);
+          scan("zero memory", mem, {.rdi = DATA_ADDR});
+          u64 last = GUEST_MEM_SIZE - bits / 8;
+          scan("at page end", mem, {.rdi = last});
+          scan("crosses page", mem, {.rdi = last + 1}, 14);
+          scan("lock unmapped", mem, {.rdi = GUEST_MEM_SIZE}, 6);
+          if (!compat) {
+            constexpr u64 noncanonical = 1ULL << 56;
+            scan("noncanonical DS", mem, {.rdi = noncanonical}, 13);
+            scan("noncanonical SS", {0x0F, op, 0x45, 0}, {.rbp = noncanonical}, 12);
+          }
+        }
+      }
+    }
   }
 
   // =====================================================================
@@ -533,6 +573,22 @@ void add_encoding_tests(std::vector<TestCase> &tests) {
     tests.push_back({"bswap r8w (r16 undefined)", cat, {0x66, 0x41, 0x0F, 0xC8},
                       {.r8 = 0xFEDCBA9876543210}, FL_ALL});
     tests.back().code.insert(tests.back().code.end(), {0x66, 0x41, 0xB8, 0, 0}); // mov r8w,0
+
+    // REX.R has no effect on the register embedded in the opcode.
+    tests.push_back({"bswap edi REX.R", cat, {0x44, 0x0F, 0xCF}, {.rdi = 0x0123456789ABCDEF}});
+    tests.push_back({"bswap r9 REX.W overrides 66", cat, {0x66, 0x49, 0x0F, 0xC9},
+                     {.r9 = 0x0123456789ABCDEF}});
+    for (bool compat : {false, true}) {
+      tests.push_back({.name = compat ? "lock bswap compat" : "lock bswap long",
+                       .category = cat, .code = {0xF0, 0x0F, 0xC8},
+                       .expect_fault = true, .expected_vector = 6, .compat_mode = compat});
+      // Check the additional iced-x86 form BSWAP_R16 directly. The
+      // manuals leave only the low 16 bits of the result undefined.
+      tests.push_back({.name = compat ? "bswap ax compat" : "bswap ax long",
+                       .category = cat, .code = {0x66, 0x0F, 0xC8},
+                       .initial = {.rax = 0x0123456789ABCDEF}, .compat_mode = compat});
+      tests.back().undefined.gpr[0] = 0xFFFF;
+    }
   }
 
   // =====================================================================

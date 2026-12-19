@@ -908,6 +908,33 @@ function decode_mov_dr(pfx) = {
   (dr, unsigned(pfx.rex_b @ modrm[2..0]))
 }
 
+// BSF and BSR preserve the destination for a zero source (APM Vol.3
+// pp.123-124, SDM Vol.2A pp.3-107 and 3-109). Footnote 1 allows older
+// Intel processors to clear bits 63:32 for a 32-bit operand. Choose
+// between those two results with a single unspecified bit. The C++
+// backend chooses zero, preserving all 64 bits as on both test CPUs.
+val finish_bit_scan : forall 'os, 'os in {16, 32, 64}.
+  (implicit('os), GPRRef, bits('os), bit) -> unit
+function finish_bit_scan(os, reg, result, zf) = {
+  let old = GPR[reg.gpr_idx];
+  let kept = if os == 32 & vendor == Vendor_Intel then {
+    blend(old, zero_extend(old[31..0]), undefined)
+  } else {
+    old
+  };
+  v(reg) = result;
+  GPR[reg.gpr_idx] = blend(GPR[reg.gpr_idx], kept, zf);
+  ZF = zf;
+  // The APM leaves the other arithmetic flags undefined. The SDM
+  // specifies source parity for PF and clears the rest, with an
+  // exception for older CPUs (footnote 2). See SDM-28.
+  CF = undefined;
+  OF = undefined;
+  SF = undefined;
+  AF = undefined;
+  PF = undefined
+}
+
 val dispatch_2byte_gpr : (range(0, 255), Prefixes) -> unit
 function dispatch_2byte_gpr(op, pfx) = {
   // Descriptor-query/task-register instructions are not recognized in
@@ -2212,33 +2239,11 @@ function dispatch_2byte_gpr(op, pfx) = {
         PF = undefined
       } else {
         // BSF r16/r32/r64, r/m16/r/m32/r/m64
-        // ZF is set for a zero source and cleared otherwise.  The other
-        // flags are undefined: the SDM sets PF from the source's parity and
-        // clears CF, OF, SF and AF, but "On some older processors, the CF,
-        // OF, SF, AF, and PF flags are unmodified" (Vol.2A BSF p.3-107,
-        // footnote 2), and the APM marks all five U (Vol.3 BSF p.123).
-        // For a zero source "the destination operand is unmodified", but
-        // "on some older processors, use of a 32-bit operand size may clear
-        // the upper 32 bits of a 64-bit destination while leaving the lower
-        // 32 bits unmodified" (SDM, footnote 1); the APM "does not change
-        // the contents of the destination register".  So the register
-        // stays, except bits 63:32 after a 32-bit BSF, which are undefined.
-        // Linux's ffs(), fls() and fls64() (arch/x86/include/asm/bitops.h)
-        // preload -1 and rely only on the low 32 bits surviving.
         let src_val = v(os, src);
         let zf : bit = is_zero(src_val);
         let idx = ctz(src_val);
         let result : qword = to_bits_truncate(idx);
-        CF = undefined;
-        OF = undefined;
-        SF = undefined;
-        AF = undefined;
-        ZF = zf;
-        PF = undefined;
-        let old : qword = GPR[reg.gpr_idx];
-        let kept : qword = if os == 32 then (undefined : dword) @ old[31..0] else old;
-        v(reg) = result[(os - 1) .. 0];
-        GPR[reg.gpr_idx] = blend(GPR[reg.gpr_idx], kept, zf)
+        finish_bit_scan(reg, result[(os - 1) .. 0], zf)
       }
     },
 
@@ -2263,23 +2268,12 @@ function dispatch_2byte_gpr(op, pfx) = {
         PF = undefined
       } else {
         // BSR r16/r32/r64, r/m16/r/m32/r/m64
-        // The flag and destination rules of BSF above, in the same words
-        // (SDM Vol.2A BSR p.3-109 and its footnotes; APM Vol.3 BSR p.124).
         let src_val = v(os, src);
         let zf : bit = is_zero(src_val);
         // Sentinel bit 0 ensures bsr gets nonzero input; result ignored when zf=1
         let idx : range(0, 63) = bsr(zero_extend(src_val) | 0x0000000000000001);
         let result : qword = to_bits_truncate(idx);
-        CF = undefined;
-        OF = undefined;
-        SF = undefined;
-        AF = undefined;
-        ZF = zf;
-        PF = undefined;
-        let old : qword = GPR[reg.gpr_idx];
-        let kept : qword = if os == 32 then (undefined : dword) @ old[31..0] else old;
-        v(reg) = result[(os - 1) .. 0];
-        GPR[reg.gpr_idx] = blend(GPR[reg.gpr_idx], kept, zf)
+        finish_bit_scan(reg, result[(os - 1) .. 0], zf)
       }
     },
 

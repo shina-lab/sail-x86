@@ -147,7 +147,7 @@ val ctz : forall 'n, 0 < 'n & 'n <= 64. bits('n) -> range(0, 'n)
 function ctz(v) = popcount(~(v) & (v - 1))
 
 // BSR (bit scan reverse): index of highest set bit = width - 1 - clz(v).
-// Precondition: v != 0 (BSR is undefined for zero).
+// Precondition: v != 0. The BSR instruction inserts a sentinel bit.
 val bsr : forall 'n, 0 < 'n & 'n <= 64. bits('n) -> range(0, 'n - 1)
 function bsr(v) = {
   let x = clz(v);
