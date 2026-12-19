@@ -60,6 +60,9 @@ int main() {
   for (int i = 0; i < 6; ++i) {
     m.zSegCache.data[i].zseg_base = 0;
     m.zSegCache.data[i].zseg_limit = 0xFFFFFFFF;
+    m.zSegCache.data[i].zseg_present = 1;
+    m.zSegCache.data[i].zseg_s = 1;
+    m.zSegCache.data[i].zseg_type = i == x86::SEG_CS ? 0xb : 3;
   }
   // Port polling must not invent PIT time independently of TSC/LAPIC time.
   // Linux calibrates its LAPIC against PIT channel 2 through this port.

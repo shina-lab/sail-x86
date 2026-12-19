@@ -3438,6 +3438,7 @@ TEST(expand_down_segment_limits) {
         seg.zseg_base = 0x10000;
         seg.zseg_limit = 0x3FFF;
         seg.zseg_type = 6; // writable expand-down data
+        seg.zseg_present = 1;
         seg.zseg_s = 1;
         seg.zseg_db = wide;
         model.zGPR.data[3] = offset;
@@ -3537,6 +3538,8 @@ TEST(compat_seg_linear_wraps_at_32bit) {
   model.zSegCache.data[x86::SEG_GS].zseg_limit = 0xFFFFFFFF;
   model.zSegCache.data[x86::SEG_GS].zseg_db = 1;
   model.zSegCache.data[x86::SEG_GS].zseg_dpl = 3;
+  model.zSegCache.data[x86::SEG_GS].zseg_s = 1;
+  model.zSegCache.data[x86::SEG_GS].zseg_type = 3;
   model.zSegCache.data[x86::SEG_GS].zseg_present = 1;
   model.zsystem_state = x86::zSysRunning;
 
