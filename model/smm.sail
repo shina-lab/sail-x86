@@ -57,6 +57,24 @@ function smram_load32(offset) = phys_read(smram_state_addr(offset))
 val smram_load16 : bits(16) -> word
 function smram_load16(offset) = phys_read(smram_state_addr(offset))
 
+// Some saved descriptor state has no software-visible field in the
+// Intel state map (SDM Vol. 3C §34.4.1, pp. 34-6–8). In particular,
+// an SMI handler can replace the GDT. RSM must still recover the
+// interrupted CS attributes, FS/GS bases and privilege level.
+struct SmmDescriptorState = {
+  segments : vector(6, SegDescCache),
+  cpl : cpl_t,
+  gdt_limit : word,
+  idt_limit : word,
+  ldt_limit : dword,
+  ldt_valid : bool,
+  tss_base : qword,
+  tss_limit : dword,
+  tss_type : bits(4),
+}
+
+register smm_descriptors : SmmDescriptorState
+
 val deliver_smi : unit -> unit
 function deliver_smi() = {
   // Save general-purpose registers (Table 34-3, Intel 64 format)
@@ -105,11 +123,20 @@ function deliver_smi() = {
   smram_save32(0x7FC0, zero_extend(LDTR));
   smram_save32(0x7FC4, zero_extend(TR));
 
-  // Save GDTR/IDTR base (split: lower 32 at one offset, upper 32 at another)
+  smm_descriptors = struct {
+    segments = SegCache, cpl = cur_cpl,
+    gdt_limit = GDTR_limit, idt_limit = IDTR_limit,
+    ldt_limit = LDTR_limit, ldt_valid = LDTR_valid,
+    tss_base = TR_base, tss_limit = TR_limit, tss_type = TR_type,
+  };
+
+  // Save GDTR/IDTR/LDTR base (split: lower 32 at one offset, upper 32 at another)
   smram_save32(0x7E8C, GDTR_base[31..0]);
   smram_save32(0x7DD0, GDTR_base[63..32]);
   smram_save32(0x7E94, IDTR_base[31..0]);
   smram_save32(0x7DD8, IDTR_base[63..32]);
+  smram_save32(0x7E9C, LDTR_base[31..0]);
+  smram_save32(0x7DD4, LDTR_base[63..32]);
 
   // Save SMBASE (writable by SMI handler for relocation)
   smram_save32(0x7EF8, smbase);
@@ -132,7 +159,7 @@ function deliver_smi() = {
 
   // CR0: clear PE (0), EM (2), TS (3), PG (31)
   // SDM Table 34-4: "PE, EM, TS, and PG flags in CR0 are cleared"
-  CR0 = CR0 & ~(0x000000008000000B : qword);
+  CR0 = CR0 & ~(0x000000008000000D : qword);
 
   // CR4: cleared to zero
   CR4 = 0x0000000000000000;
@@ -154,6 +181,7 @@ function deliver_smi() = {
   SegCache[CS].seg_base = 0x00000000 @ smbase;
   SegCache[CS].seg_limit = 0xFFFFFFFF;
   SegCache[CS].seg_type = 0x3;
+  SegCache[CS].seg_dpl = 0;
   SegCache[CS].seg_s = 0b1;
   SegCache[CS].seg_present = 0b1;
   SegCache[CS].seg_db = 0b0;  // 16-bit default
@@ -169,6 +197,7 @@ function deliver_smi() = {
       SegCache[seg].seg_base = 0x0000000000000000;
       SegCache[seg].seg_limit = 0xFFFFFFFF;
       SegCache[seg].seg_type = 0x3;
+      SegCache[seg].seg_dpl = 0;
       SegCache[seg].seg_s = 0b1;
       SegCache[seg].seg_present = 0b1;
       SegCache[seg].seg_db = 0b0;
@@ -247,20 +276,28 @@ function exec_rsm() = {
   v(R14) = smram_load64(0x7F24);
   v(R15) = smram_load64(0x7F1C);
 
-  // Restore segment selectors
-  // SDM §34.3.2: "The RSM instruction restores the processor's context
-  // by loading the state save image from SMRAM back into the processor's
-  // registers."
-  // The hidden descriptor cache parts are also restored (saved/restored
-  // automatically per SDM §34.4.1 note 1).
-  load_segment_register(ES, smram_load32(0x7FA8)[15..0]);
-  load_segment_register(CS, smram_load32(0x7FAC)[15..0]);
-  load_segment_register(SS, smram_load32(0x7FB0)[15..0]);
-  load_segment_register(DS, smram_load32(0x7FB4)[15..0]);
-  load_segment_register(FS, smram_load32(0x7FB8)[15..0]);
-  load_segment_register(GS, smram_load32(0x7FBC)[15..0]);
+  // Reload the visible and hidden state separately. A normal segment
+  // load here would rebuild a real-mode base or walk the handler's GDT.
+  write_segreg(ES, smram_load16(0x7FA8));
+  write_segreg(CS, smram_load16(0x7FAC));
+  write_segreg(SS, smram_load16(0x7FB0));
+  write_segreg(DS, smram_load16(0x7FB4));
+  write_segreg(FS, smram_load16(0x7FB8));
+  write_segreg(GS, smram_load16(0x7FBC));
+  SegCache = smm_descriptors.segments;
+  cur_cpl = smm_descriptors.cpl;
 
-  // Restore GDTR/IDTR
+  LDTR = smram_load16(0x7FC0);
+  LDTR_base = smram_load32(0x7DD4) @ smram_load32(0x7E9C);
+  LDTR_limit = smm_descriptors.ldt_limit;
+  LDTR_valid = smm_descriptors.ldt_valid;
+  TR = smram_load16(0x7FC4);
+  TR_base = smm_descriptors.tss_base;
+  TR_limit = smm_descriptors.tss_limit;
+  TR_type = smm_descriptors.tss_type;
+
+  GDTR_limit = smm_descriptors.gdt_limit;
+  IDTR_limit = smm_descriptors.idt_limit;
   GDTR_base = (zero_extend(smram_load32(0x7DD0)) << 32)
               | zero_extend(smram_load32(0x7E8C));
   IDTR_base = (zero_extend(smram_load32(0x7DD8)) << 32)
@@ -279,7 +316,6 @@ function exec_rsm() = {
     cur_mode = RealMode
   };
 
-  cur_cpl = 0;  // Restored from segment selector RPL, but simplified here
   if cur_mode == Virtual8086Mode then {
     cur_cpl = 3;
     foreach (seg from 0 to 5) load_vm86_segment(seg, read_segreg(seg))

@@ -16,8 +16,7 @@ static const u64 SMBASE_DEFAULT = 0x30000;  // the reset value
 static const u64 CODE_ADDR = 0x10000;       // CS 1000H, offset 0
 
 // Real mode with 4 MiB of RAM.  The SMI handler runs in SMM's real-address
-// environment, and RSM's return to real mode reloads the segment bases from
-// the saved selectors.
+// environment. RSM restores the saved segment caches.
 static void init_model(x86::Model &model) {
   model.model_init();
   model.zinitializze_registers(UNIT);
@@ -187,6 +186,89 @@ TEST(smbase_relocation_moves_handler_and_save_area) {
   ASSERT_EQ(model.phys_mem.read32(NEW_SMBASE + 0x8000 + 0x7EF8), NEW_SMBASE);
 }
 
+TEST(smi_preserves_mp_and_clears_em) {
+  x86::Model model;
+  init_model(model);
+  model.zCR0 = 0x1e;  // ET, TS, EM, MP
+  model.zdeliver_smi(UNIT);
+  ASSERT_EQ(model.zCR0, 0x12UL);
+  ASSERT_EQ(model.phys_mem.read64(SMBASE_DEFAULT + 0xfff8), 0x1eUL);
+  model.model_fini();
+}
+
+TEST(rsm_restores_mode_and_hidden_descriptors) {
+  for (auto mode : {x86::zLongMode, x86::zCompatibilityMode, x86::zProtectedMode,
+                    x86::zRealMode}) {
+    x86::Model m;
+    init_model(m);
+    const bool ia32e = mode == x86::zLongMode || mode == x86::zCompatibilityMode;
+    const bool real = mode == x86::zRealMode;
+    m.zcur_mode = mode;
+    m.zcur_cpl = real ? 0 : 3;
+    m.zCR0 = real ? 0x10 : 0x80000011;
+    m.zCR4 = ia32e ? 0x20 : 0;
+    m.zEFER = ia32e ? 0x500 : 0;
+    m.zRIP = 0x1234;
+    // No descriptors in memory. RSM must restore the cached attributes,
+    // including a base unrelated to the selector and the interrupted CS.L.
+    m.zSegReg.data[x86::SEG_CS] = real ? 0x1000 : 0x23;
+    auto &cs = m.zSegCache.data[x86::SEG_CS];
+    cs.zseg_base = ia32e ? 0 : CODE_ADDR;
+    cs.zseg_dpl = m.zcur_cpl;
+    cs.zseg_l = mode == x86::zLongMode;
+    cs.zseg_db = !real && !cs.zseg_l;
+    auto &fs = m.zSegCache.data[x86::SEG_FS];
+    const u64 fsbase = ia32e ? 0x123456789abcULL : 0x60000;
+    fs.zseg_base = fsbase;
+    fs.zseg_limit = 0x76543;
+    fs.zseg_dpl = m.zcur_cpl;
+    m.zGDTR_limit = 0x234;
+    m.zIDTR_limit = 0x456;
+    m.zLDTR = 0x58;
+    m.zLDTR_base = ia32e ? 0x765432109abcULL : 0x32109abc;
+    m.zLDTR_limit = 0x123;
+    m.zLDTR_valid = true;
+    m.zTR = 0x48;
+    m.zTR_base = 0x6000;
+    m.zTR_limit = 0x77;
+    m.zTR_type = 0xb;
+    m.zdeliver_smi(UNIT);
+
+    // Use the handler's own tables before executing RSM.
+    m.zGDTR_limit = m.zIDTR_limit = 0;
+    m.zLDTR = m.zLDTR_base = m.zLDTR_limit = 0;
+    m.zLDTR_valid = false;
+    m.zTR = m.zTR_base = m.zTR_limit = m.zTR_type = 0;
+    static const u8 rsm[] = {0x0f, 0xaa};
+    m.phys_mem.write_bytes(SMBASE_DEFAULT + 0x8000, rsm, sizeof(rsm));
+    m.zstep(UNIT);
+    ASSERT_EQ(m.zfault_pending, false);
+    ASSERT_EQ(m.zin_smm, false);
+    ASSERT_EQ(m.zcur_mode, mode);
+    ASSERT_EQ(m.zcur_cpl, real ? 0L : 3L);
+    ASSERT_EQ(m.zRIP, 0x1234UL);
+    const auto &restored_cs = m.zSegCache.data[x86::SEG_CS];
+    ASSERT_EQ(restored_cs.zseg_base, ia32e ? 0UL : CODE_ADDR);
+    ASSERT_EQ(restored_cs.zseg_l, u64(mode == x86::zLongMode));
+    ASSERT_EQ(restored_cs.zseg_db, u64(!real && mode != x86::zLongMode));
+    const auto &restored_fs = m.zSegCache.data[x86::SEG_FS];
+    ASSERT_EQ(restored_fs.zseg_base, fsbase);
+    ASSERT_EQ(restored_fs.zseg_limit, 0x76543UL);
+    ASSERT_EQ(restored_fs.zseg_dpl, real ? 0L : 3L);
+    ASSERT_EQ(m.zGDTR_limit, 0x234UL);
+    ASSERT_EQ(m.zIDTR_limit, 0x456UL);
+    ASSERT_EQ(m.zLDTR, 0x58UL);
+    ASSERT_EQ(m.zLDTR_base, ia32e ? 0x765432109abcULL : 0x32109abcULL);
+    ASSERT_EQ(m.zLDTR_limit, 0x123UL);
+    ASSERT_EQ(m.zLDTR_valid, true);
+    ASSERT_EQ(m.zTR, 0x48UL);
+    ASSERT_EQ(m.zTR_base, 0x6000UL);
+    ASSERT_EQ(m.zTR_limit, 0x77UL);
+    ASSERT_EQ(m.zTR_type, 0xbUL);
+    m.model_fini();
+  }
+}
+
 TEST(rsm_restores_virtual_8086_context) {
   x86::Model model;
   init_model(model);
@@ -234,6 +316,8 @@ int main() {
   printf("SMM tests:\n");
   run_test_smi_saves_state_at_smbase_plus_8000h();
   run_test_smbase_relocation_moves_handler_and_save_area();
+  run_test_smi_preserves_mp_and_clears_em();
+  run_test_rsm_restores_mode_and_hidden_descriptors();
   run_test_rsm_restores_virtual_8086_context();
   printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
   return tests_failed ? 1 : 0;
