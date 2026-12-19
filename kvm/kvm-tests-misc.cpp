@@ -219,7 +219,7 @@ static void add_cmpxchg_tests(std::vector<TestCase> &tests) {
       for (int mismatch : {0, 1, 2}) {
         ArchState s = init;
         if (mismatch == 1) s.rax ^= 1;
-        if (mismatch == 2) s.rdx ^= 1;
+        if (mismatch == 2) s.rdx ^= wide ? 1ULL << 32 : 1;
         auto name = std::format("{} mismatch={}", op, mismatch);
         add(name, code, s, -1, data);
         for (u8 prefix : {0x66, 0xF0}) {
@@ -289,6 +289,58 @@ static void add_crc32_operands(std::vector<TestCase> &tests) {
     add("crc32 eax,ecx OSFXSR=0", {0xF2, 0x0F, 0x38, 0xF1, 0xC1}, {.rax = acc, .rcx = src});
     tests.back().cr4_override = guest_cr4() & ~CR4_OSFXSR;
   }
+}
+
+static void add_cmps_tests(std::vector<TestCase> &tests) {
+  const std::string category = "CMPS operands";
+  for (bool compat : {false, true}) {
+    for (int bytes : {1, 2, 4, 8}) {
+      if (compat && bytes == 8) continue;
+      for (u8 prefix : {0, 0xF2, 0xF3}) {
+        for (bool down : {false, true}) {
+          TestCase t;
+          t.category = category;
+          t.name = std::format("{} {:02x} cmps{} DF={}", compat ? 32 : 64,
+                               prefix, 8 * bytes, down);
+          t.compat_mode = compat;
+          if (prefix) {
+            t.code.push_back(prefix);
+            t.initial.rcx = 3;
+          }
+          if (bytes == 2) t.code.push_back(0x66);
+          if (bytes == 8) t.code.push_back(0x48);
+          t.code.push_back(bytes == 1 ? 0xA6 : 0xA7);
+          int start = down ? 2 * bytes : 0;
+          if (down) t.initial.rflags |= FL_DF;
+          t.initial.rsi = DATA_ADDR + start;
+          t.initial.rdi = DATA_ADDR + 32 + start;
+          // REPE sees equal, then unequal. REPNE sees the reverse.
+          // Subtract one from the most negative signed value, with
+          // the differing sign bit at the selected width.
+          t.init_data.resize(64);
+          int unequal = prefix == 0xF3 ? bytes : start;
+          t.init_data[unequal + bytes - 1] = 0x80;
+          t.init_data[32 + unequal] = 1;
+          tests.push_back(std::move(t));
+        }
+      }
+    }
+    tests.push_back({.name = std::format("{} lock cmpsb", compat ? 32 : 64),
+                     .category = category, .code = {0xF0, 0xA6}, .expect_fault = true,
+                     .expected_vector = 6, .compat_mode = compat});
+  }
+  // WRFSBASE RBX changes only the SI source. Both addresses would
+  // read equal bytes if the override affected neither or both.
+  if (host_has(feature::FSGSBASE))
+    tests.push_back({.name = "FS cmpsb", .category = category,
+                     .code = {0xF3, 0x48, 0x0F, 0xAE, 0xD3, 0x64, 0xA6},
+                     .initial = {.rbx = 1, .rsi = DATA_ADDR, .rdi = DATA_ADDR},
+                     .init_data = {0x7F, 0x80}});
+  // With a 16-bit address size CX is zero even though ECX is nonzero.
+  tests.push_back({.name = "compat addr16 repe cmpsw zero", .category = category,
+                   .code = {0x67, 0x66, 0xF3, 0xA7},
+                   .initial = {.rcx = 0x10000, .rsi = 0x12340100, .rdi = 0x56780200},
+                   .compat_mode = true, .enable_paging = true});
 }
 
 // Faults after a successful REPE/REPNE comparison leave the indices
@@ -378,6 +430,7 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
   add_compare_tests(tests);
   add_cmpccxadd_tests(tests);
   add_cmpxchg_tests(tests);
+  add_cmps_tests(tests);
   add_string_fault_tests(tests);
   add_rep_addr32_fault_tests(tests);
   std::string cat;
