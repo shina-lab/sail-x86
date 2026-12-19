@@ -1743,6 +1743,10 @@ struct Suite {
 
 Suite build_suite() {
   Suite s;
+  // A full build constructs about 400,000 template inputs before the
+  // variants. Avoid repeatedly moving their large register images.
+  // This is only a capacity hint. Small template runs grow on demand.
+  if (g_templates.empty()) s.tests.reserve(512 * 1024);
   // Rebuild the inputs rather than replacing zero-valued fields afterward:
   // a test may deliberately supply zero as an operand or an exception trigger.
   for (u64 fill : {u64(0), ~u64(0)}) {

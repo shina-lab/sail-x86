@@ -149,6 +149,7 @@ The suite grew between revisions. These are individual measurements.
 | `3a9d2486` | 1,057/1,089 | 300.81 | 1,164/1,164 | 129.63 | 854,886 / 944,011 |
 | `1f7fd3ba` | interrupted | — | 1,279/1,279 | 97.02 | — / 1,010,771 |
 | `921ed118` | 686/686 | 51.37 | 724/724 | 32.37 | 943,962 / 1,042,651 |
+| `a7467429` | 691/691 | 41.74 | 729/729 | 31.84 | 945,451 / 1,044,056 |
 
 At `3a9d2486` all 32 AMD KVM shards of the separate 16-bit runner
 hit their 300-second timeout. Only 24,704 passes were recorded.
@@ -180,6 +181,20 @@ independent negative control, disabling AVX512F in Sail alone in
 
 The 16-bit KVM tests at `921ed118` passed 34,836 on AMD and 34,936 on
 Intel. The model-only suite passed 34,936 cases on each machine.
+
+At `a7467429` both listings again matched the registration and child
+totals (1,040 and 1,119 slices respectively). The separate KVM suites
+passed 35,012 on AMD and 35,112 on Intel. The model passed 35,112
+cases on each host.
+
+For a capacity experiment, the full input vector at this revision
+held 391,828 AMD or 428,680 Intel template cases before generating
+variants. Reserving space for 524,288 cases reduced AMD registration
+time from 10.32 and 10.92 seconds to 5.89 and 7.04 in an A-B-B-A run.
+Peak RSS fell from 2.44 to 1.98 GiB. The AMD listing was byte-identical.
+Running the same 17 variant categories alone with 128 jobs took
+25.11 seconds before and 18.27 after. All 553,623 comparisons passed
+in both runs. The capacity hint does not limit the number of inputs.
 
 ## Undefined outputs
 
