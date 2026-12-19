@@ -71,6 +71,27 @@ enabled.
   IRETD encountered #SS on the frame before reaching the intended
   #PF on the descriptor write. The fixture in `a8d1acf` gives SS a
   readable data descriptor and keeps the original #PF and state checks.
+* At `6d14748`, the harness also reset and compared the entire final
+  page in every test. All 485,990 AMD and 512,308 Intel inputs passed,
+  including 1,944 x87 operand tests, 156 GFNI page tests, 60
+  VPSHUFBITQMB page tests and 96 VPMADD page tests on each host.
+  A new real-mode INVPCID test used a zero-length DS and faulted with
+  #GP. The 16-bit fixture in `35c9056` sets up the segment caches.
+  A compiler warning also exposed a real-mode x87 test that lacked a
+  call in the test driver. It now runs in `system_basic`.
+* At `210dbf3`, 488,354 AMD and 514,616 Intel inputs passed, including
+  768 LAR/LSL, 444 MASKMOV, 160 x87 image, 24 m80 address and 166
+  invalidation inputs per host. Two system tests failed on both hosts.
+  An INVLPG variant overwrote the disabled INVPCID cases, corrected
+  in `d6d17b0`. With A20 disabled the RDTSCP test executed ADD at
+  zero instead of RDTSCP at 1 MiB. The fixture in `6a8f104` enables
+  A20 and also checks the instruction length.
+
+The per-template variant generator can select a different starting
+instruction from the whole suite. For one such divergence, see the
+[MMX exception reproducer](review-minmax.md#separate-discrepancy-in-the-mmx-template).
+The [MONITOR tests](review-load.md#monitor) also record a difference
+between the default KVM behavior and the disabled feature in Sail.
 
 ## Independent properties
 

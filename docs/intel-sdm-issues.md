@@ -2151,6 +2151,8 @@ The [Streaming moves tests](../kvm/kvm-tests-avx-mov.cpp) execute
 `C5 FD E7 17` and `C5 FD 2B 17` on both CPUs. Each stores 32 bytes
 from YMM2 at a 32-byte aligned address. Adding one to that address
 raises #GP(0). The reserved vvvv check applies at either length.
+On p. 4-88 the EVEX.256 VMOVNTDQ description calls the source ZMM1.
+The operand column gives the correct width, YMM1.
 
 <a name="sdm-151"></a>
 
