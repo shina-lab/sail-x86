@@ -201,6 +201,8 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill) {
   m.model_init();
   m.zinitializze_registers(UNIT);
   x86::enable_all_features(m);
+  // A fault on a near CALL target leaves a stack write only on Intel.
+  m.zvendor = __builtin_cpu_is("amd") ? x86::zVendor_AMD : x86::zVendor_Intel;
   m.zsystem_mode = true;
   m.za20_enabled = true;
   m.zsystem_state = x86::zSysRunning;
@@ -631,6 +633,34 @@ static std::vector<Test> tests(bool model_only) {
   ts.back().patches.push_back({0x20410, {0xcc}});
   ts.push_back({"far call/return", {0x9a,0x00,0x04,0x01,0x20}});
   ts.back().patches.push_back({0x20410, {0xcb}});
+  for (bool vm86 : {true, false}) {
+    auto add_call = [&](std::string name, Bytes code, unsigned vector = 3) -> Test & {
+      Test t{(vm86 ? "vm86 " : "protected16 ") + name, std::move(code)};
+      if (!vm86) {
+        t.flags &= ~VM_FLAG;
+        t.vm86_frame = false;
+      }
+      t.vector = vector;
+      // Terminate at the out-of-range destination if the branch
+      // erroneously succeeds. The saved IP will identify the failure.
+      if (vector == 13) t.patches.push_back({VM_CODE + 0x10000, {0xcc}});
+      ts.push_back(std::move(t));
+      return ts.back();
+    };
+    u8 sel = vm86 ? 0 : 0x23;
+    u8 high = vm86 ? 0x20 : 0;
+    add_call("call rel32 past CS", {0x66,0xe8,0xfa,0xfe,0,0}, 13);
+    add_call("call eax past CS", {0x66,0xb8,0,0,1,0, 0x66,0xff,0xd0}, 13);
+    add_call("call far past CS", {0x66,0x9a,0,0,1,0,sel,high}, 13);
+    add_call("call rel32 beyond SS", {0x66,0xe8,0,0,0,0}, 12).sp = 0x12340002;
+    // The 32-bit far frame uses a padded CS and a dword EIP. With
+    // SP=6 the CS push succeeds and the EIP write straddles FFFFh.
+    for (u8 room : {6, 8}) {
+      auto &t = add_call("call far ptr16:32 room=" + std::to_string(room),
+                         {0x66,0x9a,8,1,0,0,sel,high}, room == 8 ? 3 : 12);
+      t.sp = 0x12340000 + room;
+    }
+  }
   ts.push_back({"IRET in vm86", {0x68,0x02,0x02, 0x68,0x01,0x20, 0x68,0,4, 0xcf}});
   ts.back().patches.push_back({0x20410, {0xcc}});
   ts.push_back({"IRETD in vm86", {0x66,0x68,2,2,0,0, 0x66,0x68,1,0x20,0,0,

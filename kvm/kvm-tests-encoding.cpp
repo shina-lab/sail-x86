@@ -123,7 +123,126 @@ static void add_bit_string_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// A CALL saves the address after the whole instruction. When the target
+// is unmapped the fetch faults there, after the return address is saved.
+static void add_call_tests(std::vector<TestCase> &tests) {
+  using Bytes = std::vector<u8>;
+  auto check = [&](bool compat, std::string name, Bytes code, ArchState input = {},
+                   int fault = -1, Bytes data = {}) {
+    tests.push_back({.name = (compat ? "compat " : "long ") + name, .category = "CALL transfers",
+                     .code = std::move(code), .initial = input, .init_data = std::move(data),
+                     .expect_fault = fault >= 0, .expected_vector = fault,
+                     .compat_mode = compat, .enable_paging = true});
+  };
+
+  for (bool compat : {true, false}) {
+    check(compat, "call rel32", {0xE8, 0, 0, 0, 0});
+    check(compat, "call register", {0xFF, 0xD0}, {.rax = CODE_ADDR + 2});
+    check(compat, "call [rDI]", {0xFF, 0x17}, {.rdi = DATA_ADDR}, -1, {2, 0, 1, 0});
+    check(compat, "call [rSP] before push", {0x68, 8, 0, 1, 0, 0xFF, 0x14, 0x24});
+    check(compat, "call [unmapped] before push", {0xFF, 0x17},
+          {.rdi = GUEST_MEM_SIZE, .rsp = 8}, 14);
+    check(compat, "call far [unmapped]", {0xFF, 0x1F}, {.rdi = GUEST_MEM_SIZE}, 14);
+    check(compat, "call far with mod=11", {0xFF, 0xD8}, {}, 6);
+    check(compat, "lock call rel32", {0xF0, 0xE8, 0, 0, 0, 0}, {}, 6);
+    check(compat, "lock call [rDI]", {0xF0, 0xFF, 0x17}, {}, 6);
+    check(compat, "lock call far [rDI]", {0xF0, 0xFF, 0x1F}, {}, 6);
+    for (u8 cs : {8, 0x48})
+      check(compat, std::format("call m16:32 to {:#x}", cs), {0xFF, 0x1F},
+            {.rdi = DATA_ADDR}, -1, {2, 0, 1, 0, cs, 0});
+
+    // In 64-bit mode Intel ignores 66 on near branches. AMD uses a
+    // 16-bit target, which is below the first mapped page.
+    int fault = compat || amd_host() ? 14 : -1;
+    check(compat, "66 call register", {0x66, 0xFF, 0xD0}, {.rax = CODE_ADDR + 3}, fault);
+    check(compat, "66 call [rDI]", {0x66, 0xFF, 0x17}, {.rdi = DATA_ADDR}, fault, {3, 0, 1, 0});
+    check(compat, "66 call rel", {0x66, 0xE8, 0, 0, 0, 0}, {}, fault);
+    check(compat, "call m16:16", {0x66, 0xFF, 0x1F}, {.rdi = DATA_ADDR}, 14, {3, 0, 8, 0});
+  }
+  check(false, "66 rex.w call register", {0x66, 0x48, 0xFF, 0xD0}, {.rax = CODE_ADDR + 4});
+  check(true, "call ptr16:16", {0x66, 0x9A, 6, 0, 0x48, 0}, {}, 14);
+  check(true, "lock call ptr16:32", {0xF0, 0x9A, 8, 0, 1, 0, 0x48, 0}, {}, 6);
+  check(false, "call ptr16:32", {0x9A, 7, 0, 1, 0, 0x48, 0}, {}, 6);
+  check(false, "rex.w call far [rdi]", {0x48, 0xFF, 0x1F}, {.rdi = DATA_ADDR},
+        -1, amd_host() ? Bytes{3, 0, 1, 0, 8, 0} : Bytes{3, 0, 1, 0, 0, 0, 0, 0, 8, 0});
+  check(false, "rex.w call far into compat", {0x48, 0xFF, 0x1F}, {.rdi = DATA_ADDR},
+        -1, {3, 0, 1, 0, 0x48, 0, 0, 0, 0x48, 0});
+
+  // Replace GDT entry 7 with a descriptor for just this case. Code at
+  // CODE_ADDR+0x20 and +0x21 is mapped, so only segmentation can reject it.
+  auto segment = [&](std::string name, u64 desc, Bytes insn, int fault, ArchState s = {}) {
+    s.rax = u32(desc);
+    s.rdx = desc >> 32;
+    s.rdi = GDT_ADDR + 0x38;
+    Bytes code = {0x89, 0x07, 0x89, 0x57, 4}; // mov [edi],eax and mov [edi+4],edx
+    code.insert(code.end(), insn.begin(), insn.end());
+    code.resize(0x22, 0xF4);
+    check(true, std::move(name), code, s, fault);
+  };
+  constexpr u64 cs = 0x00419B0000000020; // 32-bit code, limit 0x10020
+  for (bool beyond : {false, true}) {
+    u8 offset = beyond ? 0x21 : 0x20;
+    int gp = beyond ? 13 : -1;
+    for (u8 op : {0x9A, 0xEA}) {
+      segment(std::format("{:x} far offset {:#x}", op, offset), cs, {op, offset, 0, 1, 0, 0x38, 0}, gp);
+      if (!beyond)
+        segment(std::format("{:x} D=L=1", op), 0x00EF9B000000FFFF, {op, 0x20, 0, 1, 0, 0x38, 0}, 13);
+    }
+    for (Bytes op : {Bytes{0xE8, u8(offset - 17), 0, 0, 0}, Bytes{0xFF, 0xD1}, Bytes{0xFF, 0xE1}}) {
+      Bytes code = {0xEA, 12, 0, 1, 0, 0x38, 0};
+      code.insert(code.end(), op.begin(), op.end());
+      ArchState s;
+      if (op[0] == 0xFF) s.rcx = CODE_ADDR + offset;
+      segment(std::format("near {:x}{:x} offset {:#x}", op[0], op[1], offset), cs, code, gp, s);
+    }
+    // Install a writable data segment as SS. A push must fit completely.
+    u64 ss = 0x004193000000FFFF - beyond; // limit 0x1FFFF or 0x1FFFE
+    segment(std::format("near SS limit {:#x}", ss & 0xFFFF), ss,
+            {0x8E, 0xD1, 0xE8, 0, 0, 0, 0}, beyond ? 12 : -1, {.rcx = 0x38});
+    segment(std::format("far SS limit {:#x}", ss & 0xFFFF), ss,
+            {0x8E, 0xD1, 0x9A, 0x20, 0, 1, 0, 0x48, 0}, beyond ? 12 : -1, {.rcx = 0x38});
+  }
+  segment("near invalid target and unmapped stack", cs,
+          {0xEA, 12, 0, 1, 0, 0x38, 0, 0xE8, 0x10, 0, 0, 0}, 14, {.rsp = 8});
+  segment("far invalid target and unmapped stack", cs,
+          {0x9A, 0x21, 0, 1, 0, 0x38, 0}, 14, {.rsp = 8});
+  segment("near stack segment wraps to 32 bits", 0xFFCF93FFF000FFFF,
+          {0x8E, 0xD1, 0xE8, 0, 0, 0, 0}, -1, {.rcx = 0x38, .rsp = STACK_TOP + 0x1000});
+  // An expand-down SS admits the selector write at 0x1FFFC but
+  // excludes the return address at 0x1FFF8.
+  segment("far second push #SS", 0x004197000000FFFB,
+          {0x8E, 0xD1, 0x9A, 0x20, 0, 1, 0, 0x48, 0}, 12, {.rcx = 0x38});
+  // Both slots unmapped. CR2 distinguishes a single combined write
+  // at address zero from a fault on the CS slot at address 8, 4 or 2.
+  check(false, "far push 64-bit unmapped", {0x48, 0xFF, 0x1F}, {.rdi = DATA_ADDR, .rsp = 16}, 14,
+        amd_host() ? Bytes{3, 0, 1, 0, 8, 0} : Bytes{3, 0, 1, 0, 0, 0, 0, 0, 8, 0});
+  check(false, "far push 32-bit unmapped", {0xFF, 0x1F},
+        {.rdi = DATA_ADDR, .rsp = 8}, 14, {2, 0, 1, 0, 8, 0});
+  check(false, "far push 16-bit unmapped", {0x66, 0xFF, 0x1F},
+        {.rdi = DATA_ADDR, .rsp = 4}, 14, {3, 0, 8, 0});
+  // Intel reads the high dword of the pointer but must discard it
+  // before checking the compatibility target. AMD reads only m16:32.
+  for (u8 op : {0x1F, 0x2F})
+    check(false, std::format("noncanonical compat target {:x}", op), {0x48, 0xFF, op},
+          {.rdi = DATA_ADDR}, -1, {3, 0, 1, 0, 0x48, 0, 1, 0, 0x48, 0});
+
+  // Switch to a 16-bit code segment based at CODE_ADDR. A small
+  // offset now reaches mapped memory even after 16-bit truncation.
+  auto test16 = [&](std::string name, Bytes insn, ArchState s = {}) {
+    Bytes code = {0xEA, 12, 0, 0, 0, 0x38, 0};
+    code.insert(code.end(), insn.begin(), insn.end());
+    segment("16-bit CS " + name, 0x00009B010000FFFF, code, -1, s);
+  };
+  test16("call rel16", {0xE8, 0x11, 0});
+  test16("call cx", {0xFF, 0xD1}, {.rcx = 0x12340020});
+  test16("call ptr16:16", {0x9A, 0x20, 0, 0x38, 0});
+  test16("call rel32", {0x66, 0xE8, 0x0E, 0, 0, 0});
+  test16("call ecx", {0x66, 0xFF, 0xD1}, {.rcx = 0x20});
+  test16("call ptr16:32", {0x66, 0x9A, 0x20, 0, 0, 0, 0x38, 0});
+}
+
 void add_encoding_tests(std::vector<TestCase> &tests) {
+  add_call_tests(tests);
   std::string cat;
   add_bit_string_tests(tests);
 
