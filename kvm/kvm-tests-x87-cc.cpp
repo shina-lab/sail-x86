@@ -305,6 +305,74 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
     check("fist m16", 0xDF, 2, 0x037E, false);
   }
 
+  // Exercise zero, infinity, finite and exceptional inputs. Keep
+  // finite FYL2XP1 inputs within both documented domains.
+  for (bool compat : {false, true}) {
+    for (u16 cw : {0x037F, 0x037B, 0x037E}) {
+      auto check = [&](const char *op, u8 byte, F80 x, F80 y) {
+        auto name = std::format("{} {} cw={:04x} x={:04x}:{:016x} y={:04x}",
+                                compat ? 32 : 64, op, cw, x.se, x.m, y.se);
+        auto tc = x87_case("x87 components", name, x87_image(cw, 0x4700, {x, y}), {0xD9, byte});
+        tc.compat_mode = compat;
+        tests.push_back(std::move(tc));
+      };
+      const F80 inf = {INT_BIT, 0x7FFF}, nan = {INT_BIT | 1, 0x7FFF};
+      for (auto x : {f80(0.0L), f80(-0.0L), f80(-0.25L), f80(0.25L), nan, inf, F80{1, 0}}) {
+        check("fxtract", 0xF4, x, five);
+        check("ftst", 0xE4, x, five);
+        if (x.se != 0x7FFF || x.m != INT_BIT) {
+          check("fyl2xp1", 0xF9, x, five);
+          check("fyl2xp1", 0xF9, x, inf);
+        }
+        check("fyl2x", 0xF1, x, five);
+        check("fyl2x", 0xF1, x, f80(0.0L));
+        check("fyl2x", 0xF1, x, inf);
+      }
+      check("fyl2x", 0xF1, f80(1.0L), inf);
+      check("fyl2x", 0xF1, f80(2.0L), f80(-3.0L));
+    }
+  }
+
+  // FSTCW, FSTSW and FSTENV are FWAIT followed by the no-wait
+  // encoding. With ZE pending, the wait must fault at its own RIP.
+  for (bool compat : {false, true}) {
+    for (bool wait : {false, true}) {
+      for (bool pending : {false, true}) {
+        auto check = [&](const char *what, std::vector<u8> code, bool env = false) {
+          bool o16 = code[0] == 0x66;
+          if (wait) code.insert(code.begin(), 0x9B);
+          auto name = std::format("{} f{}{} pending={}", compat ? 32 : 64,
+                                  wait ? "" : "n", what, pending);
+          auto image = x87_image(0x037B, pending ? 0x4704 : 0x4700, {five, seven});
+          auto tc = x87_case("x87 control stores", name, image, code, false);
+          tc.compat_mode = compat;
+          memset(tc.init_data.data(), 0xA5, 32);
+          if (pending) {
+            // Enable native delivery. Otherwise FWAIT with ES set
+            // invokes the external FERR#/IGNNE# protocol.
+            tc.initial.rcx = 0x80000031;
+            tc.enable_paging = true;
+            // MOV CR0 leaves arithmetic flags undefined. Restore the
+            // input flags before FRSTOR so every flag is compared.
+            tc.code.insert(tc.code.begin(), {0x9C, 0x0F, 0x22, 0xC1, 0x9D});
+          }
+          if (pending && wait) {
+            tc.expect_fault = true;
+            tc.expected_vector = 16;
+          } else if (env) {
+            x87_env_undefined(tc, 0, 0, o16);
+          }
+          tests.push_back(std::move(tc));
+        };
+        check("stcw", {0xD9, 0x3F});
+        check("stsw m16", {0xDD, 0x3F});
+        check("stsw ax", {0xDF, 0xE0});
+        check("stenv m14", {0x66, 0xD9, 0x37}, true);
+        check("stenv m28", {0xD9, 0x37}, true);
+      }
+    }
+  }
+
   // Even an exact subnormal result raises unmasked underflow on
   // FST(P). Check the destination and whether FSTP advances TOP.
   for (bool dbl : {false, true}) {
