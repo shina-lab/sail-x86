@@ -365,6 +365,56 @@ TEST(packed_multiply_controls) {
   m.model_fini();
 }
 
+// SDM Vol. 2C pp. 5-433–434. Most AVX-512 hosts lack VP2INTERSECT.
+// Exercise both encodings of each mask pair even on those hosts.
+TEST(vp2intersect) {
+  x86::Model m;
+  init_model(m);
+  m.zCR4 |= 1ULL << 18;
+  m.zXCR0 = 0xe7;
+  for (int width : {4, 8}) for (int ll = 0; ll <= 2; ll++) {
+    const int vl = 16 << ll, n = vl / width;
+    u8 a[64]{}, b[64]{};
+    for (int i = 0; i < n; i++) {
+      // Duplicate matches in a, one match in b. For qwords only
+      // the high halves distinguish the values.
+      a[width * i + width - 1] = i == n - 1 ? 1 : i + 1;
+      b[width * i + width - 1] = i == 0 ? 1 : 0xff;
+    }
+    x86::bytes_to_bits(&m.zZMM.data[1], a, 64, 512);
+    x86::bytes_to_bits(&m.zZMM.data[2], b, 64, 512);
+    for (int reg = 0; reg < 8; reg++) for (int kind : {0, 1, 2}) {
+      bool mem = kind != 0, bcst = kind == 2;
+      int bytes = bcst ? width : vl;
+      u8 code[] = {0x62, 0xf2, u8(width == 8 ? 0xf7 : 0x77),
+                   u8(8 | (ll << 5) | (bcst ? 0x10 : 0)), 0x68,
+                   u8((reg << 3) | (mem ? 0x47 : 0xc2)), 1};
+      // [rdi + disp8 * tuple size], ending exactly at a page boundary.
+      m.zGPR.data[7] = 0x400000 - 2 * bytes;
+      m.phys_mem.write_bytes(0x400000 - bytes, b, bytes);
+      for (int i = 0; i < 8; i++) m.zKREG.data[i] = ~u64(i);
+      ASSERT_EQ(run_code(m, 0x100000, code, sizeof(code) - !mem, 1), RUN_OK);
+      u64 even = 1 | (1ULL << (n - 1)), odd = bcst ? (1ULL << n) - 1 : 1;
+      for (int i = 0; i < 8; i++) {
+        u64 expected = i == (reg & ~1) ? even : i == (reg | 1) ? odd : ~u64(i);
+        ASSERT_EQ(m.zKREG.data[i], expected);
+      }
+      if (!mem) continue;
+      m.zGPR.data[7]++;
+      for (int i = 0; i < 8; i++) m.zKREG.data[i] = ~u64(i);
+      ASSERT_EQ(run_code(m, 0x100000, code, sizeof(code), 1), RUN_FAULTED);
+      ASSERT_EQ(m.zfault_vector, 14);
+      for (int i = 0; i < 8; i++) ASSERT_EQ(m.zKREG.data[i], ~u64(i));
+    }
+  }
+  for (u8 control : {0x49, 0xc8, 0x48}) {
+    m.zhas_avx512_vp2intersect = control != 0x48;
+    u8 code[] = {0x62, 0xf2, 0x77, control, 0x68, 0xc2};
+    ASSERT_EQ(run_code(m, 0x100000, code, sizeof(code), 1), RUN_FAULTED);
+    ASSERT_EQ(m.zfault_vector, 6);
+  }
+}
+
 TEST(simd_unmasked_exceptions) {
   x86::Model model;
   init_model(model);
@@ -5232,6 +5282,7 @@ int main() {
   run_test_bf16_dot_product_status();
   run_test_simd_compare_host_daz();
   run_test_packed_multiply_controls();
+  run_test_vp2intersect();
   run_test_simd_unmasked_exceptions();
   run_test_fp16_conversion_status();
   run_test_fp16_add_compare();

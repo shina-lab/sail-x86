@@ -322,6 +322,84 @@ static void add_broadcast_forms(std::vector<TestCase> &tests) {
       }
     }
 
+    // SDM Vol. 2C pp. 5-451–455. These opcodes require a register
+    // regardless of the mask and never access the memory operand.
+    for (int ll : {0, 1, 2}) {
+      for (u8 op : {0x7a,0x7b,0x7c}) for (bool w : {false, true}) {
+        if (w && op != 0x7c) continue;
+        Evex e{.mm = 2, .pp = 1, .W = w, .LL = ll, .rm = 2, .opcode = op};
+        auto label = std::format("{} vpbroadcast {:02x} W{} {}", mode, op, int(w), 128 << ll);
+        for (int kind : {0, 1, 2}) {
+          e.aaa = kind ? 1 : 0;
+          e.z = kind == 2;
+          auto &tc = emit(label + (kind == 0 ? " reg" : kind == 1 ? " merge" : " zero"),
+                          e.encode_rr(), 0);
+          // W1 on 7C is a dword broadcast in compatibility mode.
+          tc.initial.rdx = 0x936aef345b80c1fdULL;
+          tc.initial.kregs[1] = 0xb496a55a8181a55aULL;
+        }
+        emit(label + " reserved memory", e.encode_rm_mem(), 0, 6).initial.rdi = GUEST_MEM_SIZE;
+        e.vvvv = 1;
+        emit(label + " reserved vvvv", e.encode_rr(), 0, 6);
+      }
+      for (bool w : {false, true}) {
+        Evex e{.mm = 2, .pp = 2, .W = w, .LL = ll, .opcode = u8(w ? 0x2a : 0x3a)};
+        auto label = std::format("{} vpbroadcast{} {}", mode, w ? "mb2q" : "mw2d", 128 << ll);
+        for (int k : {0, 7}) {
+          e.rm = k;
+          auto &tc = emit(std::format("{} k{}", label, k), e.encode_rr(), 0);
+          tc.initial.kregs[k] = 0x8291fe321345ca97ULL;
+        }
+        emit(label + " reserved memory", e.encode_rm_mem(), 0, 6).initial.rdi = GUEST_MEM_SIZE;
+        e.aaa = 1;
+        emit(label + " reserved aaa", e.encode_rr(), 0, 6);
+        e.aaa = 0;
+        e.z = true;
+        emit(label + " reserved z", e.encode_rr(), 0, 6);
+        e.z = false;
+        e.vvvv = 1;
+        emit(label + " reserved vvvv", e.encode_rr(), 0, 6);
+      }
+    }
+
+    if (host_has(feature::AVX2)) for (bool l : {false, true}) {
+      for (u8 op : {0x78,0x79,0x58,0x59,0x5a}) {
+        int bytes = op >= 0x78 ? 1 << (op - 0x78) : 4 << (op - 0x58);
+        Vex v{.mm = 2, .pp = 1, .L = l, .rm = 2, .opcode = op};
+        auto name = std::format("{} VEX.{} integer broadcast m{}", mode, l ? 256 : 128, bytes * 8);
+        if (!l && op == 0x5a) {
+          emit(name + " short VL", v.encode_rm_mem(), bytes, 6);
+          continue;
+        }
+        emit(name, v.encode_rm_mem(), bytes);
+        emit(name + " reg", v.encode_rr(), bytes, op == 0x5a ? 6 : -1);
+        for (int d : {0, 1})
+          emit(name + (d ? " crosses page" : " ends at page"), v.encode_rm_mem(),
+               bytes, d ? 14 : -1).initial.rdi = GUEST_MEM_SIZE - bytes + d;
+        v.vvvv = 1;
+        emit(name + " reserved vvvv", v.encode_rm_mem(), bytes, 6).initial.rdi = GUEST_MEM_SIZE;
+      }
+
+      Vex v{.mm = 3, .pp = 1, .L = l, .vvvv = 1, .rm = 2, .opcode = 2};
+      int bytes = l ? 32 : 16;
+      auto name = std::format("{} vpblendd {}", mode, bytes * 8);
+      for (int i = 0; i < 8; i++) {
+        auto &tc = emit(std::format("{} bit {}", name, i), v.encode_rr_imm(1 << i), bytes);
+        for (int j = 0; j < bytes / 4; j++) {
+          tc.initial.xmm[1].set<u32>(j, 0x80000001 + j);
+          tc.initial.xmm[2].set<u32>(j, 0x7ffffff0 + j);
+        }
+      }
+      emit(name + " mixed", v.encode_rm_mem_imm(0xa5), bytes);
+      // Even an all-zero immediate reads the entire memory operand.
+      emit(name + " no lanes", v.encode_rm_mem_imm(0), bytes, 14)
+          .initial.rdi = GUEST_MEM_SIZE - bytes + 1;
+      v.reg = 2;
+      emit(name + " alias", v.encode_rr_imm(0x96), bytes);
+      v.W = true;
+      emit(name + " reserved W", v.encode_rr_imm(0), bytes, 6);
+    }
+
     if (!host_has(feature::AVX)) continue;
     for (u8 op : {0x18, 0x19, 0x1a}) {
       int bytes = 4 << (op - 0x18);
@@ -343,17 +421,19 @@ static void add_broadcast_forms(std::vector<TestCase> &tests) {
   }
 }
 
-// SDM Vol. 2C pp. 5-4–11 and 5-26–29. VALIGN reads a whole
-// operand. VBLENDM reads selected elements. VCOMPRESS writes a
+// SDM Vol. 2C pp. 5-4–11, 5-26–29 and 5-437–441. VALIGN reads a whole
+// operand. VBLENDM and VPBLENDM read selected elements. VCOMPRESS writes a
 // contiguous prefix whose size depends on the number selected.
 static void add_align_blend_compress(std::vector<TestCase> &tests) {
   for (bool compat : {false, true}) for (bool w : {false, true}) for (int ll = 0; ll <= 2; ll++) {
-    int elem = w ? 8 : 4, bytes = 16 << ll, lanes = bytes / elem;
-    u64 high = 1u << (lanes - 1);
-    for (u8 op : {3, 0x65, 0x8a}) {
+    for (u8 op : {3, 0x64, 0x65, 0x66, 0x8a}) {
+      int elem = (op == 0x66 ? 1 : 4) << w, bytes = 16 << ll, lanes = bytes / elem;
+      u64 high = 1ULL << (lanes - 1);
       bool align = op == 3, store = op == 0x8a;
       auto op_name = align ? (w ? "valignq" : "valignd") :
                     store ? (w ? "vcompresspd" : "vcompressps") :
+               op == 0x64 ? (w ? "vpblendmq" : "vpblendmd") :
+               op == 0x66 ? (w ? "vpblendmw" : "vpblendmb") :
                             (w ? "vblendmpd" : "vblendmps");
       auto name = std::format("{} {} {}", compat ? 32 : 64, op_name, 128 << ll);
       Evex e{.mm = align ? 3 : 2, .pp = 1, .W = w, .LL = ll,
@@ -396,7 +476,7 @@ static void add_align_blend_compress(std::vector<TestCase> &tests) {
         add(tag + "reg", false, high | 1);
         add(tag + "no active elements", false, high << 1);
         if (!store || !z) add(tag + "mem", true, 0x9696);
-        if (!store) {
+        if (!store && op != 0x66) {
           e.b = true;
           add(tag + "broadcast", true, high | 1);
           e.b = false;
@@ -425,6 +505,11 @@ static void add_align_blend_compress(std::vector<TestCase> &tests) {
         add("reserved b", true, 0, GUEST_MEM_SIZE, 6);
       } else {
         for (bool b : {false, true}) {
+          if (b && op == 0x66) {
+            e.b = true;
+            add("reserved b", true, 0, GUEST_MEM_SIZE, 6);
+            break;
+          }
           e.b = b;
           int span = b ? elem : bytes;
           std::string tag = b ? "broadcast " : "vector ";
@@ -434,7 +519,7 @@ static void add_align_blend_compress(std::vector<TestCase> &tests) {
           add(tag + "last", true, high, GUEST_MEM_SIZE - span + 1, 14);
         }
         // Zen 4 ignores b on register forms with a broadcast alternative.
-        add("register b", false, high, 0, amd_host() ? -1 : 6);
+        add("register b", false, high, 0, op != 0x66 && amd_host() ? -1 : 6);
       }
       e.b = false;
       add("missing state", true, 1, GUEST_MEM_SIZE, 6).xcr0_override = guest_xcr0() & 7;

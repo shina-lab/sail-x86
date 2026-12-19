@@ -82,6 +82,7 @@ struct Test {
   int blend_mask = -1;
   bool x87 = false;
   bool has_avx512_fp16 = true;
+  bool has_avx512_vp2intersect = true;
   bool has_enqcmd = true;
   bool has_ptwrite = false;
   bool has_serialize = true;
@@ -232,6 +233,7 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill, bool kvm_gues
   m.zinitializze_registers(UNIT);
   x86::enable_all_features(m);
   m.zhas_avx512_fp16 = t.has_avx512_fp16;
+  m.zhas_avx512_vp2intersect = t.has_avx512_vp2intersect;
   m.zhas_enqcmd = t.has_enqcmd;
   m.zhas_ptwrite = t.has_ptwrite;
   m.zhas_serializze = t.has_serialize;
@@ -2996,6 +2998,68 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         add(name + " mem", code, false, pair, true);
         code[3] |= 0x10;
         add(name + " broadcast", code, false, pair, true);
+      }
+    }
+
+    // SDM Vol. 2C pp. 5-433–455. Include VP2INTERSECT even on hosts
+    // without this extension to check the required #UD.
+    if (avx && (ebx7 & bit_AVX2)) {
+      for (int l : {0, 1}) for (bool mem : {false, true}) {
+        u8 rm = mem ? 5 : 0xc2;
+        auto tag = std::format(" VEX.{} {}", 128 << l, mem ? "[di]" : "reg");
+        add("vpblendd" + tag, {0xc4,0xe3,u8(0x71 | (l << 2)),2,rm,0xa5},
+            false, true, mem);
+        for (u8 op : {0x78, 0x79, 0x58, 0x59, 0x5a}) {
+          if (op == 0x5a && (!l || !mem)) continue;
+          add(std::format("vpbroadcast {:02x}", op) + tag,
+              {0xc4,0xe2,u8(0x79 | (l << 2)),op,rm}, false, false, mem);
+        }
+      }
+    }
+    if (avx512) for (int ll : {0, 1, 2}) {
+      if (ll != 2 && !(ebx7 & bit_AVX512VL)) continue;
+      for (bool w : {false, true}) {
+        u8 unary = w ? 0xfd : 0x7d, binary = w ? 0xf5 : 0x75, p = 8 | (ll << 5);
+        auto label = std::format(" EVEX.{} W{}", 128 << ll, int(w));
+        for (int kind : {0, 1, 2}) {
+          bool mem = kind != 0;
+          u8 rm = mem ? 5 : 0xc2, control = p | (kind == 2 ? 0x10 : 0);
+          auto tag = label + (kind == 2 ? " broadcast" : mem ? " [di]" : " reg");
+          add("vp2intersect" + tag, {0x62,0xf2,u8(binary | 2),control,0x68,rm},
+              false, true, mem);
+          if (!model_only && !(leaf(7).edx & (1u << 8))) {
+            ts.back().has_avx512_vp2intersect = false;
+            ts.back().vector = 6;
+          }
+          add("vpblendmdq" + tag, {0x62,0xf2,binary,control,0x64,rm}, false, true, mem);
+          if (kind == 2) continue;
+          if (ebx7 & bit_AVX512BW)
+            add("vpblendmbw" + tag, {0x62,0xf2,binary,p,0x66,rm}, false, true, mem);
+          for (u8 op : {0x78,0x79,0x58,0x59,0x5a,0x5b}) {
+            if (w && op != 0x59 && op != 0x5a && op != 0x5b) continue;
+            if (op >= 0x78 && !(ebx7 & bit_AVX512BW)) continue;
+            if (op == 0x5a && (!mem || ll == 0)) continue;
+            if (op == 0x5b && (!mem || ll != 2)) continue;
+            if (((op == 0x59 && !w) || (op == 0x5a && w) || (op == 0x5b && !w)) &&
+                !(ebx7 & bit_AVX512DQ)) continue;
+            add(std::format("vpbroadcast {:02x}", op) + tag,
+                {0x62,0xf2,unary,p,op,rm}, false, false, mem);
+          }
+        }
+        if (ebx7 & bit_AVX512CD) {
+          add("vpbroadcast mask" + label,
+              {0x62,0xf2,u8(w ? 0xfe : 0x7e),p,u8(w ? 0x2a : 0x3a),0xc2},
+              false, false, false);
+          ts.back().simd_reads = 0;
+        }
+        for (u8 op : {0x7a, 0x7b, 0x7c}) {
+          if (op != 0x7c && (w || !(ebx7 & bit_AVX512BW))) continue;
+          // W1 on 7C still selects EDX outside 64-bit mode.
+          add(std::format("vpbroadcast {:02x} edx", op) + label,
+              {0x66,0xba,0x81,0xfe,0x34,0x95,0x62,0xf2,unary,p,op,0xc2},
+              false, false, false);
+          ts.back().simd_reads = 0;
+        }
       }
     }
 
