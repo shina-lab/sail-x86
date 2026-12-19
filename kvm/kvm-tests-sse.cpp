@@ -1,6 +1,84 @@
 #include "kvm-harness.h"
 
+// Keep the MMX state live at the end. The harness compares TOP, tags
+// and every nonempty x87 register, including both converted dwords.
+static void add_cvtpi_tests(std::vector<TestCase> &tests) {
+  struct Op { const char *name; u8 opcode; bool pd; };
+  constexpr Op ops[] = {
+    {"cvtpi2ps", 0x2A, false}, {"cvtpi2pd", 0x2A, true},
+    {"cvttps2pi", 0x2C, false}, {"cvttpd2pi", 0x2C, true},
+    {"cvtps2pi", 0x2D, false}, {"cvtpd2pi", 0x2D, true},
+  };
+  for (auto [name, opcode, pd] : ops) {
+    bool to_mmx = opcode != 0x2A;
+    int bytes = to_mmx && pd ? 16 : 8;
+    // The integers ±(2^24 + 1) need rounding only for binary32.
+    ZmmVal source = !to_mmx ? xmm_from_u32(0x01000001, 0xFEFFFFFF, 0, 0)
+                   : pd ? xmm_from_f64(1.5, -2.5) : xmm_from_f32(1.5, -2.5, 0, 0);
+    for (bool compat : {false, true}) {
+      auto add = [&](std::string label, bool reg, u8 rex = 0, int fault = -1) -> TestCase & {
+        TestCase tc;
+        tc.category = "SSE MMX conversions";
+        tc.name = std::format("{} mode{} {}", name, compat ? 32 : 64, label);
+        tc.compat_mode = compat;
+        tc.enable_paging = true;
+        tc.expect_fault = fault >= 0;
+        tc.expected_vector = fault;
+        if (reg && to_mmx) {
+          tc.initial.xmm[rex == 0x41 ? 8 : 0] = source;
+        } else {
+          tc.initial.rdi = DATA_ADDR;
+          tc.init_data.resize(bytes);
+          memcpy(tc.init_data.data(), source.q, bytes);
+          if (reg) tc.code = {0x0F, 0x6F, 0x07};  // movq mm0,[rdi]
+        }
+        if (pd) tc.code.push_back(0x66);
+        if (rex) tc.code.push_back(rex);
+        tc.code.insert(tc.code.end(), {0x0F, opcode, u8(reg ? 0xC0 : 0x07)});
+        return tests.emplace_back(std::move(tc));
+      };
+
+      // ModR/M.r/m is the XMM source for 2C and 2D. Only for 2A
+      // does ModR/M.reg select an XMM register (the destination).
+      if (!compat) {
+        add("REX.B", true, 0x41);
+        add("REX.R", true, 0x44);
+      }
+      for (u32 rc = 0; rc < 4; rc++) {
+        add(std::format("register RC={}", rc), true).initial.mxcsr |= rc << 13;
+        add(std::format("memory RC={}", rc), false).initial.mxcsr |= rc << 13;
+      }
+      // CVTPS2PI reads m64 as in the opcode table of SDM Vol.2A p.3-231.
+      add("page end", false).initial.rdi = GUEST_MEM_SIZE - bytes;
+      // For m64 leave only the last byte unmapped. Keep m128 aligned.
+      add("unmapped", false, 0, 14).initial.rdi = GUEST_MEM_SIZE - (bytes == 8 ? 7 : 0);
+      if (bytes == 16) {
+        add("misaligned", false, 0, 13).initial.rdi++;
+        if (host_mxcsr_mask() & (1u << 17)) {
+          auto &tc = add("misaligned with MM", false);
+          tc.initial.rdi++;
+          tc.initial.mxcsr |= 1u << 17;
+        }
+      }
+      if (to_mmx || !pd) {
+        for (bool reg : {false, true}) {
+          auto label = reg ? "register unmasked precision" : "memory unmasked precision";
+          add(label, reg, 0, 19).initial.mxcsr &= ~(1u << 12);
+        }
+      }
+      if (to_mmx) {
+        ZmmVal edge = pd ? xmm_from_f64(-0x1p31, 0x1p31) : xmm_from_f32(-0x1p31, 0x1p31, 0, 0);
+        add("signed limits", true).initial.xmm[0] = edge;
+        auto &tc = add("unmasked invalid", true, 0, 19);
+        tc.initial.xmm[0] = edge;
+        tc.initial.mxcsr &= ~(1u << 7);
+      }
+    }
+  }
+}
+
 void add_sse_tests(std::vector<TestCase> &tests) {
+  add_cvtpi_tests(tests);
   std::string cat;
 
   auto add_xmm = [&](const std::string &name, std::vector<u8> code, ArchState init,
