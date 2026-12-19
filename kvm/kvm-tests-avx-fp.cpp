@@ -962,6 +962,61 @@ void add_avx_fp_tests(std::vector<TestCase> &tests) {
   add_vok("VXORPS xmm,[rdi] misaligned", vex_bin(0, 0x57, false), {1});
   add_vok("VXORPD xmm,[rdi] misaligned", vex_bin(1, 0x57, false), {1});
 
+  // No FP exception even on SNaNs and denormals with MXCSR masks
+  // clear. VEX.W is ignored. The EVEX broadcast reads one element
+  // if any live lane is selected, including the last one.
+  for (bool compat : {false, true})
+    for (bool pd : {false, true}) {
+      std::string name = pd ? "XORPD" : "XORPS";
+      auto add = [&](std::string tag, std::vector<u8> code, ArchState s,
+                     std::vector<u8> data = {}, int fault = -1) {
+        tests.push_back({.name = std::move(tag),
+                         .category = compat ? "Packed XOR compatibility" : "Packed XOR long mode",
+                         .code = std::move(code), .initial = s, .init_data = std::move(data),
+                         .expect_fault = fault >= 0, .expected_vector = fault,
+                         .compat_mode = compat, .enable_paging = true});
+      };
+      ArchState s{.rdi = DATA_ADDR, .mxcsr = 0};
+      s.xmm[1].q[0] = 0x7FF000017F800001;
+      s.xmm[1].q[1] = 1;
+      s.xmm[2] = make_ps_state().xmm[2];
+      auto src = zmm_to_data(s.xmm[2]);
+      auto legacy = s;
+      legacy.xmm[0] = s.xmm[1];
+      std::vector<u8> code{0x0F,0x57,0x07};
+      if (pd) code.insert(code.begin(), 0x66);
+      add(name + " legacy memory", code, legacy, src);
+      if (compat) {
+        code.back() = 0xC2;
+        add(name + " legacy register", code, legacy);
+      }
+      for (bool l : {false, true}) {
+        Vex v{.pp = int(pd), .W = !pd, .L = l, .vvvv = 1, .rm = 2, .opcode = 0x57};
+        auto tag = std::format("V{} VEX.{}", name, l ? 256 : 128);
+        add(tag + " register", v.encode_rr(), s);
+        if (compat || l) add(tag + " memory", v.encode_rm_mem(), s, src);
+      }
+      for (int ll : {0, 1, 2}) {
+        Evex e{.pp = int(pd), .W = pd, .LL = ll, .aaa = 1, .vvvv = 1, .rm = 2, .opcode = 0x57};
+        auto tag = std::format("V{} EVEX.{}", name, 128 << ll);
+        ArchState merge = s;
+        merge.kregs[1] = 0x5555;
+        if (compat) {
+          add(tag + " register", e.encode_rr(), merge);
+          add(tag + " memory", e.encode_rm_mem(), merge, src);
+        }
+        add(tag + " broadcast merge", e.encode_rm_bcast(), merge, src);
+        e.z = true;
+        unsigned lanes = (128 << ll) / (pd ? 64 : 32);
+        auto mask = s;
+        mask.rdi = GUEST_MEM_SIZE;
+        mask.kregs[1] = 1ULL << lanes;
+        add(tag + " broadcast suppressed", e.encode_rm_bcast(), mask);
+        mask.kregs[1] >>= 1;
+        add(tag + " broadcast fault", e.encode_rm_bcast(), mask, {}, 14);
+      }
+    }
+
   // ---- Packed FP unpack/interleave ----
   add_pd_binary("VUNPCKLPD", 0x14);
   add_ps_binary("VUNPCKLPS", 0x14);

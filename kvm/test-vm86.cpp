@@ -771,6 +771,15 @@ static void add_legacy_size_tests(std::vector<Test> &ts, bool model_only) {
       ts.push_back(std::move(t));
       return ts.back();
     };
+    add("xadd ax,ax", {0xb8,0x80,0x80, 0x0f,0xc1,0xc0});
+    add("xchg ax,cx", {0xb8,0xff,0x7f, 0x91});
+    add("xchg ss limit", {0x36,0x87,0x06,0xff,0xff}, 12);
+    // ff81h + ffh wraps to 80h with 16-bit addressing. With 67h
+    // the same sum is outside the stack segment.
+    add("xlat bx wrap", {0xbb,0x81,0xff, 0xb0,0xff, 0x36,0xd7})
+        .patches.push_back({VM_STACK + 0x80, {0x5a}});
+    add("xlat ebx ss limit", {0x66,0xbb,0x81,0xff,0,0, 0xb0,0xff, 0x36,0x67,0xd7}, 12);
+    clear_undefined_flags(add("xor ax,-128", {0xb8,0,0x80, 0x83,0xf0,0x80}), 0x10);
     add("lahf", {0x9f});
     add("sahf", {0xb4, 0x69, 0x9e});
     add("sahf lock", {0xf0, 0x9e}, 6);
@@ -4687,7 +4696,7 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         }
         if (!avx512 || !binary || op == 0xd0 || horizontal || (aes_round && !vaes)) continue;
         if (ph || (madd && !(ebx7 & bit_AVX512BW))) continue;
-        if ((op == 0x54 || op == 0x55) && !(ebx7 & bit_AVX512DQ)) continue;
+        if (op >= 0x54 && op <= 0x57 && !(ebx7 & bit_AVX512DQ)) continue;
         for (int ll = 0; ll <= (scalar ? 0 : 2); ll++) {
           if (ll < 2 && !scalar && !(ebx7 & bit_AVX512VL)) continue;
           std::string tag = "EVEX." + std::to_string(128 << ll) + " ";
@@ -4765,6 +4774,8 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     forms("andnps", 1, 0, 0x55, false);
     forms("andpd", 1, 1, 0x54, true);
     forms("andps", 1, 0, 0x54, false);
+    forms("xorpd", 1, 1, 0x57, true);
+    forms("xorps", 1, 0, 0x57, false);
     forms("maxpd", 1, 1, 0x5f, true);
     forms("maxps", 1, 0, 0x5f, false);
     forms("maxsd", 1, 3, 0x5f, true, true);

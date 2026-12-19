@@ -780,7 +780,103 @@ static void add_test_and_count_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2D pp. 6-27 to 6-41. Exercise the destination and source
+// aliases as well as a fault before either output can be committed.
+static void add_exchange_and_xor_tests(std::vector<TestCase> &tests) {
+  constexpr u64 a = 0x913500008000807F;
+  constexpr u64 b = 0x7FFFFFFFFFFF7FFF;
+  std::vector<u8> data(sizeof(b));
+  memcpy(data.data(), &b, sizeof(b));
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState init,
+                   std::vector<u8> mem = {}, int fault = -1) -> TestCase & {
+      tests.push_back({.name = std::move(name),
+                       .category = compat ? "Exchange and XOR compatibility" : "Exchange and XOR long mode",
+                       .code = std::move(code), .initial = init, .init_data = std::move(mem),
+                       .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+      return tests.back();
+    };
+    add("xadd al,ah", {0x0F,0xC0,0xE0}, {.rax = a});
+    add("xadd eax,eax", {0x0F,0xC1,0xC0}, {.rax = a});
+    add("xchg al,ah", {0x86,0xE0}, {.rax = a});
+    add("xchg ax,cx ModRM", {0x66,0x87,0xC8}, {.rax = a, .rcx = b});
+    if (compat) {
+      add("xchg ax,cx short", {0x66,0x91}, {.rax = a, .rcx = b});
+      add("xadd m8,ah", {0x0F,0xC0,0x27}, {.rax = a, .rdi = DATA_ADDR}, data);
+    } else {
+      add("xchg eax,eax short NOP", {0x90}, {.rax = a});
+    }
+    add("xchg eax,eax ModRM", {0x87,0xC0}, {.rax = a});
+    add("lock xchg eax,ecx", {0xF0,0x87,0xC8}, {}, {}, 6);
+    for (int bits : {8, 16, 32, 64}) {
+      if (compat && bits == 64) continue;
+      auto encode = [&](std::initializer_list<u8> op, int immediate = 0) {
+        std::vector<u8> code;
+        if (bits == 16) code.push_back(0x66);
+        if (bits == 64) code.push_back(0x48);
+        code.insert(code.end(), op);
+        constexpr u8 imm[] = {0x80,0xAB,0xCD,0xF0};
+        code.insert(code.end(), imm, imm + immediate);
+        return code;
+      };
+      bool byte = bits == 8;
+      auto m = std::format("m{}", bits);
+      ArchState pair{.rax = a, .rdi = DATA_ADDR};
+      add("xchg " + m + ",acc", encode({u8(byte ? 0x86 : 0x87),0x07}), pair, data);
+      if (!byte) {
+        add("xadd " + m + ",acc", encode({0x0F,0xC1,0x07}), pair, data);
+        add(std::format("xadd r{},r{}", bits, bits), encode({0x0F,0xC1,0xC8}),
+            {.rax = a, .rcx = b});
+      }
+      // The ALU boundary matrix covers 30/31 reg-reg in long mode.
+      // Use a negative immediate at each width to expose sign extension.
+      int n = bits == 64 ? 4 : bits / 8;
+      add(std::format("xor acc{} imm{}", bits, n * 8),
+          encode({u8(byte ? 0x34 : 0x35)}, n), {.rax = a}).flags_mask = FL_NO_AF;
+      for (bool mem : {false, true}) {
+        auto rm = std::format("{}{}", mem ? "m" : "r", bits);
+        u8 modrm = mem ? 0x07 : 0xC1; // [rdi] or rcx
+        u8 group = modrm | 0x30; // /6
+        auto x = [&](std::string name, std::vector<u8> code, bool acc = false) {
+          ArchState s = mem ? ArchState{.rdi = DATA_ADDR} : ArchState{.rcx = b};
+          if (acc) s.rax = a;
+          add("xor " + name, std::move(code), s, mem ? data : std::vector<u8>{})
+              .flags_mask = FL_NO_AF;
+        };
+        x(rm + ",imm" + std::to_string(n * 8), encode({u8(byte ? 0x80 : 0x81),group}, n));
+        if (!byte && (mem || bits != 64))
+          x(rm + ",imm8", encode({0x83,group}, 1));
+        if (mem || compat)
+          x(rm + ",acc", encode({u8(byte ? 0x30 : 0x31),modrm}), true);
+        x("acc," + rm, encode({u8(byte ? 0x32 : 0x33),modrm}), true);
+      }
+    }
+    add("lock xor m32,imm8", {0xF0,0x83,0x37,0x80}, {.rdi = DATA_ADDR}, data)
+        .flags_mask = FL_NO_AF;
+    add("lock xor eax,m32", {0xF0,0x33,0x07}, {}, {}, 6);
+    add("xor m32,0 write fault", {0x83,0x37,0}, {.rdi = GUEST_MEM_SIZE}, {}, 14);
+    // The memory address must use the original value of the exchanged register.
+    add("lock xchg address alias", {0xF0,0x66,0x87,0x3F}, {.rdi = DATA_ADDR}, data);
+    add("lock xadd address alias", {0xF0,0x66,0x0F,0xC1,0x3F}, {.rdi = DATA_ADDR}, data);
+    ArchState end{.rax = a, .rdi = GUEST_MEM_SIZE - 1};
+    add("xadd split page", {0x0F,0xC1,0x07}, end, {}, 14);
+    add("xchg write fault", {0x87,0x07}, {.rax = a, .rdi = GUEST_MEM_SIZE}, {}, 14);
+
+    // A 32-bit address discards the high half of RBX even with REX.W.
+    ArchState table{.rax = a | 0xff, .rbx = (1ULL << 60) + DATA_ADDR - 255};
+    if (compat) {
+      add("xlat ebx", {0xD7}, table, {0x5A});
+    } else {
+      add("xlat rbx noncanonical", {0xD7}, table, {}, 13);
+      add("xlat ebx REX.W", {0x67,0x48,0xD7}, table, {0x5A});
+    }
+    add("lock xlat", {0xF0,0xD7}, {}, {}, 6);
+  }
+}
+
 void add_baseline_tests(std::vector<TestCase> &tests) {
+  add_exchange_and_xor_tests(tests);
   add_test_and_count_tests(tests);
   add_return_tests(tests);
   add_pop_tests(tests);
