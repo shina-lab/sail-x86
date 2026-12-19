@@ -1201,6 +1201,16 @@ static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
       if (undefined) clear_undefined_flags(t, undefined);
       ts.push_back(std::move(t));
     };
+    // Protected16 and VM86 are both CPL 3. LOCK raises #UD before
+    // the privilege check, including on the F3 encoding.
+    for (bool noinv : {false, true}) for (bool lock : {false, true}) {
+      Bytes code{0x0f, 9};
+      if (noinv) code.insert(code.begin(), 0xf3);
+      if (lock) code.insert(code.begin(), 0xf0);
+      add(std::format("wait and writeback {}{} CPL3", lock ? "lock " : "",
+                      noinv ? "wbnoinvd" : "wbinvd"), code);
+      ts.back().vector = lock ? 6 : 13;
+    }
     // Both entries run at CPL 3. Setting CR4.FSGSBASE does not make
     // any of the four register operations legal with CS.L clear.
     if (model_only || (leaf(7).ebx & bit_FSGSBASE)) {
@@ -1714,6 +1724,18 @@ static void add_x87_tests(std::vector<Test> &ts) {
       add(std::string(name) + " [di+1]", {0x0f,0xae,u8(0x45 + digit * 8),1}).vector = 13;
       add(std::string(name) + " [edi] beyond DS",
           {0x66,0xbf,0xf0,0xff,0,0, 0x67,0x0f,0xae,u8(0x07 + digit * 8)}).vector = 13;
+    }
+
+    // With native delivery enabled, 0/0 raises #MF at FWAIT only
+    // when invalid is unmasked. A LOCK prefix has priority.
+    for (bool pending : {false, true}) for (bool lock : {false, true}) {
+      Bytes code{0xd9,0x2d, 0xd9,0xee, 0xd8,0xf0}; // fldcw [di]; fldz; fdiv st,st
+      if (lock) code.push_back(0xf0);
+      code.push_back(0x9b);
+      auto &t = add(std::format("wait and writeback {}fwait IM={}", lock ? "lock " : "",
+                                !pending), code);
+      t.patches.push_back({VM_STACK + 0x400, {u8(pending ? 0x7e : 0x7f), 3}});
+      t.vector = lock ? 6 : pending ? 16 : 3;
     }
 
     // FLDPI; FLD1 gives distinct operands and puts F2XM1 at its upper

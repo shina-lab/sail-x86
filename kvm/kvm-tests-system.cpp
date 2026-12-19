@@ -345,7 +345,66 @@ static void add_register_write_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2D pp. 6-1–7. A pending x87 exception is delivered at
+// WAIT, while the cache instructions leave it for a later waiter.
+static void add_wait_writeback_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, int vec = -1) -> TestCase & {
+      return tests.emplace_back(TestCase{
+          .name = (compat ? "32 " : "64 ") + name, .category = "Wait and writeback",
+          .code = std::move(code), .initial = {.rflags = initial_flags()},
+          .expect_fault = vec >= 0, .expected_vector = vec, .compat_mode = compat,
+          .enable_paging = true});
+    };
+    for (bool pending : {false, true}) {
+      auto after_div = [&](std::string name, std::vector<u8> insn, u8 bits, int vec) {
+        // Enable CR0.NE, then set MP, EM and TS only after the divide.
+        // Save and restore flags across MOV CR0 for exact comparison.
+        std::vector<u8> code{
+            0x9c,0x0f,0x22,0xc3,0x9d,  // pushf; mov cr0,rbx; popf
+            0xd9,0x2f, 0xd9,0xee, 0xd8,0xf0, // fldcw [rdi]; fldz; fdiv st,st
+            0x9c,0x0f,0x22,0xc1,0x9d};
+        code.insert(code.end(), insn.begin(), insn.end());
+        auto &t = add(std::format("{} IM={} CR0={:x}", name, !pending, 0x80000031U | bits),
+                      std::move(code), vec);
+        t.initial.rbx = 0x80000031;
+        t.initial.rcx = 0x80000031 | bits;
+        t.initial.rdi = DATA_ADDR;
+        t.init_data = {u8(pending ? 0x7e : 0x7f), 3};
+      };
+      for (u8 bits = 0; bits < 16; bits += 2) {
+        int vec = (bits & 10) == 10 ? 7 : pending ? 16 : -1;
+        after_div("fwait", {0x9b}, bits, vec);
+        after_div("lock fwait", {0xf0,0x9b}, bits, 6);
+      }
+      after_div("wbinvd", {0x0f,9}, 14, -1);
+      after_div("wbnoinvd", {0xf3,0x0f,9}, 14, -1);
+    }
+    add("wbinvd", {0x0f,9});
+    add("wbnoinvd", {0xf3,0x0f,9});
+    add("lock wbinvd", {0xf0,0x0f,9}, 6);
+    add("lock wbnoinvd", {0xf0,0xf3,0x0f,9}, 6);
+    if (compat || !host_has(feature::FSGSBASE)) continue;
+    // Seed both hidden bases. After writing R15 or R15D, expose the
+    // selected base and its untouched neighbor with full-width reads.
+    for (bool gs : {false, true}) for (bool wide : {false, true}) {
+      for (u64 base : {0x00007fffffffffffULL, 0xffff800000000000ULL,
+                       0x0000800000000000ULL, 0xffff7fffffffffffULL}) {
+        bool gp = wide && ((base >> 47) != 0 && (base >> 47) != 0x1ffff);
+        auto &t = add(std::format("wr{}base r15{} {:#x}", gs ? "gs" : "fs", wide ? "" : "d", base),
+                      {0xf3,0x48,0x0f,0xae,0xd3, 0xf3,0x48,0x0f,0xae,0xde,
+                       0xf3,u8(wide ? 0x49 : 0x41),0x0f,0xae,u8(gs ? 0xdf : 0xd7),
+                       0xf3,0x48,0x0f,0xae,0xc0, 0xf3,0x48,0x0f,0xae,0xca}, gp ? 13 : -1);
+        t.initial.rbx = 0x123456789abc;
+        t.initial.rsi = 0xfffffedcba987654;
+        t.initial.r15 = base;
+      }
+    }
+  }
+}
+
 void add_system_tests(std::vector<TestCase> &tests) {
+  add_wait_writeback_tests(tests);
   // SDM Vol. 2B p. 4-549. With CR4.PKE clear even invalid input
   // registers give #UD. The same rule applies to WRPKRU.
   for (bool compat : {false, true}) for (bool write : {false, true})
