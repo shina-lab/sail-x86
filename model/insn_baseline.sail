@@ -995,6 +995,7 @@ function cr_reserved_mask(cr) = match cr {
     var mask : qword = 0xFFFFFFFEE4008000;
     mask[12] = bool_to_bit(~(has_la57));
     mask[13] = bool_to_bit(~(has_vmx));
+    mask[14] = bitone; // CR4.SMXE requires CPUID.1:ECX.SMX[6] (SDM Vol. 2D p. 7-1)
     mask[16] = bool_to_bit(~(has_fsgsbase));
     mask[18] = bool_to_bit(~(has_xsave));
     mask[21] = bool_to_bit(~(has_smap));

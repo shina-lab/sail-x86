@@ -594,6 +594,10 @@ void add_system_tests(std::vector<TestCase> &tests) {
     add_paged(mode + "hlt", {0xF4}, {});
     add_paged(mode + "66 hlt before ud2", {0x66, 0xF4, 0x0F, 0x0B}, {});
     add_fault(mode + "lock hlt", {0xF0, 0xF4}, {}, 6);
+    // GETSEC checks CR4.SMXE before acting on any leaf (SDM Vol. 2D
+    // pp. 7-1, 7-3). KVM leaves this bit clear on both vendors.
+    for (u64 leaf : {0, 2, 3, 4, 5, 6, 7, 8})
+      add_fault(std::format("{}getsec leaf {}", mode, leaf), {0x0F, 0x37}, {.rax = leaf}, 6);
     // The guest has CR4.CET clear, even on a host with CET_SS.
     for (u64 count : {0ULL, 0x1FFULL}) {
       auto name = std::format("{}count={:#x} ", mode, count);
@@ -811,6 +815,9 @@ void add_system_tests(std::vector<TestCase> &tests) {
                 {0x0F,0x22,0xD8}, {.rax = 1ULL << bit}, 13);
     add_fault("mov cr4,rax with bit 63 set (#GP: reserved)", mov_cr4_rax, {.rax = CR4_GUEST | (1ULL << 63)}, 13);
     for (bool compat : {false, true}) {
+      add_fault(compat ? "mov cr4,eax sets SMXE (#GP)" : "mov cr4,rax sets SMXE (#GP)",
+                mov_cr4_rax, {.rax = CR4_GUEST | 0x4000}, 13);
+      tests.back().compat_mode = compat;
       add_fault(compat ? "mov cr4,eax with bit 15 set (#GP)" : "mov cr4,rax with bit 15 set (#GP)",
                 mov_cr4_rax, {.rax = CR4_GUEST | 0x8000}, 13);
       tests.back().compat_mode = compat;
