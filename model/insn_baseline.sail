@@ -740,13 +740,10 @@ function cache_line_access(m) = {
 // =========================================================================
 // Fast system calls: SYSCALL, SYSRET, SYSENTER and SYSEXIT
 //
-// The manuals define them in different modes.  The SDM defines SYSCALL and
-// SYSRET in 64-bit mode only ("not recognized" elsewhere, #UD) and SYSENTER
-// and SYSEXIT in every protected mode; the APM defines SYSCALL and SYSRET
-// in every mode and SYSENTER and SYSEXIT outside long mode only (#UD in
-// it). SYSRET recognition follows the vendor. The other instructions
-// execute wherever a manual defines them. Where both define an instruction
-// but give different values, the emulator takes the SDM value by default.
+// SDM Vol. 2B pp. 4-699–711 and APM Vol. 3 pp. 487–498. Intel restricts
+// SYSCALL and SYSRET to 64-bit mode. AMD restricts SYSENTER and
+// SYSEXIT to legacy mode. The guest profile also accounts for KVM
+// emulation of SYSEXIT on AMD.
 // =========================================================================
 
 // The flat segments the fast system calls load into the CS and SS
@@ -779,21 +776,16 @@ function fast_call_stack(dpl) = struct {
   seg_g       = 0b1,
 }
 
-// SYSCALL in system mode, after the IA32_EFER.SCE check both manuals make
-// first.  In IA-32e mode, the APM's SYSCALL_LONG_MODE (Vol.3 SYSCALL
-// p.486): RCX := the next RIP, R11 := RFLAGS, RFLAGS &= ~SFMASK, CS and SS
-// from STAR[47:32] with fixed 64-bit code and stack at CPL 0, and RIP :=
-// LSTAR from 64-bit mode and CSTAR from compatibility mode ("temp_RIP.q =
-// MSR_CSTAR", "Always switch to 64-bit mode in long mode").  The SDM's
-// SYSCALL is the 64-bit-mode part of it (Vol.2B SYSCALL 4-698: "IF
-// IA32_EFER.LMA = 0 OR CS.L = 0 ... THEN #UD").  Outside IA-32e mode, the
-// APM's SYSCALL_LEGACY_MODE (p.487), in real, virtual-8086 and protected
-// mode alike ("There are no permission checks based on the CPL, real
-// mode, or virtual-8086 mode", p.484): "RCX.d = next_RIP; temp_RIP.d =
-// MSR_STAR.EIP; CS.sel = MSR_STAR.SYSCALL_CS AND 0xFFFC; CS.attr = 32-bit
-// code,dpl0 ... SS.sel = MSR_STAR.SYSCALL_CS + 8; SS.attr = 32-bit
-// stack,dpl0 ... RFLAGS.VM,IF,RF=0; CPL = 0", with no R11 or SFMASK.
-// RF is clear here already (the fetch clears it), as both leave it.
+// SYSCALL and SYSRET share the EFER.SCE and execution mode checks.
+// These also match the mode-dependent CPUID.80000001H:EDX[11].
+val check_syscall_mode : unit -> unit
+function check_syscall_mode() =
+  if EFER[0] != bitone | (vendor == Vendor_Intel & cur_mode != LongMode) then raise_UD()
+
+// APM Vol. 3 pp. 489–490. Both long mode entries switch to 64-bit
+// code. Compatibility mode takes CSTAR. Legacy mode uses STAR.EIP,
+// saves only ECX and clears VM and IF. The SS selector is computed
+// from STAR before the CS selector's RPL bits are cleared.
 val exec_syscall : unit -> unit
 function exec_syscall() = {
   let star : qword = __rdmsr(0xC0000081);
@@ -804,15 +796,12 @@ function exec_syscall() = {
   cur_cpl = 0;
   if EFER[10] == 0b1 then {
     v(RCX) = decode_pos;
-    // RF in the saved RFLAGS, where the manuals differ: "R11 := RFLAGS"
-    // (SDM, 4-699), "R11.q = RFLAGS // with rf cleared" (APM, p.486).  (The
-    // model's fetch clears RF before the instruction executes, so it is 0
-    // in `flags`.)
-    v(R11) = if (undefined : bool) then flags & ~(0x0000000000010000) else flags;
+    // Fetch clears RF before the save on both processors.
+    v(R11) = flags;
     let fmask : qword = __rdmsr(0xC0000084);
     write_rflags(flags & ~(fmask));
-    if fmask[19] == bitone then VIF = bitzero;
-    if fmask[20] == bitone then VIP = bitzero;
+    VIF = VIF & ~(fmask[19]);
+    VIP = VIP & ~(fmask[20]);
     let target : qword = __rdmsr(if cur_mode == LongMode then 0xC0000082 else 0xC0000083);
     SegCache[CS] = fast_call_code(0, true);
     cur_mode = LongMode;
@@ -826,28 +815,20 @@ function exec_syscall() = {
   }
 }
 
-// SYSRET.  The SDM (Vol.2B SYSRET 4-709) has #UD unless in 64-bit mode
-// with IA32_EFER.SCE = 1, then "IF (CPL ≠ 0) THEN #GP(0)".  The APM (Vol.3
-// SYSRET pp.493-495) has #UD for SCE = 0, then "IF ((!PROTECTED_MODE) ||
-// (CPL != 0)) EXCEPTION [#GP(0)]", and executes SYSRET_64BIT_MODE in
-// 64-bit mode and SYSRET_NON_64BIT_MODE in legacy protected and
-// compatibility mode. Intel checks the mode before the privilege level,
-// so SYSRET in compatibility mode at CPL 3 gives #UD on Intel and
-// #GP(0) on AMD.
+// SYSRET in compatibility mode at CPL 3 gives #UD on Intel and
+// #GP(0) on AMD. The mode check precedes the privilege check.
 val exec_sysret : Prefixes -> unit
 function exec_sysret(pfx) = {
-  if EFER[0] != 0b1 | (vendor == Vendor_Intel & cur_mode != LongMode) then raise_UD();
+  check_syscall_mode();
   if cur_mode == RealMode | cur_mode == Virtual8086Mode | cur_cpl != 0 then raise_GP0();
   let star : qword = __rdmsr(0xC0000081);
   let sysret_cs : word = star[63..48];
   if cur_mode == LongMode then {
-    // With a 64-bit operand size RIP := RCX, else RIP := ECX.  The SDM
-    // checks RCX first, "IF (RCX is not canonical) THEN #GP(0)"; the APM
-    // does not ("temp_RIP.q = RCX", p.494), and its processor returns to
-    // CPL 3 and faults on the fetch there: "Attempting to execute code
-    // ... at a non-canonical RIP" is #GP(0) (Vol.2 §8.2.14, Table 8-6,
-    // p.256).  The model follows the APM, the fetch raising the #GP.
+    // SDM Vol. 2B p. 4-710 checks RCX at CPL 0 for SYSRETQ. AMD
+    // commits the return first and faults on the CPL 3 instruction
+    // fetch (APM Vol. 3 p. 497). ECX alone supplies a 32-bit target.
     let new_rip : qword = if pfx.rex_w then v(RCX) else zero_extend(v(32, RCX));
+    if vendor == Vendor_Intel then check_canonical_range(CS, new_rip, 1);
     // "RFLAGS := (R11 & 3C7FD7H) | 2" (SDM), "RFLAGS.q = R11 // RF=0,VM=0"
     // (APM): R11 but for RF, VM and the reserved bits, VIF and VIP included.
     let r11 : qword = v(R11);
@@ -859,24 +840,17 @@ function exec_sysret(pfx) = {
     // 3" (APM), with fixed 64-bit or 32-bit code at DPL 3.
     write_segreg(CS, (if pfx.rex_w then sysret_cs + 0x0010 else sysret_cs) | 0x0003);
     SegCache[CS] = fast_call_code(3, pfx.rex_w);
-    // SS, where the manuals differ.  The SDM forces the RPL to 3 and loads
-    // fixed values: "SS.Selector := (IA32_STAR[63:48]+8) OR 3; ... SS.Base
-    // := 0; SS.Limit := FFFFFH; SS.Type := 3; SS.S := 1; SS.DPL := 3; SS.P
-    // := 1; SS.B := 1; SS.G := 1".  The APM loads the selector alone,
-    // "SS.sel = MSR_STAR.SYSRET_CS + 8 // SS selector is changed, // SS
-    // base, limit, attributes unchanged" (p.494), "and its RPL is not
-    // forced to 3" (p.492).
-    let apm_ss : bool = undefined;
-    write_segreg(SS, if apm_ss then sysret_cs + 0x0008 else (sysret_cs + 0x0008) | 0x0003);
-    if ~(apm_ss) then SegCache[SS] = fast_call_stack(3);
+    // APM Vol. 3 pp. 495–497 retains the hidden SS state and
+    // STAR[49:48]. Intel sets RPL 3 and loads a flat stack segment.
+    let force_rpl : word = if vendor == Vendor_Intel then 0x0003 else 0x0000;
+    write_segreg(SS, (sysret_cs + 0x0008) | force_rpl);
+    if vendor == Vendor_Intel then SegCache[SS] = fast_call_stack(3);
     cur_cpl = 3;
     set_mode(if pfx.rex_w then LongMode else CompatibilityMode);
     next_rip = Some(new_rip)
   } else {
-    // SYSRET_NON_64BIT_MODE (APM p.494): "CS.sel = MSR_STAR.SYSRET_CS OR 3
-    // ... CS.attr = 32-bit code,dpl3; temp_RIP.d = RCX; SS.sel =
-    // MSR_STAR.SYSRET_CS + 8 // SS selector is changed. // SS base, limit,
-    // attributes unchanged.  RFLAGS.IF = 1; CPL = 3".
+    // AMD legacy and compatibility returns set IF and preserve
+    // the other flags. They do not use R11 (APM Vol. 3 p. 497).
     write_segreg(CS, sysret_cs | 0x0003);
     SegCache[CS] = fast_call_code(3, false);
     write_segreg(SS, sysret_cs + 0x0008);
@@ -1239,8 +1213,8 @@ function dispatch_2byte_gpr(op, pfx) = {
 
         // 0F 01 F8: SWAPGS, in 64-bit mode at CPL 0: "IF CS.L ≠ 1 (* Not
         // in 64-Bit Mode *) ... THEN #UD; FI; IF CPL ≠ 0 THEN #GP(0)" (SDM
-        // Vol.2B SWAPGS 4-696); "Executing SWAPGS in any other mode
-        // generates an undefined opcode exception" (APM Vol.3 SWAPGS p.482).
+        // Vol.2B SWAPGS 4-697); "Executing SWAPGS in any other mode
+        // generates an undefined opcode exception" (APM Vol.3 SWAPGS p.485).
         248 => {
           if cur_mode != LongMode then raise_UD();
           if cur_cpl != 0 then raise_GP0();
@@ -1402,11 +1376,9 @@ function dispatch_2byte_gpr(op, pfx) = {
       }
     },
 
-    // 0F 05: SYSCALL.  #UD if IA32_EFER.SCE = 0, in either manual and
-    // whatever the mode (SDM Vol.2B SYSCALL 4-699; APM Vol.3 SYSCALL
-    // p.486); then exec_syscall.
+    // 0F 05: SYSCALL
     5 => {
-      if EFER[0] != 0b1 then raise_UD();
+      check_syscall_mode();
       if system_mode then exec_syscall()
       else __syscall(RIP, read_rflags())
     },

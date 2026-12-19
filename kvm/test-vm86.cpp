@@ -62,6 +62,7 @@ struct Test {
   bool check_descriptor_accessed = false;
   // IA32_SYSENTER_CS, _ESP and _EIP (174H-176H), zero unless given.
   u32 sysenter_cs = 0, sysenter_esp = 0, sysenter_eip = 0;
+  u64 star = 0; // a nonzero STAR also enables EFER.SCE in these tests
   // True if a virtual-8086 interrupt frame is expected on return.
   bool vm86_frame = true;
   // Stack descriptor for an IRETD into protected mode (initial VM=0).
@@ -80,6 +81,7 @@ struct Test {
   u16 gdt_limit() const { return (flags & VM_FLAG) ? 31 : 55; }
 };
 
+static constexpr u32 MSR_STAR = 0xc0000081;
 static constexpr u32 MSR_SYSENTER_CS = 0x174, MSR_SYSENTER_ESP = 0x175, MSR_SYSENTER_EIP = 0x176;
 
 template <typename T> static void store(Bytes &mem, u32 addr, T value) {
@@ -248,7 +250,7 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill) {
       x86::bytes_to_bits(&m.zZMM.data[i], s.zmm[i].data(), 64, 512);
     }
   }
-  m.zEFER = 0;
+  m.zEFER = t.star != 0;
   m.zRIP = ENTRY;
   m.zwrite_rflags(2);
   m.zRF = 0;
@@ -276,6 +278,7 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill) {
     cache.zseg_g = 1;
   }
   // The externals keep the MSRs across models: set each.
+  m.z__wrmsr(MSR_STAR, t.star);
   m.z__wrmsr(MSR_SYSENTER_CS, t.sysenter_cs);
   m.z__wrmsr(MSR_SYSENTER_ESP, t.sysenter_esp);
   m.z__wrmsr(MSR_SYSENTER_EIP, t.sysenter_eip);
@@ -403,6 +406,7 @@ public:
   Result execute(const Test &t, const Bytes &img, u32 fill) {
     memcpy(mem, img.data(), MEM_SIZE); // includes tables and accessed bits
     kvm_sregs s{};
+    s.efer = t.star != 0;
     s.cr0 = 0x80000031;
     s.cr3 = PD;
     s.cr4 = t.cr4;
@@ -438,13 +442,14 @@ public:
     }
     struct {
       kvm_msrs header;
-      kvm_msr_entry entries[3];
+      kvm_msr_entry entries[4];
     } msrs{};
-    msrs.header.nmsrs = 3;
+    msrs.header.nmsrs = 4;
     msrs.entries[0] = {.index = MSR_SYSENTER_CS, .data = t.sysenter_cs};
     msrs.entries[1] = {.index = MSR_SYSENTER_ESP, .data = t.sysenter_esp};
     msrs.entries[2] = {.index = MSR_SYSENTER_EIP, .data = t.sysenter_eip};
-    if (ioctl(cpu, KVM_SET_MSRS, &msrs) != 3) {
+    msrs.entries[3] = {.index = MSR_STAR, .data = t.star};
+    if (ioctl(cpu, KVM_SET_MSRS, &msrs) != 4) {
       fprintf(stderr, "%s: KVM_SET_MSRS failed\n", t.name.c_str());
       abort();
     }
@@ -2198,12 +2203,12 @@ static std::vector<Test> tests(bool model_only) {
     Test t{name + " #UD", code}; t.vector = 6; ts.push_back(t);
   }
   // Also #UD in virtual-8086 mode in both manuals: SWAPGS outside 64-bit
-  // mode (SDM Vol.2B SWAPGS 4-696; APM Vol.3 SWAPGS p.482); CLAC and STAC,
+  // mode (SDM Vol.2B SWAPGS 4-697; APM Vol.3 SWAPGS p.485); CLAC and STAC,
   // "not recognized in virtual-8086 mode" (SDM Vol.2A CLAC 3-139, Vol.2B
   // STAC 4-670; APM Vol.3 CLAC p.381, STAC p.477); SYSCALL and SYSRET,
   // which the SDM does not recognize in virtual-8086 mode (Vol.2B SYSCALL
-  // 4-700, SYSRET 4-710) and the APM makes #UD with IA32_EFER.SCE = 0, as
-  // here (Vol.3 SYSCALL p.486, SYSRET p.493).
+  // 4-701, SYSRET 4-711) and the APM makes #UD with IA32_EFER.SCE = 0, as
+  // here (Vol.3 SYSCALL p.489, SYSRET p.496).
   for (auto [name, code] : std::vector<std::pair<std::string, Bytes>>{
       {"BLSI", {0xc4,0xe2,0x78,0xf3,0xd8}},
       {"VZEROUPPER", {0xc5,0xf8,0x77}},
@@ -2225,6 +2230,36 @@ static std::vector<Test> tests(bool model_only) {
     t.flags |= 1 << 18; // AC
     t.vector = 6;
     ts.push_back(std::move(t));
+  }
+  // APM Vol. 3 pp. 487–490 and 495–498. In legacy mode SCE enables
+  // AMD SYSCALL and SYSRET. Intel raises #UD regardless of SCE.
+  for (bool vm : {true, false}) {
+    const bool amd = __builtin_cpu_is("amd");
+    const u32 dispatch = HANDLERS + 0x40 * 16;
+    const u32 user = VM_CODE + 0x400;
+    const std::string mode = vm ? "vm86 " : "protected16 ";
+    auto fast = [&](std::string name, Bytes code, unsigned vector) -> Test & {
+      ts.emplace_back(mode + name, std::move(code));
+      Test &t = ts.back();
+      if (!vm) t.flags &= ~VM_FLAG;
+      t.flags |= 0x200;
+      t.vector = vector;
+      t.vm86_frame = vm && (vector == 6 || vector == 13);
+      return t;
+    };
+    for (u64 cs : {8, 9, 10, 11}) {
+      // HLT at STAR.EIP captures CS, SS, ECX and EFLAGS on entry.
+      auto &s = fast(std::format("SYSCALL cs={}", cs), {0x0f,0x05}, amd ? 0x40 : 6);
+      s.star = (cs << 32) | dispatch;
+      // The 32-bit entry stub sets ECX to the user target. Read SS
+      // there and use INT 80H to capture the return frame.
+      auto &r = fast(std::format("SYSCALL SYSRET cs={}", cs), {0x0f,0x05}, amd ? 0x80 : 6);
+      r.star = ((cs + 32) << 48) | (8ULL << 32) | dispatch;
+      r.patches.push_back({dispatch, {0xb9,u8(user),u8(user>>8),u8(user>>16),0, 0x0f,0x07}});
+      r.patches.push_back({user, {0x8c,0xd3, 0xcd,0x80}});
+    }
+    fast("SYSRET SCE", {0x0f,0x07}, amd ? 13 : 6).star = (8ULL << 32) | dispatch;
+    if (!vm) fast("SWAPGS", {0x0f,0x01,0xf8}, 6);
   }
   // SYSENTER from virtual-8086 mode, which both manuals allow: "IF CR0.PE
   // = 0 OR (... IA32_SYSENTER_CS[15:2] = 0) THEN #GP(0)", then VM and IF

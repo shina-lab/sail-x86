@@ -536,8 +536,6 @@ void add_compat_tests(std::vector<TestCase> &tests) {
     }
   }
 
-  // TODO: SYSCALL #UD — needs EFER.SCE=1 and KVM compat mode investigation
-
   // =====================================================================
   // Compat Shifts and Rotates
   // =====================================================================

@@ -812,8 +812,8 @@ void add_system_tests(std::vector<TestCase> &tests) {
     // #UD "If CPUID.07H.00H:EBX.SMAP[20] = 0" (SDM Vol.2A CLAC 3-139,
     // Vol.2B STAC 4-670; APM Vol.3 CLAC p.381, STAC p.477); CR4.SMAP does
     // not enter.  SWAPGS is #UD outside 64-bit mode: "IF CS.L ≠ 1 (* Not in
-    // 64-Bit Mode *) ... THEN #UD" (SDM Vol.2B SWAPGS 4-696), "Invalid in
-    // legacy and compatibility modes" (APM Vol.3 SWAPGS p.482).  CPL 3 is
+    // 64-Bit Mode *) ... THEN #UD" (SDM Vol.2B SWAPGS 4-697), "Invalid in
+    // legacy and compatibility modes" (APM Vol.3 SWAPGS p.485).  CPL 3 is
     // in "System fast call".
     const std::vector<u8> clac = {0x0F, 0x01, 0xCA}, stac = {0x0F, 0x01, 0xCB};
     const bool smap = host_has(7, 0, CPUID_EBX, 20);
@@ -1203,11 +1203,11 @@ void add_system_tests(std::vector<TestCase> &tests) {
     // mirror of the guest's IDT, so a return to CPL 3 can end in a fault
     // there whose vector, RIP and pushed RFLAGS are the observed outcome.
     const u32 MSR_EFER = 0xC0000080, MSR_STAR = 0xC0000081, MSR_LSTAR = 0xC0000082,
-              MSR_FMASK = 0xC0000084;
+              MSR_CSTAR = 0xC0000083, MSR_FMASK = 0xC0000084;
     const u64 EFER_SCE = 0x501;                      // LME + LMA + SCE
     const u64 STAR = (0x43ULL << 48) | (0x08ULL << 32);  // SYSRET: CS 0x53/0x43, SS 0x4B; SYSCALL: CS 0x08, SS 0x10
     auto sys = [&](const std::string &name, std::vector<u8> code, ArchState init,
-                   std::vector<std::pair<u32, u64>> msrs, int vec = -2) {
+                   std::vector<std::pair<u32, u64>> msrs, int vec = -2, bool compat = false) {
       TestCase tc;
       tc.name = name;
       tc.category = cat;
@@ -1216,6 +1216,7 @@ void add_system_tests(std::vector<TestCase> &tests) {
       tc.flags_mask = FL_ALL;
       tc.enable_paging = true;
       tc.system_mode = true;
+      tc.compat_mode = compat;
       tc.msrs = std::move(msrs);
       if (vec != -2) {
         tc.expect_fault = true;
@@ -1237,9 +1238,43 @@ void add_system_tests(std::vector<TestCase> &tests) {
     const std::vector<u8> ud2 = {0x0F, 0x0B}, sysretq = {0x48, 0x0F, 0x07};
     const u64 TARGET = CODE_ADDR + 8;
     const std::vector<std::pair<u32, u64>> to_cpl3 = {{MSR_EFER, EFER_SCE}, {MSR_STAR, STAR}};
-    // RF in the RFLAGS that SYSCALL saves, where the manuals differ: "R11
-    // := RFLAGS" (SDM Vol.2B SYSCALL 4-699), "R11.q = RFLAGS // with rf
-    // cleared" (APM Vol.3 SYSCALL p.486). Compare the host's saved R11.
+    // Read the selectors and the full RSP on entry. The 48h byte
+    // also distinguishes 64-bit code from a compatibility-mode DEC.
+    const std::vector<u8> entry = {0x8C,0xC8, 0x8C,0xD3, 0x48,0x89,0xE7};
+    const std::vector<u8> user = {0x8C,0xC8, 0x8C,0xD3, 0x89,0xE7, 0x0F,0x0B};
+    const std::vector<u8> sysretd = {0x0F,0x07};
+    for (bool compat : {false, true}) {
+      const char *mode = compat ? "compat" : "64";
+      for (u64 low : {0, 1, 2, 3}) {
+        // R11 saves RF clear. Leave IF set and mask DF. Set only
+        // the expected entry point so the wrong MSR cannot pass.
+        sys(std::format("syscall {} STAR[33:32]={}", mode, low),
+            layout({0x0F,0x05}, entry), {.rflags = initial_flags() | 0x10600},
+            {{MSR_EFER, EFER_SCE}, {MSR_STAR, STAR | (low << 32)},
+             {compat ? MSR_CSTAR : MSR_LSTAR, TARGET}, {MSR_FMASK, 0x400}},
+            compat && !amd_host() ? 6 : -2, compat);
+        // Observe SS via MOV at CPL 3. AMD preserves the RPL bits
+        // (APM Vol. 3 p. 495), Intel sets them (SDM Vol. 2B p. 4-710).
+        for (bool wide : {false, true}) {
+          if (wide && compat) continue;
+          sys(std::format("sysret{} {} STAR[49:48]={}", wide ? "q" : "d", mode, low),
+              layout(wide ? sysretq : sysretd, user), {.rcx = TARGET, .r11 = 0x403},
+              {{MSR_EFER, EFER_SCE}, {MSR_STAR, (0x40 + low) << 48}}, 6, compat);
+        }
+      }
+    }
+    for (u8 op : {0x05, 0x07})
+      sys(std::format("lock 0f {:02x}", op), {0xF0,0x0F,op}, {}, to_cpl3, 6);
+    sys("lock swapgs", {0xF0,0x0F,0x01,0xF8}, {}, {}, 6);
+
+    // Give GS and KERNEL_GS_BASE distinct bases. Read the swapped
+    // MSR and access the same GS offset before and after restoring GS.
+    sys("swapgs twice with GS loads and kernel base readback",
+        {0x0F,0x30, 0xFF,0xC1, 0x83,0xC0,4, 0x0F,0x30,  // wrmsr twice
+         0x0F,0x01,0xF8, 0x65,0x8B,0x1E, 0x0F,0x32,    // mov ebx,gs:[rsi], rdmsr
+         0x0F,0x01,0xF8, 0x65,0x8B,0x3E},               // mov edi,gs:[rsi]
+        {.rax = DATA_ADDR, .rcx = 0xC0000101, .rdx = 0, .rsi = 0}, {});
+    tests.back().init_data = {1,2,3,4,5,6,7,8};
 
     // SYSCALL: RCX := next RIP, R11 := RFLAGS, RFLAGS &= ~FMASK, RIP := LSTAR,
     // CPL stays 0.  IF and DF are set at the call so FMASK's effect shows.
@@ -1262,16 +1297,22 @@ void add_system_tests(std::vector<TestCase> &tests) {
       ArchState high = {.rax = 0xFEDCBA9876543210ULL, .rcx = (0x1234ULL << 32) | TARGET, .r11 = 0x202};
       sys("sysret to compatibility mode, mov al,1; ud2", layout({0x0F, 0x07}, {0xB0, 1, 0x0F, 0x0B}),
           high, to_cpl3, 6);
-      // A non-canonical RCX has no case: the SDM raises the #GP(0) in
-      // SYSRET at CPL 0 (Vol.2B SYSRET 4-710), the APM's processor at the
-      // fetch at CPL 3 (Vol.3 SYSRET p.494; Vol.2 §8.2.14, Table 8-6).
+      // Intel faults at SYSRETQ. AMD saves the attempted fetch RIP
+      // and the new flags at CPL 3. SYSRETD uses ECX on both.
+      for (u64 bad : {1ULL << 47, 1ULL << 56}) {
+        ArchState target = {.rcx = TARGET | bad, .r11 = 0x202};
+        sys(std::format("sysretq noncanonical RCX {:#x}", bad),
+            layout(sysretq, user), target, to_cpl3, 13);
+        sys(std::format("sysretd ignored high RCX {:#x}", bad),
+            layout(sysretd, user), target, to_cpl3, 6);
+      }
 
       // At CPL 3 after the return: INT3 through a DPL 0 gate is #GP with
       // error code 3*8+2; SYSRET is #GP(0) at CPL > 0 in 64-bit mode, "IF
-      // (CPL ≠ 0) THEN #GP(0)" (SDM Vol.2B SYSRET 4-709), "IF
+      // (CPL ≠ 0) THEN #GP(0)" (SDM Vol.2B SYSRET 4-710), "IF
       // ((!PROTECTED_MODE) || (CPL != 0)) EXCEPTION [#GP(0)]" (APM Vol.3
-      // SYSRET p.493); so is SWAPGS, "IF CPL ≠ 0 THEN #GP(0)" (SDM Vol.2B
-      // SWAPGS 4-696), "CPL was not 0" (APM Vol.3 SWAPGS p.483); CLAC and
+      // SYSRET p.496); so is SWAPGS, "IF CPL ≠ 0 THEN #GP(0)" (SDM Vol.2B
+      // SWAPGS 4-697), "CPL was not 0" (APM Vol.3 SWAPGS p.486); CLAC and
       // STAC are #UD "If the CPL > 0" (SDM Vol.2A CLAC 3-139, Vol.2B STAC
       // 4-670; APM Vol.3 CLAC p.381, STAC p.477), with SMAP or without it.
       sys("sysretq then int3 at CPL 3 (#GP, error 0x1a)", layout(sysretq, {0xCC}), s, to_cpl3, 13);
@@ -1346,8 +1387,8 @@ void add_system_tests(std::vector<TestCase> &tests) {
 
       // SYSRET in compatibility mode at CPL 3, where the manuals give
       // different vectors: "#UD The SYSRET instruction is not recognized in
-      // compatibility mode" (SDM Vol.2B SYSRET 4-710); the APM's #GP(0) for
-      // CPL ≠ 0 (p.493).
+      // compatibility mode" (SDM Vol.2B SYSRET 4-711); the APM's #GP(0) for
+      // CPL ≠ 0 (p.496).
       const bool amd = amd_host();
       sys(std::format("sysret then sysret at compatibility-mode CPL 3 ({})", amd ? "#GP" : "#UD"),
           layout({0x0F, 0x07}, {0x0F, 0x07}), s, to_cpl3, amd ? 13 : 6);
@@ -1357,7 +1398,7 @@ void add_system_tests(std::vector<TestCase> &tests) {
     // loaded, here with IOPL 3, NT, AC, VIF, VIP and ID set, and LSTAR the
     // instruction after it, the HLT.  FMASK clears IF, DF, NT, AC, VIF and
     // VIP: "RFLAGS := RFLAGS AND NOT(IA32_FMASK)" (SDM Vol.2B SYSCALL
-    // 4-699), "RFLAGS = RFLAGS AND ~MSR_SFMASK" (APM Vol.3 SYSCALL p.486).
+    // 4-700), "RFLAGS = RFLAGS AND ~MSR_SFMASK" (APM Vol.3 SYSCALL p.489).
     for (u64 fmask : {0ULL, 0x1C4600ULL}) {
       ArchState s = {.rcx = TARGET, .r11 = 0x3C7ED7};
       sys(std::format("sysretq then syscall at CPL 3 (FMASK={:#x})", fmask), layout(sysretq, {0x0F, 0x05}), s,
