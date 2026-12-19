@@ -61,16 +61,49 @@ ADCX feature name.
   covers ADD via CS and DS, locked ADC, read-only and null selectors,
   #GP before #PF and the 64-bit exceptions to these rules.
 
+## Independent arithmetic proof
+
+Run `python3 proofs/check-additions.py` with the [Isla proof
+toolchain](rotate-verification.md#repeating-the-checks). The
+[reference](../proofs/prop_additions.sail) adds one bit at a time.
+It tracks the carry out of bit 3, the carries into and out of the sign
+bit and the parity of the low byte. It calls the model's decoder with
+[instruction and data buffers](../proofs/splice-additions.sail).
+Each [encoding](../proofs/check-additions.py) fixes the opcode, prefixes
+and ModR/M byte. Immediate bits, RAX, RBX, the low qword of the data
+window and all six arithmetic flags are symbolic. Each check compares
+the final RAX, RBX, RDI, the full data window, all six flags and the
+number of bytes consumed.
+
+The 76 properties cover each of the 42 SDM rows in 64-bit mode,
+separating register and memory forms where applicable. They assume ADX
+is enabled and bypass paging and breakpoints. RDI points to 7000h.
+The memory functions assert that every data access starts at this
+address before using the low bits of the window. The proof excludes
+other address expressions, faults, alternate register assignments and
+LOCK. It checks the resulting state without counting accesses or
+distinguishing wider loads whose extra bits are discarded.
+
+All 76 properties passed with one path each on the model at `9ae5efa`.
+We generated the IR with the runner above and checked the properties
+in parallel with `isla-property`. Decoding the inputs with iced-x86
+1.21.0 confirmed 42 register forms and 34 memory forms. Six changes
+to temporary copies of the IR each produced a counterexample. These
+sign-extended an EAX result, made ADC read OF, cleared AF on ADD,
+made ADOX read CF, redirected the ADCX carry to OF or zero-extended
+the immediate of opcode 83.
+
 ## Evidence and limits
 
-The [Addition tests](../kvm/kvm-tests-alu.cpp) include all register and
-memory choices, both ModR/M directions and every immediate size at the
+The [Addition tests](../kvm/kvm-tests-alu.cpp) cover register and memory
+alternatives, both ModR/M directions and every immediate size at the
 applicable widths in 64-bit and 32-bit compatibility mode. Decoding the
 normal inputs in the `Addition forms` category with iced-x86 1.21.0
 gave 134 distinct combinations of form, mode and register or memory
 operand per fill, including four for the two 82h aliases. Other cases
 cover valid and invalid LOCK, XCR0 = 3, #PF with read and write intent,
-noncanonical DS and SS addresses and the two regressions above.
+noncanonical DS and SS addresses, EIP-relative address truncation and
+ADX prefix checks.
 
 The existing ALU matrices vary each register operand over 30 boundary
 values at all four widths and test ADC with both carry inputs. Separate
