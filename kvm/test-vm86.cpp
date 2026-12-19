@@ -5552,8 +5552,101 @@ static bool check_int_target(const Test &t, const Result &r, Bytes mem, u32 fill
   return ok;
 }
 
+// SDM Vol. 3A §5.4.1 and APM Vol. 2 §5.5.3. A reserved PDPTE
+// faults at MOV CR (#GP) on Intel and at the load (#PF) on AMD.
+// 3 means the load completed and reached INT3. Keep the two KVM
+// observations separate from the manual's predictions.
+struct PaeCase {
+  const char *name;
+  enum Setup { EnablePG, EnablePAE, Rewrite, ClearWP, Remove } setup;
+  unsigned cr; // 0xff for INVLPG alone, which leaves EAX at 20h
+  u32 value;
+  unsigned sdm, apm, xeon, zen;
+  bool activate() const { return setup == EnablePG || setup == EnablePAE; }
+  u32 error(unsigned vec) const { return vec == 14 && setup != Remove ? 9 : 0; }
+};
+
+static constexpr PaeCase pae_cases[] = {
+  //                                                 SDM APM Xeon Zen
+  {"CR0.PG",       PaeCase::EnablePG,  0, 0x80000031, 13, 14, 13, 13},
+  {"CR4.PAE",      PaeCase::EnablePAE, 4,       0x20, 13, 14, 13, 13},
+  {"same CR3",     PaeCase::Rewrite,   3,    PD + 32, 13, 14, 13, 14},
+  {"CR4.PSE",      PaeCase::Rewrite,   4,       0x30, 13, 14, 13, 13},
+  {"CR4.PGE",      PaeCase::Rewrite,   4,       0xa0, 13, 14, 13, 13},
+  {"INVLPG",       PaeCase::Rewrite,0xff,       0x20,  3, 14,  3, 14},
+  {"same CR0",     PaeCase::Rewrite,   0, 0x80000031,  3, 14,  3, 14},
+  {"CR4.OSFXSR",   PaeCase::Rewrite,   4,      0x220,  3, 14,  3, 14},
+  {"set CR0.WP",   PaeCase::Rewrite,   0, 0x80010031,  3, 14, 13, 14},
+  {"clear CR0.WP", PaeCase::ClearWP,   0, 0x80000031,  3, 14, 13, 14},
+  {"CR0.WP P=0",   PaeCase::Remove,    0, 0x80010031,  3, 14, 14, 14},
+  {"same CR3 P=0", PaeCase::Remove,    3,    PD + 32, 14, 14, 14, 14},
+};
+
+// Use the 32-bit monitor at CPL 0. The 32-byte aligned PDPT at PD+32
+// leaves PD[0] intact until the transition from 32-bit paging.
+static Test pae_test(const PaeCase &p) {
+  Test t{std::string("legacy PAE ") + p.name, {}};
+  t.vm86_frame = false;
+  t.vector = __builtin_cpu_is("amd") ? p.apm : p.sdm;
+  t.error = p.error(t.vector);
+  Bytes table(32);
+  store<u64>(table, 0, 0xb001);
+  store<u64>(table, 8, p.activate() ? 0xb003 : 0xb001);
+  t.patches.push_back({PD + 32, std::move(table)});
+  t.patches.push_back({0xb000, Bytes{0xe3}}); // 2 MiB, identity, A/D preset
+  Bytes code = {0xbc,0,0xa0,0,0,    // mov esp,KERNEL_SP (frame in compared RAM)
+                0xbf,0,1,5,0x40};   // mov edi,40050100h
+  // MOV CR leaves arithmetic flags undefined. Define them with
+  // CMP EAX,EAX after each successful write, before any fault.
+  auto cr = [&](unsigned n, u32 v) {
+    code.insert(code.end(), {0xb8,u8(v),u8(v >> 8),u8(v >> 16),u8(v >> 24),
+                             0x0f,0x22,u8(0xc0 | n << 3),0x39,0xc0});
+  };
+  if (p.setup == PaeCase::EnablePG) cr(0, 0x31);
+  if (p.setup == PaeCase::ClearWP) cr(0, 0x80010031);
+  cr(3, PD + 32);
+  if (p.setup != PaeCase::EnablePAE) cr(4, 0x20);
+  if (!p.activate()) {
+    // Both slots alias 50100h. Rewrite only the high alias and drop
+    // the TLB entry so a hit cannot conceal which PDPTE was used.
+    code.insert(code.end(), {0x8b,0x1f,              // mov ebx,[edi]
+                             0xc6,0x05,0x28,0x10,0,0,
+                             u8(p.setup == PaeCase::Remove ? 0 : 3),
+                             0x0f,0x01,0x3f});       // invlpg [edi]
+  }
+  if (p.cr != 0xff) cr(p.cr, p.value);
+  code.insert(code.end(), {0x8b,0x0f,0xcc});         // mov ecx,[edi]; int3
+  t.patches.push_back({ENTRY, std::move(code)});
+  return t;
+}
+
+static bool check_pae(const PaeCase &p, const Test &t, const Result &r,
+                      Bytes mem, u32 fill, bool hardware) {
+  const unsigned vec = hardware ? (__builtin_cpu_is("amd") ? p.zen : p.xeon) : t.vector;
+  const u32 end = ENTRY + t.patches.back().second.size();
+  // #GP saves the MOV CR address. #PF saves the load after CMP.
+  const u32 ip = end - (vec == 13 ? 8 : vec == 14 ? 3 : 0);
+  const u32 frame[] = {p.error(vec), ip, 8, vec == 3 ? 0x46u : 0x10046u};
+  const u32 size = vec == 3 ? 12 : 16;
+  memcpy(mem.data() + KERNEL_SP - size, frame + (vec == 3), size);
+  store<u64>(mem, PD + 40, p.setup == PaeCase::Remove ? 0xb000 : 0xb003);
+  const u32 data = 0x89abcdef;
+  const std::array<u32, 8> gpr{p.value, vec == 3 ? data : fill, fill,
+                               p.activate() ? fill : data, KERNEL_SP - size,
+                               fill, fill, 0x40050100};
+  bool ok = r.ip == HANDLERS + vec * 16 + 1 && r.flags == 0x46 && r.gpr == gpr &&
+            r.seg == std::array<u16, 6>{16, 8, 16, 16, 16, 16} &&
+            r.cr2 == (vec == 14 ? 0x40050100U : 0) &&
+            !memcmp(mem.data() + PD + 32, r.mem.data() + PD + 32, 32) &&
+            std::equal(mem.begin() + ENTRY_SP, mem.end(), r.mem.begin() + ENTRY_SP);
+  printf("  %s %s %s fill=%x expected #%u error=%x ip=%x actual #%u cr2=%x\n",
+         ok ? "PASS" : "FAIL", hardware ? "KVM" : "Sail", t.name.c_str(),
+         fill, vec, p.error(vec), ip, (r.ip - HANDLERS) / 16, r.cr2);
+  return ok;
+}
+
 int main(int argc, char **argv) {
-  bool model_only = false, check_reuse = false, observations = false;
+  bool model_only = false, check_reuse = false, observations = false, pae = false;
   bool gate_rf = false, verw = false, io_ac = false, task_limit = false, int_target = false;
   unsigned slice = 0, slices = 1;
   for (int i = 1; i < argc; i++) {
@@ -5578,24 +5671,30 @@ int main(int argc, char **argv) {
       observations = task_limit = true;
     } else if (arg == "--io-ac") {
       io_ac = true;
+    } else if (arg == "--pae") {
+      pae = true;
+    } else if (arg == "--check-pae") {
+      observations = pae = true;
     } else if (arg == "--check-reuse") {
       check_reuse = true;
     } else if (!arg.starts_with("--slice=") ||
                sscanf(argv[i] + 8, "%u/%u", &slice, &slices) != 2 || slice >= slices) {
       fprintf(stderr, "usage: %s [--model-only] [--gate-rf|--check-gate-rf|"
                       "--int-target|--check-int-target|--verw|--check-verw|--io-ac|"
-                      "--task-limit|--check-task-limit] "
+                      "--task-limit|--check-task-limit|--pae|--check-pae] "
                       "[--check-reuse] [--slice=K/N]\n", argv[0]);
       return 2;
     }
   }
-  if (gate_rf + int_target + verw + io_ac + task_limit > 1 || (observations && model_only)) return 2;
+  if (gate_rf + int_target + verw + io_ac + task_limit + pae > 1 || (observations && model_only)) return 2;
   if (!model_only && access("/dev/kvm", R_OK | W_OK)) return 77;
   std::optional<Kvm> guest;
   if (!model_only) guest.emplace();
   unsigned passed = 0, failed = 0, index = 0;
   std::vector<Test> all;
-  if (task_limit) {
+  if (pae) {
+    for (const auto &p : pae_cases) all.push_back(pae_test(p));
+  } else if (task_limit) {
     add_task_tests(all, true);
   } else if (gate_rf) {
     add_gate_tests(all, true);
@@ -5621,6 +5720,7 @@ int main(int argc, char **argv) {
       if (verw) ok &= check_verw(t, m, mem, fill, false);
       if (task_limit) ok &= check_task_limit(t, m, mem, fill, false);
       if (int_target) ok &= check_int_target(t, m, mem, fill, false);
+      if (pae) ok &= check_pae(pae_cases[index - 1], t, m, mem, fill, false);
       // Require each byte to overwrite at least one of two distinct
       // sentinels on each side. Compare every specified bit as usual.
       auto check_env = [&](Result &r, u32 &writes, const char *which) {
@@ -5661,7 +5761,7 @@ int main(int argc, char **argv) {
         // On AMD a queued virtual NMI can survive KVM_SET_VCPU_EVENTS
         // with pending=0 and enter the next test before its first byte.
         if (hw.nmi.pending) guest.emplace();
-        if (observations) {
+        if (observations && !pae) {
           if (task_limit) {
             ok &= check_task_limit(t, hw, mem, fill, true) && m.seg == hw.seg;
           } else if (verw) ok &= check_verw(t, hw, mem, fill, true);
@@ -5681,6 +5781,14 @@ int main(int argc, char **argv) {
               fresh.simd.k != hw.simd.k || memcmp(&fresh.fpu, &hw.fpu, sizeof(hw.fpu))) {
             fprintf(stderr, "%s: fresh and reused KVM states differ\n", t.name.c_str());
             ok = false;
+          }
+        }
+        if (pae && observations) {
+          const auto &p = pae_cases[index - 1];
+          ok &= check_pae(p, t, hw, mem, fill, true);
+          if (t.vector != (__builtin_cpu_is("amd") ? p.zen : p.xeon)) {
+            ok ? passed++ : failed++;
+            continue;
           }
         }
         check_env(hw, hardware_writes, "hardware");

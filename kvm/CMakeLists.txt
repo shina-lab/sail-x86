@@ -135,3 +135,9 @@ set_tests_properties(kvm_verw_observations PROPERTIES SKIP_RETURN_CODE 77)
 # the two exception frames independently, including the saved IP.
 add_test(NAME kvm_task_limit_observations COMMAND kvm_vm86 --check-task-limit)
 set_tests_properties(kvm_task_limit_observations PROPERTIES SKIP_RETURN_CODE 77)
+
+# --pae reports the raw differences in PDPTE reloads on both hosts.
+# Check each faulting instruction and exception frame independently.
+add_test(NAME system_pae_monitor COMMAND kvm_vm86 --model-only --pae)
+add_test(NAME kvm_pae_observations COMMAND kvm_vm86 --check-pae)
+set_tests_properties(kvm_pae_observations PROPERTIES SKIP_RETURN_CODE 77)
