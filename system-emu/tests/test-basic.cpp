@@ -2597,6 +2597,45 @@ TEST(cpuid_leaf_ranges) {
   model.model_fini();
 }
 
+// SDM Vol. 1 Table 21-2. Write the control MSRs through the instruction
+// decoder, then ask CPUID about the state that software can observe.
+TEST(cpuid_control_msrs) {
+  x86::Model m;
+  init_model(m);
+  const u8 wrmsr[] = {0x0F, 0x30};
+  const u8 cpuid[] = {0x0F, 0xA2};
+  auto write = [&](u32 msr, u32 value) {
+    m.zGPR.data[1] = msr;
+    m.zGPR.data[0] = value;
+    m.zGPR.data[2] = 0;
+    return run_code(m, 0x100000, wrmsr, sizeof(wrmsr), 1);
+  };
+  auto query = [&](u32 leaf) {
+    m.zGPR.data[0] = leaf;
+    m.zGPR.data[1] = 0;
+    return run_code(m, 0x100000, cpuid, sizeof(cpuid), 1);
+  };
+  for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
+    m.zvendor = vendor;
+    for (bool enabled : {false, true}) {
+      ASSERT_EQ(write(0x1B, enabled ? 0xFEE00900 : 0xFEE00100), RUN_OK);
+      ASSERT_EQ(query(1), RUN_OK);
+      ASSERT_EQ((m.zGPR.data[2] >> 9) & 1, enabled);
+    }
+  }
+  m.zvendor = x86::zVendor_Intel;
+  for (bool limited : {true, false}) {
+    ASSERT_EQ(write(0x1A0, limited ? 0x400001 : 1), RUN_OK);
+    ASSERT_EQ(query(0), RUN_OK);
+    ASSERT_EQ(m.zGPR.data[0], limited ? 2 : 0x1E);
+    ASSERT_EQ(query(0x80000000), RUN_OK);
+    ASSERT_EQ(m.zGPR.data[0], 0x80000008U);
+    ASSERT_EQ(query(0x1E), RUN_OK);
+    ASSERT_EQ(m.zGPR.data[3], limited ? 0x00F0B5FF : 0x4010);
+  }
+  m.model_fini();
+}
+
 TEST(cpuid_profile_reset) {
   x86::Model model;
   init_model(model);
@@ -6214,6 +6253,7 @@ int main() {
   run_test_group9_read_features();
   run_test_cpuid_monitor_mwait_disabled();
   run_test_cpuid_leaf_ranges();
+  run_test_cpuid_control_msrs();
   run_test_cpuid_profile_reset();
   run_test_cmpccxadd();
   run_test_crc32_sse42();

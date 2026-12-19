@@ -167,6 +167,10 @@ function cpuid(leaf, subleaf) = {
   // highest basic leaf with the original ECX. Keep the 4xxxxxxxH
   // software range separate. Zen 4 returns zero above both maxima.
   let max_basic : dword = if has_amx_tile then 0x0000001E else 0x00000016;
+  // IA32_MISC_ENABLE.LimitCPUIDMaxval exposes only the three
+  // legacy basic leaves. CPUID.7.1:EBX[3] is clear in this profile.
+  let limited = bool_to_bit(vendor == Vendor_Intel) & __rdmsr(0x000001A0)[22];
+  let max_basic = blend(max_basic, 0x00000002, limited);
   let max_extended : dword = 0x80000008;
   let limit = blend(max_basic, max_extended, leaf[31]);
   let fallback = bool_to_bit(vendor == Vendor_Intel)
@@ -212,7 +216,10 @@ function cpuid(leaf, subleaf) = {
       // EDX: baseline features (FPU, VME, DE, PSE, TSC, MSR, PAE, MCE, CX8,
       //       APIC, SEP, MTRR, PGE, MCA, CMOV, PAT, PSE36, CLFLUSH,
       //       MMX, FXSR, SSE, SSE2)
-      let edx : dword = 0x078BFBFF;
+      // SDM Vol. 1 Table 21-2, APM Vol. 3 Fn0000_0001_EDX.
+      // Bit 9 tracks the global enable, independent of the APIC SVR.
+      var edx : dword = 0x078BF9FF;
+      edx[9] = __rdmsr(0x0000001B)[11];
       (eax, ebx, ecx, edx)
     },
 

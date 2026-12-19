@@ -71,6 +71,7 @@ static void cpuid_leaf(unsigned leaf, unsigned subleaf,
 
 // CPUID leaf 1, EDX bit positions
 #define EDX_FPU        0
+#define EDX_APIC       9
 #define EDX_CLFLUSH   19
 #define EDX_SSE       25
 #define EDX_SSE2      26
@@ -154,6 +155,7 @@ void _main(void) {
     cpuid_leaf(1, 0, &eax, &ebx, &ecx, &edx);
 
     check(HAS(edx, EDX_FPU),  "leaf1 EDX: FPU present");
+    check(HAS(edx, EDX_APIC), "leaf1 EDX: APIC enabled");
     check(HAS(edx, EDX_CLFLUSH), "leaf1 EDX: CLFLUSH");
     check(HAS(edx, EDX_SSE),  "leaf1 EDX: SSE present");
     check(HAS(edx, EDX_SSE2), "leaf1 EDX: SSE2 present");

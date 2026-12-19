@@ -109,7 +109,9 @@ void x86_externals_set_msr(u64 msr, u64 value) { msr_store[msr] = value; }
 u64 Model::z__rdmsr(u64 msr) {
   if (msr == 0x10) return z__rdtsc(UNIT);
   auto it = msr_store.find(msr);
-  return it == msr_store.end() ? 0 : it->second;
+  if (it != msr_store.end()) return it->second;
+  // Start with the same APIC global enable as the system emulator.
+  return msr == 0x1B ? 0xFEE00900 : 0;
 }
 unit Model::z__wrmsr(u64 msr, u64 value) {
   if (msr == 0x10) {
