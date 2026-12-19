@@ -3,11 +3,12 @@
 // Injects an SMI into a KVM guest and dumps the SMRAM state save area
 // to establish ground truth for the Sail model's SMM implementation.
 //
-// Usage: ./kvm_test_smm
+// Usage: ./kvm_test_smm [--rsm]
 //
 // This test verifies the SMRAM state save map layout (SDM Table 34-3)
 // by comparing the saved state against known register values.
 
+#include <initializer_list>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -97,8 +98,101 @@ static u16 read_smram_u16(u8 *mem, u16 offset) {
   return val;
 }
 
-int main() {
-  printf("SMM Test: Inject SMI, dump SMRAM state save area\n\n");
+enum class Check { Dump, Pae, Pending, Iret };
+
+// Use a fresh vCPU for each test so a blocked NMI cannot reach another
+// guest. The expected results are those of the Sail system tests.
+static bool check_rsm(Check test, bool variant, int cpu, kvm_run *run, u8 *mem,
+                      kvm_sregs &s) {
+  s.cr3 = PDPT_ADDR;
+  s.efer = 0;
+  s.cs.db = 1;
+  s.cs.l = 0;
+  s.idt.base = 0x5000;
+  s.idt.limit = 0x7ff;
+  auto store = [&](u64 addr, u64 value) { memcpy(mem + addr, &value, sizeof(value)); };
+  for (int i = 0; i < 4; i++) store(PDPT_ADDR + 8 * i, PD_ADDR | 1);
+  store(GDT_ADDR + 8, 0x00cf9b000000ffffULL);
+  store(s.idt.base + 16, 0x00018e0000082000ULL); // vector 2 -> 8:12000h
+  mem[0x12000] = 0x43; // inc ebx
+  mem[0x12001] = 0xf4;
+  if (ioctl(cpu, KVM_SET_SREGS, &s) < 0) { perror("set sregs"); return false; }
+  kvm_regs r{};
+  r.rip = CODE_ADDR;
+  r.rsp = 0x1f000;
+  r.rflags = 2;
+  if (ioctl(cpu, KVM_SET_REGS, &r) < 0) { perror("set regs"); return false; }
+
+  // Two separate 1 GiB regions start with the same mapping. Change
+  // PDPTE1 in the handler and PDPTE2 after RSM.
+  store(0x4000, 0x200083);
+  store(0x120, 0x1111);
+  store(0x200120, 0x2222);
+  u8 program[] = {
+    0xe6,0x80,                             // SMI injection
+    0x8b,0x1d,0x20,1,0,0x40,               // mov ebx,[40000120h]
+    0xc7,0x05,0x10,0x10,0,0,1,0x40,0,0,   // mov dword [1010h],4001h
+    0x0f,0x01,0x3d,0x20,1,0,0x80,          // invlpg [80000120h]
+    0x8b,0x0d,0x20,1,0,0x80,               // mov ecx,[80000120h]
+    0x0f,0x20,0xd8,0x0f,0x22,0xd8,         // read and reload CR3
+    0x8b,0x15,0x20,1,0,0x80,               // mov edx,[80000120h]
+    0xf4,
+  };
+  const u8 remap[] = {0x66,0xc7,0x06,8,0x10,1,0x40,0,0,0x0f,0xaa};
+  const u8 resume[] = {0xe6,0x80,0xe6,0x82,0x40,0xf4}; // OUT, OUT, INC EAX, HLT
+  const u8 handler[] = {
+    0xbc,0,0x90,0x9c,0x0e,0x68,9,0x80,0xcf, // SP, PUSHF, PUSH CS, PUSH IP, IRET
+    0xe6,0x81,0x0f,0xaa,                   // OUT, RSM
+  };
+  if (test == Check::Pae) {
+    if (!variant) memset(program + 18, 0x90, 7); // omit INVLPG
+    memcpy(mem + CODE_ADDR, program, sizeof(program));
+    memcpy(mem + SMI_ENTRY, remap, sizeof(remap));
+  } else {
+    memcpy(mem + CODE_ADDR, resume, sizeof(resume));
+    int offset = test == Check::Iret ? 0 : 9;
+    memcpy(mem + SMI_ENTRY, handler + offset, sizeof(handler) - offset);
+  }
+
+  auto step = [&](int port) {
+    if (ioctl(cpu, KVM_RUN, 0) < 0) { perror("KVM_RUN"); return false; }
+    if (port ? run->exit_reason == KVM_EXIT_IO && run->io.port == port
+             : run->exit_reason == KVM_EXIT_HLT) return true;
+    fprintf(stderr, "unexpected KVM exit %u, expected port %x or HLT if zero\n",
+            run->exit_reason, port);
+    return false;
+  };
+  if (!step(0x80)) return false;
+  kvm_vcpu_events events{};
+  if (ioctl(cpu, KVM_GET_VCPU_EVENTS, &events) < 0) { perror("get events"); return false; }
+  events.nmi.masked = test != Check::Pae && variant;
+  if (ioctl(cpu, KVM_SET_VCPU_EVENTS, &events) < 0) { perror("set events"); return false; }
+  if (ioctl(cpu, KVM_SMI, 0) < 0) { perror("KVM_SMI"); return false; }
+  if (test != Check::Pae) {
+    if (!step(0x81)) return false;
+    if (test == Check::Iret && !step(0x82)) return false;
+    if (ioctl(cpu, KVM_NMI, 0) < 0) { perror("KVM_NMI"); return false; }
+    if (test == Check::Pending && variant && !step(0x82)) return false;
+  }
+  if (!step(0)) return false;
+  if (ioctl(cpu, KVM_GET_REGS, &r) < 0) { perror("get regs"); return false; }
+  if (ioctl(cpu, KVM_GET_VCPU_EVENTS, &events) < 0) { perror("get events"); return false; }
+  if (test == Check::Pae) {
+    u32 expected = __builtin_cpu_is("amd") ? 0x2222 : 0x1111;
+    printf("PAE INVLPG=%d before=%llx after=%llx (expected %x) reload=%llx ",
+           variant, r.rbx, r.rcx, expected, r.rdx);
+    return !events.smi.smm && r.rip == CODE_ADDR + sizeof(program) &&
+           r.rbx == 0x2222 && r.rcx == expected && r.rdx == 0x2222;
+  }
+  printf("NMI IRET=%d blocked=%d pending=%d RIP=%llx (expected %x) ",
+         test == Check::Iret, variant, events.nmi.pending, r.rip, variant ? 0x10006 : 0x12002);
+  return !events.smi.smm && events.nmi.masked && bool(events.nmi.pending) == variant &&
+         r.rip == (variant ? 0x10006 : 0x12002) && r.rax == variant && r.rbx == !variant;
+}
+
+static int run_smm(Check test, bool variant) {
+  if (test == Check::Dump)
+    printf("SMM Test: Inject SMI, dump SMRAM state save area\n\n");
 
   // Open KVM
   int kvm_fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
@@ -128,7 +222,14 @@ int main() {
     fprintf(stderr, "KVM_CAP_X86_SMM not supported\n");
     return 1;
   }
-  printf("KVM SMM support: %s\n", smm_cap ? "yes" : "no");
+  if (test == Check::Dump) printf("KVM SMM support: %s\n", smm_cap ? "yes" : "no");
+
+  if (test != Check::Dump) {
+    region.slot = 1U << 16; // SMM address space
+    if (ioctl(vm_fd, KVM_SET_USER_MEMORY_REGION, &region) < 0) {
+      perror("set SMM region"); return 1;
+    }
+  }
 
   // Create vCPU
   int vcpu_fd = ioctl(vm_fd, KVM_CREATE_VCPU, 0UL);
@@ -137,6 +238,24 @@ int main() {
   int mmap_size = ioctl(kvm_fd, KVM_GET_VCPU_MMAP_SIZE, 0);
   struct kvm_run *run = (struct kvm_run *)mmap(nullptr, mmap_size,
     PROT_READ | PROT_WRITE, MAP_SHARED, vcpu_fd, 0);
+
+  if (run == MAP_FAILED) { perror("map vCPU"); return 1; }
+  auto cleanup = [&]() {
+    munmap(run, mmap_size);
+    munmap(mem, MEM_SIZE);
+    close(vcpu_fd);
+    close(vm_fd);
+    close(kvm_fd);
+  };
+  if (test != Check::Dump) {
+    alignas(kvm_cpuid2) u8 buf[sizeof(kvm_cpuid2) + 256 * sizeof(kvm_cpuid_entry2)]{};
+    auto *cpuid = reinterpret_cast<kvm_cpuid2 *>(buf);
+    cpuid->nent = 256;
+    if (ioctl(kvm_fd, KVM_GET_SUPPORTED_CPUID, cpuid) < 0 ||
+        ioctl(vcpu_fd, KVM_SET_CPUID2, cpuid) < 0) {
+      perror("set CPUID"); return 1;
+    }
+  }
 
   // Set up identity-mapped page tables (4-level, 2MB pages)
   u64 *pml4 = (u64 *)(mem + PML4_ADDR);
@@ -183,7 +302,7 @@ int main() {
 
   // Set up long mode
   struct kvm_sregs sregs;
-  ioctl(vcpu_fd, KVM_GET_SREGS, &sregs);
+  if (ioctl(vcpu_fd, KVM_GET_SREGS, &sregs) < 0) { perror("get sregs"); return 1; }
 
   sregs.cr0 = 0x80050033;  // PE + MP + ET + NE + WP + PG
   sregs.cr3 = PML4_ADDR;
@@ -208,6 +327,12 @@ int main() {
   sregs.gdt.base = GDT_ADDR; sregs.gdt.limit = 0x1F;
   sregs.idt.base = 0; sregs.idt.limit = 0;
 
+  if (test != Check::Dump) {
+    bool ok = check_rsm(test, variant, vcpu_fd, run, mem, sregs);
+    puts(ok ? "PASS" : "FAIL");
+    cleanup();
+    return ok ? 0 : 1;
+  }
   ioctl(vcpu_fd, KVM_SET_SREGS, &sregs);
 
   // Set GPRs with known values
@@ -348,10 +473,19 @@ int main() {
 
   printf("\n%d errors\n", errors);
 
-  munmap(run, mmap_size);
-  munmap(mem, MEM_SIZE);
-  close(vcpu_fd);
-  close(vm_fd);
-  close(kvm_fd);
+  cleanup();
   return errors ? 1 : 0;
+}
+
+int main(int argc, char **argv) {
+  if (argc == 1) return run_smm(Check::Dump, false);
+  if (argc != 2 || strcmp(argv[1], "--rsm")) {
+    fprintf(stderr, "usage: %s [--rsm]\n", argv[0]);
+    return 2;
+  }
+  int failures = 0;
+  for (auto test : {Check::Pae, Check::Pending, Check::Iret})
+    for (bool variant : {false, true}) failures += run_smm(test, variant);
+  printf("%d passed, %d failed\n", 6 - failures, failures);
+  return failures ? 1 : 0;
 }
