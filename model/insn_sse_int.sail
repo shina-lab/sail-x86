@@ -116,18 +116,27 @@ function pclmulqdq_lane(src1, src2, imm8) =
             blend(src2[63..0], src2[127..64], imm8[4]))
 
 // =========================================================================
-// MASKMOVDQU — Store Selected Bytes (SDM Vol.2B §4-1)
-//
-// For each byte position, if the high bit of the corresponding mask byte
-// is set, write the source byte to memory at DS:rDI + offset
-// (maskmov_dest).  VMASKMOVDQU shares it.
+// MASKMOVQ, MASKMOVDQU and VMASKMOVDQU (SDM Vol. 2B pp. 4-1 to 4-4).
+// Address size selects DI, EDI or RDI for the start of the store.
+// Both Zen 4 and Emerald Rapids check write permission for the whole
+// operand, even with an empty mask (implementation dependent, also
+// APM Vol. 4 p. 252 and Vol. 5 p. 28). A fault leaves memory intact.
 // =========================================================================
 
-val maskmovdqu : (xmmword, xmmword, Prefixes) -> unit
-function maskmovdqu(src, mask, pfx) = {
-  foreach (i from 0 to 15) {
+val maskmov_store : forall 'n, 'n in {64, 128}. (bits('n), bits('n), Prefixes) -> unit
+function maskmov_store(src, mask, pfx) = {
+  let off : qword = zero_extend(v(get_address_size(pfx), RDI));
+  let m : MemRef = struct { seg = resolve_seg(pfx, DS), addr = off };
+  let addr = seg_linear_write(m, 'n / 8);
+  // Intel reports CR2 for the high qword first. AMD reports the
+  // first inaccessible byte starting at the base of the operand.
+  if 'n == 128 & vendor == Vendor_Intel then {
+    check_crossing_pages(addr + 8, 8, PT_Write);
+    check_crossing_pages(addr, 8, PT_Write)
+  } else check_crossing_pages(addr, 'n / 8, PT_Write);
+  foreach (i from 0 to ('n / 8 - 1)) {
     if mask[i * 8 + 7] == bitone then
-      write_mem(8, maskmov_dest(pfx, i), src[(i * 8 + 7) .. (i * 8)])
+      write_mem(8, addr + i, src[(i * 8 + 7) .. (i * 8)])
   }
 }
 
@@ -787,7 +796,7 @@ function dispatch_2byte_sse_int(op, pfx) = {
         let xreg = modrm_xreg(modrm, pfx);
         let xi = xrm_reg(modrm_xrm(modrm, pfx));
         let src_xmm : xmmword = read_simd(xi);
-        maskmovdqu(read_simd(xreg), src_xmm, pfx)
+        maskmov_store(read_simd(128, xreg), src_xmm, pfx)
       }
     },
 

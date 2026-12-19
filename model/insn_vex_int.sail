@@ -610,7 +610,7 @@ function dispatch_vex_0f_int(op, pfx) = {
     let src = modrm_xreg(modrm, pfx);
     let dest = modrm_xrm(modrm, pfx);
     match dest {
-      XRM_reg(xi) => maskmovdqu(read_simd(src), read_simd(xi), pfx),
+      XRM_reg(xi) => maskmov_store(read_simd(128, src), read_simd(128, xi), pfx),
       XRM_mem(_) => raise_UD(),
     }
   },
