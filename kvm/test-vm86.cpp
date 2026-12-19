@@ -1870,6 +1870,17 @@ static std::vector<Test> tests(bool model_only) {
       add("rep outs" + width, outs);
       ts.back().allow_io = true;
     }
+    // Indexed F2 byte forms outside CMPS and SCAS repeat by CX
+    // alone, even when the incoming ZF is set.
+    for (u8 op : {0x6c, 0x6e, 0xa4, 0xac}) {
+      Bytes code{0x66,0xb9,3,0,1,0}; // CX=3, ECX=10003h
+      if (op != 0x6c) code.insert(code.end(), {0xbe,0,1});
+      if (op == 0x6c || op == 0xa4) code.insert(code.end(), {0xbf,0,2});
+      if (op < 0xa0) code.insert(code.end(), {0xba,0xe0,0});
+      code.insert(code.end(), {0xf2, op});
+      add(std::format("f2 count-only {:02x}", op), code);
+      ts.back().allow_io = op < 0xa0;
+    }
     add("cmpsw segment limit", {0xbe,0,1, 0xbf,0xff,0xff, 0xa7}, 13);
     for (bool equal : {false, true})
       add(equal ? "cmpxchg8b equal" : "cmpxchg8b unequal",
