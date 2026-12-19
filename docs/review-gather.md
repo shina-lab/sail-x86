@@ -59,52 +59,132 @@ cleared on an exception, even before the first load (pp. 5-365,
 5-369, 5-551 and 5-559). In the first floating-point-only pass,
 44 of 888 AMD cases and 24 of 888 Intel cases differed under
 bitwise comparison. All were unused QPS upper bits or VEX masks
-above the result. The [new comparison](../kvm/kvm-harness.h)
-applies only to the new explicit QPS/QD #PF cases. It checks
+above the result. The [comparison](../kvm/kvm-harness.h)
+for explicit QPS/QD #PF cases checks
 each region from VL/2 through VL−1 independently against its
 entire input or all zeros, and reports different choices.
-It rejects even matching partial clears. The VEX mask below
-VL/2, all EVEX mask bits, all data elements and the region
-above VL remain exact. [Negative tests](../kvm/test-state-compare.cpp)
-also perturb active lanes and bits above VL. No existing test
-or undefined-bit mask changed.
+It rejects even matching partial clears. The split-page cases compare the
+VEX mask below VL/2, all EVEX mask bits, all data elements
+and the region above VL exactly. [Negative tests](../kvm/test-state-compare.cpp)
+also perturb active lanes and bits above VL. That first pass
+retained the existing undefined-bit masks.
 
-In the final run, both machines preserved the unused half of
+In the original run, both machines preserved the unused half of
 the VEX mask in 32 observations per CPU where Sail cleared it.
 After partial EVEX loads both preserved the unused destination
 half in 24 observations per CPU where Sail cleared it. Intel
 also preserved that half after partial VEX loads in 16 such
 observations. The model retained its existing permitted choices.
 
-**Open VEX mask difference.** The VEX operations sign-extend
-all mask elements and clear the upper bits before loading.
-The descriptions require the mask elements of completed loads
-to clear. The APM describes partial updates but does not assign
-all nonsign bits of unprocessed elements at the fault. In an
-exploratory run, flipping W on masked-off invalid addresses
-caused faults with noncanonical pending masks. Across 2,784
-variants of the isolated template, AMD differed in 28 and Intel
-in 8. The final tests use in-range inactive indices at scales
-1 and 4, a faulting inactive address at scale 8, and canonical
-VEX elements at the explicit faults. They leave the two
-following discrepancies outside the passing count.
+### VEX mask writes at a fault
 
-To reproduce, use the [VSIB gather cases](../kvm/kvm-tests-compat-avx.cpp)
-on model 0a867ac9, just after filling the index and mask in the
-#PF loop. Run each of these two changes independently for VEX
-only, keeping the same exception and register comparison.
+[SDM Vol. 2C p. 5-552](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=558)
+writes the sign-expanded mask and clears the bits above the result
+before the first load. A fault exits the loop before the faulting
+element is cleared. The Intel model follows that order.
 
-1. Replace the faulting mask element with
-   `mask(tc, f, 0x8000000100000001ULL)`. The dword helper
-   selects 80000001h. Zen 4 preserves the original faulting
-   element. Sail and Xeon sign-extend it to all ones.
-2. Set `tc.initial.xmm[1].q[7] = ~0ULL`. Zen 4 preserves these
-   64 bits above VL. Sail and Xeon clear them.
+The AMD descriptions have a different level of detail.
 
-Each probe covers 16 forms, two modes, two fills and both fault
-positions. Xeon passed 256/256. Zen 4 differed in **256/256**
-and every mismatch was in ZMM1. No change was made to the
-model or comparator for these two outcomes.
+* [APM Vol. 2 §§8.1.2–3](https://kib.kiev.ua/x86docs/AMD/AMD64/40332-r4.11.pdf#page=707)
+  give the general rule for a precise fault. The saved instruction
+  pointer identifies the interrupted instruction and uncommitted
+  changes are discarded.
+* [APM Vol. 4 §1.3.3](https://kib.kiev.ua/x86docs/AMD/AMD64/40332-r4.11.pdf#page=2079)
+  requires lower-indexed elements to complete before an exception is
+  delivered, and permits higher-indexed elements to complete.
+* [VGATHERDPD](https://kib.kiev.ua/x86docs/AMD/AMD64/40332-r4.11.pdf#page=3226)
+  and [VPGATHERDD](https://kib.kiev.ua/x86docs/AMD/AMD64/40332-r4.11.pdf#page=3465)
+  describe the exception to the general rule. Gather can commit
+  partial progress. Loaded elements have their mask elements cleared.
+  A successful instruction clears the whole mask. The encoding
+  descriptions specify clearing bits above VL but give no separate
+  timing for that write on a fault.
+
+The APM neither calls the remaining bits undefined nor prescribes
+Intel's initial mask write. It does not explicitly guarantee the
+value of every nonsign bit after partial completion. The AMD model
+commits each completed element in order, including clearing the
+mask of a skipped element, and defers the full mask clear to success.
+This leaves the original mask at and beyond the faulting element,
+including bits above VL. The choice agrees with Zen 4. The tests
+distinguish it from preserving the entire mask on every fault.
+
+### Reproduction and regression coverage
+
+On `a7467429`, the two independent probes below each had 128
+comparisons per host (16 VEX forms × 2 modes × 2 initial register
+fills × 2 fault positions). The earlier 256 count combined the two
+probes. Both passed on Xeon. All 256 differed in ZMM1 on Zen 4.
+
+1. In the [split-page loop](../kvm/kvm-tests-compat-avx.cpp), use
+   `mask(tc, f, 0x8000000100000001ULL)` for VEX. The helper uses
+   80000001H for a dword. Zen 4 preserved the faulting element and
+   Xeon sign-extended it.
+2. Start again from the canonical masks and set
+   `tc.initial.xmm[1].q[7] = ~0ULL`. Zen 4 retained the high qword,
+   Xeon cleared it.
+
+A separate probe gave every other element a clear sign and nonzero
+low bits. Zen 4 retained the unprocessed elements above a fault on
+element 0 but cleared those below a fault on the final element.
+The original model differed in 64 of 128 cases on AMD. Both hosts
+cleared completed mask elements in 40 further cases with selected
+and skipped elements interleaved.
+
+The [split-page cases](../kvm/kvm-tests-compat-avx.cpp) now combine
+both discriminating inputs and give pending inactive elements
+nonzero low bits. The [VEX fault cases](../kvm/kvm-tests-avx-vex.cpp)
+also compare the complete mask through the faulting element and
+all bits above VL. They continue to exclude later live elements
+that are permitted to complete out of order. For QD and QPS the
+whole-half check replaces exclusions on the unused half. The
+number of generated inputs is unchanged.
+
+With these stronger comparisons the old model differed on AMD
+in all 128 VEX split-page cases and 56 additional #PF, #GP, #SS
+and substituted #DB cases. Every mismatch was in ZMM1. The old
+model passed both categories on Xeon.
+
+After the mask change, both independent probes passed 128/128
+each on both machines. Both also passed the 128 skipped-element
+probes, 40 interleaved cases and 128 combined probes. The focused
+runs with the committed inputs passed on both hosts.
+
+| Category or isolated template | AMD | Intel |
+| --- | ---: | ---: |
+| VSIB gather | 1,776 | 1,776 |
+| AVX VEX forms | 908 | 908 |
+| Scatter, including gather breakpoints | 1,496 | 1,496 |
+| kvm-tests-compat-avx.cpp variants | 2,784 | 2,784 |
+| kvm-tests-avx-vex.cpp variants | 13,218 | 13,478 |
+
+### Unused VEX mask dwords on Xeon
+
+A separate difference remains for VEX VGATHERQPS and VPGATHERQD
+(pp. 5-365 and 5-551). It affects only the unused half **within**
+VL. To reproduce it in the split-page loop, replace the all-ones
+initializer for `n <= i < 2 * n` in the VEX QPS/QD mask with
+`mask(tc, i, i % 2 ? 0x7FFFFFFF00000001ULL : 0x8000000100000001ULL)`.
+The dwords alternate between 80000001H and 7FFFFFFFH.
+
+Zen 4 preserved them and passed 32/32. Xeon returned FFFFFFFFH and
+00000000H in each pair. Sail returned two zeros following the
+initial clear in the SDM. All **32/32 Intel comparisons differed**.
+The sign-expanded half differs from its initial bits and from zero.
+The existing check rejects it. The SDM gives no explicit permission
+for this result, so we left both the Intel operation and the check
+unchanged. See [SDM-790](intel-sdm-issues.md#sdm-790).
+
+The earlier exploratory run placed *all* inactive indices outside
+mapped memory. A W-bit variant can reinterpret the mask and make
+one of these addresses active. In that run AMD differed in 28 of
+2,784 variants and Intel in 8. Repeating with this model and the
+same inactive addresses gave 2,784/2,784 on AMD and **2,776/2,784**
+on Intel. All eight remaining differences were sign-expanded
+unused mask dwords after W changed QQ or QPD to QD or QPS. These
+two exploratory runs are separate from the passing table above.
+The committed template uses in-range inactive addresses at scales
+1 and 4 and a faulting inactive address at scale 8.
 
 ## Manual cross-checks and runs
 
