@@ -3967,6 +3967,25 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         }
       }
     }
+    if (avx512) for (u8 op : {0x23, 0x43}) for (bool w : {false, true})
+      for (int ll = ebx7 & bit_AVX512VL ? 1 : 2; ll <= 2; ++ll) {
+        auto name = std::format("block VSHUF{}{}.{}", op == 0x23 ? 'F' : 'I',
+                                w ? "64X2" : "32X4", 128 << ll);
+        Bytes code = {0x62,0xf3,u8(w ? 0xf5 : 0x75),u8(8 | (ll << 5)),op,0xc2,0x1b};
+        add(name + " reg", code, false, true, false);
+        code[5] = 5; // [DI]
+        for (bool b : {false, true}) {
+          if (b) code[3] |= 0x10;
+          int size = b ? (w ? 8 : 4) : 16 << ll;
+          for (bool over : {false, true}) {
+            int pos = 0x10000 - size + over;
+            add(name + (b ? " broadcast" : " memory") + (over ? " over limit" : " at limit"),
+                code, false, true, true, {0xbf,u8(pos),0xff}, pos);
+            if (over && !vm86) ts.back().vector = 13;
+          }
+        }
+      }
+
     fma3_forms(avx && (ecx1 & bit_FMA), avx512, ebx7 & bit_AVX512VL, [&](Fma3Form f) {
       // Destination = register 0, vvvv = register 1, r/m = register 2 or [DI].
       u8 p = f.w ? 0xf1 : 0x71;

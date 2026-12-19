@@ -919,7 +919,74 @@ static void add_permute_expand(std::vector<TestCase> &tests) {
   }
 }
 
+// VSHUF chooses 128-bit blocks, then masks individual dwords or
+// qwords. All four instructions have type E4NF even at VL = 256.
+static void add_shuffle_blocks(std::vector<TestCase> &tests) {
+  if (!host_has_avx512()) return;
+  for (u8 op : {0x23, 0x43}) for (bool w : {false, true})
+    for (int ll = host_has(feature::AVX512VL) ? 1 : 2; ll <= 2; ++ll) {
+      auto name = std::format("VSHUF{}{}.{}", op == 0x23 ? 'F' : 'I',
+                              w ? "64X2" : "32X4", 128 << ll);
+      Evex e{.mm = 3, .pp = 1, .W = w, .LL = ll, .vvvv = 1, .rm = 2, .opcode = op};
+      ArchState s;
+      s.mxcsr = 4; // sticky ZE and no masked exceptions
+      for (int r = 1; r <= 2; ++r) for (int i = 0; i < (w ? 8 : 16); ++i) {
+        // Distinct signaling NaN payloads must survive unchanged.
+        if (w) s.xmm[r].set<u64>(i, 0xfff0000000000000ULL + 256 * r + i);
+        else s.xmm[r].set<u32>(i, 0x7f800000 + 256 * r + i);
+      }
+      for (bool compat : {false, true}) {
+        auto add = [&](std::string label, Evex enc, u8 imm, bool mem = false, int fault = -1) -> TestCase & {
+          auto code = mem ? enc.encode_rm_mem_imm(imm) : enc.encode_rr_imm(imm);
+          TestCase t{std::format("{} {} {}", compat ? 32 : 64, name, label),
+                     "Shuffle blocks", std::move(code), s};
+          t.compat_mode = compat;
+          t.enable_paging = true;
+          t.expect_fault = fault >= 0;
+          t.expected_vector = fault;
+          t.initial.rdi = GUEST_MEM_SIZE;
+          return tests.emplace_back(std::move(t));
+        };
+        for (u8 imm : {0, 1, 2, 3, 0x1b, 0x4e, 0xfc, 0xff})
+          add(std::format("imm {:02x}", imm), e, imm);
+        for (int dst : {1, 2}) {
+          auto m = e;
+          m.aaa = 1;
+          m.reg = dst;
+          add(std::format("alias {} merge", dst), m, 0x1b).initial.kregs[1] = 0xaaaa;
+          m.z = true;
+          add(std::format("alias {} zero", dst), m, 0x4e).initial.kregs[1] = 0x5555;
+        }
+        auto bad = e;
+        bad.LL = 0;
+        add("reserved 128", bad, 0, true, 6);
+        for (bool b : {false, true}) {
+          auto m = e;
+          m.b = b;
+          int size = b ? (w ? 8 : 4) : 16 << ll;
+          auto mem = [&](std::string label, u64 addr, int fault = -1) -> TestCase & {
+            auto &t = add((b ? "broadcast " : "memory ") + label, m, 0x02, true, fault);
+            t.initial.rdi = addr;
+            return t;
+          };
+          // imm8[1] selects the upper half of the expanded YMM input.
+          auto &t = mem("disp8", DATA_ADDR + 1 - size);
+          t.code[t.code.size() - 2] |= 0x40;
+          t.code.insert(t.code.end() - 1, 1);
+          t.init_data.resize(size + 1);
+          memcpy(t.init_data.data() + 1, s.xmm[2].q, size);
+          mem("at page end", GUEST_MEM_SIZE - size);
+          m.aaa = 1;
+          mem("only first source enabled", GUEST_MEM_SIZE - size + 1, 14).initial.kregs[1] = 1;
+          m.z = true;
+          mem("empty mask", GUEST_MEM_SIZE, 14).initial.kregs[1] = 0;
+        }
+      }
+    }
+}
+
 void add_avx_perm_tests(std::vector<TestCase> &tests) {
+  add_shuffle_blocks(tests);
   add_vector_insert_tests(tests);
   add_vmaskmov_tests(tests);
   add_permute_expand(tests);
