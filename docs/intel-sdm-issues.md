@@ -393,6 +393,390 @@ For `62 F1 74 19 54 07` with k1 = 5555h and the same low inputs
 as above, lane 0 becomes 5E800001h and lane 1 retains A53C0FF0h.
 See the [merge tests](../kvm/kvm-tests-and.cpp).
 
+<a name="sdm-24"></a>
+
+## MMX and XMM conversions use different register fields
+
+The descriptions of [CVTPD2PI, p. 3-218](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=336),
+[CVTPS2PI, p. 3-231](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=349),
+[CVTTPD2PI, p. 3-248](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=366)
+and [CVTTPS2PI, p. 3-252](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=370)
+name REX.R for XMM8–15. In all four encodings the XMM source occupies
+ModR/M.r/m, extended by REX.B. ModR/M.reg selects MM0–7. With the
+low two elements of XMM0 set to (1, 2) and XMM8 to (9, 3), both CPUs
+gave MM0 = 0000000300000009h for `41 0F 2D C0` and 0000000200000001h
+for `44 0F 2D C0`. The same held for 2C and for the double-precision
+forms with 66h before REX. The intrinsic labels on pp. 3-218 and
+3-248 also spell the instructions CVTPD1PI and CVTTPD1PI.
+
+On p. 3-231 the CVTPS2PI description gives a 128-bit memory source.
+The opcode table gives m64, as does APM Vol. 5, p. 10. Both CPUs
+completed `0F 2D 07` with RDI pointing to the last eight bytes of a
+readable page followed by an inaccessible page.
+
+[CVTPI2PS, p. 3-224](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=342)
+describes a transition to MMX and a check for pending x87 exceptions
+without distinguishing the two sources. On both CPUs, after FNINIT
+and FLD1, FXSAVE reported FSW = 3800h and abridged FTW = 80h.
+`CVTPI2PS xmm0, m64` left both unchanged. `CVTPI2PS xmm0, mm7`
+then gave FSW = 0000h and FTW = FFh. With an unmasked x87 divide by
+zero pending in KVM, only the MMX source caused #MF.
+
+**Suggested correction.** Specify REX.B for the four XMM sources,
+correct the mnemonic labels and CVTPS2PI memory width, and distinguish
+the two CVTPI2PS sources as [CVTPI2PD, p. 3-223](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=341)
+does. See the [conversion tests](review-cvtpi.md).
+
+<a name="sdm-25"></a>
+
+## BEXTR accepts VEX.W1
+
+[Vol. 2A, p. 3-77](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=195)
+lists #UD for VEX.W = 1 under Other Exceptions. Its second opcode row
+requires W1 for 64-bit operands. The description, Table 2-29 and APM
+Vol. 3 pp. 97–98 agree that L = 1 raises #UD. W is ignored outside
+64-bit mode.
+
+On both CPUs in 64-bit mode, `C4 E2 F0 F7 C2` extracts bit 63 of RDX
+when CX = 013Fh. With RDX = 8000000000000000h it writes RAX = 1 and
+clears ZF. In compatibility mode the same W1 encoding reads a dword,
+as shown by a successful read ending at a page boundary with the next
+page unmapped (`C4 E2 F0 F7 07`). Setting L = 1 causes #UD there and
+in 64-bit mode even with an unmapped operand.
+
+The same page refers to extraction from the second source when
+discussing an excessive START. The first source supplies data and the
+second supplies START and LEN. Both intrinsic declarations need a
+comma after `start` in place of the period.
+
+<a name="sdm-26"></a>
+
+## BLSI clears CF for a zero source
+
+The description on [Vol. 2A, p. 3-87](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=205)
+says zero input sets both ZF and CF. On both CPUs, `C4 E2 78 F3 DA`
+with EDX = 0 gives EAX = 0, ZF = 1 and CF = 0. W1 gives the same
+flags for RDX = 0. This agrees with Operation, Flags Affected and
+the carry of NEG in APM Vol. 3 p. 113.
+
+<a name="sdm-27"></a>
+
+## BZHI preserves the top bit for an index at or beyond the width
+
+[Vol. 2A, p. 3-120](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=238)
+describes saturation at OperandSize − 1. Applying that bound before
+clearing the high bits would always clear the sign bit. APM Vol. 3
+p. 134 has the same ambiguity. The SDM Operation uses the original
+low byte and clears bits only if the index is less than the width.
+
+Both CPUs give these results for `C4 E2 F0 F5 C2` with RDX =
+8123456789ABCDF0h. The 32-bit form behaves analogously at 31 and 32.
+
+| CL (decimal) | RAX (hex) | SF | CF |
+| ---: | --- | ---: | ---: |
+| 63 | 0123456789ABCDF0 | 0 | 0 |
+| 64 | 8123456789ABCDF0 | 1 | 1 |
+| 255 | 8123456789ABCDF0 | 1 | 1 |
+
+<a name="sdm-28"></a>
+
+## BSF and BSR set PF from the bit index on both test CPUs
+
+[Vol. 2A, p. 3-107](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=225)
+and [p. 3-109](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=227)
+define PF from the parity of the source. Footnote 2 describes older
+processors leaving PF unchanged.
+
+Start with PF clear and EBX = 1. Run `BSF EAX, EBX` (0F BC C3) or
+`BSR EAX, EBX` (0F BD C3) and read RFLAGS immediately with PUSHFQ.
+On the Xeon and Threadripper, EAX becomes 0 and PF becomes 1. The
+source has one bit set, so source parity and preservation both predict
+PF = 0. With EBX = 2 the index becomes 1 and PF becomes 0. Both results
+agree with even parity of the index. APM Vol. 3 pp. 123–124 leaves PF
+undefined.
+
+**Question for Intel.** Should PF be specified in terms of the bit
+index for nonzero sources, or left undefined? What does PF report on
+a zero source, which produces no index?
+
+<a name="sdm-29"></a>
+
+## The CMOVG r64 row combines two mode columns
+
+[Vol. 2A, p. 3-157](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=275)
+puts “V/N.E.” in the 64-bit column and “N/A” under compatibility and
+legacy modes for REX.W + 0F 4F /r. The identical CMOVNLE encoding on
+[p. 3-158](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=276)
+gives “Valid” and “N.E.” in separate columns. Those entries fit CMOVG
+as well. Both names select ZF = 0 and SF = OF. The
+[comparison tests](../kvm/kvm-tests-misc.cpp) include 48 0F 4F C1 and
+48 0F 4F 07 with all eight assignments to those three flags in 64-bit mode.
+
+<a name="sdm-30"></a>
+
+## The CMP real-mode list omits the LOCK exception
+
+[Vol. 2A, p. 3-162](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=280)
+lists only #GP and #SS under real-address mode. The
+[LOCK rules](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=683)
+on pp. 3-565–566 prohibit LOCK with CMP in every mode. The list for CMP
+should also give #UD in real mode, as it does for protected, virtual-8086
+and 64-bit modes. The LOCK description and protected-mode exception list
+both spell CMPXCHG8B as CMPXCH8B.
+
+<a name="sdm-31"></a>
+
+## CMPccXADD uses CS in its flag list and inconsistent mode marks
+
+[Vol. 2A, p. 3-166](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=284)
+lists CS among the flags set by the comparison. CF is the carry flag
+used by CMPBXADD and CMPBEXADD on p. 3-163. CS is a segment register.
+The footnote prints the excluded ModR/M.mod value as 011B. The two-bit
+field is 11B, as in the opcode column.
+
+[Table 2-31, p. 2-36](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=66)
+marks #AC in virtual-8086, protected and compatibility modes as well as
+64-bit mode. The same table and all 32 opcode rows restrict the
+instruction to 64-bit mode. Should the #AC row only mark 64-bit mode?
+The available processors lack CMPCCXADD, so their #UD cannot distinguish
+these conditions on a CPU that implements the feature.
+
+<a name="sdm-32"></a>
+
+## ARPL reads the first operand before a possible update
+
+The MR row on [Vol. 2A, p. 3-75](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=193)
+marks ModRM:r/m as write-only. The comparison needs the original
+destination RPL, even if the selector remains unchanged. Mark operand 1
+as read/write. For example, with CX = 3, ARPL AX,CX sets ZF for AX =
+1234h and clears it for AX = 1237h. Both cases end with AX = 1237h.
+
+[Page 3-76](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=194)
+lists #GP for a destination in a non-writable segment. On both hosts
+in 32-bit compatibility mode, with read-only DS and CX = 3, `63 0F`
+raises #GP(0) for [EDI] = 0 but completes with ZF cleared for [EDI] = 3.
+Does the write permission check apply only when the RPL changes?
+
+<a name="sdm-33"></a>
+
+## MPX operand fields and memory transfers
+
+* [BNDCL, p. 3-90](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=208)
+  and [BNDCU/BNDCN, p. 3-92](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=210)
+  mark ModRM:reg as a write. The operations read the bound and can
+  update BNDSTATUS. They leave the bound register intact.
+* Throughout pp. 3-90–104 the #UD checks for BND4 and higher refer to
+  ModRM.r/m. The bound register is in ModRM.reg, extended by REX.R in
+  64-bit mode. Only the register-to-register BNDMOV forms also encode
+  a bound register in r/m. For example, the r/m field of
+  [BNDLDX, p. 3-94](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=212)
+  selects the SIB byte for a memory operand.
+* [BNDMOV, p. 3-99](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=217)
+  describes all moves as 128-bit. The table, Figure 3-5 and the
+  operations on p. 3-100 show a 64-bit memory transfer outside 64-bit
+  mode, comprising two dwords.
+* [BNDSTX, p. 3-102](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=220)
+  allows partial updates of the bound register on memory faults, as
+  does BNDLDX. BNDSTX reads that register. Does this caveat concern
+  partial writes to the bound table entry instead?
+
+These observations concern the text. The test CPUs lack MPX.
+
+<a name="sdm-34"></a>
+
+## BOUND compares the index directly with the inclusive upper bound
+
+The description on [Vol. 2A, p. 3-105](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=223)
+adds the operand size in bytes to the upper bound. The operation on
+the same page and AMD APM Vol. 3 p. 121 use the upper bound directly.
+
+In a 32-bit compatibility segment, place signed bounds −3 and 2 at
+[EDI]. Use `66 62 07` for two words or `62 07` for two dwords.
+Both hosts accept index 2 and raise #BR at BOUND for index 3 in
+[the KVM tests](../kvm/kvm-tests-compat.cpp). The description should
+omit the addition.
+
+There are two further questions about the memory reads.
+
+* Does address size apply separately to each bound? With 16-bit
+  addressing, both hosts read two words from SS:FFFEh and SS:0000h
+  in 16-bit protected and virtual-8086 modes. For dwords they use
+  SS:FFFCh and SS:0000h. A single lower bound crossing the SS limit
+  raises #SS(0).
+* May the processor report #BR before reading the upper bound? Let
+  [EDI] hold −3 and the index be −4. If only the upper bound touches
+  an unmapped page, the Xeon gives #BR while the Threadripper gives
+  #PF. With index −3 both hosts give #PF. This holds for both widths
+  and every split within the upper bound.
+
+<a name="sdm-35"></a>
+
+## CLFLUSHOPT wording and executable segments for CLWB
+
+The speculative fetching paragraph of [Vol. 2A, p. 3-146](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=264)
+twice names CLFLUSH. Both occurrences appear to refer to CLFLUSHOPT.
+The wording matches the corresponding paragraph on p. 3-144. This
+distinction matters because the two instructions have different
+ordering rules in the following paragraphs.
+
+[CLFLUSH, p. 3-144](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=262)
+and CLFLUSHOPT explicitly allow references through execute-only code
+segments. [CLWB, p. 3-154](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=272)
+specifies the permission checks of a byte load without this exception.
+AMD APM Vol. 3, p. 154 extends the permission to CLWB too.
+
+In a 32-bit compatibility code segment with type 8h and EDI = 11000h,
+both KVM hosts completed `2E 66 0F AE 37` (CLWB through CS) and the
+corresponding CLFLUSH and CLFLUSHOPT. An ordinary `2E 8A 07` byte load
+raised #GP(0). The [tests](../kvm/kvm-tests-system.cpp) check the saved
+RIP at the access or the following UD2. Should CLWB list the same
+execute-only segment exception as CLFLUSH and CLFLUSHOPT?
+
+<a name="sdm-36"></a>
+
+## CLRSSBSY uses an uninitialized success result and always clears SSP
+
+The operation on [Vol. 2A, p. 3-150](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=268)
+sets `invalid_token` only on failure and reads it to compute CF even on
+success. Initialize it to zero before comparing the token. The stated
+flag effects require CF = 0 on success.
+
+The same operation clears SSP even on failure. The description only
+discusses SSP after clearing the busy bit. AMD APM Vol. 3, pp. 386–387
+preserves SSP on failure. Is the unconditional clear intentional on Intel?
+Tests with CET disabled can establish #UD but cannot resolve the SSP rule.
+
+<a name="sdm-37"></a>
+
+## The /is4 register field depends on the mode
+
+[Vol. 2A §2.3.9, p. 2-19](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=49)
+names PBLENDVB among the VEX forms and gives bits 7:4 for the third
+source. The legacy PBLENDVB has an implicit XMM0 mask. The VEX form
+is VPBLENDVB. In 32-bit mode all three instructions ignore bit 7,
+as specified under [/is4 on p. 3-4](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=104)
+and in the descriptions of [VBLENDVPD](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=200),
+[VBLENDVPS](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=202)
+and [VPBLENDVB](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=239).
+For example, `C4 E3 71 4A C2 BF` selects XMM3 in compatibility mode
+and XMM11 in 64-bit mode. The [mask tests](../kvm/kvm-tests-avx-vex.cpp)
+cover both vector lengths and all three opcodes.
+
+<a name="sdm-38"></a>
+
+## Blend element sizes and intrinsic return types
+
+The descriptions of [BLENDPD, p. 3-78](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=196)
+and [BLENDPS, p. 3-80](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=198)
+associate a mask bit with a word. Each bit actually controls a qword
+for PD or a dword for PS. The stated four and eight bits apply to
+YMM operands. XMM operands use only the low two and four bits.
+[BLENDVPS, p. 3-84](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=202)
+also calls a destination element a quadword. Its operation selects
+each dword independently, as in APM Vol. 4 p. 79.
+
+The VBLENDVPD intrinsic entries on [p. 3-83](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=201)
+give `__m128` and `__m256` as return types. The legacy entry on the
+same page gives the correct `__m128d` for `_mm_blendv_pd`.
+`_mm256_blendv_pd` returns `__m256d`. G++ 13.3 with `-mavx` rejects
+both printed VEX types when returning the intrinsic result directly
+from a wrapper with that type.
+
+<a name="sdm-39"></a>
+
+## BT with a 16-bit operand uses four bits of the immediate
+
+[Vol. 2A, p. 3-112](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=230)
+describes how an assembler can split a large immediate bit offset between
+the displacement and the immediate. It gives three low bits for the
+16-bit form. A word has 16 bit positions, which require four bits, as in
+[Table 3-2](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=112)
+and APM Vol. 3 p. 126.
+
+For example, with the word 0100h at RDI, `66 0F BA 27 F8` selects
+bit 8 and sets CF. Three bits would select bit 0 and clear CF.
+The same rule applies to BTC, BTR and BTS with a word operand.
+
+<a name="sdm-40"></a>
+
+## CALL stack space and fault order for a target outside CS
+
+The 32-bit far CALL in real-address and virtual-8086 mode on
+[Vol. 2A, p. 3-127](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=245)
+checks for six bytes of stack space. Its two pushes require eight
+bytes because CS occupies a padded dword. The real-address and
+virtual-8086 exception lists on
+[p. 3-136](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=254)
+omit #SS.
+
+In virtual-8086 mode, set CS = 2000h, SS = 3000h and SP = 6. Execute
+`66 9A 08 01 00 00 00 20` at IP = 0100h. On both hosts the first push
+writes 00002000h at SS:0002h. The second would span FFFEh through
+10001h, and #SS(0) saves the original SP and faulting IP. SP = 8
+succeeds and leaves 00000108h and 00002000h at SS:0000h and SS:0004h.
+The [monitor tests](../kvm/test-vm86.cpp) also exercise 16-bit
+protected mode.
+
+The near CALL operations on
+[pp. 3-125–126](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=243)
+check the CS limit before pushing. The [compatibility tests](../kvm/kvm-tests-encoding.cpp)
+run `E8 10 00 00 00` at EIP = 1000Ch with CS.limit = 10020h.
+Both CPUs raise #GP(0) for target 10021h. The Xeon leaves 10011h
+in the return slot. The Threadripper leaves it untouched. Both report
+a stack #PF instead when ESP = 8 and the first page is absent.
+With a direct far CALL to an equivalent segment and offset, both
+leave the frame written on #GP(0).
+
+**Question for Intel.** Which stack writes and fault priorities
+are guaranteed when the target is outside the code segment?
+
+<a name="sdm-41"></a>
+
+## Floating-point NLE and GT differ on NaNs
+
+The emulation advice under [CMPPD, p. 3-170](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=288),
+[CMPPS, p. 3-176](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=294),
+[CMPSD, pp. 3-185–186](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=303)
+and [CMPSS, p. 3-190](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=308)
+suggests replacing GT by NLE. This works only for ordered operands.
+With a QNaN and positive infinity, both CPUs gave FFFFFFFFh for
+VCMPSS with predicate 06h (NLE_US) and zero with 0Eh (GT_OS), as
+in Table 3-8. Swapping the operands and using LT_OS works in both
+cases. The same sections also assume that a subsequent computation
+on an all-ones result cannot raise an exception. Such a mask is a
+QNaN and can still signal invalid in COMISS or COMISD.
+
+The intrinsic return types for VCMPPD on [pp. 3-173–174](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=291)
+are missing a final `d`. With G++ 13.3 and `-mavx`, the types are
+`__m256d` for `_mm256_cmp_pd` and `__m128d` for `_mm_cmp_pd`.
+
+<a name="sdm-42"></a>
+
+## Scalar VCMP writes one opmask bit and clears the other 63
+
+[CMPSD, p. 3-185](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=303)
+and [CMPSS, p. 3-189](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=307)
+give the cleared range as MAX_KL−1 through 128. The operation on
+pp. 3-188 and 3-192 and the APM Vol. 4 pp. 89 and 93 give bits
+63 through 1. Both hosts produced zero in the entire register for
+an ordered GT comparison on a QNaN with the destination preset to
+all ones. The immediate descriptions should also group EVEX with
+VEX for the five-bit predicate, as the opcode tables do.
+
+<a name="sdm-43"></a>
+
+## COMISD and COMISS read both explicit operands
+
+Both encoding tables on [p. 3-199](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=317)
+and [p. 3-201](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=319)
+mark ModR/M.reg as written. This register supplies the first source
+in all three encodings. Both XMM operands stay unchanged. The COMISS
+description also calls the inputs quadwords. Its operation uses bits
+31 through 0, as in APM Vol. 4 p. 100. With positive zeros in the low
+dwords and SNaNs in the next dwords, both hosts set ZF and left
+MXCSR.IE clear. The [comparison tests](review-compare.md) include
+a four-byte COMISS operand immediately before an unmapped page.
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the
