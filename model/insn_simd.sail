@@ -643,26 +643,50 @@ function simd_masked_load(vl, m, mask, eb) = {
   result
 }
 
-// Check all selected elements before changing memory.  A fault on a
-// later element must leave earlier ones unwritten.
-val simd_masked_store : (MemRef, zmmword, qword, int, int) -> unit
-function simd_masked_store(m, data, mask, nbytes, elem_bytes) = {
-  assert(elem_bytes > 0);
-  simd_check_masked_addresses(m, mask, nbytes, elem_bytes);
-  foreach (pass from 0 to 1) {
+// A masked vector spans at most two pages. Emerald Rapids probes the
+// first and last selected bytes in that order. If only the second page
+// faults, CR2 contains the last selected address, even for a sparse
+// mask. Zen 4 checks each selected element from low to high. Complete
+// the probes before writing anything so a later fault can restart.
+val simd_masked_store_run : (MemRef, zmmword, qword, int, int, bool) -> unit
+function simd_masked_store_run(m, data, mask, nbytes, elem_bytes, check_only) = {
+  assert(elem_bytes > 0 & 0 <= nbytes & nbytes <= 64);
+  let active = mask & ((0x0000000000000001 << (nbytes / elem_bytes)) - 1);
+  simd_check_masked_addresses(m, active, nbytes, elem_bytes);
+  let intel = vendor == Vendor_Intel;
+  let write_pass = if intel then 2 else 1;
+  let end_pass = if check_only then write_pass - 1 else write_pass;
+  foreach (pass from 0 to end_pass) {
     var off : int = 0;
-    var k : qword = mask;
+    // Both one-hot masks vanish when all lanes are disabled.
+    var k : qword =
+      if intel & pass == 0 then active & (~(active) + 1)
+      else if intel & pass == 1 then 0x8000000000000000 >> clz(active)
+      else active;
     while off < nbytes do {
       if k[0] == bitone then {
         let addr = seg_linear_at(m, off, elem_bytes, Seg_Write);
-        if pass == 0 then check_crossing_pages(addr, elem_bytes, PT_Write)
-        else write_mem(8 * elem_bytes, addr, get_slice_int(8 * elem_bytes, unsigned(data), off * 8))
+        if pass == write_pass then
+          write_mem(8 * elem_bytes, addr, get_slice_int(8 * elem_bytes, unsigned(data), off * 8))
+        else if intel then {
+          let probe = addr + (pass * (elem_bytes - 1));
+          let _ = translate_addr(probe, PT_Write);
+          ()
+        } else check_crossing_pages(addr, elem_bytes, PT_Write)
       };
       off = off + elem_bytes;
       k = k >> 1
     }
   }
 }
+
+val simd_check_masked_store : (MemRef, qword, int, int) -> unit
+function simd_check_masked_store(m, mask, nbytes, elem_bytes) =
+  simd_masked_store_run(m, zeros(), mask, nbytes, elem_bytes, true)
+
+val simd_masked_store : (MemRef, zmmword, qword, int, int) -> unit
+function simd_masked_store(m, data, mask, nbytes, elem_bytes) =
+  simd_masked_store_run(m, data, mask, nbytes, elem_bytes, false)
 
 // =========================================================================
 // Expand/compress: mask-driven scatter/gather within a vector

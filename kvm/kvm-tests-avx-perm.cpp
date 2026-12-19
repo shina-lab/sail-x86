@@ -342,8 +342,151 @@ static void add_broadcast_forms(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2C pp. 5-4–11 and 5-26–29. VALIGN reads a whole
+// operand. VBLENDM reads selected elements. VCOMPRESS writes a
+// contiguous prefix whose size depends on the number selected.
+static void add_align_blend_compress(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) for (bool w : {false, true}) for (int ll = 0; ll <= 2; ll++) {
+    int elem = w ? 8 : 4, bytes = 16 << ll, lanes = bytes / elem;
+    u64 high = 1u << (lanes - 1);
+    for (u8 op : {3, 0x65, 0x8a}) {
+      bool align = op == 3, store = op == 0x8a;
+      auto op_name = align ? (w ? "valignq" : "valignd") :
+                    store ? (w ? "vcompresspd" : "vcompressps") :
+                            (w ? "vblendmpd" : "vblendmps");
+      auto name = std::format("{} {} {}", compat ? 32 : 64, op_name, 128 << ll);
+      Evex e{.mm = align ? 3 : 2, .pp = 1, .W = w, .LL = ll,
+             .reg = store ? 2 : 0, .vvvv = store ? 0 : 1, .rm = store ? 0 : 2, .opcode = op};
+      auto add = [&](std::string desc, bool mem, u64 mask, u64 addr = DATA_ADDR + 1,
+                     int vector = -1, u8 imm = 0xff) -> TestCase & {
+        auto code = mem ? e.encode_rm_mem() : e.encode_rr();
+        if (align) code.push_back(imm);
+        TestCase tc{name + " " + desc, "Align blend compress", code};
+        tc.compat_mode = compat;
+        tc.expect_fault = vector >= 0;
+        tc.expected_vector = vector;
+        tc.enable_paging = true;
+        tc.initial.rdi = addr;
+        tc.initial.kregs[1] = mask;
+        tc.initial.mxcsr = 0x1f04; // moving an SNaN must not raise invalid
+        for (int i = 0; i < 8; i++) {
+          tc.initial.xmm[1].q[i] = 0x7ff0000100000030ULL + i * 0x100000001;
+          tc.initial.xmm[2].q[i] = 0x7f80000180000040ULL + i * 0x100000001;
+        }
+        if (mem && addr == DATA_ADDR + 1) {
+          tc.init_data.resize(1 + bytes);
+          for (int i = 0; i < bytes; i++) tc.init_data[i + 1] = 0xa5 ^ i;
+          tc.code[5] |= 0x40;
+          tc.code.insert(tc.code.begin() + 6, 1);
+          tc.initial.rdi -= (e.b || store) ? elem : bytes;
+        }
+        return tests.emplace_back(std::move(tc));
+      };
+      add("unmasked reg", false, 0);
+      add("unmasked mem", true, 0);
+      if (align) {
+        for (int count = 0; count <= lanes; count++)
+          add("count " + std::to_string(count), false, 0, 0, -1, count);
+      }
+      e.aaa = 1;
+      for (bool z : {false, true}) {
+        e.z = z;
+        std::string tag = z ? "zero " : "merge ";
+        add(tag + "reg", false, high | 1);
+        add(tag + "no active elements", false, high << 1);
+        if (!store || !z) add(tag + "mem", true, 0x9696);
+        if (!store) {
+          e.b = true;
+          add(tag + "broadcast", true, high | 1);
+          e.b = false;
+        }
+        Evex regular = e;
+        if (store) e.rm = e.reg;
+        else e.reg = e.vvvv;
+        add(tag + "alias", false, 0xaaaa);
+        e = regular;
+      }
+      e.z = false;
+      if (store) {
+        add("empty store", true, high << 1, GUEST_MEM_SIZE);
+        add("one element", true, high, GUEST_MEM_SIZE - elem);
+        add("two elements", true, high | 1, GUEST_MEM_SIZE - 2 * elem);
+        add("second store faults", true, high | 1, GUEST_MEM_SIZE - elem, 14);
+        add("first store split", true, high | 1, GUEST_MEM_SIZE - 1, 14);
+        add("unmapped first byte", true, high | 1, GUEST_MEM_SIZE, 14);
+        e.z = true;
+        add("reserved memory z", true, 0, GUEST_MEM_SIZE, 6);
+        e.z = false;
+        e.vvvv = 1;
+        add("reserved vvvv", true, 0, GUEST_MEM_SIZE, 6);
+        e.vvvv = 0;
+        e.b = true;
+        add("reserved b", true, 0, GUEST_MEM_SIZE, 6);
+      } else {
+        for (bool b : {false, true}) {
+          e.b = b;
+          int span = b ? elem : bytes;
+          std::string tag = b ? "broadcast " : "vector ";
+          add(tag + "page end", true, high, GUEST_MEM_SIZE - span);
+          add(tag + "partial", true, 1, GUEST_MEM_SIZE - span + 1, align || b ? 14 : -1);
+          add(tag + "empty", true, high << 1, GUEST_MEM_SIZE, align ? 14 : -1);
+          add(tag + "last", true, high, GUEST_MEM_SIZE - span + 1, 14);
+        }
+        // Zen 4 ignores b on register forms with a broadcast alternative.
+        add("register b", false, high, 0, amd_host() ? -1 : 6);
+      }
+      e.b = false;
+      add("missing state", true, 1, GUEST_MEM_SIZE, 6).xcr0_override = guest_xcr0() & 7;
+      e.aaa = 0;
+      e.z = true;
+      add("reserved z", false, 0, 0, 6);
+    }
+  }
+}
+
+// A sparse store may have a hole spanning the page boundary. Compare
+// CR2 on both sides of that hole and check for any partial store.
+static void add_masked_store_faults(std::vector<TestCase> &tests) {
+  for (u64 k : {0x0005, 0x000a, 0x0084, 0x8420}) {
+    auto fault = [&](const char *name, std::vector<u8> code, int left) {
+      TestCase tc{std::format("{} k={:#x} left={}", name, k, left), "Masked store CR2", code};
+      tc.initial.rdi = GUEST_MEM_SIZE - left;
+      tc.initial.kregs[1] = k;
+      for (int i = 0; i < 8; i++)
+        tc.initial.xmm[1].set<u32>(i, ((k >> i) & 1) << 31);
+      tc.enable_paging = true;
+      tc.expect_fault = true;
+      tc.expected_vector = 14;
+      tests.push_back(std::move(tc));
+    };
+    for (int left : {0, 1}) {
+      for (bool w : {false, true}) {
+        Evex e{.mm = 2, .pp = 1, .W = w, .LL = 2, .aaa = 1, .opcode = 0x8b};
+        fault(w ? "vpcompressq" : "vpcompressd", e.encode_mr_mem(), left);
+        if (host_has(feature::AVX512_VBMI2)) {
+          e.opcode = 0x63;
+          fault(w ? "vpcompressw" : "vpcompressb", e.encode_mr_mem(), left);
+        }
+      }
+      Evex d{.pp = 2, .LL = 2, .aaa = 1, .opcode = 0x7f};
+      fault("vmovdqu32", d.encode_mr_mem(), left);
+      Evex b{.mm = 2, .pp = 2, .LL = 2, .aaa = 1, .opcode = 0x31};
+      fault("vpmovdb", b.encode_mr_mem(), left);
+      Vex v{.mm = 2, .pp = 1, .L = true, .vvvv = 1, .opcode = 0x2e};
+      fault("vmaskmovps", v.encode_rm_mem(), left);
+      if (k == 5 && left == 1) {
+        // The page starts in a disabled element, before lane 2.
+        fault("vmovdqu32", d.encode_mr_mem(), 4);
+        fault("vmaskmovps", v.encode_rm_mem(), 4);
+      }
+    }
+  }
+}
+
 void add_avx_perm_tests(std::vector<TestCase> &tests) {
   add_broadcast_forms(tests);
+  add_align_blend_compress(tests);
+  add_masked_store_faults(tests);
   std::string cat = "AVX perm";
   add_insertps_forms(tests);
   add_packed_immediates(tests);
