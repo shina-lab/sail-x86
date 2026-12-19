@@ -332,6 +332,34 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   fetch_boundary("map 5 rel32", {0x66,0xc4,0xe5,0x79,0x80,0xc3,0,0}, !amd_host());
   fetch_boundary("map 5 complete rel32", {0xc4,0xe5,0x79,0x80,0xc3,0,0,0}, false);
 
+  // An effective REX invalidates VEX (SDM Vol. 2A §2.3.4).
+  // Xeon fetches the normal length of these encodings before #UD.
+  // On Zen 4 E1-E3 already complete an invalid LES.
+  cat = "REX before VEX fetch";
+  auto rex_vex = [&](std::string name, std::vector<u8> op, bool supported) {
+    if (supported) {
+      auto valid = op;
+      valid.insert(valid.begin(), {0x48,0x67}); // 67h cancels REX
+      tests.push_back({.name = name + " canceled REX", .category = cat,
+                       .code = std::move(valid), .initial = {.rcx = 3, .rdx = 0x12345678}});
+    }
+    op.insert(op.begin(), 0x48);
+    fetch_boundary(name + " REX complete", op, false);
+    auto prefixed = op;
+    prefixed.insert(prefixed.begin(), 0x67); // REX still applies in this order
+    fetch_boundary(name + " 67 REX complete", prefixed, false);
+    op.pop_back();
+    prefixed.pop_back();
+    fetch_boundary(name + " REX truncated", op, !amd_host());
+    fetch_boundary(name + " 67 REX truncated", prefixed, !amd_host());
+  };
+  rex_vex("VZEROUPPER", {0xc4,0xe1,0x78,0x77}, host_has(feature::AVX));
+  rex_vex("VPXOR", {0xc4,0xe1,0x79,0xef,0xc0}, host_has(feature::AVX));
+  rex_vex("VPSHUFD", {0xc4,0xe1,0x79,0x70,0xc0,1}, host_has(feature::AVX));
+  rex_vex("SHLX", {0xc4,0xe2,0x71,0xf7,0xc2}, host_has(feature::BMI2));
+  rex_vex("RORX", {0xc4,0xe3,0x7b,0xf0,0xc2,1}, host_has(feature::BMI2));
+  fetch_boundary("REX before VEX SIB", {0x40,0xc4,0xe2,0x71,0xf7,4}, !amd_host());
+
   // Both CPUs finish decoding these encodings before rejecting
   // LOCK. Neither may touch the memory operand through RDI first.
   cat = "Invalid LOCK fetch";

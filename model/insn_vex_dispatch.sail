@@ -766,10 +766,10 @@ function vex_check_form(map, opcode, pfx) = {
 // Must come after dispatch_vex_0f/0f38/0f3a definitions.
 // =========================================================================
 
-// On Xeon a reserved C4 map ending in 01 uses 0F instruction lengths
-// before #UD. Only instruction bytes are read. In particular, 20-23
-// ignore ModR/M.mod and 80-8F use the default near branch width even
-// with a preceding 66 or VEX.pp = 01.
+// On Xeon a rejected C4 encoding with map bits ending in 01 uses
+// 0F instruction lengths before #UD. Only instruction bytes are read.
+// Opcodes 20-23 ignore ModR/M.mod and 80-8F use the default near
+// branch width even with a preceding 66 or VEX.pp = 01.
 val fetch_reserved_vex_0f : (byte, Prefixes) -> unit
 function fetch_reserved_vex_0f(opcode, pfx) = {
   let op = unsigned(opcode);
@@ -809,7 +809,11 @@ function dispatch_vex_with_byte2(first_byte, b1, lpfx) = {
   // for the immediate MSR forms on MAP7 (Vol.2D pp.6-12, 6-14).
   // These profiles reject all of them. Fetch faults may precede #UD
   // even in VM86 or after an invalid legacy prefix.
-  let unavailable = first_byte == 0xC4 & (b1[4..0] == 0b00000 | b1[4..2] != 0b000);
+  // On Xeon an effective REX before C4 gives assigned maps the same
+  // fetch behavior as reserved ones. scan_prefixes clears has_rex
+  // if an intervening legacy prefix such as 67h cancels the REX.
+  let unavailable = first_byte == 0xC4 &
+    (lpfx.has_rex | b1[4..0] == 0b00000 | b1[4..2] != 0b000);
   // The map byte acts as a legacy LES ModR/M on Zen 4 with an
   // effective REX, and on Xeon for maps with both low bits clear.
   if first_byte == 0xC4 & ((vendor == Vendor_AMD & lpfx.has_rex)
