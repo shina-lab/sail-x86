@@ -1,4 +1,5 @@
 #include "kvm-avx-encoder.h"
+#include "two-table.h"
 
 // Helper: add reg-reg tests starting from a specific VL
 static void add_evex_rr_tests_vl(
@@ -612,9 +613,125 @@ static void add_vmaskmov_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// Permute reads a whole second table (or a broadcast element) even
+// when no lane selects it. Expand reads a dense prefix instead.
+static void add_permute_expand(std::vector<TestCase> &tests) {
+  for (auto op : permute_expand_ops) for (bool compat : {false, true}) {
+    for (int ll = 0; ll <= 2; ++ll) {
+      int bytes = 16 << ll, n = bytes / op.elem;
+      u64 high = 1ULL << (n - 1);
+      bool expand = op.expand();
+      Evex e{.mm=2, .pp=1, .W=op.w(), .LL=ll, .vvvv=expand ? 0 : 1, .rm=2, .opcode=op.opcode};
+      auto label = std::format("{} {}.{} ", compat ? 32 : 64, op.name, 128 << ll);
+      // I2 overwrites the indices. T2 overwrites table 1.
+      int index = op.opcode < 0x7d ? 0 : 1;
+      ArchState s;
+      s.rflags = 0x8d7;
+      s.mxcsr = 0x1f04;
+      for (int i = 0; i < 64; ++i) {
+        s.xmm[0].set<u8>(i, i + 0x21);
+        s.xmm[1].set<u8>(i, i + 0x41);
+        s.xmm[2].set<u8>(i, i + 0x81);
+      }
+      if (!expand) {
+        // Select the last element of each table first. All unused
+        // index bits are set. Pairs then walk the two tables backwards.
+        for (int i = 0; i < n; ++i) {
+          u64 sel = ~(2ULL * n - 1) | ((i & 1) * n + n - 1 - i / 2);
+          memcpy(reinterpret_cast<u8 *>(s.xmm[index].q) + i * op.elem, &sel, op.elem);
+        }
+      }
+      auto add = [&](std::string desc, bool mem, u64 mask, u64 addr = DATA_ADDR + 1,
+                     int fault = -1) -> TestCase & {
+        TestCase t{label + desc, "Permute and expand", mem ? e.encode_rm_mem() : e.encode_rr(), s};
+        t.compat_mode = compat;
+        t.enable_paging = true;
+        t.initial.rdi = addr;
+        t.initial.kregs[1] = mask;
+        t.expect_fault = fault >= 0;
+        t.expected_vector = fault;
+        if (mem && addr == DATA_ADDR + 1) {
+          t.init_data.resize(65);
+          memcpy(t.init_data.data() + 1, s.xmm[2].q, 64);
+          t.code.back() |= 0x40;
+          t.code.push_back(0xff);
+          t.initial.rdi += expand || e.b ? op.elem : bytes;
+        }
+        return tests.emplace_back(std::move(t));
+      };
+      add("register", false, 0);
+      add("memory", true, 0);
+      add("end", true, 0, GUEST_MEM_SIZE - bytes);
+      add("over", true, 0, GUEST_MEM_SIZE - bytes + 1, 14);
+      if (!expand) {
+        for (int table : {0, 1}) {
+          auto &t = add(std::format("all offsets table {}", table + 1), false, 0);
+          for (int i = 0; i < n; ++i) {
+            u64 sel = table * n + (i ^ 1);
+            memcpy(reinterpret_cast<u8 *>(t.initial.xmm[index].q) + i * op.elem, &sel, op.elem);
+          }
+        }
+        if (!compat) {
+          e.vvvv = 17;
+          add("extended source", false, 0).initial.xmm[17] = s.xmm[2];
+          e.vvvv = 1;
+        }
+      }
+      e.aaa = 1;
+      for (bool z : {false, true}) {
+        e.z = z;
+        std::string tag = z ? "zero " : "merge ";
+        add(tag + "register", false, 0x9696969696969696ULL);
+        add(tag + "memory", true, high | 1);
+        e.rm = 0;
+        add(tag + "alias", false, high | 1);
+        e.rm = 2;
+        if (op.broadcast()) {
+          e.b = true;
+          add(tag + "broadcast", true, 3);
+          e.b = false;
+        }
+      }
+      e.z = false;
+      add("empty", true, high << 1, GUEST_MEM_SIZE, expand ? -1 : 14);
+      if (expand) {
+        for (int count = 1; count <= n; ++count) {
+          // Keep only the final count lanes. Include a bit above VL.
+          u64 mask = (high << 1) | ((high << 1) - (1ULL << (n - count)));
+          u64 base = GUEST_MEM_SIZE - count * op.elem;
+          add(std::format("dense {}", count), true, mask, base);
+          add(std::format("split {}", count), true, mask, base + 1, 14);
+        }
+        e.vvvv = 1;
+        add("reserved vvvv", true, 0, GUEST_MEM_SIZE, 6);
+        e.vvvv = 0;
+      } else {
+        add("all table 1", true, ~0ULL, GUEST_MEM_SIZE, 14).initial.xmm[index] = {};
+        add("table 2 split", true, 1, GUEST_MEM_SIZE - bytes + 1, 14);
+      }
+      e.b = true;
+      if (op.broadcast()) {
+        add("broadcast last", true, 3, GUEST_MEM_SIZE - op.elem);
+        add("broadcast split", true, 3, GUEST_MEM_SIZE - op.elem + 1, 14);
+        add("broadcast empty", true, 0, GUEST_MEM_SIZE, 14);
+        add("broadcast unused", true, ~0ULL, GUEST_MEM_SIZE, 14).initial.xmm[index] = {};
+      } else {
+        add("reserved memory b", true, 1, GUEST_MEM_SIZE, 6);
+      }
+      add("register b", false, 3, 0, op.broadcast() && amd_host() ? -1 : 6);
+      e.b = false;
+      add("missing state", true, 1, GUEST_MEM_SIZE, 6).xcr0_override = guest_xcr0() & 7;
+      e.aaa = 0;
+      e.z = true;
+      add("reserved z", true, 0, GUEST_MEM_SIZE, 6);
+    }
+  }
+}
+
 void add_avx_perm_tests(std::vector<TestCase> &tests) {
   add_vector_insert_tests(tests);
   add_vmaskmov_tests(tests);
+  add_permute_expand(tests);
   add_broadcast_forms(tests);
   add_align_blend_compress(tests);
   add_masked_store_faults(tests);

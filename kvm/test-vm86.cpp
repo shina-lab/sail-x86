@@ -14,6 +14,7 @@
 #include "vector-moves.h"
 #include "packed-select.h"
 #include "half-fma.h"
+#include "two-table.h"
 #include "packed-half.h"
 #include "packed-multiply.h"
 #include "packed-shifts.h"
@@ -3042,6 +3043,31 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
           }
           add("vcompress" + suffix + (mem ? " SS" : ""), code, false, false, mem);
           if (!vm86) ts.back().simd_reads = 4;
+        }
+      }
+    }
+
+    if (avx512) for (auto op : permute_expand_ops) {
+      u32 ecx7 = model_only ? ~0u : leaf(7).ecx;
+      if (op.opcode == 0x62 && !(ecx7 & bit_AVX512VBMI2)) continue;
+      if (!op.expand() && op.elem == 1 && !(ecx7 & bit_AVX512VBMI)) continue;
+      if (!op.expand() && op.elem == 2 && !(ebx7 & bit_AVX512BW)) continue;
+      for (int ll = (ebx7 & bit_AVX512VL) ? 0 : 2; ll <= 2; ++ll) {
+        auto label = std::format("permute expand {}.{}", op.name, 128 << ll);
+        u8 p1 = (op.w() << 7) | (op.expand() ? 0x7d : 0x75);
+        auto emit = [&](const char *kind, bool broadcast, int pos, bool over) {
+          Bytes code{0x62,0xf2,p1,u8(8 | (ll << 5) | (broadcast << 4)),op.opcode,u8(pos ? 5 : 0xc2)};
+          add(label + kind, code, false, !op.expand(), pos != 0, {0xbf, u8(pos), 0xff}, pos);
+          if (!vm86 && !op.expand()) ts.back().simd_reads |= 1;
+          if (!vm86 && over) ts.back().vector = 13;
+        };
+        emit(" register", false, 0, false);
+        int pos = 65536 - (16 << ll);
+        emit(" memory", false, pos, false);
+        emit(" over limit", false, pos + 1, true);
+        if (op.broadcast()) {
+          emit(" broadcast", true, 65536 - op.elem, false);
+          emit(" broadcast over limit", true, 65537 - op.elem, true);
         }
       }
     }
