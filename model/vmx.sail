@@ -1051,7 +1051,14 @@ function vmx_prepare_cr_write(cr_idx, reg, source) = {
     4 => (vmcs.cr4_guest_host_mask, vmcs.cr4_read_shadow, CR4),
     _ => (zeros(), zeros(), zeros()),
   };
-  let cr3_exit = cr_idx == 3 & vmcs.primary_proc_controls[15] == bitone;
+  // Vol.3C §§27.6.7, 28.1.3. A matching active CR3 target suppresses
+  // CR3-load exiting. Compare the source before applying MOV CR masks.
+  let n = unsigned(vmcs.cr3_target_count);
+  let target = (n > 0 & source == vmcs.cr3_target_0) |
+               (n > 1 & source == vmcs.cr3_target_1) |
+               (n > 2 & source == vmcs.cr3_target_2) |
+               (n > 3 & source == vmcs.cr3_target_3);
+  let cr3_exit = cr_idx == 3 & vmcs.primary_proc_controls[15] == bitone & ~(target);
   if cr3_exit | ((source ^ shadow_val) & owned) != zeros() then {
     // Table 30-3. MOV to CR has access type zero.
     let qual : qword = zero_extend(to_bits(4, reg) @ 0x0 @ to_bits(4, cr_idx));

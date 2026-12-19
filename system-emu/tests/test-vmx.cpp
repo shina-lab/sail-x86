@@ -1955,6 +1955,27 @@ TEST(vmcs_unsupported_fields) {
   m.model_fini();
 }
 
+// A CR3 match just outside the active range still exits (§27.6.7).
+TEST(cr3_target_count) {
+  for (u32 count : {3,4}) {
+    x86::Model m;
+    init_vmx_model(m);
+    const u8 guest[] = {0x0f,0x22,0xd8,0x0f,0xa2}; // mov cr3,rax; cpuid
+    setup_guest_vmcs(m, guest, sizeof(guest));
+    m.zGPR.data[1] = 0x485; // IA32_VMX_MISC
+    ASSERT_EQ(run_one(m, {0x0f,0x32}), RUN_OK);
+    ASSERT_EQ((m.zGPR.data[0] >> 16) & 511, 4);
+    m.zvmcs.zprimary_proc_controls = 1U << 15;
+    m.zvmcs.zcr3_target_count = count;
+    m.zGPR.data[0] = m.zvmcs.zcr3_target_3 = m.zvmcs.zguest_cr3;
+    const u8 launch[] = {0x0f,0x01,0xc2,0xf4};
+    ASSERT_EQ(run_code(m, CODE_ADDR, launch, sizeof(launch)), RUN_HALTED);
+    ASSERT_EQ(m.zvmcs.zexit_reason, count == 4 ? 10 : 28);
+    ASSERT_EQ(m.zvmcs.zguest_rip, GUEST_CODE + (count == 4 ? 3 : 0));
+    m.model_fini();
+  }
+}
+
 // Disabled XSAVES and XRSTORS raise #UD before CR0.TS can raise #NM.
 // The secondary bit is ignored when the primary enable is clear.
 TEST(xsaves_guest_controls) {
@@ -1996,6 +2017,7 @@ int main() {
   run_test_vmx_unsupported_forms();
   run_test_vmcs_profile_fields();
   run_test_vmcs_unsupported_fields();
+  run_test_cr3_target_count();
   run_test_xsaves_guest_controls();
   run_test_msr_vmx_basic();
   run_test_vmxon_feature_control_locked();
