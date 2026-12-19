@@ -12,6 +12,7 @@
 #include "packed-conversions.h"
 #include "vector-moves.h"
 #include "packed-select.h"
+#include "packed-half.h"
 #include "packed-multiply.h"
 #include "packed-shifts.h"
 #include "scalar-conversions.h"
@@ -83,6 +84,7 @@ struct Test {
   bool has_serialize = true;
   bool has_waitpkg = true;
   u32 undefined_eax = 0; // only on normal completion
+  bool has_avx512_fp16 = true;
 
   u16 gdt_limit() const { return (flags & VM_FLAG) ? 31 : 55; }
 };
@@ -226,6 +228,7 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill, bool kvm_gues
   m.zhas_ptwrite = t.has_ptwrite;
   m.zhas_serializze = t.has_serialize;
   m.zhas_waitpkg = t.has_waitpkg;
+  m.zhas_avx512_fp16 = t.has_avx512_fp16;
   m.zx87_init(UNIT);
   // A fault on a near CALL target leaves a stack write only on Intel.
   m.zvendor = __builtin_cpu_is("amd") ? x86::zVendor_AMD : x86::zVendor_Intel;
@@ -2864,6 +2867,48 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
           }
           add("vcompress" + suffix + (mem ? " SS" : ""), code, false, false, mem);
           if (!vm86) ts.back().simd_reads = 4;
+        }
+      }
+    }
+
+    // A 16-bit [DI] transfer ending exactly at the segment limit,
+    // then one byte beyond it. VM86 rejects both VEX and EVEX. The
+    // MAP5/6 forms also give #UD without AVX-512 FP16.
+    const bool fp16 = model_only || (leaf(7).edx & bit_AVX512FP16);
+    for (const auto &o : packed_half_ops) {
+      bool store = o.map == 3;
+      for (bool vex : {true, false}) {
+        if (vex && (o.map > 3 || !avx || !(ecx1 & bit_F16C))) continue;
+        for (int ll = 0; ll <= (vex ? 1 : 2); ll++) {
+          if (!vex && (!avx512 || (ll < 2 && !(ebx7 & bit_AVX512VL)))) continue;
+          int bytes = o.memory_bytes(ll);
+          for (int pos : {0, 65536 - bytes, 65537 - bytes}) {
+            bool mem = pos != 0;
+            Bytes code = vex ? Bytes{0xc4, u8(0xe0 | o.map), u8(0x79 | (ll << 2))}
+                             : Bytes{0x62, u8(0xf0 | o.map), u8((o.w << 7) | 0x7c | o.pp),
+                                     u8(8 | (ll << 5))};
+            code.push_back(o.opcode);
+            code.push_back(store ? (mem ? 0x15 : 0xd1) : (mem ? 0x0d : 0xca));
+            if (store) code.push_back(0x04);
+            auto name = std::format("packed half {} {}{} pos={:#x}", o.name,
+                                    vex ? "VEX" : "EVEX", 128 << ll, pos);
+            add(name, code, false, false, mem, {0xbf, u8(pos), u8(pos >> 8)}, pos);
+            auto &t = ts.back();
+            t.has_avx512_fp16 = fp16;
+            if (o.map >= 5 && !fp16) t.vector = 6;
+            else if (!vm86 && pos + bytes > 65536) t.vector = 13;
+            if (store && !vm86) {
+              t.simd_reads = 4;
+              if (mem) {
+                Test writable = t;
+                writable.code[0] = 0x16; // push ss in place of push cs
+                writable.patches[0].first = VM_STACK + pos;
+                writable.name += " writable";
+                t.vector = 13; // DS initially aliases read-only code
+                ts.push_back(std::move(writable));
+              }
+            }
+          }
         }
       }
     }

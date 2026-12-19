@@ -1,4 +1,5 @@
 #include "kvm-avx-encoder.h"
+#include "packed-half.h"
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -285,9 +286,129 @@ static void add_half_store_fault_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// For packed FP16 conversions VL names the wider vector. VCVTPS2PH
+// reverses the usual ModR/M direction and has an immediate rounding mode.
+static void add_packed_half_tests(std::vector<TestCase> &tests) {
+  // Subnormal, negative tie, SNaN, overflow and finite boundaries.
+  constexpr u16 halves[] = {1, 0xbe00, 0x7d15, 0x7bff, 0x4100, 0x8000, 0xfc00, 0xfe23};
+  constexpr u32 singles[] = {1, 0xbf801000, 0x7f801000, 0x47800000,
+                             0x33800000, 0x33000000, 0x387fe000, 0x7fc02000};
+  constexpr u64 doubles[] = {1, 0xbff0020000000000, 0x7ff0010000000000, 0x40f0000000000000};
+  constexpr int64_t integers[] = {-2049, 65537, 65504, -65536, 0, 2051, INT64_MAX, INT64_MIN};
+  for (const auto &o : packed_half_ops) {
+    bool store = o.map == 3;
+    ZmmVal input;
+    auto repeat = [&](const auto &a) {
+      for (int i = 0; i < 64; i += o.src)
+        memcpy(reinterpret_cast<u8 *>(&input) + i, &a[(i / o.src) % std::size(a)], o.src);
+    };
+    if (o.src == 2) repeat(halves);
+    else if (o.opcode == 0x5b) repeat(integers);
+    else if (o.src == 4) repeat(singles);
+    else repeat(doubles);
+    for (bool vex : {false, true}) {
+      if (vex && (o.map > 3 || !host_has(feature::F16C))) continue;
+      for (int ll = 0; ll <= (vex ? 1 : 2); ll++) {
+        int elem = store ? o.dst : o.src;
+        int bytes = o.memory_bytes(ll);
+        auto add = [&](std::string label, bool mem = false, int fault = -1, int mask = -1,
+                       bool zero = false, bool b = false, int rc = -1) -> TestCase & {
+          TestCase t;
+          t.name = std::format("{} {}{} {}", o.name, vex ? "VEX" : "EVEX", 128 << ll, label);
+          t.category = "Packed half conversion";
+          t.enable_paging = true;
+          t.expect_fault = fault >= 0;
+          t.expected_vector = fault;
+          int reg = store ? 2 : 1, rm = store ? 1 : 2;
+          if (vex) {
+            t.code = {0xc4, u8(0xe0 | o.map), u8(0x79 | (ll << 2)), o.opcode,
+                      u8((reg << 3) | (mem ? 7 : 0xc0 | rm))};
+          } else {
+            Evex e{.mm = o.map, .pp = o.pp, .W = o.w, .LL = rc < 0 ? ll : rc,
+                   .aaa = mask >= 0 ? 1 : 0, .z = zero, .b = b, .reg = reg, .rm = rm, .opcode = o.opcode};
+            t.code = mem ? e.encode_rm_mem() : e.encode_rr();
+            if (mask >= 0) t.initial.kregs[1] = mask;
+          }
+          if (store) t.code.push_back(0xfc); // use MXCSR.RC with all ignored bits set
+          if (mem) {
+            t.initial.rdi = DATA_ADDR;
+            t.init_data.resize(bytes, 0x5a);
+            if (!store) memcpy(t.init_data.data(), &input, bytes);
+          }
+          if (!mem || store) t.initial.xmm[2] = input;
+          return tests.emplace_back(std::move(t));
+        };
+        for (int rc = 0; rc < 4; rc++) {
+          auto &t = add(std::format("RC={}", rc));
+          t.initial.mxcsr |= rc << 13;
+          if (rc & 1) t.initial.mxcsr |= 0x8040;  // DAZ and FTZ
+          if (store) {
+            auto &i = add(std::format("imm={}", rc));
+            i.code.back() = 0xf8 | rc;
+            i.initial.mxcsr |= (3 - rc) << 13;
+          }
+        }
+        add("memory", true).compat_mode = true;
+        auto &alias = add("alias");
+        alias.code[vex ? 4 : 5] = 0xd2;
+        alias.compat_mode = true;
+        auto &reserved = add("vvvv", false, 6);
+        reserved.code[2] ^= 8;
+        add("OSXSAVE clear", true, 6).cr4_override = guest_cr4() & ~CR4_OSXSAVE;
+        add("XCR0", true, 6).xcr0_override = 3;
+        if (o.src == 2) {
+          // VCVTPH2PSX and VCVTPH2PD raise DE for subnormal input.
+          // The F16C and AVX-512F VCVTPH2PS forms do not.
+          bool de = o.map == 6 || o.opcode == 0x5a;
+          auto &t = add("subnormal DM=0", false, de ? 19 : -1);
+          t.initial.xmm[2] = {};
+          t.initial.xmm[2].q[0] = 1;
+          t.initial.mxcsr = 0x1ec0;
+        }
+        if (store) {
+          for (int bit : {11, 12}) {
+            auto &t = add(bit == 11 ? "UM=0" : "PM=0", false, 19);
+            t.initial.xmm[2] = {};
+            t.initial.xmm[2].q[0] = 1;
+            t.initial.mxcsr &= ~(1 << bit);
+          }
+        }
+        add("last", true).initial.rdi = GUEST_MEM_SIZE - bytes;
+        add("cross", true, 14).initial.rdi = GUEST_MEM_SIZE - bytes + 1;
+        if (vex) continue;
+        add("merge", false, -1, 1);
+        add("no exceptions", false, -1, 0).initial.mxcsr = 0;
+        add("zero", false, -1, 2, true);
+        if (store) add("zeroing store", true, 6, 1, true);
+        add("off", true, -1, 0).initial.rdi = GUEST_MEM_SIZE;
+        add("one", true, -1, 1).initial.rdi = GUEST_MEM_SIZE - elem;
+        add("two", true, 14, 3).initial.rdi = GUEST_MEM_SIZE - elem;
+        for (bool bc : {false, true}) {
+          if (bc && o.map < 5) continue;
+          auto &t = add(bc ? "bc disp8" : "disp8", true, -1, 1, false, bc);
+          // disp8=1 must advance by the memory tuple size.
+          t.code[5] |= 0x40;
+          t.code.insert(t.code.begin() + 6, 1);
+          t.initial.rdi -= bc ? elem : bytes;
+          if (bc) {
+            add("bc last", true, -1, 2, false, true).initial.rdi = GUEST_MEM_SIZE - elem;
+            add("bc off", true, -1, 0, false, true).initial.rdi = GUEST_MEM_SIZE;
+          }
+        }
+        if (ll == 2) {
+          bool sae = store || (o.src == 2 && (o.opcode == 0x13 || o.opcode == 0x5a));
+          for (int rc = 0; rc < (sae ? 1 : 4); rc++)
+            add(std::format("SAE rc={}", rc), false, -1, 7, false, true, rc).initial.mxcsr = 0;
+        }
+      }
+    }
+  }
+}
+
 void add_avx_fp16_tests(std::vector<TestCase> &tests) {
   add_fp16_add_compare(tests);
   add_half_store_fault_tests(tests);
+  add_packed_half_tests(tests);
   std::string cat = "AVX-512 FP16";
 
   // @@BLOCK fp16_exceptions
