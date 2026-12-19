@@ -5,7 +5,7 @@ the SDM in order. Collect potential manual errors and open questions in
 [Intel SDM findings](intel-sdm-issues.md). The counts and check marks
 below describe the earlier ISA inventory. For current behavior, see the
 [CPUID profiles](review-cpuid.md), [interrupt and return checks](review-control.md),
-[legacy call gates](review-call.md#gates-and-outstanding-work) and
+[legacy and IA-32e call gates](review-call.md#legacy-call-gates) and
 [TLB invalidation](review-invalidate.md).
 
 Each item is testable: verify the Sail spec implements it, or explicitly
@@ -1003,7 +1003,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 ### 6.2 Protected Mode (Legacy 32-bit)
 - [N/A] Full GDT/LDT/IDT operation — GDT/IDT base/limit loaded via LGDT/LIDT; full descriptor parsing only for TSS (LTR) and IDT gates
 - [x] Privilege levels (CPL, RPL, DPL) — CPL tracked via cur_cpl register; used for privilege checks (LGDT, RDMSR, etc.) and stack switching on interrupts
-- [x] Gate descriptors (interrupt gates, trap gates) — IDT gate parsing in deliver_exception_inner(); [legacy call gates](review-call.md#gates-and-outstanding-work) supported, task gates and 64-bit call gates unsupported
+- [x] Gate descriptors — [interrupt and trap gates](review-control.md), [legacy call gates](review-call.md#legacy-call-gates) and [IA-32e call gates](review-call.md#ia-32e-call-gates) are supported. Hardware task switching remains unsupported.
 
 ### 6.3 Real Mode
 - [x] Real mode (segment:offset, IVT, no privilege checking) — implemented; SeaBIOS executes from the reset vector and FreeDOS runs to an interactive prompt
