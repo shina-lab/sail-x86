@@ -402,6 +402,47 @@ TEST(la57_identity_map_4kb) {
   model.model_fini();
 }
 
+TEST(la57_write_segment_bases) {
+  // With five-level paging the first addresses outside the 48-bit
+  // canonical range are legal. Only the 64-bit source can cause #GP.
+  for (bool gs : {false, true}) for (bool wide : {false, true}) {
+    x86::Model model;
+    init_model(model);
+    model.zCR4 |= (1ULL << 12) | (1ULL << 16);
+    model.zCR3 = 0x10000;
+    model.zcur_cpl = 3;
+    setup_5level_4kb(model.phys_mem, model.zCR3, 0x20000, 0x100000, 0x100000, 7);
+    // All four non-leaf indices are zero for this user code page.
+    u64 page = model.zCR3;
+    for (int i = 0; i < 4; ++i) {
+      u64 entry = model.phys_mem.read64(page);
+      model.phys_mem.write64(page, entry | 4);
+      page = entry & ~0xfffULL;
+    }
+    const u8 code[] = {0xf3, u8(wide ? 0x49 : 0x41), 0x0f, 0xae, u8(gs ? 0xdf : 0xd7)};
+    for (u64 value : {0x00007fffffffffffULL, 0xffff800000000000ULL,
+                      0x0000800000000000ULL, 0xffff7fffffffffffULL,
+                      0x00ffffffffffffffULL, 0xff00000000000000ULL,
+                      0x0100000000000000ULL, 0xfeffffffffffffffULL}) {
+      model.zGPR.data[15] = value;
+      model.zSegCache.data[x86::SEG_FS].zseg_base = 0x123456789abc;
+      model.zSegCache.data[x86::SEG_GS].zseg_base = 0xfffffedcba987654;
+      bool gp = wide && (value >> 56) != 0 && (value >> 56) != 0xff;
+      ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code), 1), gp ? RUN_FAULTED : RUN_OK);
+      if (gp) {
+        ASSERT_EQ(model.zfault_vector, 13);
+        ASSERT_EQ(model.zfault_error_code, 0);
+        model.zfault_pending = false;
+      }
+      u64 written = wide ? value : u32(value);
+      ASSERT_EQ(model.zSegCache.data[x86::SEG_FS].zseg_base, !gs && !gp ? written : 0x123456789abc);
+      ASSERT_EQ(model.zSegCache.data[x86::SEG_GS].zseg_base, gs && !gp ? written : 0xfffffedcba987654);
+      ASSERT_EQ(model.zGPR.data[15], value);
+    }
+    model.model_fini();
+  }
+}
+
 TEST(la57_canonical_boundary) {
   // Under LA57, a load crossing bit 47 is still canonical.  At the
   // 57-bit boundary only the load ending exactly below it reaches paging.
@@ -991,6 +1032,7 @@ int main() {
 
   // 5-level paging (LA57) tests
   run_test_la57_identity_map_4kb();
+  run_test_la57_write_segment_bases();
   run_test_la57_canonical_boundary();
   run_test_relative_branch_at_canonical_boundary();
   run_test_la57_masked_store_at_boundary();
