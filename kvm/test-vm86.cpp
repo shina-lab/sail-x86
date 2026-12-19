@@ -1914,6 +1914,31 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     if (avx) extract("VEX vextractps", {0xc4,0xe3,0x79}, false);
     if (avx512) extract("EVEX vextractps", {0x62,0xf3,0x7d,8}, false);
 
+    // Implicit DS:DI stores check the entire range, including a last
+    // byte whose mask bit is clear. CS is readable but not writable.
+    auto maskmov = [&](std::string name, Bytes code, bool mmx, bool legacy) {
+      for (int delta : {-1, 0, 1}) {
+        if (vm86 && delta < 0) continue;
+        int pos = 0x10000 - (mmx ? 8 : 16) + (delta > 0);
+        Bytes op;
+        if (mmx) op = {0x0f, 0x6f, 0x0d, 0x0f, 0x6f, 0x55, 8}; // mm1, mm2 from [di]
+        op.insert(op.end(), {0xbf, u8(pos), 0xff}); // mov di,pos
+        op.insert(op.end(), code.begin(), code.end());
+        add(name + (delta < 0 ? " read-only DS" : delta ? " over DS limit" : " at DS limit"),
+            op, legacy, false, true);
+        Test &t = ts.back();
+        if (!mmx) t.simd_reads = 6; // xmm1, xmm2
+        if (!vm86 && delta >= 0) {
+          t.code[0] = 0x16; // load DS from the writable SS
+          t.patches[0].first = VM_STACK + 0x400;
+        }
+        if (delta && (!vm86 || legacy)) t.vector = 13;
+      }
+    };
+    maskmov("maskmovq", {0x0f, 0xf7, 0xca}, true, true);
+    maskmov("maskmovdqu", {0x66, 0x0f, 0xf7, 0xca}, false, true);
+    if (avx) maskmov("vmaskmovdqu", {0xc5, 0xf9, 0xf7, 0xca}, false, false);
+
     // For MMX destinations copy both dwords to XMM3 for comparison.
     for (bool pd : {false, true}) {
       for (u8 opcode : {0x2a, 0x2c, 0x2d}) {
@@ -2011,6 +2036,14 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     forms("andnps", 1, 0, 0x55, false);
     forms("andpd", 1, 1, 0x54, true);
     forms("andps", 1, 0, 0x54, false);
+    forms("maxpd", 1, 1, 0x5f, true);
+    forms("maxps", 1, 0, 0x5f, false);
+    forms("maxsd", 1, 3, 0x5f, true, true);
+    forms("maxss", 1, 2, 0x5f, false, true);
+    forms("minpd", 1, 1, 0x5d, true);
+    forms("minps", 1, 0, 0x5d, false);
+    forms("minsd", 1, 3, 0x5d, true, true);
+    forms("minss", 1, 2, 0x5d, false, true);
     forms("divpd", 1, 1, 0x5e, true);
     forms("divps", 1, 0, 0x5e, false);
     forms("divsd", 1, 3, 0x5e, true, true);
