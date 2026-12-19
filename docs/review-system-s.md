@@ -145,8 +145,8 @@ Thus an IRET inside SMM can leave the guest unblocked on return.
 Both the original and eight repeat runs returned 1, with 4/6 matches
 on AMD and 5/6 on Intel.
 
-Both hosts passed the 11 SMM, 32 paging, 181 basic and 49 VMX system
-tests at `250fa53b`. The IRET test initializes SP explicitly because
+Both hosts passed the 11 SMM, 32 paging, 182 basic and 49 VMX system
+tests at `b0dab785`. The IRET test initializes SP explicitly because
 the Intel handler starts with undefined GPRs.
 
 ### Remaining limits

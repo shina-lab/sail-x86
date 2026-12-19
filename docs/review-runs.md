@@ -30,6 +30,80 @@ first occurrence of each topic in the [review order](instruction-review.md).
 | [VMX](review-vmx-extra.md) | 13 | 17 | Nested execution, optional state and complete entry and exit checks |
 | [TDX](review-extra-profiles.md#intel-extensions) | 1 | 4 | Seven KVM internal errors on Intel and no enabled SEAM transitions |
 
+## Third pass through RSM
+
+We revisited the first 12 partial entries in manual order, from
+CALL through RSM, and the [MOV family](review-mov.md#scalar-alignment-checks)
+used as a control for string I/O. All 12 retain specific gaps. The
+index still has 742 reviewed groups, 45 partial groups and 94
+out of scope. The 5,411 form keys divide into 4,516, 142 and 753.
+
+* [Task descriptor checks](review-call.md#task-descriptor-checks)
+  corrected 136 of 184 comparisons per host. These now all agree.
+  Valid task switches remain unsupported. The
+  [interrupt and return tests](review-control.md#iret-frame-fault-priority)
+  cover stack access order and NMI blocking on faults.
+* [Large pages](review-cpuid.md#pse-36-physical-width-and-range-boundaries)
+  now retain the high physical address bits. [MOV CR](review-l.md#legacy-pae-in-kvm)
+  and [RSM](review-system-s.md#rsm) exercise legacy PAE directory
+  pointers. The [MSR review](review-rd.md#shared-cpuid-fields-and-msr-availability)
+  found missing AMD CPUID flags and an SVM register exposed without SVM.
+* Both CPUs raised #AC for ordinary unaligned MOV operands. All
+  1,296 focused inputs now agree per host, including the 292 earlier
+  differences. [String I/O](review-io.md#string-io-alignment) still
+  differs under KVM. [PTWRITE](review-psub.md#fault-priority-with-tracing-disabled)
+  passed 10,560 additional cases on each host with tracing disabled.
+
+### Independent comparisons at b0dab785
+
+The numbers below count differences out of all inputs. The raw
+commands from the build directory returned 1 on every nonzero count.
+The two standalone probes require an explicit build. The
+[monitor options](../kvm/README.md) keep these results separate
+from checks of the predicted behavior on each side.
+
+| Command | AMD | Intel |
+| --- | ---: | ---: |
+| [`kvm/kvm_vm86 --task-limit`](review-call.md#task-descriptor-checks) | 40/40 | 0/40 |
+| [`kvm/kvm_vm86 --int-target`](review-control.md#vm86-handler-checks) | 0/8 | 8/8 |
+| [`kvm/kvm_vm86 --pae`](review-l.md#legacy-pae-in-kvm) | 8/24 | 6/24 |
+| [`kvm/kvm_vm86 --io-ac`](review-io.md#string-io-alignment) | 128/576 | 128/576 |
+| [`kvm/kvm_vm86 --gate-rf`](review-control.md#legacy-gate-stack-faults) | 40/48 | 0/48 |
+| [`kvm/kvm_vm86 --verw`](review-verr.md#second-pass) | 12/16 | 0/16 |
+| [`kvm/kvm_harness --gather-mask`](review-gather.md#second-pass-on-vex-mask-dwords) | 0/32 | 32/32 |
+| [`kvm/kvm_rep_io_probe`](review-io.md#open-kvm-difference) | 376/2,286 | 376/2,286 |
+| [`kvm/kvm_waitpkg_probe --category='WAITPKG deadline probe'`](review-wait.md#guest-deadline-discrepancy) | Unavailable, exit 77 | 4/16 |
+
+On both hosts, the 576 model-only I/O cases passed. The five
+monitor observation modes also passed with `--check-reuse` enabled
+(136 cases per host). The raw comparisons at `c5a383ab` had the same
+counts as above. Separately, [the RSM probe](review-system-s.md#legacy-pae-and-nmis-across-rsm)
+at `54120cce` returned 1 with two differences out of six on AMD
+and one out of six on Intel. The [MSR and counter probes](review-rd.md#shared-cpuid-fields-and-msr-availability)
+also retain differences due to the CPU profiles and KVM.
+
+### Full-suite checks
+
+Before integration, both hosts passed every CTest at `6463a0ad`
+and `54da75c4`. The main builds at `c5a383ab` and `b0dab785`
+matched their respective staged KVM listings byte for byte. The
+test names and per-test counts matched too. Repeating `ctest -j128`
+at `b0dab785` passed in 21.21 s on AMD and 26.81 s on Intel.
+The [runtime table](#runtime-and-differential-coverage) gives the
+first run of each main build.
+
+At `c5a383ab`, all 35,800 AMD and 35,900 Intel legacy comparisons
+also matched a fresh VM before processing undefined fields. This
+separate check ran all 64 slices with 14 workers in 122 s and 69 s
+respectively. The model-only monitor passed 35,988 cases per host.
+At `b0dab785` the 64 slices included 20 additional PTWRITE cases,
+for 35,820 AMD and 35,920 Intel KVM comparisons and 36,008 model-only
+cases per host. CTest samples the fresh-VM comparison.
+
+The index gained fault markers for IRET, IRETD and IRETQ, and
+32-bit sequence markers for CPUID and AND. No existing marker
+disappeared. All 18 index tests passed.
+
 ## VEX instruction lengths
 
 The [reserved map and REX tests](review-wrmsr.md#rex-immediately-before-c4)
@@ -366,6 +440,8 @@ The suite grew between revisions. These are individual measurements.
 | `039cbaf7` | 698/698 | 28.98 | 737/737 | 29.70 | 946,778 / 1,045,355 |
 | `8819c5b2` | 699/699 | 27.73 | 738/738 | 28.28 | 946,902 / 1,045,479 |
 | `a8d3f046` | 700/700 | 32.59 | 739/739 | 29.59 | 946,996 / 1,045,573 |
+| `c5a383ab` | 704/704 | 22.48 | 743/743 | 28.19 | 947,046 / 1,045,623 |
+| `b0dab785` | 705/705 | 20.74 | 744/744 | 28.86 | 947,054 / 1,045,631 |
 
 At `3a9d2486` all 32 AMD KVM shards of the separate 16-bit runner
 hit their 300-second timeout. Only 24,704 passes were recorded.
