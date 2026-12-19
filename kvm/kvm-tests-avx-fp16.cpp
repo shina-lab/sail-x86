@@ -1,4 +1,5 @@
 #include "kvm-avx-encoder.h"
+#include "half-fma.h"
 #include "packed-half.h"
 #include <cmath>
 #include <cstdint>
@@ -549,8 +550,147 @@ static void add_packed_half_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// A single rounding follows the exact product and signed addition.
+// The destination selects the addend in 231 and a factor otherwise.
+static void add_half_fma_tests(std::vector<TestCase> &tests) {
+  half_fma_forms([&](std::string name, u8 op, bool scalar, int ll) {
+    for (bool compat : {false, true}) {
+      Evex e{.mm=6, .pp=1, .LL=ll, .vvvv=1, .rm=2, .opcode=op};
+      int bytes = scalar ? 2 : 16 << ll;
+      u64 high = 1ULL << (bytes / 2 - 1);
+      auto label = std::format("{} {}.{} ", compat ? 32 : 64, name, 128 << ll);
+      ArchState s;
+      s.rflags = 0x8d7;
+      for (int i = 0; i < 32; ++i) {
+        s.xmm[0].set<u16>(i, 0x4000 + i);
+        s.xmm[1].set<u16>(i, 0x4200 - i);
+        s.xmm[2].set<u16>(i, 0x4500 + i);
+      }
+      auto add = [&](std::string desc, bool mem, u64 mask, int fault = -1,
+                     u64 addr = DATA_ADDR + 1) -> TestCase & {
+        auto code = mem ? e.encode_rm_mem() : e.encode_rr();
+        TestCase t{label + desc, "FP16 FMA", std::move(code), s};
+        t.compat_mode = compat;
+        t.expect_fault = fault >= 0;
+        t.expected_vector = fault;
+        t.enable_paging = true;
+        t.initial.rdi = addr;
+        t.initial.kregs[1] = mask;
+        t.initial.mxcsr = 0x1f84;
+        if (mem && addr == DATA_ADDR + 1) {
+          t.init_data.resize(65);
+          memcpy(t.init_data.data() + 1, s.xmm[2].q, 64);
+          t.code.back() |= 0x40;
+          t.code.push_back(0xff);
+          t.initial.rdi += e.b ? 2 : bytes;
+        }
+        return tests.emplace_back(std::move(t));
+      };
+      auto arithmetic = [&](std::string desc, u16 d, u16 v, u16 r, u32 csr = 0x1f84,
+                            int fault = -1, u64 mask = 1) -> TestCase & {
+        auto &t = add(desc, false, mask, fault);
+        t.initial.mxcsr = csr;
+        t.initial.xmm[0].set<u16>(0, d);
+        t.initial.xmm[1].set<u16>(0, v);
+        t.initial.xmm[2].set<u16>(0, r);
+        return t;
+      };
+      add("register", false, 0);
+      add("memory", true, 0);
+      if (!compat) {
+        e.vvvv = 17;
+        add("high source", false, 0).initial.xmm[17] = s.xmm[2];
+        e.vvvv = 1;
+      }
+      e.aaa = 1;
+      for (bool z : {false, true}) {
+        e.z = z;
+        std::string tag = z ? "zero " : "merge ";
+        e.rm = 0;
+        add(tag + "alias", false, high | 1);
+        e.rm = 2;
+        add(tag + "memory", true, high | 1);
+        arithmetic(tag + "masked SNaN", 0x7c11, 0x4000, 0x4200, 0x1f04, -1, ~1ULL);
+        add(tag + "empty memory", true, high << 1, -1, GUEST_MEM_SIZE);
+      }
+      e.z = false;
+      add("last lane", true, high, -1, GUEST_MEM_SIZE - bytes);
+      add("last lane split", true, high, 14, GUEST_MEM_SIZE - bytes + 1);
+      if (!scalar) {
+        add("only low lane", true, 1, -1, GUEST_MEM_SIZE - 2);
+        e.b = true;
+        add("broadcast", true, high | 1);
+        add("broadcast off", true, 0, -1, GUEST_MEM_SIZE);
+        add("broadcast end", true, high, -1, GUEST_MEM_SIZE - 2);
+        add("broadcast split", true, high, 14, GUEST_MEM_SIZE - 1);
+      } else {
+        e.b = true;
+        add("reserved memory b", true, 1, 6, GUEST_MEM_SIZE);
+      }
+      e.b = false;
+      if (ll) continue;
+
+      // k1=1 isolates the low lane even in the packed operations.
+      arithmetic("NaN priority", 0x7e11, 0xfe22, 0x7c33);
+      arithmetic("second NaN", 0x4000, 0xfc11, 0x7e22);
+      auto ordered = [&](std::string desc, u16 a, u16 b, u16 c, u32 csr, int fault = -1) {
+        switch (op >> 4) {
+        case 9: arithmetic(desc, a, c, b, csr, fault); break;
+        case 10: arithmetic(desc, b, a, c, csr, fault); break;
+        case 11: arithmetic(desc, c, a, b, csr, fault); break;
+        }
+      };
+      ordered("invalid product with QNaN", 0, 0x7c00, 0x7e23, 0x1f04);
+      ordered("invalid product", 0, 0x7c00, 0x4000, 0x1f04, 19);
+      ordered("unmasked tiny", 0x0400, 0x0400, 0, 0x1784, 19);
+      ordered("unmasked precision", 0x3c00, 0x3c00, 0x0c00, 0x0f84, 19);
+      auto &pf = add("page before invalid", true, 1, 14, GUEST_MEM_SIZE);
+      pf.initial.xmm[0].set<u16>(0, 0x7c01);
+      pf.initial.mxcsr = 0x1f04;
+      arithmetic("signed zeros", 0x8000, 0, 0x8000);
+      arithmetic("DAZ FTZ", 1, 0x3c00, 0x3c00, 0x9fc4);
+      arithmetic("unmasked denormal", 1, 0x3c00, 0x3c00, 0x9ec4, 19);
+      arithmetic("unmasked overflow", 0x7bff, 0x7bff, 0x7bff, 0x1b84, 19);
+      arithmetic("unmasked invalid", 0x7c01, 0, 1, 0x1f04, 19);
+      arithmetic("OSXMMEXCPT clear", 0x7c01, 0, 1, 0x1f04, 6).cr4_override =
+          guest_cr4() & ~(1ULL << 10);
+      for (int rc = 0; rc < 4; ++rc) {
+        auto tag = std::format(" RC={}", rc);
+        u32 csr = 0x1f84 | (rc << 13);
+        ordered("near tie" + tag, 0x1992, 0xe559, 0x87c2, csr);
+        ordered("cancel" + tag, 0x3c00, 0x3c00, 0xbc00, csr);
+        ordered("tiny" + tag, 0x0400, 0x0400, 0x0001, csr);
+        if (!scalar) for (bool broadcast : {false, true}) {
+          e.b = broadcast;
+          auto &t = add((broadcast ? "broadcast" : "memory") + tag, true, 3);
+          t.initial.mxcsr = csr;
+        }
+        e.LL = rc;
+        e.b = true;
+        arithmetic("embedded" + tag, 0x1992, 0xe559, 0x87c2, 4, -1, ~0ULL);
+        arithmetic("SAE" + tag, 0x7c01, 0, 1, 4);
+        e.b = false;
+        // LLIG reserves 11 when b does not enable embedded rounding.
+        if (scalar && rc) {
+          add(std::format("LL={}", rc), false, 1, rc == 3 ? 6 : -1);
+          if (rc == 3) add("reserved LL memory", true, 1, 6, GUEST_MEM_SIZE);
+        }
+        e.LL = 0;
+      }
+      add("missing state", true, 1, 6, GUEST_MEM_SIZE).xcr0_override = guest_xcr0() & 7;
+      e.aaa = 0;
+      e.z = true;
+      add("reserved z", true, 0, 6, GUEST_MEM_SIZE);
+      e.z = false;
+      e.W = true;
+      add("reserved W", true, 0, 6, GUEST_MEM_SIZE);
+    }
+  });
+}
+
 void add_avx_fp16_tests(std::vector<TestCase> &tests) {
   add_fp16_div_complex(tests);
+  add_half_fma_tests(tests);
   add_fp16_add_compare(tests);
   add_half_store_fault_tests(tests);
   add_packed_half_tests(tests);

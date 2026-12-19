@@ -13,6 +13,7 @@
 #include "packed-conversions.h"
 #include "vector-moves.h"
 #include "packed-select.h"
+#include "half-fma.h"
 #include "packed-half.h"
 #include "packed-multiply.h"
 #include "packed-shifts.h"
@@ -3029,6 +3030,27 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     // then one byte beyond it. VM86 rejects both VEX and EVEX. The
     // MAP5/6 forms also give #UD without AVX-512 FP16.
     const bool fp16 = model_only || (leaf(7).edx & bit_AVX512FP16);
+    if (avx512) half_fma_forms([&](std::string name, u8 op, bool scalar, int ll) {
+      if (!scalar && ll < 2 && !(ebx7 & bit_AVX512VL)) return;
+      auto label = std::format("half FMA {}.{}", name, 128 << ll);
+      auto emit = [&](const char *kind, bool broadcast, int pos, bool over) {
+        Bytes code{0x62,0xf6,0x75,u8(8 | (ll << 5) | (broadcast << 4)),op,u8(pos ? 5 : 0xc2)};
+        add(label + kind, code, false, true, pos != 0, {0xbf, u8(pos), 0xff}, pos);
+        auto &t = ts.back();
+        if (!vm86) t.simd_reads |= 1; // the old destination is an input
+        t.has_avx512_fp16 = fp16;
+        if (!fp16) t.vector = 6;
+        else if (!vm86 && over) t.vector = 13;
+      };
+      emit(" register", false, 0, false);
+      int pos = 65536 - (scalar ? 2 : 16 << ll);
+      emit(" memory", false, pos, false);
+      emit(" over limit", false, pos + 1, true);
+      if (!scalar) {
+        emit(" broadcast", true, 65534, false);
+        emit(" broadcast over limit", true, 65535, true);
+      }
+    });
     for (const auto &o : packed_half_ops) {
       bool store = o.map == 3;
       for (bool vex : {true, false}) {
