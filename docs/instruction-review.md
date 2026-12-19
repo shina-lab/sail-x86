@@ -860,19 +860,19 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 6-29 | `XBEGIN` | Partial | [RTM and XTEST](review-wrss.md#rtm-and-xtest) |
 | 6-32 | `XCHG` | Reviewed | [XCHG](review-xadd.md#xchg) |
 | 6-34 | `XEND` | Partial | [RTM and XTEST](review-wrss.md#rtm-and-xtest) |
-| 6-36 | `XGETBV` | Pending |  |
+| 6-36 | `XGETBV` | Reviewed | [XGETBV and XSETBV](review-xstate.md#xgetbv-and-xsetbv) |
 | 6-38 | `XLAT/XLATB` | Reviewed | [XLAT and XLATB](review-xadd.md#xlat-and-xlatb) |
 | 6-40 | `XOR` | Reviewed | [XOR](review-xadd.md#xor) |
 | 6-42 | `XORPD` | Reviewed | [XORPD and XORPS](review-xadd.md#xorpd-and-xorps) |
 | 6-45 | `XORPS` | Reviewed | [XORPD and XORPS](review-xadd.md#xorpd-and-xorps) |
 | 6-48 | `XRESLDTRK` | Partial | [XRESLDTRK and XSUSLDTRK](review-wrss.md#xresldtrk-and-xsusldtrk) |
-| 6-49 | `XRSTOR` | Pending |  |
-| 6-54 | `XRSTORS` | Pending |  |
-| 6-58 | `XSAVE` | Pending |  |
-| 6-61 | `XSAVEC` | Pending |  |
-| 6-64 | `XSAVEOPT` | Pending |  |
-| 6-67 | `XSAVES` | Pending |  |
-| 6-70 | `XSETBV` | Pending |  |
+| 6-49 | `XRSTOR` | Reviewed | [XRSTOR and XRSTORS](review-xstate.md#xrstor-and-xrstors) |
+| 6-54 | `XRSTORS` | Reviewed | [XRSTOR and XRSTORS](review-xstate.md#xrstor-and-xrstors) |
+| 6-58 | `XSAVE` | Reviewed | [XSAVE and compacted layouts](review-xstate.md#xsave-xsaveopt-xsavec-and-xsaves) |
+| 6-61 | `XSAVEC` | Reviewed | [XSAVE and compacted layouts](review-xstate.md#xsave-xsaveopt-xsavec-and-xsaves) |
+| 6-64 | `XSAVEOPT` | Reviewed | [XSAVE and compacted layouts](review-xstate.md#xsave-xsaveopt-xsavec-and-xsaves) |
+| 6-67 | `XSAVES` | Reviewed | [XSAVE and compacted layouts](review-xstate.md#xsave-xsaveopt-xsavec-and-xsaves) |
+| 6-70 | `XSETBV` | Reviewed | [XGETBV and XSETBV](review-xstate.md#xgetbv-and-xsetbv) |
 | 6-72 | `XSUSLDTRK` | Partial | [XRESLDTRK and XSUSLDTRK](review-wrss.md#xresldtrk-and-xsusldtrk) |
 | 6-73 | `XTEST` | Partial | [RTM and XTEST](review-wrss.md#rtm-and-xtest) |
 

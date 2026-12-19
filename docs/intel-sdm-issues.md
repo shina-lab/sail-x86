@@ -8153,6 +8153,112 @@ three lengths. The merge source supplies disabled elements. GCC
 arguments in all twelve calls using the printed arities and accepted
 all twelve with the additional vector.
 
+<a name="sdm-740"></a>
+
+## Show the ECX = 1 result in the XGETBV operation
+
+[Vol. 2D, p. 6-36](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=39)
+assigns XCR[ECX] to EDX:EAX in the operation. Its description
+gives ECX = 1 a different meaning on a processor with XGETBV1.
+Please show the intersection of XCR0 and XINUSE for this case,
+including the non-reset MXCSR rule from
+[Vol. 1 §13.6](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=338).
+The [XSETBV description](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=73)
+identifies XCR0 as the only supported extended control register.
+
+<a name="sdm-741"></a>
+
+## Separate the compacted format flag from the component masks
+
+The #GP tables for
+[XRSTOR](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=55)
+and [XRSTORS](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=59)
+compare XCOMP_BV against the enabled components without limiting
+that check to bits 62:0. Bit 63 must be one for a compacted image
+even though no such component can be enabled.
+[Vol. 1 §13.8.2](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=340)
+and [§13.12](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=345)
+give the correct range for that check. Both sections then compare
+XSTATE_BV, explicitly including bit 63, against XCOMP_BV. Please
+specify that XSTATE_BV[63] must be zero. With an empty request
+and only XCOMP_BV[63] set, XRSTOR and XRSTORS completed on a
+Xeon Platinum 8562Y+ under KVM. Setting XSTATE_BV[63] as well
+caused #GP(0) on both instructions.
+
+<a name="sdm-742"></a>
+
+## Apply component alignment when stepping through a compacted image
+
+The loops for [XRSTOR](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=54),
+[XRSTORS](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=58),
+[XSAVEC](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=65)
+and [XSAVES](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=71)
+advance NEXT_FEATURE_OFFSET by the component size. They omit the
+rounding required by [Vol. 1 §13.4.3](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=329).
+For each component present in the layout, round the offset up to
+a multiple of 64 when CPUID.0DH.i:ECX[1] is set. Do this before
+the conditional transfer, even when the transfer can be skipped.
+
+<a name="sdm-743"></a>
+
+## Correct the register range for Hi16_ZMM initialization
+
+[Vol. 1 §13.6](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=338)
+gives the range ZMM31–ZMM31 for the registers preserved outside
+64-bit mode. [Section 13.5.5](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=332)
+gives ZMM16–ZMM31. Please use that range in §13.6 as well.
+A compatibility-mode XRSTOR with RFBM[7] set preserved all
+sixteen registers on a Xeon Platinum 8562Y+ under KVM, with
+XSTATE_BV[7] both clear and set.
+
+<a name="sdm-744"></a>
+
+## Name XSAVES in its SSE optimization footnote
+
+[Vol. 2D, p. 6-67, footnote 1](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=70)
+calls the instruction XSAVEC when explaining the modified-state
+optimization for XSAVES. Please change this occurrence to XSAVES.
+
+<a name="sdm-745"></a>
+
+## Include the AVX-512 and AMX dependencies in XSETBV exceptions
+
+The [XSETBV #GP table](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=73)
+covers reserved bits, the x87 requirement and the AVX dependency
+on SSE. [Vol. 1 §13.3](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=325)
+also requires the AVX-512 components to be enabled together and
+with AVX. [The following page](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=326)
+requires both AMX components to be enabled together. Please
+reference those #GP conditions in the exception table. On a
+Xeon Platinum 8562Y+ with AVX-512 enabled in guest CPUID, a
+write of 27h to XCR0 caused #GP(0) under KVM.
+
+<a name="sdm-746"></a>
+
+## Correct the XRSTOR_INFO description for unprivileged XRSTOR
+
+[Vol. 1 §13.8.3](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=341)
+adds a parenthetical zero after CPL and contrasts standard XRSTOR
+with compacted XRSTORS. XRSTOR can execute at CPL 3 and supports
+both formats. Please remove the zero and name XRSTOR in the
+compacted case, as in the [Vol. 2D operation](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=55).
+The supervisor instruction has a separate description in §13.12.
+
+<a name="sdm-747"></a>
+
+## Clarify XINUSE[7] after restoring Hi16_ZMM in compatibility mode
+
+[Vol. 1 §13.8.3](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=341)
+and [§13.12](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=346)
+say that requesting a component present in the image sets its
+XINUSE bit. [Section 13.6](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=338)
+describes Hi16_ZMM as always in its initial configuration outside
+64-bit mode. On a Xeon Platinum 8562Y+ under KVM, compatibility-mode
+XRSTOR with RFBM = XSTATE_BV = 80h followed by XGETBV with ECX = 1
+returned EAX[7] clear, with XCR0[7] set. This occurred with both
+image formats and with XRSTORS. Should the tracking rule exclude
+component 7 outside 64-bit mode?
+
 <a name="sdm-752"></a>
 
 ## PREFETCHWT1 cannot affect every flag
@@ -8243,6 +8349,45 @@ and negative infinity. Qualify the negative rows of Tables
 8-7 through 8-10 accordingly. The more specific rule for
 negative subnormals gives negative infinity and divide-by-zero,
 as for negative zero.
+
+<a name="sdm-764"></a>
+
+## VMXON has a nine-bit opcode byte in Table B-40
+
+[Vol. 2D, p. B-113](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=301)
+prints `000011111` between F3H and C7H. The
+[VMXON instruction entry, Vol. 3C, p. 33-28](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=208)
+gives F3 0F C7 /6.
+
+**Suggested correction.** Change the second group to `00001111`.
+
+<a name="sdm-765"></a>
+
+## Table B-40 lists 32-bit memory operands for VMCS pointers
+
+[Vol. 2D, pp. B-112–113](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=300)
+lists mem32 and mem64 variants of VMCLEAR, VMPTRLD and VMPTRST.
+Their entries in Vol. 3C specify an m64 operand in all supported
+modes. See [VMCLEAR, p. 33-11](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=191),
+[VMPTRLD, p. 33-17](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=197)
+and [VMPTRST, p. 33-19](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=199).
+IA32_VMX_BASIC[48] can limit the physical address to 32 bits while
+the operand still occupies eight bytes.
+
+**Suggested correction.** Remove the three mem32 rows.
+
+<a name="sdm-766"></a>
+
+## INVEPT does not check the upper half of the descriptor in Operation
+
+[Vol. 3C, Figure 33-1, p. 33-3](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=183)
+marks descriptor bits 127:64 reserved and requires them to be zero.
+[Operation, p. 33-4](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=184)
+reads the full operand but checks only the EPTP in the low half for
+type 1. Type 2 uses neither half after the read.
+
+**Question for Intel.** Does a nonzero upper half cause VMfail for
+either invalidation type, or is zero solely a software requirement?
 
 <a name="sdm-779"></a>
 
