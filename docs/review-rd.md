@@ -44,12 +44,13 @@ PASID and UMWAIT_CONTROL retain their feature checks. The
 [system tests](../system-emu/tests/test-basic.cpp) exercise both
 ends of the VMX range and TSC_AUX on an RDPID-only profile.
 
-Coverage is partial. Low and extended MSRs use the platform
-store, which also recognizes C0010117h. The VMX bitmap ranges
-alone do not establish that every address inside them is valid.
-The four in-range holes in the separate probe below still return
-zero in Sail and raise #GP in both guests. The review did not
-validate every MSR in Vol. 4 or all WRMSR value restrictions.
+Coverage is partial. VMX bitmap coverage does not establish
+that an MSR exists. The low register store extends through
+IA32_XSS at DA0h. Extended addresses cover EFER through FMASK,
+FS_BASE through TSC_AUX and the platform stub at C0010117h.
+Unassigned addresses within the low store can still return zero.
+The review did not validate every MSR in Vol. 4 or all WRMSR
+value restrictions.
 
 Row 2 uses VEX.128.F2.MAP7:W0.F6 with mod = 11, reg = 000,
 r/m selecting a qword destination, and an imm32 MSR number.
@@ -205,8 +206,21 @@ per host. For RDPMC the model raised #GP for all indices.
 The additional RDMSR probes used 1FFEh, 1FFFh, C0001FFEh and
 C0001FFFh. All sixteen differed per host. Together these two
 probes yielded 24 passes and 40 differences on AMD and eight
-passes and 56 differences on Intel. The KVM probes did not
-observe nested VM exits, actual hardware without interception,
+passes and 56 differences on Intel.
+
+A follow-up used RDMSR and WRMSR on both sides of the supported
+ranges. At DA1h, 1FFEh, 1FFFh, C000007Fh, C0000085h, C00000FFh,
+C0001FFEh and C0001FFFh the guests raised #GP and A6b completed
+all 64 trials per host. The [regression](../kvm/kvm-tests-system.cpp)
+includes those cases. A separate probe of C0000104h showed why
+the test cannot label every adjacent MSR reserved. That address
+selects AMD TSC_RATIO. The AMD guest completed four reads and
+four writes of zero. The Intel guest raised #GP in all eight
+cases. The model does not provide SVM or TSC ratio virtualization,
+so a #GP in the updated model still differs from the AMD guest.
+
+The KVM probes did not observe nested VM exits, actual hardware
+without interception,
 or the enabled paths of unadvertised extensions. There is no
 symbolic proof here.
 

@@ -921,13 +921,17 @@ function exec_sysexit(pfx) = {
 }
 
 // RDMSR/WRMSR check the address after VMX interception (SDM Vol. 3C
-// §28.1.1). The platform backs low and extended MSRs and one additional
-// AMD MSR. Unassigned addresses inside those windows can still read as
-// zero in the platform. Collect feature checks into the same fault path.
+// §28.1.1). The bitmap's coverage is independent of which addresses
+// the platform implements. The low register store extends through
+// IA32_XSS and includes opaque state such as the MTRRs. The extended
+// addresses cover EFER through FMASK, FS_BASE through TSC_AUX and
+// the platform's VIRT_SPEC_CTRL stub.
 val msr_unavailable : (dword, bool) -> bool
 function msr_unavailable(idx, writing) = {
-  let region = idx & 0xFFFFE000;
-  (region != 0x00000000 & region != 0xC0000000 & idx != 0xC0010117) |
+  let low_msrs = idx <=_u 0x00000DA0;
+  let syscall_msrs = idx >=_u 0xC0000080 & idx <=_u 0xC0000084;
+  let base_msrs = idx >=_u 0xC0000100 & idx <=_u 0xC0000103;
+  ~(low_msrs | syscall_msrs | base_msrs | idx == 0xC0010117) |
   (idx >=_u 0x00000480 & idx <=_u 0x00000492 & (writing | ~(has_vmx))) |
   (idx == 0x00000DA0 & ~(has_xsaves)) |
   (idx == 0x000000E1 & ~(has_waitpkg)) |

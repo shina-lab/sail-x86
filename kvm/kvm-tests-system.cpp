@@ -153,7 +153,11 @@ static void add_register_read_tests(std::vector<TestCase> &tests) {
       add(std::format("lock 0f {:02x}", op), {0xF0,0x0F,op}, {}, 6);
     add("rdpmc bad counter PCE=1", {0x0F,0x33}, {.rcx = 0x12345678}, 13).cr4_override =
         guest_cr4() | (1ULL << 8);
-    for (u32 msr : {0xFFFFFFFFu, 0xCAFEBABEu, 0x400000FFu, 0xC0002000u}) {
+    // Include holes inside the VMX bitmap ranges. C0000104h is
+    // AMD's TSC_RATIO MSR and is available in the AMD guest.
+    for (u32 msr : {0xFFFFFFFFu, 0xCAFEBABEu, 0x400000FFu, 0xC0002000u,
+                    0xDA1u, 0x1FFEu, 0x1FFFu, 0xC000007Fu, 0xC0000085u,
+                    0xC00000FFu, 0xC0001FFEu, 0xC0001FFFu}) {
       for (bool wr : {false, true})
         add(std::format("{} reserved MSR {:x}", wr ? "write" : "read", msr),
             {0x0F,u8(wr ? 0x30 : 0x32)}, {.rax = 0, .rcx = msr, .rdx = 0}, 13);
