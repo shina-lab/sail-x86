@@ -573,6 +573,44 @@ TEST(fp16_div_complex) {
   m.model_fini();
 }
 
+// With the EVEX extension enabled a valid encoding reaches the
+// unmapped operand. Only the short packed forms depend on AVX512VL.
+TEST(fpclass_controls) {
+  x86::Model m;
+  init_model(m);
+  m.zCR4 |= 1ULL << 18;
+  m.zXCR0 = 0xe7;
+  m.zGPR.data[7] = 0x400000;
+  const u8 cpuid[] = {0x0f, 0xa2};
+  for (u8 p1 : {0x7c, 0x7d, 0xfd}) {
+    bool half = p1 == 0x7c;
+    bool &feature = half ? m.zhas_avx512_fp16 : m.zhas_avx512dq;
+    for (bool scalar : {false, true}) for (int ll : {0, 1, 2}) {
+      if (scalar && ll) continue;
+      const u8 code[] = {0x62, 0xf3, p1, u8(8 | (ll << 5)), u8(scalar ? 0x67 : 0x66), 0x0f, 0xff};
+      auto vector = [&] {
+        return run_code(m, 0x100000, code, sizeof(code), 1) == RUN_FAULTED
+            ? int(m.zfault_vector) : -1;
+      };
+      for (bool on : {false, true}) {
+        feature = on;
+        m.zGPR.data[0] = 7;
+        m.zGPR.data[1] = 0;
+        ASSERT_EQ(run_code(m, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+        ASSERT_EQ((m.zGPR.data[half ? 2 : 3] >> (half ? 23 : 17)) & 1, on);
+        ASSERT_EQ(vector(), on ? 14 : 6);
+      }
+      m.zhas_avx512vl = false;
+      ASSERT_EQ(vector(), scalar || ll == 2 ? 14 : 6);
+      m.zhas_avx512vl = true;
+      m.zCR0 |= 8;
+      ASSERT_EQ(vector(), 7);
+      m.zCR0 &= ~8ULL;
+    }
+  }
+  m.model_fini();
+}
+
 TEST(fp16_arithmetic_status) {
   x86::Model model;
   init_model(model);
@@ -5198,6 +5236,7 @@ int main() {
   run_test_fp16_conversion_status();
   run_test_fp16_add_compare();
   run_test_fp16_div_complex();
+  run_test_fpclass_controls();
   run_test_fp16_arithmetic_status();
   run_test_mov_rax_imm64_hlt();
   run_test_add_rax_rbx_hlt();

@@ -2949,6 +2949,26 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         }
       }
     }
+    // Each VFPCLASS has one immediate byte after the source. Include
+    // the last valid tuple and a tuple extending one byte past DS.limit.
+    if (avx512) for (int bytes : {2, 4, 8}) {
+      bool fp16 = model_only || (leaf(7).edx & bit_AVX512FP16);
+      if (bytes != 2 && !(ebx7 & bit_AVX512DQ)) continue;
+      for (bool scalar : {false, true}) for (int ll : {0, 1, 2}) {
+        if (scalar ? ll != 0 : ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
+        int size = scalar ? bytes : 16 << ll;
+        for (int pos : {0, 65536 - size, 65537 - size}) {
+          Bytes code{0x62, 0xf3, u8(bytes == 2 ? 0x7c : bytes == 4 ? 0x7d : 0xfd),
+                     u8(8 | (ll << 5)), u8(scalar ? 0x67 : 0x66), u8(pos ? 0x0d : 0xca), 0xff};
+          auto name = std::format("VFPCLASS elem={} size={} pos={:#x}", bytes, size, pos);
+          add(name, code, false, false, pos != 0, {0xbf, u8(pos), u8(pos >> 8)}, pos);
+          auto &t = ts.back();
+          t.has_avx512_fp16 = fp16;
+          if (bytes == 2 && !fp16) t.vector = 6;
+          else if (!vm86 && pos + size > 65536) t.vector = 13;
+        }
+      }
+    }
     // AVX_NE_CONVERT is absent from the model and both review hosts.
     // With VEX otherwise enabled, the unadvertised forms still #UD.
     if (avx && (model_only || !(leaf(7, 1).edx & (1u << 5)))) {
