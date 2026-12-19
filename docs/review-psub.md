@@ -72,6 +72,24 @@ gave #UD. These checks cover tracing disabled. Sail has no Intel
 PT packet output, so PTW and optional FUP packets with tracing on
 remain untested. See [SDM-240](intel-sdm-issues.md#sdm-240).
 
+The [CPL 3 cases](../kvm/kvm-tests-system.cpp) set CR0.AM and
+return through SYSRETQ with RFLAGS.AC. A dword at a four-byte
+offset succeeds, while a qword there raises #AC(0) on the Xeon.
+A misaligned operand crossing into an unmapped page also gave #AC.
+Sail previously reached the next instruction or faulted on the
+page walk (18 differences in 96 Xeon cases). The decoder now
+checks alignment on the linear address after segment checks and
+before paging. This priority follows the observed processor.
+SDM Vol. 3A §7.9 leaves the relative priority of these execution
+faults outside Table 7-2.
+
+Repeating the probe with both AM and AC settings, both widths
+and both fills passed 96/96 on each host. The noncanonical-address
+probe passed 48/48. AMD raised #UD before any memory check. With
+the feature enabled, noncanonical addresses gave #GP before #AC.
+The complete hints template passed 1,789 cases on the Threadripper
+and 1,726 on the Xeon.
+
 ## Checks and limits
 
 The [packed tests](../kvm/kvm-tests-avx-int.cpp) and

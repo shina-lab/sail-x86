@@ -44,13 +44,32 @@ PASID and UMWAIT_CONTROL retain their feature checks. The
 [system tests](../system-emu/tests/test-basic.cpp) exercise both
 ends of the VMX range and TSC_AUX on an RDPID-only profile.
 
-Coverage is partial. VMX bitmap coverage does not establish
-that an MSR exists. The low register store extends through
-IA32_XSS at DA0h. Extended addresses cover EFER through FMASK,
-FS_BASE through TSC_AUX and the platform stub at C0010117h.
-Unassigned addresses within the low store can still return zero.
-The review did not validate every MSR in Vol. 4 or all WRMSR
-value restrictions.
+A second pass found that the original low range still accepted
+every otherwise unchecked address through IA32_XSS at DA0h.
+RDMSR returned zero and WRMSR could populate an unimplemented
+register. SDM pp. 4-544–545 require #GP(0). Both instructions now
+use the same explicit set of platform registers and feature gates,
+including VMX for IA32_FEATURE_CONTROL on these profiles. The
+bitmap still controls interception independently. Extended addresses
+cover EFER through FMASK, FS_BASE through TSC_AUX and the platform
+stub at C0010117h.
+
+IA32_MTRRCAP = 508h allows eight variable ranges (200h–20Fh)
+and the fixed ranges (250h, 258h–259h, 268h–26Fh). The PAT at
+277h and MTRR default type at 2FFh are separate (SDM Vol. 3A
+§14.11). MTRRCAP and MCG_CAP are read-only. The model provides no
+machine-check banks or MCG_CTL. The [direct test](../system-emu/tests/test-basic.cpp)
+checks availability, fault atomicity and neighboring holes. The
+[KVM tests](../kvm/kvm-tests-system.cpp) compare both directions
+at 493h, 562h, 8FFh and D9Fh, plus initial APIC_BASE, MTRRCAP
+and PAT. Their values in both guests matched the system emulator,
+while the user-mode test backend previously returned zero.
+
+Coverage remains partial. The modeled MSR set covers platform
+state and selected stubs. The fixed MTRR ranges store values
+without enforcing memory types. The review did not validate every
+MSR in Vol. 4 or all WRMSR restrictions. Additional guest-visible
+registers and differing initial values are listed below.
 
 Row 2 uses VEX.128.F2.MAP7:W0.F6 with mod = 11, reg = 000,
 r/m selecting a qword destination, and an imm32 MSR number.
@@ -105,7 +124,13 @@ VMX primary control bit 11 is advertised. The old code raised
 [VMX tests](../system-emu/tests/test-vmx.cpp) now check exit
 reason 15 and the unchanged guest RIP and destination registers
 with that control set. A privilege failure still precedes an
-exit (SDM Vol. 3C §§28.1.1 and 28.1.3).
+exit (SDM Vol. 3C §§28.1.1 and 28.1.3). At CPL 3 the added VMX
+cases check that an invalid index exits only with PCE set. With
+PCE clear both ordinary KVM guests faulted even for counter zero.
+The tests also check preservation of EDX:EAX and flags on faults.
+See [SDM-810](intel-sdm-issues.md#sdm-810) for the chapter reference
+and [SDM-811](intel-sdm-issues.md#sdm-811) for omitted fast-read
+and metric-clearing behavior.
 
 ## RDRAND and RDSEED
 
@@ -229,3 +254,41 @@ extensions. There is no symbolic proof here.
 
 All Sail modules passed `--just-check` with the changes.
 These pre-fix counts do not describe the regenerated suite.
+
+## Additional profile comparisons
+
+Two diagnostic sweeps used both initial register fills on the
+Threadripper and the Xeon. These comparisons include guest features
+outside the model. The starting revision was `266f1497`. Reads
+and writes of holes in the low range exposed the same missing #GP
+on both hosts. The ordinary regressions above use addresses with
+the same support in both profiles. The exploratory differences
+below remain open.
+
+| Probe | Cases per host | AMD differences before / after | Intel differences before / after |
+| --- | ---: | ---: | ---: |
+| CR4, RDMSR, RDPMC, prefixes and PTWRITE | 244 | 126 / 30 | 140 / 36 |
+| Additional low MSR reads and writes | 90 | 58 / 8 | 56 / 10 |
+
+* The [CR4 review](review-l.md#mov-control-registers) accounts for
+  six differences per guest in the first sweep (UMIP, PCIDE, PKE).
+* AMD completed RDMSR of 6A0h, 6A2h, 6A4h, 6A7h and 6A8h.
+  Intel completed 38Dh and 390h. Both guests read 10Ah. The model
+  lacks CET, the PMU controls and IA32_ARCH_CAPABILITIES and
+  raises #GP(0) for these indices. The Intel VMX guest also read
+  zero at 3Ah, where the model starts locked with value 5.
+* AMD completed RDPMC for ECX = 0–5 despite CPUID.0AH:EAX = 0.
+  Intel reported 08300802h and completed 0–7, 40000000h,
+  80000000h and C0000000h. The model raises #GP(0) in each case.
+  Neither guest completed 8, 9, 40000003h or FFFFFFFFh.
+* The second sweep still differs on the microcode signature
+  (8Bh), platform information (CEh), MCG_CAP (179h) and
+  MISC_ENABLE (1A0h). Both guests returned 80000000h, 20h and
+  1800h for the last three, whereas the user-mode backing store
+  started at zero. Intel also repeated the 3Ah difference.
+  All probed writes to reserved slots faulted on both guests
+  and in Sail after the change.
+
+Both hosts passed all 169 basic and 38 VMX direct tests, including
+the address, fault and interception cases above. For the ordinary
+system template, see the [CR3 and CR4 results](review-l.md#mov-control-registers).
