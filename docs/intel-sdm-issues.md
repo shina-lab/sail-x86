@@ -3743,6 +3743,80 @@ Checked these prototypes with G++ 13.3, `-mavx512f -mavx512bw
 * On [p. 4-532](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=540)
   the mask of `_mm_maskz_xor_epi32` should have type `__mmask8`.
 
+<a name="sdm-247"></a>
+
+## PUSHA and PUSHAD stack-limit exceptions in real mode and VM86
+
+[Vol. 2B, pp. 4-526–527](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=534)
+lists #GP for SP equal to 7, 9, 11, 13 or 15 in real mode and VM86.
+Both hosts delivered #SS for all five values in both modes.
+
+With SS.B clear and a limit of FFFFh, execute `60` or `66 60` in
+16-bit code. A word store straddles the limit at an odd initial SP
+below 16. A dword store does so at any initial SP below 32 that is
+not a multiple of four. SP may wrap between complete stores.
+For example, PUSHAD at SP = 2 faults on its first store and at
+SP = 30 on its last. Both select vector 12. In real mode a six-byte
+exception frame can itself fault at SP = 1, 3 or 5, leading to the
+shutdown described on p. 4-526.
+
+Specify #SS when a stack store crosses the limit, including for
+PUSHAD. See AMD APM Vol. 3 p. 299 and the
+[real-mode](../system-emu/tests/test-basic.cpp) and
+[VM86](../kvm/test-vm86.cpp) cases.
+
+<a name="sdm-248"></a>
+
+## PUSHF operation in 64-bit mode and with virtual interrupts
+
+[Vol. 2B, pp. 4-528–529](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=536)
+takes the first branch whenever PE = 1 and VM = 0. This includes
+64-bit mode, making the later PUSHFQ branch unreachable. Test
+64-bit mode first or exclude it from the first branch. In 64-bit
+code both hosts push eight bytes for `9C` and two for `66 9C`.
+
+In the virtual-interrupt path, the operation copies only EFLAGS
+bits 15–0 into tempFLAGS before reading tempFLAGS[19]. Assign
+EFLAGS[19] to tempFLAGS[9] instead. For example, with VM = 1,
+IOPL = 1 and CR4.VME = 1, both hosts copy VIF into the saved IF
+position even when IF and VIF differ. See AMD APM Vol. 3 pp. 300–301
+and the [VM86 cases](../kvm/test-vm86.cpp).
+
+<a name="sdm-249"></a>
+
+## PUSHF exception tables omit the VME permission and stack faults
+
+[Vol. 2B, p. 4-529](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=537)
+lists #GP whenever IOPL is below 3 in VM86. Qualify this condition
+with CR4.VME clear or a 32-bit operand, as in the operation above.
+With VME enabled and IOPL = 1 or 2 both hosts allow a word PUSHF
+and reject PUSHFD. A privilege fault precedes the stack access.
+
+Add #SS to the real-mode and VM86 tables for a store crossing the
+stack limit. In a 16-bit stack segment ending at FFFFh, `66 9C` at
+SP = 2 selects vector 12 in real mode and in VM86 at IOPL = 3.
+Even a permitted word PUSHF at SP = 1 delivers #SS(0) in VM86.
+In real mode the latter case leads to shutdown as on p. 4-528.
+See AMD APM Vol. 3 p. 301 and the [stack tests](review-push.md).
+
+<a name="sdm-250"></a>
+
+## PUSH size rules in 64-bit mode
+
+[Vol. 2B, pp. 4-522–523](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=530)
+attributes the default address and operand sizes to CS.D without
+qualifying the mode. In 64-bit mode CS.D is clear, but both sizes
+default to 64 for PUSH. The operation includes a 32-bit operand
+with a 64-bit stack and a 64-bit operand with a 32-bit stack.
+Neither combination can be encoded.
+
+Qualify the D-bit rule, state the 64-bit defaults and remove or
+mark the unreachable cases. As the table on p. 4-522 indicates,
+the immediate in `68 id` can have 32 bits even though a dword
+stack operation cannot be encoded in 64-bit mode. Both hosts
+sign-extend it and decrement RSP by eight. See the
+[width tests](../kvm/kvm-tests-baseline.cpp).
+
 <a name="sdm-253"></a>
 
 ## The rotate operand table omits the destination read
@@ -3783,6 +3857,190 @@ read-only data descriptor, both hosts raised #GP(0) in compatibility
 mode and completed the four dword rotates in 64-bit mode on a writable
 page. Should the protected-mode entry name the destination and the
 64-bit list omit this segment check?
+
+<a name="sdm-258"></a>
+
+## RCPPS and RCPSS reverse both bounds for tiny results
+
+[Vol. 2B p. 4-538](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=546)
+and [p. 4-540](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=548)
+guarantee a non-tiny reciprocal for magnitudes at or above 7E7FE800h
+and a tiny reciprocal at or below 7E800C01h. These guarantees overlap
+and reverse the dependence on input magnitude. At the lower endpoint
+both CPUs returned a normal result. At the upper endpoint both
+returned zero. In an exhaustive RCPSS scan the last positive input
+with a normal result was 7E7FFFFFh and the first with a zero result
+was 7E800000h on both CPUs.
+
+**Suggested correction.** Guarantee a non-tiny result below or at
+the lower bound and a tiny result above or at the upper bound for
+finite normal inputs. Keep the intervening interval implementation
+dependent. See the [reciprocal tests](review-rcp.md).
+
+<a name="sdm-259"></a>
+
+## Packed reciprocal and rounding operations have one source
+
+The VEX.256 descriptions of [VRCPPS](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=546)
+and [VRSQRTPS](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=602)
+mention two sources. The [RSQRTPS operations](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=603)
+switch among SRC, SRC1 and SRC2. The legacy prose also refers to a
+first source sharing the destination, as do [ROUNDPD](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=591)
+and [ROUNDPS](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=594).
+All four packed instructions read their only vector input through
+ModRM.r/m. Both CPUs rejected VEX.vvvv ≠ 1111b
+before an unmapped read.
+
+**Suggested correction.** Describe one vector source at all widths
+and use SRC consistently. Specify encoded VEX.vvvv = 1111b.
+
+<a name="sdm-260"></a>
+
+## Reciprocal and rounding intrinsic names and types
+
+[Vol. 2B p. 4-539](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=547)
+labels `_mm_rcp_ps` as RCCPS. [Page 4-585](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=593)
+lists single-precision return types for all six packed double
+round, floor and ceil functions. [Pages 4-589](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=597)
+and [4-591](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=599)
+omit the leading underscore from the six scalar names. GCC 13's
+headers accept the corrected forms. The packed tests on both CPUs
+returned 1, 1 and 2 for 1.25 with nearest, floor and ceil.
+
+**Suggested correction.** Use RCPPS, `__m128d` and `__m256d` for
+the respective packed entries. Start the scalar names with `_mm_`.
+
+<a name="sdm-261"></a>
+
+## ROUND immediate field diagram
+
+[Figure 4-24 on p. 4-584](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=592)
+labels the leftmost bit of imm8 as 8. The P=1 label also leaves
+unclear whether an inexact result sets PE. APM Vol. 4 pp. 730,
+733, 736 and 739 specify reserved bits 7:4 and suppression of the
+precision flag update and trap. Both CPUs rounded 0.5 with imm8=8
+and precision unmasked without setting PE or trapping. With imm8=0
+the same inputs raised #XM.
+
+**Suggested correction.** Label the top bit 7 and P=1 as precision
+exception suppression. The packed operations on pp. 4-584 and
+4-587 also have surplus closing brackets on the source slices.
+
+<a name="sdm-262"></a>
+
+## ROUNDSD writes bit 63
+
+The introductory operation on [p. 4-588](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=596)
+preserves bits 127:63 while writing 63:0. Bit 63 is the sign of
+the rounded double. On both processors rounding −0.5 to nearest
+with a positive old low double produced 8000000000000000h.
+
+**Suggested correction.** Preserve bits 127:64 in the XMM result of
+legacy ROUNDSD, consistent with the encoding-specific operation.
+
+<a name="sdm-263"></a>
+
+## VEX scalar passthrough and operand numbering
+
+The opening descriptions of [RCPSS](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=548),
+[RSQRTSS](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=604),
+[ROUNDSD](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=596)
+and [ROUNDSS](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=598)
+describe arithmetic on operand two while retaining the old upper
+part of XMM. This describes legacy forms. In VEX tests with
+distinct registers the upper part came from operand two and the
+computed element from operand three on both hosts.
+
+**Suggested correction.** Separate the VEX forms as in the opcode
+tables. For scalar VROUND, the immediate is operand four.
+
+<a name="sdm-264"></a>
+
+## RSQRT and negative denormals
+
+[RSQRTPS](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=602)
+and [RSQRTSS](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=604)
+describe denormals as signed zeros, then list only negative zero as
+an exception to the negative-input rule. APM Vol. 4 pp. 742 and 744
+explicitly exclude negative denormals as well. On both CPUs even
+with DAZ clear, 80000001h and 807FFFFFh produced FF800000h, while
+80800000h produced the indefinite FFC00000h.
+
+**Suggested correction.** State that negative denormals return
+negative infinity and clarify that the indefinite rule applies to
+negative normal numbers and negative infinity.
+
+<a name="sdm-265"></a>
+
+## RDMSR with an immediate MSR address writes operand 1
+
+The [RDMSR table on p. 4-544](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=552)
+marks the MI form's ModR/M r/m register as read. The opcode row,
+description and operation all write that register with the value of
+the MSR selected by imm32. Please change the access from (r) to (w).
+
+<a name="sdm-266"></a>
+
+## Which RDMSR address is checked for a reserved MSR?
+
+The [64-bit #GP list on p. 4-545](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=553)
+mentions only ECX. The immediate form selects an MSR with imm32
+and has no ECX input. Please specify the reserved or unimplemented
+address test for the operand selected by each encoding. Neither
+test guest supports the immediate form.
+
+<a name="sdm-267"></a>
+
+## RDMSRLIST alignment checks and an empty mask
+
+The [64-bit #GP list](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=555)
+requires eight-byte alignment of both tables. The [operation on p.
+4-546](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=554)
+omits this check. With RCX zero the loop never reads either
+address. Are unaligned RSI or RDI still grounds for #GP(0) in that
+case? Please show where the alignment check occurs relative to the
+initial RCX test. Neither test guest supports MSRLIST.
+
+<a name="sdm-268"></a>
+
+## RDPID's ModR/M mode field has two bits
+
+The operand encoding footnote on
+[p. 4-548](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=556)
+prints 011B. The numeric value is 3, but ModR/M.mod has only two
+bits. The register form requires 11B. Please use that spelling.
+
+<a name="sdm-269"></a>
+
+## RDRAND and RDSEED leave DF unchanged
+
+The [RDRAND](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=562)
+and [RDSEED](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=564)
+descriptions say that all flags other than CF are cleared. The
+flags sections list only OF, SF, ZF, AF and PF. APM Vol. 3
+pp. 309–310 gives the same five. The [guest tests](review-rd.md#rdrand-and-rdseed)
+preserve an initially set DF on both processors. Please limit
+the wording to the five arithmetic flags.
+
+<a name="sdm-270"></a>
+
+## RDSSPD and RDSSPQ intrinsic return types
+
+The [intrinsics on p. 4-558](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=566)
+run each mnemonic into its return type, producing
+`RDSSPD__int32` and `RDSSPQ__int64`. Separate the instruction
+names from the C declarations.
+
+<a name="sdm-271"></a>
+
+## VMX offsetting does not exchange EDX and EAX
+
+[Vol. 3C §28.3 p. 28-12](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=54)
+places the timestamp in EAX:EDX four times, covering RDTSC and
+RDTSCP with and without TSC scaling. The [RDTSC](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=567)
+and [RDTSCP](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=569)
+entries both assign the low dword to EAX and the high dword to EDX.
+Please use EDX:EAX in the VMX descriptions.
 
 <a name="sdm-275"></a>
 
@@ -3876,6 +4134,353 @@ RCX = 0 on both hosts.
 
 **Suggested correction.** Include STOSQ with RAX and a step of eight
 bytes. State that the count is in CX, ECX or RCX by address size.
+
+<a name="sdm-289"></a>
+
+## RSM state map selection and IA32_EFER
+
+The operation on [Vol. 2B p. 4-592](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=600)
+uses the Intel 64 save map for IA-32e capable processors and
+signature 06_0CH. [Vol. 3C Table 34-2](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=219)
+instead lists 06_17H, 06_0FH and 06_1CH as the exceptions
+independent of 64-bit support. Which signatures should the
+operation list? The same instruction page says that MSRs are
+unaffected, although [Table 34-3](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=219)
+includes a writable IA32_EFER at offset 7FE0H. The
+[model](../model/smm.sail) implements the Intel 64 map and
+restores IA32_EFER from that slot.
+
+<a name="sdm-290"></a>
+
+## RSTORSSP token type check
+
+The operation on [Vol. 2B p. 4-598](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=606)
+requires bit 1 of the restore token to be zero. A set bit
+independently triggers #CP even if the L bit and the address
+match. The #CP lists on [p. 4-599](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=607)
+and [p. 4-600](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=608)
+omit this condition. APM Vol. 3 pp. 466–468 includes the type
+bit in both the operation and the exception list.
+
+<a name="sdm-291"></a>
+
+## SAVEPREVSSP mode bit and conditional scope
+
+The bit 1 check on [Vol. 2B p. 4-611](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=619)
+needs a closing FI after the #GP. A separate question concerns
+bit 0 of the previous-SSP token. RSTORSSP records the mode bit
+on [p. 4-598](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=606).
+APM Vol. 3 p. 469 checks it against the current mode on
+SAVEPREVSSP. The Intel operation discards it, and the exception
+table on [p. 4-612](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=620)
+lists only bit 1. Is the difference intentional? The guest tests
+run with shadow stacks disabled.
+
+<a name="sdm-292"></a>
+
+## SENDUIPI operand field and user interrupt names
+
+The encoding table on [Vol. 2B p. 4-620](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=628)
+assigns the register to ModRM.reg, which is fixed by /6.
+The operand is ModRM.r/m with mod=11, extended by REX.B.
+The table size reference should read IA32_UINTR_MISC[31:0]
+as in [Vol. 3A §9.3.1](https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=289).
+The UPID field at 127:64 is named PIR in
+[Vol. 3A Table 9-1](https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=291)
+and the [operation on p. 4-621](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=629).
+The PIF label on p. 4-620 appears to be a typo.
+
+<a name="sdm-293"></a>
+
+## SETSSBSY address mismatch in the 64-bit exception list
+
+The operation on [Vol. 2B p. 4-626](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=634)
+requires the entire old token to equal the aligned IA32_PL0_SSP.
+The exception table on [p. 4-627](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=635)
+mentions a busy token and the 4-GByte bound. Its final
+parenthetical appears to remove every address check in 64-bit
+mode. Only the bound should go away. The comparison still
+detects a non-busy token containing the wrong address, as in
+APM Vol. 3 pp. 471–472.
+
+<a name="sdm-294"></a>
+
+## SGDT and SIDT with a 16-bit operand size
+
+The IA-32 compatibility notes on
+[Vol. 2B p. 4-629](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=637)
+and [p. 4-655](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=663)
+say that later processors fill the high byte with zero. The
+operations on both pages store the full 32-bit base even for
+a 16-bit operand size. The SIDT description also starts with
+an unconditional six-byte size before giving ten in 64-bit mode.
+
+In compatibility mode load a base of A1325476h with LGDT or
+LIDT using a 32-bit operand size, then store with 66 0F 01 /0
+or /1. The Xeon Platinum 8562Y+ and Threadripper 7980X both
+store A1h in the sixth byte. See the [full base tests](../kvm/kvm-tests-system.cpp)
+and APM Vol. 3 pp. 473–474. A preceding 16-bit load would
+itself have truncated the base to 24 bits.
+
+<a name="sdm-297"></a>
+
+## SARX, SHLX and SHRX shift the first source and mask the second
+
+The opening sentence and the RMV table on
+[Vol. 2B p. 4-609](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=617)
+agree with the operation. The next two paragraphs describe shifting
+the destination. The count paragraph then refers to the value of
+the first source when explaining the mask. These three instructions
+read data from ModR/M.r/m and a count from VEX.vvvv. The old value
+of ModR/M.reg is irrelevant unless that register aliases an input.
+
+Both hosts shifted a dword of 1 left by one bit for SHLX with a
+count of 33. The result was 2 with either initial destination fill.
+The [KVM cases](../kvm/kvm-tests-alu.cpp) also check the corresponding
+qword shift with count 65, both right shifts and destination aliases.
+
+**Suggested correction.** Describe the shifted value as the first
+source. Mask the second source to five bits for a dword or six for
+a qword, regardless of the data value.
+
+<a name="sdm-298"></a>
+
+## SHLD and SHRD read the destination
+
+The MRI and MRC tables on
+[Vol. 2B p. 4-640](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=648)
+and [p. 4-643](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=651)
+mark ModR/M.r/m as write-only. Both operation blocks begin by copying
+DEST to a temporary. The old value supplies the unshifted bits and
+the last bit shifted out. For instance, with AX = 8081h, DX = 4567h
+and CL = 33, both hosts produced AX = 0102h for SHLD and C040h for
+SHRD. Each set CF. The [16-bit programs](../kvm/test-vm86.cpp) also
+check the same operations in memory, including a read-only segment
+with a masked count of zero.
+
+**Suggested correction.** Mark operand 1 as ModR/M.r/m (r, w) in
+all four rows, consistent with the Group 2 table on p. 4-604.
+
+<a name="sdm-303"></a>
+
+## LOCK SAHF outside 64-bit mode
+
+[Vol. 2B p. 4-601](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=609)
+lists no exceptions in protected, real-address, virtual-8086 or
+compatibility mode. Page 4-602 lists #UD for LOCK only in the
+64-bit section. As for [LAHF on Vol. 2A p. 3-532](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=650),
+the LOCK restriction applies in all modes. Both hosts raised #UD
+on F0 9E in [protected 16-bit mode and VM86](../kvm/test-vm86.cpp)
+and in [32-bit compatibility and 64-bit mode](../kvm/kvm-tests-encoding.cpp).
+Real-address mode was not tested.
+
+<a name="sdm-304"></a>
+
+## SAHF and SETcc use the term IA-64 for 64-bit mode
+
+The SAHF operation on [Vol. 2B p. 4-601](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=609)
+and the SETcc description on [p. 4-624](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=632)
+refer to IA-64. Both passages concern 64-bit mode on Intel 64.
+Only that mode requires the LAHF/SAHF feature for 9E and permits
+REX prefixes for 0F 90–9F.
+
+<a name="sdm-305"></a>
+
+## The third parameter of _subborrow_u32
+
+[Vol. 2B p. 4-614](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=622)
+prints `unsigned char int` as the third parameter of `_subborrow_u32`.
+It should read `unsigned int src2`. With G++ 13.3, `decltype(_subborrow_u32)`
+is `unsigned char(unsigned char, unsigned int, unsigned int, unsigned int*)`.
+See also [SDM-13](#sdm-13) for the corresponding ADC intrinsic.
+
+<a name="sdm-306"></a>
+
+## SETcc to a non-writable segment
+
+The protected-mode #GP(0) list on [Vol. 2B p. 4-624](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=632)
+covers segment limits and null selectors but omits a non-writable
+destination segment. Compatibility mode inherits this list. AMD APM
+Vol. 3 p. 337 explicitly lists the write restriction. With a valid
+offset inside the code segment, both CPUs raised #GP(0) on SETC
+through CS in [protected 16-bit mode](../kvm/test-vm86.cpp) and
+[32-bit compatibility mode](../kvm/kvm-tests-encoding.cpp).
+
+<a name="sdm-309"></a>
+
+## Section 4.2 lists SHA256RNDS4 and leaves a parenthesis open
+
+[Vol. 2B §4.2, p. 4-5](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=7)
+lists SHA256RNDS4 among the instructions that use the common
+operations. The [instruction on p. 4-638](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=646)
+is SHA256RNDS2 (0F 38 CB /r) and writes the state after two rounds.
+The definition of f0 on p. 4-5 also opens two parentheses before
+NOT(B) and closes only one of those two.
+
+**Suggested correction.** Replace SHA256RNDS4 with SHA256RNDS2 and
+remove the extra opening parenthesis before NOT(B).
+
+<a name="sdm-310"></a>
+
+## SHA1NEXTE adds E to one dword
+
+[SHA1NEXTE, p. 4-633](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=641)
+describes E as being added to the scheduled dwords in the second
+operand. The operation adds E only to bits 127:96 and copies the
+other three dwords from that operand. Results for both register
+and memory sources on the Xeon and Ryzen agree with the operation.
+
+**Suggested correction.** Identify the high dword as the only
+addend from the second operand and specify the copy of bits 95:0.
+
+<a name="sdm-315"></a>
+
+## VEX.256 VSHUFPD clears the upper half of ZMM
+
+[Vol. 2B, p. 4-649](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=657)
+marks bits MAXVL−1 through 256 unmodified. The operation should end
+with `DEST[MAXVL-1:256] := 0`. The summary on
+[p. 4-646](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=654)
+also calls the VEX.256 destination xmm1 where the syntax says ymm1.
+
+On a Xeon Platinum 8562Y+ and a Ryzen Threadripper 7980X, a native
+test initialized ZMM0 and ZMM1 with qwords 11 through 18 and ZMM2
+with 21 through 28, low first. Executing `C5 F5 C6 C2 96` gave
+`[11,22,14,23,0,0,0,0]` in ZMM0. From the same initial state, legacy
+`66 0F C6 C2 96` gave `[11,22,13,14,15,16,17,18]`. APM Vol. 4
+p. 761 specifies clearing above bit 255 for the YMM encoding.
+
+<a name="sdm-316"></a>
+
+## Identify both source operands of VSHUFPS xmm
+
+[Vol. 2B, p. 4-651](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=659)
+describes the VEX.128 and EVEX.128 inputs using the legacy operand
+numbers. The first two results select from xmm2 (vvvv), and the last
+two select from xmm3/m128 (ModR/M.r/m), also allowing m32bcst under
+EVEX. The original xmm1 contributes only to masked-off elements under
+merging. For the legacy row, use xmm2/m128 consistently in the syntax
+and description. Both EVEX operation headings on
+[pp. 4-652–653](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=660)
+spell the mnemonic `VPSHUFPS` instead of `VSHUFPS`.
+
+<a name="sdm-317"></a>
+
+## Packed square root has one arithmetic source
+
+The VEX.128 descriptions for [SQRTPD on p. 4-661](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=669)
+and [SQRTPS on p. 4-664](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=672)
+omit the XMM register alternative and refer to a second source. Both
+legacy descriptions also identify a first source in the destination.
+Each instruction computes all 128 result bits from the ModR/M.r/m
+operand alone, either an XMM register or 128 bits of memory. The
+legacy form preserves bits above 127. The operand tables and the
+reserved vvvv requirement agree with this reading.
+
+<a name="sdm-318"></a>
+
+## Remove the rounding parameter from short masked packed square roots
+
+The intrinsic lists for [VSQRTPD on p. 4-662](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=670)
+and [VSQRTPS on p. 4-666](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=674)
+append `int r` to all 128- and 256-bit mask and maskz prototypes.
+For these encodings rounding comes from MXCSR. In GCC's
+`avx512vlintrin.h`, the merge intrinsics take a destination, a mask
+and an input. The zeroing intrinsics take a mask and an input.
+The 512-bit `_round_` forms on the same pages do take a rounding
+control for a register source.
+
+<a name="sdm-319"></a>
+
+## Include the upper-bit clear in VEX.256 VSQRTPS
+
+[Vol. 2B, p. 4-665](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=673)
+ends the VEX.256 operation after writing element seven. Append
+`DEST[MAXVL-1:256] := 0`, as specified by the
+[description on p. 4-664](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=672).
+With a nonzero initial upper half of ZMM0 and eight copies of 4.0f
+in YMM2, native `C5 FC 51 C2` produced eight copies of 2.0f and a
+zero upper half on both the Xeon and the Threadripper.
+
+<a name="sdm-320"></a>
+
+## Legacy SQRTSS preserves the rest of ZMM
+
+[Vol. 2B, p. 4-669](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=677)
+calls the preserved bits MAXVL−1 through 32 part of YMM. With
+MAXVL = 512, this range includes bits 511 through 256. Use the
+corresponding ZMM register, as in the following paragraph. The
+[operation on p. 4-670](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=678)
+already preserves the entire range. Native `F3 0F 51 C2` with a
+4.0f input changed only the low dword of ZMM0 on both hosts.
+
+<a name="sdm-327"></a>
+
+## STI reverses the VIP condition in its description
+
+The paragraph before Table 4-22 on [Vol. 2B, p. 4-674](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=682)
+says STI sets VIF when IOPL is below 3, VME or PVI mode is active
+and VIP is set. The table, the operation and the exceptions on
+p. 4-675, and APM Vol. 3 pp. 481–482 give the opposite condition.
+
+With IF and VIF initially clear, both hosts set VIF and preserved
+IF when VIP was clear. With VIP set they raised #GP(0). The
+[16-bit checks](../kvm/test-vm86.cpp) cover IOPL 0–2 with VME
+in virtual-8086 mode and PVI in protected mode. The [SYSRET
+cases](../kvm/kvm-tests-system.cpp) also check PVI at CPL 3 in
+compatibility and 64-bit modes. Change the paragraph to VIP = 0.
+
+<a name="sdm-333"></a>
+
+## VSUBPD and VSUBPS apply the writemask to each result element
+
+Both EVEX loops on
+[Vol. 2B, p. 4-688](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=696)
+and
+[p. 4-691](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=699)
+use a fixed low element for the inactive case. Use DEST[i+63:i]
+for PD and DEST[i+31:i] for PS in the merge and zero paths. The
+non-broadcast memory path for PD also drops the D from DEST.
+With only bit 0 of k1 set, both CPUs keep the low difference and
+merge or clear each higher element. The [regression](../kvm/kvm-tests-avx-fp.cpp)
+covers register and memory sources at all three vector lengths.
+
+<a name="sdm-334"></a>
+
+## Short EVEX forms of VSUBPD and VSUBPS support broadcast
+
+The 128- and 256-bit descriptions on
+[Vol. 2B, p. 4-687](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=695)
+and
+[p. 4-690](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=698)
+list only a register and a full-width memory operand. Add the EVEX
+broadcast alternatives shown in the opcode tables. With only the last
+mask bit active, both CPUs accept a single qword for PD or dword for
+PS at the end of a mapped page. Moving that operand up by one byte
+causes #PF.
+
+<a name="sdm-335"></a>
+
+## The 128- and 256-bit zero-masked VSUBPS intrinsics take an eight-bit mask
+
+[Vol. 2B, p. 4-692](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=700)
+lists `__mmask16` for `_mm_maskz_sub_ps` and `_mm256_maskz_sub_ps`.
+Use `__mmask8` in both declarations, as in GCC 13's
+`avx512vlintrin.h`. The two instructions have four and eight lanes
+respectively. Only the 512-bit case has sixteen mask bits.
+
+<a name="sdm-336"></a>
+
+## SUBSS produces a single-precision difference
+
+The first sentence of the description on
+[Vol. 2B, p. 4-695](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=703)
+calls the result double precision and leaves the direction unclear.
+Subtract the low single-precision value of source 2 from that of
+source 1 and write the single-precision result to bits 31:0. The
+opcode table and the next page's operations agree with both CPUs.
+The final sentence warning about VEX.L=1 should name VSUBSS in both
+places. It switches to VSUBSD halfway through.
 
 ## Reviewed and set aside
 
