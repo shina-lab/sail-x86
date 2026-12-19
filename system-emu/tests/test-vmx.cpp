@@ -787,6 +787,40 @@ TEST(vmxon_cr0_fixed_bits) {
   model.model_fini();
 }
 
+// The VMCS owns only the masked bits of a guest read. Exercise
+// every SMSW width, including a bit that CR0 itself cannot hold.
+TEST(smsw_read_shadow) {
+  x86::Model model;
+  init_vmx_model(model);
+  const u8 guest[] = {
+    0x66,0x0f,1,0xe0, // smsw ax
+    0x0f,1,0xe3,      // smsw ebx
+    0x48,0x0f,1,0xe1, // smsw rcx
+    0x48,0x0f,1,0x27, // smsw word [rdi]
+    0x0f,0xa2,         // cpuid
+  };
+  setup_guest_vmcs(model, guest, sizeof(guest));
+  const u64 mask = 0x800000008004000a;
+  const u64 shadow = 0xaaaaaaaa0007ff02;
+  const u64 cr0 = model.zvmcs.zguest_cr0;
+  const u64 visible = (cr0 & ~mask) | (shadow & mask);
+  model.zvmcs.zcr0_guest_host_mask = mask;
+  model.zvmcs.zcr0_read_shadow = shadow;
+  model.zGPR.data[0] = model.zGPR.data[3] = ~0ULL;
+  model.zGPR.data[7] = DATA_ADDR;
+  model.phys_mem.write64(DATA_ADDR, ~0ULL);
+  const u8 launch[] = {0x0f,0x01,0xc2, 0xf4};
+  ASSERT_EQ(run_code(model, CODE_ADDR, launch, sizeof(launch)), RUN_HALTED);
+  ASSERT_EQ(model.zvmcs.zexit_reason, 10U);
+  ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE + sizeof(guest) - 2);
+  ASSERT_EQ(model.zvmcs.zguest_cr0, cr0);
+  ASSERT_EQ(model.zGPR.data[0], visible | ~0xffffULL);
+  ASSERT_EQ(model.zGPR.data[3], u32(visible));
+  ASSERT_EQ(model.zGPR.data[1], visible);
+  ASSERT_EQ(model.phys_mem.read64(DATA_ADDR), visible | ~0xffffULL);
+  model.model_fini();
+}
+
 // REX.B leaves F3 90 intercepted as PAUSE on the Intel model.
 // F2 instead exchanges the registers. CPUID then forces a VM exit.
 TEST(pause_exiting) {
@@ -1259,6 +1293,7 @@ int main() {
   run_test_rdpmc_controls();
   run_test_rdtscp_controls();
   run_test_hlt_exit();
+  run_test_smsw_read_shadow();
   run_test_pause_exiting();
   run_test_invalidation_exits();
   run_test_io_exit();

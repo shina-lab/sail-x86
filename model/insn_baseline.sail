@@ -1314,12 +1314,18 @@ function dispatch_2byte_gpr(op, pfx) = {
             // Emerald Rapids in compatibility, protected and VM86 modes.
             4 => {
               if CR4[11] == bitone & cur_cpl != 0 then raise_GP0();
+              // A VMX guest sees host-owned bits through the read
+              // shadow, with the same width rules (SDM Vol. 3C §28.3).
+              let visible : qword = match vmx_cr_read_shadow(0) {
+                Some(shadow_val) => shadow_val,
+                None() => CR0,
+              };
               match dest {
                 RM_reg(r) => {
                   let os = opsize(pfx);
-                  v(r) = CR0[(os - 1) .. 0]
+                  v(r) = visible[(os - 1) .. 0]
                 },
-                RM_mem(m) => v(m) = CR0[15..0],
+                RM_mem(m) => v(m) = visible[15..0],
               }
             },
 

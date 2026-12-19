@@ -1009,7 +1009,7 @@ function vmx_exit_if_cr_write(cr_idx, new_val) = {
   }
 }
 
-// CR read: for CR0/CR4, return shadow value for masked bits (SDM §26.1.3).
+// CR read: for CR0/CR4, return shadow value for masked bits (SDM §28.3).
 // Returns true if the read was handled (caller should use returned value),
 // false if no VMX interception needed.
 val vmx_cr_read_shadow : range(0, 15) -> option(qword)
