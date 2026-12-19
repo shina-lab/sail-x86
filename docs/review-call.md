@@ -77,7 +77,7 @@ application memory, including bytes written before a later fault.
   noncanonical offset is truncated to 32 bits before this check. A
   64-bit destination still requires a canonical target.
 
-## Gates and outstanding work
+## Legacy call gates
 
 The legacy gate path checks gate and target privilege and presence,
 uses the gate width for the slots, and obtains an inner-level stack
@@ -88,8 +88,57 @@ then saves CS and the next IP. Existing [system tests](../system-emu/tests/test-
 cover real-mode 9A, same-privilege gate faults and legacy privilege
 stacks. The monitor also varies the legacy gate and stack widths.
 
-The model rejects 64-bit call gates and legacy task gates or TSS
-transfers. This pass does not cover CET shadow stacks or IBT, FRED,
+## IA-32e call gates
+
+[CALL](../model/mem.sail) and [JMP](review-control.md#jmp) use the
+same descriptor checks (SDM pp. 3-130–134 and 3-509, APM Vol. 3
+pp. 142–143). A 16-byte gate is required even from compatibility
+code. Both halves must fit in the descriptor table. Type Ch, gate
+DPL, presence, target privilege, L = 1 and D = 0 are checked. The
+gate supplies all 64 offset bits. The pointer's offset, parameter
+count, target selector RPL and operand size do not select a new
+target or slot width.
+
+At the same privilege CALL saves CS then the return IP. An inward
+transfer reads RSPn at TSS + 4 + 8n and also saves SS and RSP before
+those two slots. Each slot is eight bytes. SS becomes null with the
+new RPL. There is no stack realignment. See
+[SDM-808](intel-sdm-issues.md#sdm-808). The [system cases](../system-emu/tests/test-basic.cpp)
+use an LDT gate and GDT target, ring 0–2 stacks, a high target,
+an inaccessible old stack and short TSS and LDT limits.
+The [KVM programs](../kvm/kvm-tests-encoding.cpp) also enter from
+CPL 3 via IRETQ. A return to compatibility code clears the prior
+ring-0 DS. The valid pointer uses SS, with a separate null-DS case.
+
+## Gate fault order
+
+[SDM-807](intel-sdm-issues.md#sdm-807) describes a discrepancy with
+both manuals. We follow the observed push order for these defined
+effects. An out-of-limit legacy target with an unmapped stack page
+gives #PF on the first failing push, including its address in CR2.
+If the pushes succeed, #GP(0) leaves the frame in memory and the
+caller's registers intact. Both processors showed the same ordering.
+
+* The [legacy monitor](../kvm/test-vm86.cpp) uses ring 3 as caller,
+  ring 1 for the gate destination and ring 0 for exception handling.
+  Page faults at every split of the 16- and 32-bit CALL and INT
+  frames exposed 108 differences per host before the push-order fix.
+  Four complete frames with two initial fills provide eight controls.
+* A separate calculation from the input image checked 40 invalid
+  target cases per host. Both hosts matched the predicted frame
+  bytes, vector, error code and CR2 in every case. This includes
+  same-level, inward and conforming transfers. The final comparison
+  uses the ordinary full-state KVM tests.
+* For a noncanonical 64-bit gate target, the early check disagreed
+  on four CALL cases per host. The saved return address was 1001Eh
+  and the CS slot held 08h or 48h. JMP left both slots untouched.
+  The handler ran on IST1. Both zeroed and prewritten stack tests
+  use a guest IDT. The remaining difference for a rejected SS1
+  is recorded [with INT](review-control.md#legacy-gate-stack-faults).
+
+## Outstanding work
+
+The model rejects legacy task gates and TSS transfers. This pass does not cover CET shadow stacks or IBT, FRED,
 CPL 3 alignment checking, or every #TS, #SS and #PF combination on
 a stack switch. The [far-pointer tests](review-arpl.md#related-far-pointer-loads)
 exercise address-size wrap between the offset and selector reads of

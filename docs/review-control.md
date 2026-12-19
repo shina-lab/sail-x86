@@ -94,6 +94,45 @@ See [SDM-95](intel-sdm-issues.md#sdm-95),
 [SDM-96](intel-sdm-issues.md#sdm-96) and
 [SDM-97](intel-sdm-issues.md#sdm-97).
 
+### IRET selector accesses
+
+The [boundary tests](../kvm/test-vm86.cpp) in protected and VM86
+code vary how many bytes of the CS slot precede a 16-bit SP wrap.
+Both CPUs advance SP by four for IRETD. Xeon accepts two or three
+bytes, whereas Zen 4 requires four. On an outer protected return
+the final SS slot at an unmapped page shows the same distinction.
+The [64-bit caller](../kvm/kvm-tests-encoding.cpp) verifies both
+IRETD and IRETQ at this page boundary with an unchanged CPL.
+
+Returning **to** VM86 differs from returning **within** VM86.
+When GS ends at the page boundary, both hosts require all four
+bytes. Treating GS like an outer protected SS gave four false
+successes on Intel, with #PF at B000h on hardware. The VM86
+extension follows the full dword pops on p. 3-492. Only its last
+slot was isolated. See [SDM-809](intel-sdm-issues.md#sdm-809).
+
+The 64-bit tests first revealed a harness error. System mode
+left A20 disabled, so writes to the second MiB reached the first.
+Enabling A20 and checking INT3 after a store at 1FFFFFh separates
+that issue from the 12 remaining Intel SS access differences.
+
+### Legacy gate stack faults
+
+INT and CALL share [stack validation and push order](review-call.md#gate-fault-order).
+When the TSS names a null, out-of-range, wrong-RPL or read-only
+SS1, both hosts delivered #TS. An absent SS1 gave #SS. In those
+five cases Zen 4 saved RF = 0 and Xeon saved RF = 1. Both saved
+RF = 1 on a limit violation with a valid SS1. The model follows
+the fault-class rule (SDM Vol. 3B §20.3.1.1). We have no evidence
+that every AMD processor makes the same distinction.
+
+Run `kvm/kvm_vm86 --gate-rf` from the build directory for the
+unmodified comparison of 16- and 32-bit CALL and INT gates with
+both fills. Zen 4 differed on 40/48, Xeon on 0/48. The separate
+CTest `kvm_gate_rf_observations` checks both frames against bytes
+computed from the initial image, including the exact RF values.
+It fails if either observed result changes.
+
 ## Jcc, JCXZ, JECXZ and JRCXZ
 
 The 16 predicate codes have three indexed short forms and three
@@ -131,7 +170,9 @@ m16:16 and REX.W selects m16:64 on Intel and m16:32 on AMD. The
 check code access, presence and the target limit or canonicality,
 and load CS and the new IP without pushing a frame or modifying
 flags. Like [CALL](review-call.md), a far jump to compatibility code
-uses the low dword of the offset. Legacy call-gate JMP keeps CPL.
+uses the low dword of the offset. JMP through a [call gate](review-call.md#ia-32e-call-gates)
+keeps CPL, leaves the stack untouched and rejects an inward transfer
+to a nonconforming segment. This holds for legacy and IA-32e gates.
 LOCK gives #UD on the conditional and unconditional branches.
 
 ## Evidence and limits
@@ -161,8 +202,7 @@ remain in place.
   an undersized TSS and failure while delivering #DF.
 
 Real-mode evidence here comes from the system model. These tests
-do not implement or validate hardware task switches, 64-bit call
-gates, FRED or CET. They do not establish NMI unblocking, every
+do not implement or validate hardware task switches, FRED or CET. They do not establish NMI unblocking, every
 nested fault priority, every page crossing during a stack switch
 or a formal equivalence proof. No undefined arithmetic flag was
 masked for these transfers.
