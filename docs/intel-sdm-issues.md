@@ -7973,6 +7973,132 @@ before continuing. Should it also show the external write-back
 signal as in [WBINVD on p. 6-2](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=5),
 omitting the two invalidation steps?
 
+<a name="sdm-710"></a>
+
+## Align the WRMSR canonical-address list with Volume 3A
+
+[Vol. 2D, p. 6-9](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=12)
+names seven MSRs in its noncanonical-address #GP conditions.
+[Vol. 3A §4.5.3](https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=110)
+also includes, among others, IA32_INTERRUPT_SSP_TABLE_ADDR,
+IA32_PL0_SSP through IA32_PL3_SSP and the IA32_RTIT_ADDR
+pairs. The [WRMSRNS exception table](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=16)
+lists these additional registers. Please use the same list for
+WRMSR or refer to §4.5.3. Section 4.5 explicitly assigns the
+same canonicality checks to WRMSR, WRMSRLIST and WRMSRNS.
+
+<a name="sdm-711"></a>
+
+## Clarify WRMSRLIST alignment when RCX is zero
+
+The [64-bit #GP conditions](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=14)
+require RSI and RDI to be eight-byte aligned. The operation on
+the same page starts with the RCX test and omits the alignment
+check. Does a misaligned table pointer cause #GP even when
+RCX is zero? Please place the check relative to the first RCX
+test, as for the [corresponding RDMSRLIST question](#sdm-267).
+Neither guest enumerated MSRLIST.
+
+<a name="sdm-712"></a>
+
+## Specify #UD for an unavailable implicit WRMSRNS
+
+The [opcode table](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=15)
+and [Vol. 3A §2.8.10](https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=87)
+give a separate CPUID feature for each form. The
+[exception tables](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=16)
+specify #UD for the [missing immediate feature](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=17)
+but omit the case of the implicit form with CPUID.7.1:EAX[19]
+clear. In virtual-8086 mode they give #GP(0) for the implicit
+form without qualifying it by feature support.
+
+[Both guests](review-wrmsr.md#wrmsrns) had this bit clear and
+raised #UD on `0F 01 C6`, including virtual-8086 mode and
+protected 16-bit code at CPL 3. Please distinguish the absent
+feature from the privilege check on a supporting processor.
+
+<a name="sdm-713"></a>
+
+## Correct the instruction name in the WRMSRNS ordering example
+
+The performance-monitoring discussion on
+[Vol. 2D, p. 6-12](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=15)
+refers to stores issued before WRMSRMS. Use WRMSRNS there.
+
+<a name="sdm-720"></a>
+
+## Specify eight-byte alignment for WRSSQ and WRUSSQ in the #GP tables
+
+The [WRSS operation](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=20)
+and [WRUSS operation](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=22)
+check the low three bits of the linear address for a qword store.
+The 64-bit mode #GP entries for
+[WRSS](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=21)
+and [WRUSS](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=23)
+give only a four-byte alignment condition. Please distinguish dword
+and qword stores so that an address congruent to 4 modulo 8 is
+covered for WRSSQ and WRUSSQ.
+
+<a name="sdm-721"></a>
+
+## Check the compatibility-mode exception tables for WRSS and WRUSS
+
+[WRSS, p. 6-18](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=21)
+lists only #UD and #PF in compatibility mode. Where is the #GP
+for an unaligned dword destination specified in the operation?
+[WRUSS, p. 6-20](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=23)
+lists noncanonical addresses under #GP and #SS in compatibility
+mode, where linear addresses are limited to 32 bits. Please clarify
+which segment-limit, null-selector and segment-write checks from
+the protected-mode tables apply to each instruction.
+
+<a name="sdm-722"></a>
+
+## Update the HLE lock requirements reference
+
+[XACQUIRE/XRELEASE, p. 6-23](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=26)
+refers to Vol. 1 §16.3.3. The requirements are now in
+[Vol. 1 §17.3.3](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=406).
+
+<a name="sdm-723"></a>
+
+## Update both TSX load-tracking references to Chapter 17
+
+[XRESLDTRK, p. 6-48](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=51)
+and [XSUSLDTRK, p. 6-72](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=75)
+refer to Chapter 16 of Vol. 1 for TSX programming. In revision
+093 this is [Chapter 17](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=403).
+
+<a name="sdm-724"></a>
+
+## Clarify RTM and XTEST decoding when TSX enumeration is suppressed
+
+The #UD conditions for
+[XABORT](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=25),
+[XBEGIN](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=33)
+and [XEND](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=38)
+specify a clear CPUID.7.0:EBX[11] (RTM).
+[XTEST](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=76)
+specifies #UD when both RTM and EBX[4] (HLE) are clear. See also
+[Vol. 1 §§17.3.1.2–3](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=405).
+
+On the [review Xeon](review-wrss.md#rtm-and-xtest), native CPL 3
+code observed EBX = F3BFB7EFh and EDX = FFDD4432h at CPUID.7.0.
+RTM, HLE and EDX[11] (RTM_ALWAYS_ABORT) were all clear.
+XABORT completed, both XBEGIN forms went to the fallback with
+EAX = 0, XEND raised #GP and XTEST set ZF. KVM produced the
+same outcomes. Can the exception descriptions distinguish a
+processor lacking the instructions from configurations in which
+enumeration is suppressed and transactions always abort? The
+probe did not read IA32_TSX_CTRL.
+
+<a name="sdm-725"></a>
+
+## Complete the word “page” in the WRUSS description
+
+The first sentence of [WRUSS, p. 6-19](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=22)
+ends in “pag.” Please use “page.”
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the
