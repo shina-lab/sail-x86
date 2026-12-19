@@ -586,24 +586,17 @@ function dispatch_opcode_2byte(opcode, pfx) = {
         // Operand size is determined by REX.W only: W=1 → 64-bit, else 32-bit.
         if ~(has_adx) then raise_UD();
         let mp = get_mandatory_prefix(pfx);
+        // NP would be WRSS with CET enabled. Reject non-ADX encodings
+        // before accessing memory in this profile.
+        if mp != MP_66 & mp != MP_F3 then raise_UD();
         let os : {32, 64} = if pfx.rex_w then 64 else 32;
         let (reg, src) = fetch_modrm(pfx);
-        let src_val = v(os, src);
-        if mp == MP_66 then {
-          let a = v(os, reg);
-          let result = a + src_val + zero_extend(CF);
-          let w = (0b0 @ a) + (0b0 @ src_val) + zero_extend(CF);
-          CF = w[os];
-          v(reg) = result
-        } else if mp == MP_F3 then {
-          let a = v(os, reg);
-          let result = a + src_val + zero_extend(OF);
-          let w = (0b0 @ a) + (0b0 @ src_val) + zero_extend(OF);
-          OF = w[os];
-          v(reg) = result
-        } else {
-          raise_UD()
-        }
+        let a = v(os, reg);
+        let b = v(os, src);
+        let carry = if mp == MP_66 then CF else OF;
+        let sum = (0b0 @ a) + (0b0 @ b) + zero_extend(carry);
+        if mp == MP_66 then CF = sum[os] else OF = sum[os];
+        v(reg) = sum[os - 1 .. 0]
       } else if op3 == 128 & get_mandatory_prefix(pfx) == MP_66 then {
         // 66 0F 38 80: INVEPT r64, m128 — Invalidate EPT TLB
         if cur_cpl != 0 then raise_GP0();

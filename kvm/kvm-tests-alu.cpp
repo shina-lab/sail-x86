@@ -248,6 +248,22 @@ void add_systematic_tests(std::vector<TestCase> &tests) {
     tests.push_back({n, cat, std::move(code), init, mask});
   };
 
+  // 0F 38 F6 needs 66 or F3 for ADX. Without a prefix it would
+  // be WRSSD, which is unavailable with CET disabled. In both cases
+  // below, #UD precedes any #PF on the apparent memory operand.
+  for (bool f2 : {false, true}) {
+    TestCase tc;
+    tc.name = f2 ? "f2 0f 38 f6 [rdi]" : "0f 38 f6 [rdi] without mandatory prefix";
+    tc.category = "Addition prefix faults";
+    tc.code = {0x0F, 0x38, 0xF6, 0x07};
+    if (f2) tc.code.insert(tc.code.begin(), 0xF2);
+    tc.initial = {.rdi = GUEST_MEM_SIZE};
+    tc.expect_fault = true;
+    tc.expected_vector = 6;
+    tc.enable_paging = true;
+    tests.push_back(std::move(tc));
+  }
+
   // SDM Vol. 2A §2.2.1.6. The negative displacement makes RIP+disp32
   // underflow. Both addresses fault on access, but CR2 distinguishes
   // them. LEA uses the address directly. BT fixes it up before indexing
