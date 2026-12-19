@@ -3218,6 +3218,11 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         {"vaddph", 5, 0x74, 0x58, false}, {"vaddsh", 5, 0x76, 0x58, true},
         {"vcmpph", 3, 0x74, 0xc2, false}, {"vcmpsh", 3, 0x76, 0xc2, true},
         {"vcomish", 5, 0x7c, 0x2f, true},
+        {"vdivph", 5, 0x74, 0x5e, false}, {"vdivsh", 5, 0x76, 0x5e, true},
+        {"vfcmaddcph", 6, 0x77, 0x56, false}, {"vfmaddcph", 6, 0x76, 0x56, false},
+        {"vfcmaddcsh", 6, 0x77, 0x57, true}, {"vfmaddcsh", 6, 0x76, 0x57, true},
+        {"vfcmulcph", 6, 0x77, 0xd6, false}, {"vfmulcph", 6, 0x76, 0xd6, false},
+        {"vfcmulcsh", 6, 0x77, 0xd7, true}, {"vfmulcsh", 6, 0x76, 0xd7, true},
       };
       for (auto [name, map, p1, op, scalar] : ops) for (int ll : {0, 1, 2}) {
         if (ll && scalar) continue;
