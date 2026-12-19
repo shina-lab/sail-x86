@@ -1414,27 +1414,16 @@ void add_avx_vex_only_tests(std::vector<TestCase> &tests) {
         {"VGATHERDPS", 0x92, false, false}, {"VGATHERDPD", 0x92, true, false},
         {"VGATHERQPS", 0x93, false, true},  {"VGATHERQPD", 0x93, true, true},
       };
-      // The bits the manuals leave open after a fault on element f of n
-      // (iw-bit indices, ew-bit elements): the elements above f, which "may
-      // or may not be completed" (SDM VPGATHERDD etc., Vol.2C p.5-552; APM
-      // Vol.4 §1.3.3, p.11); with qword indices and dword elements, the
-      // parts above the elements, which "do not correspond to any
-      // elements" and may be zeroed "even if the instruction triggers an
-      // exception" (p.5-551; with dword indices and qword elements every
-      // part below VL holds an element); and of the mask the bits outside
-      // the signs of its elements, where the Operation's first step and
-      // the description with the general fault rule disagree (vex_gather
-      // in insn_sse4_helpers.sail).  Compared: destination elements 0 to
-      // f, loaded where selected below f and as they were otherwise, the
-      // destination above VL, and the signs of mask elements 0 to f,
-      // clear below f ("have their mask bits set to zero", p.5-551) and
-      // still set at f. After a partial VEX gather, Xeon clears the
-      // destination above VL while Zen 4 preserves it.
+      // Elements above f may or may not complete (SDM Vol.2C p.5-552,
+      // APM Vol.4 §1.3.3). Compare the entire faulting mask element,
+      // all lower elements and the bits above VL. For QD and QPS,
+      // check the unused half separately (SDM pp.5-365,5-551).
       auto gather_fault_undefined = [](TestCase &tc, int n, int f, int iw, int ew) {
-        for (int b = (f + 1) * ew; b < (iw > ew ? 512 : n * ew); b++)
+        for (int b = (f + 1) * ew; b < n * ew; b++) {
           tc.undefined.zmm[0][b / 64] |= 1ULL << (b % 64);
-        for (int b = 0; b < 512; b++)
-          if (b >= (f + 1) * ew || b % ew != ew - 1) tc.undefined.zmm[1][b / 64] |= 1ULL << (b % 64);
+          tc.undefined.zmm[1][b / 64] |= 1ULL << (b % 64);
+        }
+        if (iw > ew) tc.gather_half = {n * iw, true};
       };
       for (const Gather &ga : gathers) {
         for (int l = 0; l <= 1; l++) {
@@ -1531,10 +1520,10 @@ void add_avx_vex_only_tests(std::vector<TestCase> &tests) {
       // page at 8000h: "if a fault is triggered by an element and
       // delivered, all elements closer to the LSB of the destination will
       // be completed (and non-faulting)" (p.5-552).  So before the #PF,
-      // elements 0 to f-1 are loaded where selected, and the signs of
-      // their mask elements are clear, that of element 1 (unselected, the
-      // other bits set) included; destination element f is as it was and
-      // mask element f, 80..01h, keeps its sign.  Scale 4 throughout.
+      // elements 0 to f-1 are loaded where selected, and their entire
+      // mask elements clear, even for an unselected lane. Destination f
+      // is unchanged. Mask element f keeps 80..01h on Zen 4 and becomes
+      // all ones on Xeon. Scale 4 throughout.
       auto set_index = [](ArchState &st, bool qword_index, int i, int64_t idx) {
         if (qword_index) st.xmm[2].set<int64_t>(i, idx);
         else st.xmm[2].set<int32_t>(i, int32_t(idx));

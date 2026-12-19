@@ -71,8 +71,9 @@ static void add_gather_tests(std::vector<TestCase> &tests) {
           tests.push_back(std::move(tc));
         }
         // A split final or sole active element faults. No higher
-        // element can complete out of order. VEX mask elements are
-        // canonical so the mask normalization cannot change them.
+        // active element can complete out of order. Give the VEX mask
+        // nonzero bits outside the signs and above VL so a premature
+        // whole-register write is visible on AMD, even at element 0.
         for (bool first : {false, true}) {
           auto tc = make(first ? "first #PF" : "last #PF", 1, 14);
           if (!evex) tc.initial.xmm[1] = {};
@@ -84,8 +85,9 @@ static void add_gather_tests(std::vector<TestCase> &tests) {
           int f = first ? 0 : n - 1;
           for (int i = 0; i < n; ++i) {
             index(tc, i, i == f ? GUEST_MEM_SIZE - tc.initial.rdi - 1 : i * 8);
-            mask(tc, i, i <= f ? ~0ULL : 0);
+            mask(tc, i, i <= f ? 0x8000000100000001ULL : 0x123456789ABCDEF0ULL);
           }
+          if (!evex) tc.initial.xmm[1].q[7] = ~0ULL;
           tests.push_back(std::move(tc));
         }
         auto bad = [&](std::string suffix, int byte, int change) {

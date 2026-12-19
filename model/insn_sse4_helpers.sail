@@ -118,33 +118,18 @@ function decode_vsib_vex(modrm, pfx) = {
            vsib_seg = seg, vsib_addr64 = addr64 }
 }
 
-// VEX gathers (VPGATHERDD/DQ/QD/QQ, VGATHERDPS/DPD/QPS/QPD): 'iw-bit
-// indices and 'ew-bit elements, as many as the wider of the two fits in
-// VL, under the mask register (VEX.vvvv), in the steps of the SDM's
-// Operation (VPGATHERDD etc., Vol.2C p.5-552): first MASK[MAXVL-1:VL] := 0
-// (VL/2 for qword indices and dword elements) and each mask element
-// extended from its most significant bit ("MASK[i+31:i] := FFFFFFFFH; //
-// extend from most significant bit"); then element by element from the
-// LSB, a selected element loaded into the destination ("a fault exits the
-// instruction") and its mask element cleared either way ("MASK[i+31:i] :=
-// 0"); and last DEST[MAXVL-1:VL] := 0 (VL/2 likewise).  The registers are
-// written as the steps go, so that a fault on an element leaves them
-// "partially updated; those elements that have been gathered are placed
-// into the destination register and have their mask bits set to zero"
-// (p.5-551). After a partial VEX gather, Intel clears bits above the
-// result on the first destination write. AMD preserves them until
-// completion. On both, a fault before the first write leaves them intact.
-// The mask outside the signs of its elements is open: the
-// Operation has done its first step before the first load, whereas the
-// description lets the instruction leave only the gathered elements with
-// "their mask bits set to zero" (it "can be suspended by an exception if
-// at least one element is already gathered", p.5-551), and a fault
-// otherwise restores the state from before the instruction (Vol.3A §7.5,
-// p.7-5).  The model takes the Operation's order there.  With qword
-// indices and dword elements, the parts above the elements, which "do not
-// correspond to any elements", may be zeroed "even if the instruction
-// triggers an exception" (p.5-551). The APM says only that the registers
-// "may be observed as partially updated" (VPGATHERDD, p.1397).
+// VEX gathers (VPGATHERDD/DQ/QD/QQ, VGATHERDPS/DPD/QPS/QPD).
+// SDM Vol.2C pp.5-551–554 normalizes the mask before any load. Each
+// sign becomes a whole element and the bits above the result clear.
+// AMD APM Vol.4 §1.3.3 and pp.1158,1397 describe partial completion:
+// completed loads clear their mask elements, and the whole mask clears
+// on success. There is no initial mask write in that description.
+// Model AMD by committing each element in order, leaving the rest of
+// the input mask intact on a fault (APM Vol.2 §§8.1.2–3). This choice
+// for pending elements matches Zen 4. See docs/review-gather.md.
+// Intel clears destination bits above the result on the first write.
+// AMD defers that clear until completion. A fault before the first
+// write leaves those bits intact on both hosts.
 val vex_gather : forall 'vl 'iw 'ew, 'vl in {128, 256} & 'iw in {32, 64} & 'ew in {32, 64}.
   (implicit('vl), int('iw), int('ew), simd_idx, simd_idx, VSIB) -> unit
 function vex_gather(vl, iw, ew, dst, mask_idx, vsib) = {
@@ -158,7 +143,7 @@ function vex_gather(vl, iw, ew, dst, mask_idx, vsib) = {
     let m : bits('ew) = (ZMM[mask_idx] >> (i * ew))[ew - 1 .. 0];
     if m[ew - 1] == bitone then mask = mask | (elem << (i * ew))
   };
-  ZMM[mask_idx] = mask;
+  if vendor == Vendor_Intel then ZMM[mask_idx] = mask;
   let hits = pending_dbp;
   var stopped : bool = false;
   foreach (i from 0 to (n - 1)) {
@@ -174,7 +159,10 @@ function vex_gather(vl, iw, ew, dst, mask_idx, vsib) = {
       if ~(stopped) then ZMM[mask_idx] = ZMM[mask_idx] & ~(elem << olo)
     }
   };
-  if ~(stopped) then ZMM[dst] = ZMM[dst] & dest_bits
+  if ~(stopped) then {
+    ZMM[dst] = ZMM[dst] & dest_bits;
+    ZMM[mask_idx] = zeros()
+  }
 }
 
 // VEX.128/256.66.0F38.W0/W1 90-93 /vsib: the destination in ModRM.reg, the
