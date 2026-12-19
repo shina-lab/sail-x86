@@ -1955,6 +1955,26 @@ TEST(vmcs_unsupported_fields) {
   m.model_fini();
 }
 
+// Disabled XSAVES and XRSTORS raise #UD before CR0.TS can raise #NM.
+// The secondary bit is ignored when the primary enable is clear.
+TEST(xsaves_guest_controls) {
+  for (u8 op : {0x1f,0x2f}) for (unsigned setting = 0; setting < 3; setting++) {
+    x86::Model m;
+    init_vmx_model(m);
+    const u8 guest[] = {0x0f,0xc7,op}; // [rdi]
+    setup_guest_vmcs(m, guest, sizeof(guest));
+    m.zvmcs.zguest_cr4 |= 1U << 18;
+    m.zvmcs.zguest_cr0 |= 8;
+    m.zvmcs.zprimary_proc_controls = setting ? 1U << 31 : 0;
+    m.zvmcs.zsecondary_proc_controls = setting == 1 ? 0 : 1U << 20;
+    const u8 launch[] = {0x0f,0x01,0xc2,0xf4};
+    ASSERT_EQ(run_code(m, CODE_ADDR, launch, sizeof(launch), 2), RUN_FAULTED);
+    ASSERT_EQ(m.zRIP, GUEST_CODE);
+    ASSERT_EQ(m.zfault_vector, setting == 2 ? 7 : 6);
+    m.model_fini();
+  }
+}
+
 int main() {
   printf("VMX tests:\n");
   run_test_vmxon_basic();
@@ -1976,6 +1996,7 @@ int main() {
   run_test_vmx_unsupported_forms();
   run_test_vmcs_profile_fields();
   run_test_vmcs_unsupported_fields();
+  run_test_xsaves_guest_controls();
   run_test_msr_vmx_basic();
   run_test_vmxon_feature_control_locked();
   run_test_vmxon_cr0_fixed_bits();

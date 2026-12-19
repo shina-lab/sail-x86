@@ -2547,7 +2547,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         // XSAVES.
         3 => match dest {
           RM_mem(m) => {
-            check_xsave_enabled(has_xsaves);
+            check_xsave_enabled(has_xsaves & vmx_xsaves_enabled());
             check_cr0_ts();
             if cur_cpl != 0 then raise_GP0();
             let mask : qword = v(32, RDX) @ v(32, RAX);
@@ -2568,7 +2568,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         // /5 mem: XSAVES — save extended state (supervisor, requires CPL=0)
         5 => match dest {
           RM_mem(m) => {
-            check_xsave_enabled(has_xsaves);
+            check_xsave_enabled(has_xsaves & vmx_xsaves_enabled());
             check_cr0_ts();
             if cur_cpl != 0 then raise_GP0();
             let mask : qword = v(32, RDX) @ v(32, RAX);

@@ -1023,6 +1023,13 @@ function vmx_rdtscp_enabled() =
   ~(in_vmx_non_root) | (vmcs.primary_proc_controls[31] == 0b1 &
                         vmcs.secondary_proc_controls[3] == 0b1)
 
+// SDM Vol.3C §28.3. IA32_XSS has no supported bits on this profile,
+// so enabled XSAVES/XRSTORS cannot cause a bitmap-based VM exit.
+val vmx_xsaves_enabled : unit -> bool
+function vmx_xsaves_enabled() =
+  ~(in_vmx_non_root) | (vmcs.primary_proc_controls[31] == bitone &
+                        vmcs.secondary_proc_controls[20] == bitone)
+
 // After the enable and privilege checks, bit 12 of the primary
 // controls intercepts RDTSCP, just as for RDTSC (SDM §28.1).
 val vmx_exit_if_rdtscp : unit -> unit
