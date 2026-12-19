@@ -537,7 +537,6 @@ void add_compat_tests(std::vector<TestCase> &tests) {
   }
 
   // TODO: SYSCALL #UD — needs EFER.SCE=1 and KVM compat mode investigation
-  // TODO: ARPL (0x63) — valid in compat mode (not #UD), needs proper implementation
 
   // =====================================================================
   // Compat Shifts and Rotates
@@ -1997,6 +1996,42 @@ void add_compat_tests(std::vector<TestCase> &tests) {
     p.rax = 0x12340001;
     p.rcx = 0x00000003;
     add("compat arpl ax,cx (66h)", {0x66, 0x63, 0xC8}, p);
+
+    for (bool prefix : {false, true}) {
+      auto check = [&](std::string name, std::vector<u8> code, ArchState input,
+                       std::vector<u8> data = {}, int fault = -1) {
+        if (prefix) code.insert(code.begin(), 0x66);
+        tests.push_back({.name = (prefix ? "66 " : "") + name, .category = cat,
+                         .code = std::move(code), .initial = input, .init_data = std::move(data),
+                         .expect_fault = fault >= 0, .expected_vector = fault,
+                         .compat_mode = true, .enable_paging = true});
+      };
+      // RPL is only two bits. Check every pair with both encodings,
+      // including the high word of EAX and bytes after a memory operand.
+      for (unsigned d = 0; d < 4; d++) {
+        for (unsigned s = 0; s < 4; s++) {
+          u32 dst = 0xABCD1234 | d, src = 0xFEDCBAB0 | s;
+          check(std::format("arpl ax,cx RPL {},{}", d, s), {0x63, 0xC8},
+                {.rax = dst, .rcx = src});
+          check(std::format("arpl [edi],cx RPL {},{}", d, s), {0x63, 0x0F},
+                {.rcx = src, .rdi = DATA_ADDR}, {u8(dst), 0x12, 0xCD, 0xAB});
+        }
+      }
+      check("arpl ax,ax", {0x63, 0xC0}, {.rax = 0xABCDEF01});
+      check("arpl unmapped", {0x63, 0x0F}, {.rcx = 3, .rdi = GUEST_MEM_SIZE}, {}, 14);
+      check("arpl crosses page", {0x63, 0x0F}, {.rcx = 3, .rdi = GUEST_MEM_SIZE - 1}, {}, 14);
+      check("arpl ends at page", {0x63, 0x0F}, {.rcx = 3, .rdi = GUEST_MEM_SIZE - 2});
+      check("lock arpl unmapped", {0xF0, 0x63, 0x0F}, {.rdi = GUEST_MEM_SIZE}, {}, 6);
+    }
+    // MOV DS,AX loads a read-only data segment. Both CPUs check write
+    // permission only on adjustment, so equal RPLs still clear ZF.
+    for (u8 rpl : {0, 3})
+      tests.push_back({.name = std::format("arpl read-only DS RPL {}", rpl), .category = cat,
+                       .code = {0x8E, 0xD8, 0x63, 0x0F},
+                       .initial = {.rax = 0x38, .rcx = 3, .rdi = DATA_ADDR},
+                       .init_data = {rpl, 0}, .expect_fault = rpl == 0,
+                       .expected_vector = rpl == 0 ? 13 : -1,
+                       .compat_mode = true, .enable_paging = true});
   }
 
   // =====================================================================
