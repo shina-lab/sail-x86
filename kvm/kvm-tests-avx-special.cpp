@@ -753,6 +753,130 @@ static void add_getexp_tests(std::vector<TestCase> &tests, const char *suffix,
   }
 }
 
+// SDM Vol. 2C pp. 5-661–673. Test the sign and NaN rules separately
+// from exception masking. A QNaN paired with a subnormal suppresses
+// DE, but DAZ still converts the numeric operand to signed zero.
+static void add_range_tests(std::vector<TestCase> &tests) {
+  for (bool w : {false, true}) for (bool scalar : {false, true}) {
+    const int bytes = w ? 8 : 4;
+    const u64 sign = 1ULL << (8 * bytes - 1), unit = 1ULL << (w ? 52 : 23);
+    const u64 inf = sign - unit, qnan = inf | (unit / 2), snan = inf | 1;
+    const u64 one = w ? 0x3ff0000000000000ULL : 0x3f800000;
+    struct Pair { u64 a, b; };
+    const Pair inputs[] = {
+      {0, sign}, {sign, 0}, {one, sign | one}, {sign | one, one},
+      {inf, sign | inf}, {one, sign | (one + 1)}, {1, sign | (unit - 1)},
+      {sign | 1, unit}, {qnan | 3, sign | 1}, {sign | 1, qnan | 4},
+      {qnan | 5, sign | qnan | 6}, {snan, sign | (snan + 2)},
+      {sign | snan, qnan}, {qnan, sign | snan}, {snan, 1}, {1, snan}
+    };
+    auto put = [&](ArchState &s, int i, Pair v) {
+      if (w) {
+        s.xmm[1].q[i] = v.a;
+        s.xmm[2].q[i] = v.b;
+      } else {
+        s.xmm[1].set<u32>(i, v.a);
+        s.xmm[2].set<u32>(i, v.b);
+      }
+    };
+    for (bool compat : {false, true}) for (int ll : {0, 1, 2}) {
+      int n = scalar ? 1 : (16 << ll) / bytes;
+      u64 high = 1ULL << (n - 1);
+      auto tag = std::format("{} VRANGE{}{} LL={} ", compat ? 32 : 64,
+                             scalar ? 'S' : 'P', w ? 'D' : 'S', ll);
+      Evex e{.mm = 3, .pp = 1, .W = w, .LL = ll, .vvvv = 1, .rm = 2,
+             .opcode = u8(scalar ? 0x51 : 0x50)};
+      ArchState base;
+      for (u64 &q : base.xmm[0].q) q = 0x9134567881234567ULL;
+      for (int i = 0; i < 64 / bytes; i++)
+        put(base, i, i ? inputs[i] : Pair{one, sign | 1});
+      auto add = [&](std::string name, std::vector<u8> code, int fault = -1) -> TestCase & {
+        TestCase t{tag + name, "VRANGE", std::move(code), base};
+        t.compat_mode = compat;
+        t.expect_fault = fault >= 0;
+        t.expected_vector = fault;
+        return tests.emplace_back(std::move(t));
+      };
+      add("register", e.encode_rr_imm(6));
+      add("reserved high nibble", e.encode_rr_imm(0xf6));
+      for (int alias : {1, 2}) {
+        Evex m = e;
+        m.aaa = 1;
+        m.reg = alias;
+        m.z = alias == 2;
+        auto &t = add(alias == 1 ? "merge src1" : "zero src2", m.encode_rr_imm(6));
+        t.initial.mxcsr = 0x1e20;
+        t.initial.kregs[1] = 0xe;
+        put(t.initial, 0, {snan, 1});
+      }
+      for (bool b : {false, true}) {
+        Evex m = e;
+        m.aaa = 1;
+        m.b = b;
+        int span = bytes * (b ? 1 : n);
+        auto mem = [&](std::string label, u64 addr, u64 mask, int fault = -1) -> TestCase & {
+          auto code = m.encode_rm_mem_imm(7);
+          code[5] |= 0x40;
+          code.insert(code.begin() + 6, 0xff);
+          auto &t = add((b ? "broadcast " : "memory ") + label, std::move(code), fault);
+          t.enable_paging = true;
+          t.initial.rdi = addr + span;
+          t.initial.kregs[1] = mask;
+          return t;
+        };
+        if (b && scalar) {
+          mem("reserved", GUEST_MEM_SIZE, 1, 6);
+          continue;
+        }
+        auto &t = mem("unaligned disp8", DATA_ADDR + 1, ~0ULL);
+        t.init_data.resize(1 + span);
+        memcpy(t.init_data.data() + 1, base.xmm[2].q, span);
+        mem("last", GUEST_MEM_SIZE - span, high);
+        mem("inactive tail", GUEST_MEM_SIZE - span + 1, b ? 0 : high - 1);
+        m.z = true;
+        mem("empty", GUEST_MEM_SIZE, high << 1).initial.mxcsr = 0x1e20;
+        auto &pf = mem("active tail", GUEST_MEM_SIZE - span + 1, ~0ULL, 14);
+        pf.initial.mxcsr = 0x1e20;
+        put(pf.initial, 0, {snan, 0});
+      }
+      if (ll != (scalar ? 0 : 2)) continue;
+      // Preserve the comparison sign on ties, including signed zeros.
+      for (int j = 0; j <= 4; j++) for (u8 imm : {4, 5, 6, 7}) {
+        auto &t = add(std::format("tie {} op {}", j, imm), e.encode_rr_imm(imm));
+        put(t.initial, 0, inputs[j]);
+      }
+      if (!scalar) for (int unmask : {0, 1, 2, 3}) {
+        auto &t = add(std::format("IE and DE unmask {}", unmask),
+                      e.encode_rr_imm(4), unmask ? 19 : -1);
+        t.initial.mxcsr = 0x1fa0 & ~(unmask << 7);
+        put(t.initial, 0, inputs[11]);
+        put(t.initial, 1, inputs[7]);
+      }
+      for (bool daz : {false, true}) {
+        // Cycle through all controls and the entire pair table.
+        for (int imm = 0; imm < 16; imm++) {
+          auto &t = add(std::format("controls {} DAZ={}", imm, daz), e.encode_rr_imm(imm));
+          t.initial.mxcsr = 0x1fa0 | (daz << 6);
+          for (int i = 0; i < n; i++) put(t.initial, i, inputs[(imm + i) % 16]);
+        }
+        for (int j = 6; j < 16; j++) {
+          Evex m = e;
+          m.aaa = 1;
+          int fault = j >= 11 || (j <= 7 && !daz) ? 19 : -1;
+          for (bool sae : {false, true}) {
+            m.b = sae;
+            auto &t = add(std::format("pair {} DAZ={} SAE={}", j, daz, sae),
+                          m.encode_rr_imm(0xc), sae ? -1 : fault);
+            t.initial.kregs[1] = 1;
+            t.initial.mxcsr = 0x9e20 | (daz << 6); // FTZ, unmasked IE and DE
+            put(t.initial, 0, inputs[j]);
+          }
+        }
+      }
+    }
+  }
+}
+
 // SDM Vol. 2C pp. 5-191–206 and APM Vol. 4 pp. 1024–1032.
 // The r/m input is a table, one nibble per class in its low dword.
 // In particular, only the vvvv input is subject to DAZ.
@@ -1369,6 +1493,7 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
   add_scatter_tests(tests);
   add_vector_operand_tests(tests);
   add_fixup_tests(tests);
+  add_range_tests(tests);
   add_getmant_tests(tests);
   add_fpclass_tests(tests);
   add_packed_dot_tests(tests);

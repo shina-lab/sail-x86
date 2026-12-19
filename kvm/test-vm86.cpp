@@ -3860,15 +3860,18 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     ts.back().simd_reads = 0;
     ts.back().vector = 6;
 
-    // VFIXUPIMM's table is the r/m operand. With a scalar encoding
-    // only the low table element is read, even when LL is nonzero.
-    if (avx512) for (bool w : {false, true}) for (bool scalar : {false, true}) {
+    // VFIXUPIMM and VRANGE use a scalar r/m operand for SD and SS
+    // even when LL is nonzero. Test that width at the DS limit.
+    if (avx512) for (u8 op : {0x50, 0x51, 0x54, 0x55}) for (bool w : {false, true}) {
+      bool range = op < 0x54, scalar = op & 1;
+      if (range && !(ebx7 & bit_AVX512DQ)) continue;
       int bytes = w ? 8 : 4;
       for (int ll = 0; ll <= (scalar ? 3 : 2); ++ll) {
         if (!scalar && ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
-        std::string name = std::format("vfixupimm{}{} LL={}", scalar ? 's' : 'p', w ? 'd' : 's', ll);
-        Bytes code{0x62,0xf3,u8(w ? 0xf5 : 0x75),u8(8 | (ll << 5)),u8(scalar ? 0x55 : 0x54),
-                   0xc2,0xff};
+        auto name = std::format("{}{}{} LL={}", range ? "vrange" : "vfixupimm",
+                                scalar ? 's' : 'p', w ? 'd' : 's', ll);
+        Bytes code{0x62,0xf3,u8(w ? 0xf5 : 0x75),u8(8 | (ll << 5)),op,0xc2,
+                   u8(range ? 6 : 0xff)};
         add(name + " reg", code, false, true, false);
         if (ll == 3) ts.back().vector = 6;
         code[5] = 5; // [di]
