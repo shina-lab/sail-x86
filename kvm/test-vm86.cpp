@@ -3307,11 +3307,12 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         }
       }
     }
-    // VGETMANT uses the full memory tuple for packed inputs and
-    // just the low element for scalar inputs. The latter also read
+    // VGETMANT and VREDUCE use the full memory tuple for packed inputs
+    // and just the low element for scalar inputs. The latter also read
     // the upper part of XMM1 through EVEX.vvvv.
-    if (avx512) {
+    if (avx512) for (bool reduce : {false, true}) {
       for (int elem : {2, 4, 8}) {
+        if (reduce && elem != 2 && !(ebx7 & bit_AVX512DQ)) continue;
         for (bool scalar : {false, true}) {
           for (int ll = 0; ll <= (scalar ? 0 : 2); ll++) {
             if (!scalar && ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
@@ -3319,10 +3320,11 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
             u8 p1 = (elem == 8 ? 0x80 : 0) | (scalar ? 0x74 : 0x7c) | (elem != 2);
             for (int pos : {0, 65536 - bytes, 65537 - bytes}) {
               bool mem = pos != 0;
-              Bytes op{0x62, 0xf3, p1, u8(8 | (ll << 5)), u8(scalar ? 0x27 : 0x26),
-                       u8(mem ? 0x05 : 0xc2), 0xf3};
-              auto name = std::format("vgetmant{}{} {} pos={:#x}", scalar ? 's' : 'p',
-                                      elem == 2 ? 'h' : elem == 4 ? 's' : 'd', 128 << ll, pos);
+              u8 opcode = (reduce ? 0x56 : 0x26) + scalar;
+              Bytes op{0x62, 0xf3, p1, u8(8 | (ll << 5)), opcode, u8(mem ? 0x05 : 0xc2), 0xf3};
+              auto name = std::format("{}{}{} {} pos={:#x}", reduce ? "vreduce" : "vgetmant",
+                                      scalar ? 's' : 'p', elem == 2 ? 'h' : elem == 4 ? 's' : 'd',
+                                      128 << ll, pos);
               add(name, op, false, scalar, mem, {0xbf, u8(pos), u8(pos >> 8)}, pos);
               auto &t = ts.back();
               t.has_avx512_fp16 = fp16;

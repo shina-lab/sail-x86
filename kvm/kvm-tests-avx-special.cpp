@@ -1487,6 +1487,119 @@ static void add_scatter_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// VREDUCE suppresses precision during rounding to the fixed-point
+// grid. SPE controls the subsequent subtraction. SAE also covers IE.
+static void add_reduce_tests(std::vector<TestCase> &tests) {
+  auto forms = [&]<class T>(char suffix, T sign, T inf, T one, T half) {
+    constexpr int bytes = sizeof(T);
+    T tie = one + half; // 1.5
+    T snan = inf | 0x21;
+    for (bool scalar : {false, true}) {
+      for (int ll = 0; ll <= (scalar ? 0 : 2); ll++) {
+        int n = scalar ? 1 : (16 << ll) / bytes;
+        Evex e{.mm = 3, .pp = bytes != 2, .W = bytes == 8, .LL = ll,
+               .vvvv = scalar ? 1 : 0, .rm = 2, .opcode = u8(scalar ? 0x57 : 0x56)};
+        auto add = [&](std::string name, Evex op, u8 imm, T x, u32 csr = 0x1f80,
+                       int fault = -1, u64 addr = 0) -> TestCase & {
+          TestCase t;
+          t.name = std::format("vreduce{}{} {} {}", scalar ? 's' : 'p', suffix, 128 << ll, name);
+          t.category = "VREDUCE controls";
+          t.initial.mxcsr = csr;
+          if (scalar) {
+            t.initial.xmm[1].q[0] = 0xfedcba9876543210;
+            t.initial.xmm[1].q[1] = 0x0123456789abcdef;
+          }
+          if (addr) {
+            t.initial.rdi = addr;
+            t.code = op.encode_rm_mem_imm(imm);
+            t.enable_paging = true;
+          } else {
+            t.initial.xmm[2] = {};
+            t.initial.xmm[2].set(0, x);
+            t.code = op.encode_rr_imm(imm);
+          }
+          t.expect_fault = fault >= 0;
+          t.expected_vector = fault;
+          return tests.emplace_back(std::move(t));
+        };
+        // Every fixed-point length, including subnormal grid points
+        // for half precision at M=15. Select MXCSR.RC on odd scales.
+        for (int m = 0; m < 16; m++) {
+          u8 imm = (m << 4) | ((m & 1) << 2) | ((m >> 1) & 3);
+          auto &t = add(std::format("scale {}", m), e, imm, T(one - 1),
+                        0x1f80 | (((m + 2) & 3) << 13));
+          t.compat_mode = true;
+          for (int i = 1; i < n; i++) t.initial.xmm[2].set(i, T((one - i) | (i & 1 ? sign : 0)));
+        }
+        add("tie PM=0", e, 0, tie, 0x0f80);
+        add("inexact PM=0", e, 2, 1, 0x0f80, 19);
+        add("SPE PM=0", e, 10, 1, 0x0f80);
+        add("SNaN SPE IM=0", e, 8, snan, 0x1f00, 19);
+        add("negative QNaN", e, 3, T(sign | inf | half | 7));
+        add("max finite", e, 0xf0, T(inf - 1), 0);
+        add("tiny UM=0", e, 0xf0, T(sign | 1), 0x1780);
+        add("tiny UM=0 FTZ DAZ", e, 0xf0, 1, 0x97c0);
+        for (T x : {inf, T(inf | sign), T(0), sign, one})
+          add(std::format("down {:#x}", x), e, 1, x, 0);
+        if (scalar || ll == 2) {
+          auto sae = e;
+          sae.b = true;
+          add("SAE invalid", sae, 0, snan, 4);
+          add("SAE inexact", sae, 2, 1, 4);
+        }
+        auto masked = e;
+        masked.aaa = 1;
+        for (bool z : {false, true}) {
+          masked.z = z;
+          auto &t = add(z ? "zero invalid" : "merge invalid", masked, 0, snan, 0);
+          t.initial.kregs[1] = 2;
+          if (!z) t.initial.xmm[0].q[0] = 0x123456789abcdef0;
+          if (!scalar) t.initial.xmm[2].set(1, tie);
+        }
+        auto mem = [&](std::string name, Evex op, u64 addr, u64 mask, int fault = -1)
+                       -> TestCase & {
+          auto &t = add(name, op, 0, 0, 0x1f80, fault, addr);
+          t.initial.kregs[1] = mask;
+          return t;
+        };
+        mem("inactive", masked, GUEST_MEM_SIZE, 1ULL << n);
+        mem("one element", masked, GUEST_MEM_SIZE - bytes, 1);
+        mem("split element", masked, GUEST_MEM_SIZE - bytes + 1, 1, 14);
+        mem("disabled", masked, GUEST_MEM_SIZE, 1, 6).xcr0_override = 7;
+        if (!scalar) {
+          mem("second unmapped", masked, GUEST_MEM_SIZE - bytes, 2, 14);
+          auto reserved = masked;
+          reserved.vvvv = 1;
+          mem("reserved vvvv", reserved, GUEST_MEM_SIZE, 1, 6);
+        }
+        for (bool bc : {false, true}) {
+          masked.b = bc;
+          if (scalar && bc) {
+            mem("reserved broadcast", masked, GUEST_MEM_SIZE, 1, 6);
+            continue;
+          }
+          int scale = bc ? bytes : n * bytes;
+          auto &t = mem(bc ? "broadcast disp8" : "disp8", masked, DATA_ADDR - scale,
+                        (1ULL << (n - 1)) | 1);
+          t.code[5] |= 0x40;
+          t.code.insert(t.code.begin() + 6, 1);
+          t.init_data.resize(scale);
+          memcpy(t.init_data.data(), &tie, bytes);
+          if (!bc && !scalar) memcpy(t.init_data.data() + scale - bytes, &snan, bytes);
+          if (bc) {
+            mem("broadcast masked", masked, GUEST_MEM_SIZE, 0);
+            mem("broadcast last", masked, GUEST_MEM_SIZE - bytes, 1ULL << (n - 1));
+          }
+        }
+      }
+    }
+  };
+  forms('d', u64(0x8000000000000000), u64(0x7ff0000000000000),
+        u64(0x3ff0000000000000), u64(0x0008000000000000));
+  forms('h', u16(0x8000), u16(0x7c00), u16(0x3c00), u16(0x0200));
+  forms('s', u32(0x80000000), u32(0x7f800000), u32(0x3f800000), u32(0x00400000));
+}
+
 void add_avx_special_tests(std::vector<TestCase> &tests) {
   add_lzcnt_ifma_tests(tests);
   add_vsib_ts_tests(tests);
@@ -1498,6 +1611,7 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
   add_fpclass_tests(tests);
   add_packed_dot_tests(tests);
   add_compress_conflict_tests(tests);
+  add_reduce_tests(tests);
   add_bf16_conversion_tests(tests);
   add_aes_operand_tests(tests);
   add_gfni_page_tests(tests);
