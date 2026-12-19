@@ -86,6 +86,17 @@ static void add_invalidate_tests(std::vector<TestCase> &tests) {
 void add_system_tests(std::vector<TestCase> &tests) {
   std::string cat;
 
+  // SDM Vol. 2B pp. 4-271, 4-280–281. With PCONFIG absent from
+  // guest CPUID, #UD takes priority over the unsupported leaf's #GP.
+  if (!(guest_cpuid(7, 0)[CPUID_EDX] & (1u << 18))) {
+    for (bool compat : {false, true}) {
+      tests.push_back({.name = compat ? "PCONFIG 32" : "PCONFIG 64",
+                       .category = "PCONFIG", .code = {0x0f, 0x01, 0xc5},
+                       .initial = {.rax = 0xffffffff, .rbx = GUEST_MEM_SIZE},
+                       .expect_fault = true, .expected_vector = 6, .compat_mode = compat});
+    }
+  }
+
   // MOV to/from CR leaves the arithmetic flags undefined: "The OF, SF, ZF,
   // AF, PF, and CF flags are undefined" (SDM Vol.2B MOV—Move to/from
   // Control Registers, 4-33), where the APM's "rFLAGS Affected: None"

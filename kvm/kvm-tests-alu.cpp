@@ -302,6 +302,43 @@ static void add_bmi_tests(std::vector<TestCase> &tests) {
         v.L = true;
         add(std::format("{} L=1", op), v.encode_rm_mem(), {.rdi = GUEST_MEM_SIZE}, flags, 6);
       }
+      // SDM Vol. 2B pp. 4-282–285. PDEP and PEXT take data in vvvv
+      // and the mask in r/m. No mask bit or input flag is undefined.
+      if (host_has(feature::BMI2)) {
+        for (int pp : {2, 3}) {
+          const std::string op = pp == 2 ? "pext" : "pdep";
+          Vex v{.mm = 2, .pp = pp, .W = w, .vvvv = 1, .rm = 2, .opcode = 0xF5};
+          constexpr u64 src = 0x81f4826be143a55b;
+          u64 top = u64(1) << (bits - 1);
+          auto reg = [&](u64 mask) {
+            add(std::format("{} mask={:#x}", op, mask), v.encode_rr(),
+                {.rcx = src, .rdx = mask}, FL_ALL);
+          };
+          reg(0);
+          reg(~u64(0));
+          reg(0xaaaaaaaa55555555);
+          reg(top | 1);
+          for (int i = 0; i < bits; i++) reg(u64(1) << i);
+          for (int dst : {1, 2}) {
+            v.reg = dst;
+            add(std::format("{} alias r{}", op, dst), v.encode_rr(),
+                {.rcx = src, .rdx = top | 0x53}, FL_ALL);
+            tests.back().cr4_override = guest_cr4() & ~CR4_OSXSAVE;
+            tests.back().xcr0_override = 3;
+          }
+          v.reg = 0;
+          add(op + " unaligned", v.encode_rm_mem(),
+              {.rcx = src, .rdi = DATA_ADDR + 1}, FL_ALL);
+          u64 mask = 0xfc001234fedcba09;
+          tests.back().init_data.resize(1 + sizeof(mask));
+          memcpy(tests.back().init_data.data() + 1, &mask, sizeof(mask));
+          u64 end = GUEST_MEM_SIZE - bits / 8;
+          add(op + " at page end", v.encode_rm_mem(), {.rcx = src, .rdi = end}, FL_ALL);
+          add(op + " across page", v.encode_rm_mem(), {.rcx = 0, .rdi = end + 1}, FL_ALL, 14);
+          v.L = true;
+          add(op + " L=1", v.encode_rm_mem(), {.rdi = GUEST_MEM_SIZE}, FL_ALL, 6);
+        }
+      }
       for (int digit : {0, 4, 5, 6, 7}) {
         Vex v{.mm = 2, .W = w, .reg = digit, .opcode = 0xF3};
         add(std::format("invalid F3 /{}", digit), v.encode_rm_mem(),

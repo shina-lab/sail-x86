@@ -793,6 +793,23 @@ static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
       }
     }
 
+    add("pconfig unavailable", {0x66,0xb8,0xff,0xff,0xff,0xff, 0x0f,0x01,0xc5});
+    ts.back().vector = 6;
+    // PDEP and PEXT use a 32-bit mask at the end of SS even with
+    // CS.D=0 and W=1. VM86 rejects VEX before the limit check.
+    if (model_only || (leaf(7).ebx & bit_BMI2)) {
+      for (bool w : {false, true}) for (u8 pp : {2, 3}) {
+        for (int delta : {0, 1}) {
+          add(std::format("{} W{} ss:[ff{}]", pp == 2 ? "pext" : "pdep",
+                          int(w), delta ? "fd" : "fc"),
+              {0x66,0xb9,0xef,0xcd,0xab,0x89, 0x36,0xc4,0xe2,u8((w ? 0xf0 : 0x70) | pp),
+               0xf5,0x06,u8(0xfc + delta),0xff});
+          ts.back().patches.push_back({VM_STACK + 0xfffc, {0xa1,0,0,0x83}});
+          if (vm86 || delta) ts.back().vector = vm86 ? 6 : 12;
+        }
+      }
+    }
+
     // Only ZF is defined by both manuals on a successful bit scan.
     // A word read at FFFEh fits in SS. A dword must fault before
     // changing any flags or destination bits.
