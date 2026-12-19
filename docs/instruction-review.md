@@ -195,44 +195,44 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 3-298 | `ERETS` | Out of scope | [FRED disabled](review-enter.md#erets-and-eretu) |
 | 3-301 | `ERETU` | Out of scope | [FRED disabled](review-enter.md#erets-and-eretu) |
 | 3-305 | `EXTRACTPS` | Reviewed | [EXTRACTPS](review-enter.md#extractps) |
-| 3-307 | `F2XM1` | Pending |  |
-| 3-309 | `FABS` | Pending |  |
-| 3-311 | `FADD/FADDP/FIADD` | Pending |  |
-| 3-314 | `FBLD` | Pending |  |
-| 3-316 | `FBSTP` | Pending |  |
-| 3-318 | `FCHS` | Pending |  |
-| 3-320 | `FCLEX/FNCLEX` | Pending |  |
-| 3-322 | `FCMOVcc` | Pending |  |
-| 3-324 | `FCOM/FCOMP/FCOMPP` | Partial | [SDM-02](intel-sdm-issues.md#sdm-02) |
-| 3-327 | `FCOMI/FCOMIP/FUCOMI/FUCOMIP` | Partial | [SDM-01](intel-sdm-issues.md#sdm-01), [SDM-02](intel-sdm-issues.md#sdm-02) |
-| 3-330 | `FCOS` | Pending |  |
-| 3-332 | `FDECSTP` | Pending |  |
-| 3-333 | `FDIV/FDIVP/FIDIV` | Pending |  |
-| 3-336 | `FDIVR/FDIVRP/FIDIVR` | Pending |  |
-| 3-339 | `FFREE` | Pending |  |
-| 3-340 | `FICOM/FICOMP` | Pending |  |
-| 3-342 | `FILD` | Pending |  |
-| 3-344 | `FINCSTP` | Pending |  |
-| 3-345 | `FINIT/FNINIT` | Pending |  |
-| 3-347 | `FIST/FISTP` | Pending |  |
-| 3-350 | `FISTTP` | Pending |  |
-| 3-352 | `FLD` | Pending |  |
-| 3-354 | `FLD1/FLDL2T/FLDL2E/FLDPI/FLDLG2/FLDLN2/FLDZ` | Pending |  |
-| 3-356 | `FLDCW` | Pending |  |
-| 3-358 | `FLDENV` | Pending |  |
-| 3-360 | `FMUL/FMULP/FIMUL` | Pending |  |
-| 3-363 | `FNOP` | Pending |  |
-| 3-364 | `FPATAN` | Pending |  |
-| 3-366 | `FPREM` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
-| 3-368 | `FPREM1` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
-| 3-370 | `FPTAN` | Pending |  |
-| 3-372 | `FRNDINT` | Pending |  |
-| 3-373 | `FRSTOR` | Pending |  |
-| 3-375 | `FSAVE/FNSAVE` | Pending |  |
-| 3-378 | `FSCALE` | Pending |  |
-| 3-380 | `FSIN` | Pending |  |
-| 3-382 | `FSINCOS` | Pending |  |
-| 3-384 | `FSQRT` | Pending |  |
+| 3-307 | `F2XM1` | Reviewed | [Unary x87 operations](review-x87-a.md#f2xm1-fabs-fchs-and-fcos) |
+| 3-309 | `FABS` | Reviewed | [Unary x87 operations](review-x87-a.md#f2xm1-fabs-fchs-and-fcos) |
+| 3-311 | `FADD/FADDP/FIADD` | Reviewed | [x87 arithmetic](review-x87-a.md#addition-and-division) |
+| 3-314 | `FBLD` | Reviewed | [Packed BCD](review-x87-a.md#fbld-and-fbstp) |
+| 3-316 | `FBSTP` | Reviewed | [Packed BCD](review-x87-a.md#fbld-and-fbstp) |
+| 3-318 | `FCHS` | Reviewed | [Unary x87 operations](review-x87-a.md#f2xm1-fabs-fchs-and-fcos) |
+| 3-320 | `FCLEX/FNCLEX` | Reviewed | [Exception state](review-x87-a.md#fclex-and-fnclex) |
+| 3-322 | `FCMOVcc` | Reviewed | [FCMOVcc](review-x87-a.md#fcmovcc) |
+| 3-324 | `FCOM/FCOMP/FCOMPP` | Reviewed | [x87 comparisons](review-x87-a.md#comparisons) |
+| 3-327 | `FCOMI/FCOMIP/FUCOMI/FUCOMIP` | Reviewed | [x87 comparisons](review-x87-a.md#comparisons) |
+| 3-330 | `FCOS` | Reviewed | [Unary x87 operations](review-x87-a.md#f2xm1-fabs-fchs-and-fcos) |
+| 3-332 | `FDECSTP` | Reviewed | [Stack and tags](review-x87-a.md#fdecstp-and-ffree) |
+| 3-333 | `FDIV/FDIVP/FIDIV` | Reviewed | [x87 arithmetic](review-x87-a.md#addition-and-division) |
+| 3-336 | `FDIVR/FDIVRP/FIDIVR` | Reviewed | [x87 arithmetic](review-x87-a.md#addition-and-division) |
+| 3-339 | `FFREE` | Reviewed | [Stack and tags](review-x87-a.md#fdecstp-and-ffree) |
+| 3-340 | `FICOM/FICOMP` | Reviewed | [x87 comparisons](review-x87-a.md#comparisons) |
+| 3-342 | `FILD` | Reviewed | [Loads and arithmetic](review-x87-b.md#loads-integer-conversions-and-arithmetic) |
+| 3-344 | `FINCSTP` | Reviewed | [x87 state](review-x87-b.md#stack-environment-and-state) |
+| 3-345 | `FINIT/FNINIT` | Reviewed | [x87 state](review-x87-b.md#stack-environment-and-state) |
+| 3-347 | `FIST/FISTP` | Reviewed | [Loads and arithmetic](review-x87-b.md#loads-integer-conversions-and-arithmetic) |
+| 3-350 | `FISTTP` | Reviewed | [Loads and arithmetic](review-x87-b.md#loads-integer-conversions-and-arithmetic) |
+| 3-352 | `FLD` | Reviewed | [Loads and arithmetic](review-x87-b.md#loads-integer-conversions-and-arithmetic) |
+| 3-354 | `FLD1/FLDL2T/FLDL2E/FLDPI/FLDLG2/FLDLN2/FLDZ` | Reviewed | [Loads and arithmetic](review-x87-b.md#loads-integer-conversions-and-arithmetic) |
+| 3-356 | `FLDCW` | Reviewed | [x87 state](review-x87-b.md#stack-environment-and-state) |
+| 3-358 | `FLDENV` | Reviewed | [x87 state](review-x87-b.md#stack-environment-and-state) |
+| 3-360 | `FMUL/FMULP/FIMUL` | Reviewed | [Loads and arithmetic](review-x87-b.md#loads-integer-conversions-and-arithmetic) |
+| 3-363 | `FNOP` | Reviewed | [x87 state](review-x87-b.md#stack-environment-and-state) |
+| 3-364 | `FPATAN` | Reviewed | [Angles and remainders](review-x87-b.md#angles-and-remainders) |
+| 3-366 | `FPREM` | Reviewed | [Angles and remainders](review-x87-b.md#angles-and-remainders) |
+| 3-368 | `FPREM1` | Reviewed | [Angles and remainders](review-x87-b.md#angles-and-remainders) |
+| 3-370 | `FPTAN` | Reviewed | [Angles and remainders](review-x87-b.md#angles-and-remainders) |
+| 3-372 | `FRNDINT` | Reviewed | [Angles and remainders](review-x87-b.md#angles-and-remainders) |
+| 3-373 | `FRSTOR` | Reviewed | [x87 state](review-x87-b.md#stack-environment-and-state) |
+| 3-375 | `FSAVE/FNSAVE` | Reviewed | [x87 state](review-x87-b.md#stack-environment-and-state) |
+| 3-378 | `FSCALE` | Reviewed | [Angles and remainders](review-x87-b.md#angles-and-remainders) |
+| 3-380 | `FSIN` | Reviewed | [Angles and remainders](review-x87-b.md#angles-and-remainders) |
+| 3-382 | `FSINCOS` | Reviewed | [Angles and remainders](review-x87-b.md#angles-and-remainders) |
+| 3-384 | `FSQRT` | Reviewed | [Loads and arithmetic](review-x87-b.md#loads-integer-conversions-and-arithmetic) |
 | 3-386 | `FST/FSTP` | Pending |  |
 | 3-388 | `FSTCW/FNSTCW` | Pending |  |
 | 3-390 | `FSTENV/FNSTENV` | Pending |  |
@@ -265,9 +265,9 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 3-461 | `INSERTPS` | Reviewed | [INSERTPS](review-mask.md#insertps) |
 | 3-464 | `INS/INSB/INSW/INSD` | Partial | [REP INS discrepancy](review-io.md#open-kvm-difference) |
 | 3-467 | `INT n/INTO/INT3/INT1` | Pending |  |
-| 3-483 | `INVD` | Pending |  |
-| 3-485 | `INVLPG` | Pending |  |
-| 3-487 | `INVPCID` | Pending |  |
+| 3-483 | `INVD` | Reviewed | [INVD](review-invalidate.md#invd) |
+| 3-485 | `INVLPG` | Reviewed | [INVLPG](review-invalidate.md#invlpg) |
+| 3-487 | `INVPCID` | Reviewed | [INVPCID](review-invalidate.md#invpcid) |
 | 3-490 | `IRET/IRETD/IRETQ` | Pending |  |
 | 3-499 | `Jcc` | Pending |  |
 | 3-504 | `JMP` | Pending |  |
@@ -286,18 +286,18 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 3-531 | `KXORW/KXORB/KXORQ/KXORD` | Reviewed | [Opmask registers](review-mask.md#opmask-registers) |
 | 3-532 | `LAHF` | Pending |  |
 | 3-533 | `LAR` | Pending |  |
-| 3-537 | `LDDQU` | Pending |  |
-| 3-539 | `LDMXCSR` | Pending |  |
+| 3-537 | `LDDQU` | Reviewed | [SIMD loads](review-load.md#lddqu-and-ldmxcsr) |
+| 3-539 | `LDMXCSR` | Reviewed | [SIMD loads](review-load.md#lddqu-and-ldmxcsr) |
 | 3-540 | `LDS/LES/LFS/LGS/LSS` | Pending |  |
-| 3-544 | `LDTILECFG` | Pending |  |
+| 3-544 | `LDTILECFG` | Reviewed | [LDTILECFG](review-load.md#ldtilecfg) |
 | 3-547 | `LEA` | Pending |  |
 | 3-550 | `LEAVE` | Pending |  |
-| 3-552 | `LFENCE` | Pending |  |
+| 3-552 | `LFENCE` | Reviewed | [Fences](review-load.md#lfence-mfence-and-fence-aliases) |
 | 3-553 | `LGDT/LIDT` | Pending |  |
 | 3-556 | `LKGS` | Pending |  |
 | 3-558 | `LLDT` | Pending |  |
 | 3-560 | `LMSW` | Pending |  |
-| 3-562 | `LOADIWKEY` | Pending |  |
+| 3-562 | `LOADIWKEY` | Out of scope | [Key Locker disabled](review-load.md#loadiwkey) |
 | 3-565 | `LOCK` | Pending |  |
 | 3-567 | `LODS/LODSB/LODSW/LODSD/LODSQ` | Pending |  |
 | 3-570 | `LOOP/LOOPcc` | Pending |  |
@@ -315,12 +315,12 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-8 | `MAXPS` | Pending |  |
 | 4-11 | `MAXSD` | Pending |  |
 | 4-13 | `MAXSS` | Pending |  |
-| 4-15 | `MFENCE` | Pending |  |
+| 4-15 | `MFENCE` | Reviewed | [Fences](review-load.md#lfence-mfence-and-fence-aliases) |
 | 4-16 | `MINPD` | Pending |  |
 | 4-19 | `MINPS` | Pending |  |
 | 4-22 | `MINSD` | Pending |  |
 | 4-24 | `MINSS` | Pending |  |
-| 4-26 | `MONITOR` | Pending |  |
+| 4-26 | `MONITOR` | Out of scope | [Disabled feature and KVM differences](review-load.md#monitor) |
 | 4-28 | `MOV (data transfer)` | Pending |  |
 | 4-32 | `MOV (control registers)` | Pending |  |
 | 4-35 | `MOV (debug registers)` | Pending |  |
@@ -952,7 +952,7 @@ Keep unimplemented families visible until their scope is recorded.
 | Legacy | `Group 2` | Pending | [C0/C1/D0–D3 /6](../model/insn_groups.sail) shifts left. SAL and SHL in 4-603 both use /4 |
 | Legacy | `Group 3` | Pending | [F6/F7 /1](../model/insn_groups.sail) also selects TEST |
 | Legacy | `Reserved NOPs` | Pending | Check [0F 0D and 0F 18–1F](../model/insn_baseline.sail) against assigned hints |
-| Legacy | `Fence aliases` | Pending | LFENCE, MFENCE and SFENCE with nonzero r/m fields |
+| Legacy | `Fence aliases` | Reviewed | [LFENCE, MFENCE and SFENCE](review-load.md#lfence-mfence-and-fence-aliases) |
 | AMD | `3DNow!` | Pending | Include the extended opcodes |
 | AMD | `FMA4` | Pending | Four operands and both source orders |
 | AMD | `XOP` | Pending | Check the overlap of 8F with POP |

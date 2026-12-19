@@ -114,7 +114,7 @@ of Code and register or memory source/destination in 64-bit mode and
 71 in compatibility mode per fill. The two KMOVQ GPR rows account
 for the difference.
 
-A separate copy of the SIMD monitor from `062b487` tested the same
+A separate copy of the SIMD monitor from `b1d90f8` tested the same
 71 combinations with 16-bit addressing and checked #UD for VEX and
 EVEX in VM86. The first run required successful stores through DS
 loaded from CS. That expectation failed 16 times per host. The code

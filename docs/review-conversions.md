@@ -119,7 +119,7 @@ compatibility mode, and 24 broadcasts in each mode. The 18 omitted
 rows all require a 64-bit integer.
 
 For 16-bit protected mode and VM86 a separate copy of the SIMD monitor
-from `062b487` ran 768 cases per host with the system model. Both
+from `b1d90f8` ran 768 cases per host with the system model. Both
 passed. The inputs came from the 32-bit register, memory and broadcast
 cases above, using ModR/M 05 for [DI] at offset 400h and clearing aaa
 and z for broadcasts. Register sources used vector register 2 or EDX
