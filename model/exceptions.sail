@@ -110,6 +110,15 @@ function check_cr0_sse() = {
   if CR0[3] == 0b1 then raise_NM()    // TS
 }
 
+// Legacy XMM instructions, including mixed MMX/XMM operations, and
+// LDMXCSR/STMXCSR require CR4.OSFXSR (SDM Vol.2A §2.5). MMX-only and
+// VEX/EVEX instructions have no such requirement.
+val check_legacy_sse : unit -> unit
+function check_legacy_sse() = {
+  if CR4[9] == bitzero then raise_UD();
+  check_cr0_sse()
+}
+
 // The VEX- and EVEX-encoded SIMD instructions, the opmask instructions,
 // and XSAVE, XRSTOR, XSAVEOPT, XSAVEC, XSAVES and XRSTORS: #NM if TS = 1.
 // EM does not affect them in the SDM: its VEX classes name it only as

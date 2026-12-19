@@ -1856,8 +1856,8 @@ function dispatch_2byte_gpr(op, pfx) = {
 
         // LDMXCSR m32 and STMXCSR m32 (SDM Vol.2A LDMXCSR and Vol.2B
         // STMXCSR: exception class 5)
-        2 => { check_cr0_sse(); load_mxcsr(rm_mem(dest)) },
-        3 => { check_cr0_sse(); rm_mem(dest) = __stmxcsr() },
+        2 => { check_legacy_sse(); load_mxcsr(rm_mem(dest)) },
+        3 => { check_legacy_sse(); rm_mem(dest) = __stmxcsr() },
 
         // XSAVE m (#NM if CR0.TS = 1, whatever CR0.EM, as for the whole
         // XSAVE family: SDM Vol.2D XSAVE)

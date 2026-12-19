@@ -823,7 +823,7 @@ function exec_sse4a(op, pfx) = {
   let is_insertq : bool = get_mandatory_prefix(pfx) == MP_F2;
   let modrm = fetch(1);
   if modrm[7..6] != 0b11 | (op == 120 & ~(is_insertq) & modrm[5..3] != 0b000) then raise_UD();
-  check_cr0_sse();
+  check_legacy_sse();
   let xreg = modrm_xreg(modrm, pfx);
   let xrm : simd_idx = unsigned(pfx.rex_b @ modrm[2..0]);
   let (len, idx) : (bits(6), bits(6)) =

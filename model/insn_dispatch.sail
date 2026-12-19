@@ -530,12 +530,11 @@ function simd_0f3a_forms(op, mp) = {
 // fetched and before its handler fetches and reads its operands: #UD for a
 // mandatory prefix that leaves the opcode undefined, an r/m form it does
 // not take, or a CPUID feature the processor lacks, all of which are
-// decided on the opcode and the ModR/M byte; then the #UD of CR0.EM and
-// the #NM of CR0.TS (check_cr0_sse).  These are faults from decoding the
-// instruction (SDM Vol.3A §7.9, Table 7-2), so they come ahead of the #GP,
-// #PF or #AC of an operand access, which arise only as the instruction
-// executes.  Of the #UD and #NM, the manuals give no order; the model
-// raises the #UD of the encoding first (exceptions.sail).
+// decided on the opcode and the ModR/M byte. Next check CR4.OSFXSR
+// and CR0.EM (#UD), then CR0.TS (#NM). These are faults from decoding
+// the instruction (SDM Vol.3A §7.9, Table 7-2), so they come ahead of
+// the #GP, #PF or #AC of an operand access. The manuals give no order
+// between #UD and #NM. The model raises #UD first (exceptions.sail).
 val check_legacy_simd : (range(1, 3), range(0, 255), Prefixes) -> unit
 function check_legacy_simd(map, op, pfx) = {
   let modrm = peek_modrm();
@@ -552,7 +551,14 @@ function check_legacy_simd(map, op, pfx) = {
     RMF_Mem  => if is_reg then raise_UD(),
     RMF_Any  => (),
   };
-  check_cr0_sse();
+  // The no-prefix forms of packed integer operations use MMX. The
+  // no-prefix floating-point and SHA instructions still access XMM.
+  let mmx_only : bool = mp == MP_NONE & (match map {
+    1 => (96 <= op & op <= 127) | op == 196 | op == 197 | op >= 209,
+    2 => op <= 11 | (28 <= op & op <= 30),
+    3 => op == 15,
+  });
+  if mmx_only then check_cr0_sse() else check_legacy_sse();
   // Mixed MMX/XMM forms also wait for pending x87 exceptions. With
   // a memory source CVTPI2PS/PD has no MMX operand and does not wait.
   if map == 1 then match op {
