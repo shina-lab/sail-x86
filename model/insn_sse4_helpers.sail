@@ -43,16 +43,15 @@ function gather_addr(vsib, idx) = {
 // The access returns None (false), RIP stays at the first byte of the
 // instruction, and step() raises the #DB for pending_dbp.  hits is
 // pending_dbp at the start of the instruction; the faulting access, which
-// is not completed, hits no breakpoint.  A #PF has loaded CR2 as it was
-// detected (paging.sail), and the model leaves CR2 so when the #DB takes
-// its place; the manuals say only "When a page fault occurs, the
-// processor loads the CR2 register with the linear address that generated
-// the exception" (SDM Vol.3A §5.7, p.5-38).
-val vsib_trap_in_lieu : (bits(4), bits(4)) -> bool
-function vsib_trap_in_lieu(before, hits) = {
+// is not completed, hits no breakpoint. The page walk sets CR2 before
+// throwing a fault. Both hosts preserve the old CR2 when a pending #DB
+// replaces that fault, for VEX/EVEX gathers and EVEX scatters.
+val vsib_trap_in_lieu : (bits(4), bits(4), qword) -> bool
+function vsib_trap_in_lieu(before, hits, old_cr2) = {
   pending_dbp = before;
   if before == hits then false
   else {
+    CR2 = old_cr2;
     next_rip = Some(insn_start);
     RF = bool_to_bit(vendor == Vendor_Intel);
     true
@@ -62,8 +61,9 @@ function vsib_trap_in_lieu(before, hits) = {
 val vsib_read : forall 'n, 'n in {32, 64}. (implicit('n), MemRef, bits(4)) -> option(bits('n))
 function vsib_read(n, m, hits) = {
   let before = pending_dbp;
+  let old_cr2 = CR2;
   try Some(read_mem(n, m) : bits('n)) catch {
-    Fault(vec, err) => if vsib_trap_in_lieu(before, hits) then None() else throw Fault(vec, err),
+    Fault(vec, err) => if vsib_trap_in_lieu(before, hits, old_cr2) then None() else throw Fault(vec, err),
     e => throw e,
   }
 }
@@ -71,8 +71,9 @@ function vsib_read(n, m, hits) = {
 val vsib_write : forall 'n, 'n in {32, 64}. (implicit('n), MemRef, bits('n), bits(4)) -> bool
 function vsib_write(n, m, v, hits) = {
   let before = pending_dbp;
+  let old_cr2 = CR2;
   try { write_mem(n, m, v); true } catch {
-    Fault(vec, err) => if vsib_trap_in_lieu(before, hits) then false else throw Fault(vec, err),
+    Fault(vec, err) => if vsib_trap_in_lieu(before, hits, old_cr2) then false else throw Fault(vec, err),
     e => throw e,
   }
 }

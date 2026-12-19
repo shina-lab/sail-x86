@@ -1263,9 +1263,110 @@ static void add_vsib_ts_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2C pp. 5-618–621 and 5-740–743. The wider of the
+// index and the data element determines how many lanes exist.
+static void add_scatter_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) for (int ll : {0, 1, 2}) {
+    for (u8 op : {0xa0, 0xa1, 0xa2, 0xa3}) for (bool w : {false, true}) {
+      int idx = op & 1 ? 8 : 4;
+      int elem = w ? 8 : 4;
+      int n = (16 << ll) / std::max(idx, elem);
+      u64 last = 1ULL << (n - 1);
+      auto name = std::format("{} v{}scatter{}{} VL={} ", compat ? 32 : 64,
+                              op < 0xa2 ? "p" : "", idx == 4 ? "d" : "q",
+                              op < 0xa2 ? (w ? "q" : "d") : (w ? "pd" : "ps"), 128 << ll);
+      Evex e{.mm = 2, .pp = 1, .W = w, .LL = ll, .aaa = 1, .reg = 1, .opcode = op};
+      auto index = [&](TestCase &t, int i, u64 value) {
+        if (idx == 4) t.initial.xmm[2].set<u32>(i, value);
+        else t.initial.xmm[2].set<u64>(i, value);
+      };
+      auto run = [&](std::string label, std::vector<u8> code, u64 mask, int vector = -1)
+          -> TestCase & {
+        TestCase t{name + label, "Scatter", code};
+        t.compat_mode = compat;
+        t.enable_paging = true;
+        t.expect_fault = vector >= 0;
+        t.expected_vector = vector;
+        t.initial.rdi = DATA_ADDR + 0x400;
+        t.initial.mxcsr = 0x4004;
+        t.initial.kregs[1] = mask;
+        t.init_data.assign(4096, 0xcc);
+        for (int i = 0; i < 16; ++i) t.initial.xmm[1].set<u32>(i, 0x7f800001 + i * 257);
+        for (int i = 0; i < 64 / idx; ++i)
+          index(t, i, i < n ? 16 * i - 32 : GUEST_MEM_SIZE);
+        tests.push_back(std::move(t));
+        return tests.back();
+      };
+      auto code = e.encode_vsib(2, 1);
+      run("signed", e.encode_vsib(2, 8), ~0ULL);
+      run("no active lanes", code, ~(2 * last - 1)).initial.rdi = GUEST_MEM_SIZE + 64;
+      auto disp = e.encode_vsib(2, 2);
+      disp[5] |= 0x40;
+      disp.push_back(0xff); // negative disp8 scaled by the data size
+      run("disp8", disp, last | 1);
+      auto &wrap = run("index wrap", compat ? code : concat({0x67}, code), last);
+      index(wrap, n - 1, 0xffffffff00000020ULL);
+      auto &overlap = run("overlap", code, ~0ULL);
+      for (int i = 0; i < n; ++i) index(overlap, i, i & 1);
+      auto &same = run("same address", code, last | 1);
+      index(same, 0, 0);
+      index(same, n - 1, 0);
+      e.reg = 2;
+      run("data aliases index", e.encode_vsib(2, 4), last | 1);
+      e.reg = 1;
+
+      // No selected lane follows the fault. Every mask and memory
+      // bit can be compared, including mask bits above the last lane.
+      auto fault = [&](std::string label, int left, u64 mask, int vector = 14) -> TestCase & {
+        auto &t = run(label, code, mask, vector);
+        index(t, n - 1, GUEST_MEM_SIZE - left - t.initial.rdi);
+        return t;
+      };
+      fault("first access faults", 0, -last);
+      fault("last access faults", 0, -last | 1);
+      fault("split last", elem - 1, last | 1);
+      auto &bp = fault("breakpoint then page fault", 0, last | 1, 1);
+      bp.initial.dr[0] = bp.initial.rdi - 32;
+      bp.initial.dr7 = 0x10001;
+      if (op == 0xa0 && !w && ll == 1) {
+        // Also exercise both gather decoders. Set CR2 to a nonzero
+        // sentinel and check that #DB preserves it rather than resetting it.
+        for (bool vex : {false, true}) {
+          auto &g = fault(vex ? "VEX gather breakpoint" : "EVEX gather breakpoint",
+                          0, last | 1, 1);
+          g.name = std::format("{} {} vpgatherdd breakpoint then page fault",
+                               compat ? 32 : 64, vex ? "VEX" : "EVEX");
+          g.initial.dr[0] = g.initial.rdi - 32;
+          g.initial.dr7 = 0x30001;
+          g.initial.rax = 0x12345678;
+          g.initial.xmm[1] = {};
+          g.initial.xmm[3] = {};
+          g.initial.xmm[3].set<u32>(0, ~0u);
+          g.initial.xmm[3].set<u32>(n - 1, ~0u);
+          // MOV CR2,EAX leaves the arithmetic flags undefined.
+          g.flags_mask = FL_DF;
+          g.code = {0x0f,0x22,0xd0};
+          if (vex) g.code.insert(g.code.end(), {0xc4,0xe2,0x65,0x90,0x0c,0x17});
+          else g.code.insert(g.code.end(), {0x62,0xf2,0x7d,0x29,0x90,0x0c,0x17});
+        }
+      }
+
+      run("missing state", code, 1, 6).xcr0_override = 7;
+      run("missing SIB", e.encode_rm_mem(), 1, 6);
+      e.aaa = 0;
+      run("k0", e.encode_vsib(2, 1), 1, 6);
+      e.aaa = 1;
+      e.z = true;
+      run("z", e.encode_vsib(2, 1), 1, 6);
+      if (compat) run("address size 16", concat({0x67}, code), 1, 6);
+    }
+  }
+}
+
 void add_avx_special_tests(std::vector<TestCase> &tests) {
   add_lzcnt_ifma_tests(tests);
   add_vsib_ts_tests(tests);
+  add_scatter_tests(tests);
   add_vector_operand_tests(tests);
   add_fixup_tests(tests);
   add_getmant_tests(tests);
