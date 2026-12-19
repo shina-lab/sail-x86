@@ -2280,6 +2280,54 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         }
       }
     }
+    // The same [DI] operand serves MMX, vector and opmask results.
+    auto packed = [&](std::string name, u8 op, int bytes) {
+      bool quad = bytes == 8;
+      if (!quad) {
+        add("mmx " + name, {0x0f,0x6f,0x45,8, 0x0f,op,5}, true, false, true);
+        ts.back().x87 = true;
+      }
+      Bytes code = {0x66, 0x0f};
+      if (quad) code.push_back(0x38);
+      code.insert(code.end(), {op, 5});
+      add("legacy " + name, code, true, true, true);
+      if (!avx) return;
+      u8 map = quad ? 2 : 1;
+      add("VEX.128 " + name, {0xc4,u8(0xe0 | map),0x71,op,5}, false, true, true);
+      if (ebx7 & bit_AVX2)
+        add("VEX.256 " + name, {0xc4,u8(0xe0 | map),0x75,op,5}, false, true, true);
+      if (!avx512 || (bytes < 4 && !(ebx7 & bit_AVX512BW))) return;
+      for (int ll : {0, 1, 2}) {
+        if (ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
+        Bytes evex = {0x62,u8(0xf0 | map),u8(quad ? 0xf5 : 0x75),u8(8 | ll << 5),op,5};
+        add("EVEX." + std::to_string(128 << ll) + " " + name, evex, false, true, true);
+      }
+    };
+    packed("pcmpeqb", 0x74, 1);
+    packed("pcmpeqw", 0x75, 2);
+    packed("pcmpeqd", 0x76, 4);
+    if (ecx1 & bit_SSE4_1) packed("pcmpeqq", 0x29, 8);
+    packed("pcmpgtb", 0x64, 1);
+    packed("pcmpgtw", 0x65, 2);
+    packed("pcmpgtd", 0x66, 4);
+    if (ecx1 & bit_SSE4_2) packed("pcmpgtq", 0x37, 8);
+
+    // Explicit lengths and index results still use 32-bit registers.
+    for (u8 op : {0x60, 0x61, 0x62, 0x63}) {
+      std::string name = std::string("pcmp") + (op & 2 ? "i" : "e") + (op & 1 ? "stri" : "strm");
+      for (bool vex : {false, true}) {
+        if (vex ? !avx : !(ecx1 & bit_SSE4_2)) continue;
+        Bytes code;
+        if (!(op & 2))
+          code = {0x66,0xb8,3,0,1,0, 0x66,0xba,5,0,0,0}; // EAX=10003h, EDX=5
+        if (vex) code.insert(code.end(), {0xc4,0xe3,0x79});
+        else code.insert(code.end(), {0x66,0x0f,0x3a});
+        code.insert(code.end(), {op, 0x0d, 0x59}); // xmm1,[di],imm8
+        add((vex ? "VEX.128 " : "legacy ") + name, code, !vex, false, true);
+        if (!vex || !vm86) ts.back().simd_reads = 2;
+      }
+    }
+
     // Encode each form twice, once with register 2 and once with [DI].
     // In 32-bit addressing r/m=5 would consume an absolute disp32 instead.
     auto forms = [&](std::string name, u8 map, u8 pp, u8 op, bool w, bool scalar = false) {
