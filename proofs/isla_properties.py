@@ -1,4 +1,4 @@
-"""Run one Isla property per instruction and width, checking each masked count."""
+"""Run Isla properties and require an explicit number of paths for each one."""
 
 from pathlib import Path
 import os
@@ -15,13 +15,18 @@ CHECKER = ISLA_DIR / "target/release/isla-property"
 CONFIG = ROOT / "verify/x86_config_ours.toml"
 
 
-def check_properties(family, cases):
+def masked_counts(width):
+    return 64 if width == 64 else 32
+
+
+def check_properties(family, cases, *, splice=None):
     for tool in (SAIL, PLUGIN, CHECKER):
         if not tool.is_file():
             raise SystemExit(f"Missing {tool}. Set SAIL_SRC and ISLA_DIR to matching builds.")
 
     # Use the same list of source files as the model build. Append the
-    # reference and fixed-width entry points without overriding any code.
+    # reference and fixed-width entry points. Tests starting from instruction
+    # bytes can supply an explicit splice for fetch and data memory.
     os.environ["SAIL_DIR"] = str(SAIL_SRC)
     model = ROOT / "model"
     sources = subprocess.check_output(
@@ -33,18 +38,21 @@ def check_properties(family, cases):
         prefix = Path(tmp) / family
         properties = {}
         with wrapper.open("w") as f:
-            for name, width, types, params, body in cases:
-                properties[name] = 64 if width == 64 else 32
+            for name, expected, types, params, body in cases:
+                if name in properties or expected < 1:
+                    raise ValueError(f"Invalid property {name} with {expected} expected paths")
+                properties[name] = expected
                 print(f"val {name} : {types} -> bool", file=f)
                 print(f"function {name}{params} = {body}", file=f)
         args = [SAIL, "--plugin", PLUGIN, "--isla", "-D", "ISLA",
                 "--memo-z3-path", out / "sail_smt_cache", "-o", prefix]
+        if splice:
+            args.extend(["--splice", splice])
         for name in properties:
             args.extend(["--isla-preserve", name])
         subprocess.run([*args, *shlex.split(sources), ROOT / f"proofs/prop_{family}.sail", wrapper],
                        cwd=model, check=True)
 
-        # The reference loop has one feasible exit per masked count.
         # Reject missing paths and unexpected solver responses as well
         # as counterexamples or execution failures.
         for name, expected in properties.items():
@@ -54,4 +62,5 @@ def check_properties(family, cases):
             paths = result.stdout.count("Got unsat") + result.stdout.count("Got true")
             if result.returncode or paths != expected or not result.stdout.endswith("ok\n"):
                 raise SystemExit(f"{name} failed ({paths}/{expected} paths)\n{result.stdout}")
-            print(f"{name} passed ({paths} paths)", flush=True)
+            unit = "path" if paths == 1 else "paths"
+            print(f"{name} passed ({paths} {unit})", flush=True)
