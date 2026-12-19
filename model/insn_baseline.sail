@@ -1879,7 +1879,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         0 => match dest {
           RM_mem(m) => {
             check_alignment(m, 16);
-            exec_fxsave(seg_linear_write(m, 512), pfx.rex_w)
+            exec_fxsave(fx_area(m, pfx, Seg_Write), pfx.rex_w)
           },
           _ => raise_UD(),
         },
@@ -1890,7 +1890,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         1 => match dest {
           RM_mem(m) => {
             check_alignment(m, 16);
-            exec_fxrstor(seg_linear(m, 512), pfx.rex_w)
+            exec_fxrstor(fx_area(m, pfx, Seg_Read), pfx.rex_w)
           },
           _ => raise_UD(),
         },

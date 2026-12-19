@@ -218,6 +218,14 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill) {
   m.zCR2 = 0;
   m.zCR3 = PD;
   m.zCR4 = t.cr4;
+  if (t.x87) {
+    // Use the host's MXCSR_MASK for FXSAVE, as the long-mode harness does.
+    alignas(16) u8 image[512]{};
+    asm volatile("fxsave %0" : "=m"(image));
+    u32 mask;
+    memcpy(&mask, image + 28, 4);
+    m.zMXCSR_MASK = mask;
+  }
   if (t.xcr0) {
     m.zXCR0 = t.xcr0;
     Simd s = simd_inputs(t, fill);
@@ -868,6 +876,31 @@ static void add_x87_tests(std::vector<Test> &ts) {
       t.code.insert(t.code.end(), code.begin(), code.end());
       return ts.emplace_back(std::move(t));
     };
+
+    // ST(0)=+1 with OSFXSR clear. Both processors wrap 16-bit
+    // effective addresses at 64 KiB, including the MXCSR at offset
+    // 24 and the ST slots. With 67h the same range exceeds DS.
+    Bytes fx(512);
+    store<u16>(fx, 0, 0x077F);
+    fx[4] = 1;
+    store<u32>(fx, 24, 0x5F80);
+    store<u64>(fx, 32, 1ULL << 63);
+    store<u16>(fx, 40, 0x3FFF);
+    add("fxrstor [di]", {0x0f,0xae,0x0d}).patches.push_back({VM_STACK + 0x400, fx});
+    add("fxrstor then fxsave [di+200h]",
+        {0x0f,0xae,0x0d, 0x0f,0xae,0x85,0,2}).patches.push_back({VM_STACK + 0x400, fx});
+    add("fxsave [fff0h] wrap",
+        {0x0f,0xae,0x0d, 0xbf,0xf0,0xff, 0x0f,0xae,0x05})
+        .patches.push_back({VM_STACK + 0x400, fx});
+    auto &wrap = add("fxrstor [fff0h] wrap", {0xbf,0xf0,0xff, 0x0f,0xae,0x0d});
+    wrap.patches.push_back({VM_STACK + 0xfff0, Bytes(fx.begin(), fx.begin() + 16)});
+    wrap.patches.push_back({VM_STACK, Bytes(fx.begin() + 16, fx.end())});
+    for (u8 digit : {0,1}) {
+      auto name = digit == 0 ? "fxsave" : "fxrstor";
+      add(std::string(name) + " [di+1]", {0x0f,0xae,u8(0x45 + digit * 8),1}).vector = 13;
+      add(std::string(name) + " [edi] beyond DS",
+          {0x66,0xbf,0xf0,0xff,0,0, 0x67,0x0f,0xae,u8(0x07 + digit * 8)}).vector = 13;
+    }
 
     // FLDPI; FLD1 gives distinct operands and puts F2XM1 at its upper
     // endpoint. Both background fills reach each FCMOVcc unchanged.

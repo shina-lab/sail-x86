@@ -112,6 +112,40 @@ function ftw_abridged_to_full(ab) = {
 // selector.  Bytes 416-511 are neither written nor read.
 // -------------------------------------------------------------------------
 
+// A 16-bit FXSAVE/FXRSTOR effective address wraps at offset FFFFh.
+// Both Zen 4 and Emerald Rapids transfer the rest of the fields at
+// offset zero even in VM86. Keep the segment base separate until
+// after the addition. XSAVE/XRSTOR still pass their linear base.
+union LegacyArea = {
+  LegacyLinear : qword,
+  Legacy16 : (dword, word),
+}
+
+val legacy_at : (LegacyArea, int) -> qword
+function legacy_at(area, displacement) = match area {
+  LegacyLinear(base) => base + displacement,
+  Legacy16(seg, offset) => {
+    let off : word = offset + displacement;
+    let linear : dword = seg + zero_extend(off);
+    zero_extend(linear)
+  },
+}
+
+val fx_area : (MemRef, Prefixes, SegAccess) -> LegacyArea
+function fx_area(m, pfx, access) = {
+  if get_address_size(pfx) == 16 then {
+    let offset = m.addr[15..0];
+    let last = (bitzero @ offset) + 511;
+    // A wrapping image touches both endpoints. Since the allowed
+    // offsets form a single interval, that requires the whole 64 KiB.
+    let wraps : word = sign_extend(last[16]);
+    let first = offset & ~(wraps);
+    let high = last[15..0] | wraps;
+    check_seg_access(m.seg, zero_extend(first), unsigned(high) - unsigned(first) + 1, access);
+    Legacy16(get_seg_base(m.seg)[31..0], offset)
+  } else LegacyLinear(seg_linear_at(m, 0, 512, access))
+}
+
 // The x87 component: FCW, FSW, the abridged FTW, FOP, FIP and FDP, and
 // ST(0)-ST(7) in stack order, each in 16 bytes (SDM Vol.2A FXSAVE, Field
 // Definitions p.3-413-3-414; APM Vol.2 §11.5.10, Figures 11-9 and 11-10
@@ -139,7 +173,7 @@ function xsave_pointer(value, fx) = {
   blend(absent, value, x87_sw[7])
 }
 
-val xsave_x87 : (qword, bool, bool) -> unit
+val xsave_x87 : (LegacyArea, bool, bool) -> unit
 function xsave_x87(base, w, fx) = {
   let fop = xsave_pointer(x87_fop, fx);
   let fip = xsave_pointer(x87_fip, fx);
@@ -149,25 +183,25 @@ function xsave_x87(base, w, fx) = {
   let mode16 = cur_mode != LongMode & get_cs_db() == bitzero;
   let fip32 : dword = if mode16 then (undefined : word) @ fip[15..0] else fip[31..0];
   let fdp32 : dword = if mode16 then (undefined : word) @ fdp[15..0] else fdp[31..0];
-  write_mem(base, x87_cw);
-  write_mem(base + 2, x87_sw);
-  write_mem(base + 4, ftw_full_to_abridged(x87_tw));
-  write_mem(base + 5, undefined : byte);
-  write_mem(base + 6, (undefined : bits(5)) @ fop);
+  write_mem(legacy_at(base, 0), x87_cw);
+  write_mem(legacy_at(base, 2), x87_sw);
+  write_mem(legacy_at(base, 4), ftw_full_to_abridged(x87_tw));
+  write_mem(legacy_at(base, 5), undefined : byte);
+  write_mem(legacy_at(base, 6), (undefined : bits(5)) @ fop);
   if w then {
-    write_mem(base + 8, fip);
-    write_mem(base + 16, fdp)
+    write_mem(legacy_at(base, 8), fip);
+    write_mem(legacy_at(base, 16), fdp)
   } else {
-    write_mem(base + 8, fip32);
-    write_mem(base + 12, (undefined : word) @ fcs);
-    write_mem(base + 16, fdp32);
-    write_mem(base + 20, (undefined : word) @ fds)
+    write_mem(legacy_at(base, 8), fip32);
+    write_mem(legacy_at(base, 12), (undefined : word) @ fcs);
+    write_mem(legacy_at(base, 16), fdp32);
+    write_mem(legacy_at(base, 20), (undefined : word) @ fds)
   };
   foreach (i from 0 to 7) {
     let st : fp80 = x87_read_st(i);
     let high : word = if x87_mmx_last then undefined else st[79..64];
-    write_mem(base + 32 + 16 * i, high @ st[63..0]);
-    write_mem(48, base + 32 + 16 * i + 10, undefined)
+    write_mem(legacy_at(base, 32 + 16 * i), high @ st[63..0]);
+    write_mem(48, legacy_at(base, 32 + 16 * i + 10), undefined)
   }
 }
 
@@ -181,30 +215,30 @@ function xsave_x87(base, w, fx) = {
 // of the error pointer registers are zeroed" (Vol.2 §11.5.10 p.361).  So
 // when the recomputed FSW.ES is 0 they are undefined after the load, but
 // for those of an XRSTOR with RstrFpErrPtrs.
-val xrstor_x87 : (qword, bool, bool) -> unit
+val xrstor_x87 : (LegacyArea, bool, bool) -> unit
 function xrstor_x87(base, w, fx) = {
-  x87_set_cw(read_mem(base));
-  x87_set_sw(read_mem(base + 2));
-  x87_tw = ftw_abridged_to_full(read_mem(base + 4));
+  x87_set_cw(read_mem(legacy_at(base, 0)));
+  x87_set_sw(read_mem(legacy_at(base, 2)));
+  x87_tw = ftw_abridged_to_full(read_mem(legacy_at(base, 4)));
   let rstr : bool = ~(fx) & has_rstr_fp_err_ptrs;
   let pointers : bool = x87_sw[7] == bitone | rstr;
   let no_selectors : bool = w | rstr & cur_mode == LongMode;
   if pointers then {
-    let fop : word = read_mem(base + 6);
+    let fop : word = read_mem(legacy_at(base, 6));
     x87_fop = fop[10..0];
     if w then {
-      x87_fip = read_mem(base + 8);
-      x87_fdp = read_mem(base + 16)
+      x87_fip = read_mem(legacy_at(base, 8));
+      x87_fdp = read_mem(legacy_at(base, 16))
     } else {
-      x87_fip = zero_extend(read_mem(base + 8) : dword);
-      x87_fdp = zero_extend(read_mem(base + 16) : dword)
+      x87_fip = zero_extend(read_mem(legacy_at(base, 8)) : dword);
+      x87_fdp = zero_extend(read_mem(legacy_at(base, 16)) : dword)
     };
-    x87_fcs = if no_selectors then zeros() else read_mem(base + 12);
-    x87_fds = if no_selectors then zeros() else read_mem(base + 20)
+    x87_fcs = if no_selectors then zeros() else read_mem(legacy_at(base, 12));
+    x87_fds = if no_selectors then zeros() else read_mem(legacy_at(base, 20))
   } else x87_forget_last();
   // ST(i) relative to the TOP just loaded.
   foreach (i from 0 to 7) {
-    x87_ST[x87_physical(i)] = read_mem(base + 32 + 16 * i)
+    x87_ST[x87_physical(i)] = read_mem(legacy_at(base, 32 + 16 * i))
   }
 }
 
@@ -223,10 +257,10 @@ function load_mxcsr(value) = {
 }
 
 // Save just MXCSR and MXCSR_MASK (shared between SSE and AVX)
-val xsave_mxcsr : qword -> unit
+val xsave_mxcsr : LegacyArea -> unit
 function xsave_mxcsr(base) = {
-  write_mem(base + 24, __stmxcsr());
-  write_mem(base + 28, MXCSR_MASK)
+  write_mem(legacy_at(base, 24), __stmxcsr());
+  write_mem(legacy_at(base, 28), MXCSR_MASK)
 }
 
 // The XMM registers in the legacy region: XMM0-XMM15 in 64-bit mode,
@@ -235,30 +269,30 @@ val legacy_xmm_count : unit -> {8, 16}
 function legacy_xmm_count() = if cur_mode == LongMode then 16 else 8
 
 // The SSE component: MXCSR, MXCSR_MASK and the XMM registers' low 128 bits.
-val xsave_sse : qword -> unit
+val xsave_sse : LegacyArea -> unit
 function xsave_sse(base) = {
   xsave_mxcsr(base);
   foreach (i from 0 to legacy_xmm_count() - 1) {
-    write_mem(128, base + 160 + 16 * i, ZMM[i][127..0])
+    write_mem(128, legacy_at(base, 160 + 16 * i), ZMM[i][127..0])
   }
 }
 
 // Restore just MXCSR.  The callers have checked its reserved bits
 // (check_image_mxcsr) before loading any state.
-val xrstor_mxcsr : qword -> unit
+val xrstor_mxcsr : LegacyArea -> unit
 function xrstor_mxcsr(base) = {
-  __ldmxcsr(read_mem(base + 24))
+  __ldmxcsr(read_mem(legacy_at(base, 24)))
 }
 
-val xrstor_xmm : qword -> unit
+val xrstor_xmm : LegacyArea -> unit
 function xrstor_xmm(base) = {
   foreach (i from 0 to legacy_xmm_count() - 1) {
-    let xmm_val : xmmword = read_mem(base + 160 + 16 * i);
+    let xmm_val : xmmword = read_mem(legacy_at(base, 160 + 16 * i));
     ZMM[i][127..0] = xmm_val
   }
 }
 
-val xrstor_sse : qword -> unit
+val xrstor_sse : LegacyArea -> unit
 function xrstor_sse(base) = {
   xrstor_mxcsr(base);
   xrstor_xmm(base)
@@ -266,9 +300,9 @@ function xrstor_sse(base) = {
 
 // FXRSTOR and XRSTOR are #GP(0) for an image whose MXCSR, when loaded,
 // would set a reserved bit (SDM Vol.2B FXRSTOR, XRSTOR).
-val check_image_mxcsr : qword -> unit
+val check_image_mxcsr : LegacyArea -> unit
 function check_image_mxcsr(base) = {
-  let mxcsr : dword = read_mem(base + 24);
+  let mxcsr : dword = read_mem(legacy_at(base, 24));
   if (mxcsr & ~(mxcsr_mask())) != zeros() then raise_GP0()
 }
 
@@ -285,17 +319,17 @@ function check_image_mxcsr(base) = {
 // XMM registers (Vol.5 FXSAVE, FXRSTOR). Zen 4 and Emerald Rapids both
 // skip the XMM fields but still save MXCSR and MXCSR_MASK, and both
 // restore MXCSR as observed by an immediate FXSAVE.
-val exec_fxsave : (qword, bool) -> unit
+val exec_fxsave : (LegacyArea, bool) -> unit
 function exec_fxsave(base, w) = {
-  let _ = translate_addr(base + 511, PT_Write);
+  let _ = translate_addr(legacy_at(base, 511), PT_Write);
   xsave_x87(base, w, true);
   if CR4[9] == bitone then xsave_sse(base)
   else xsave_mxcsr(base)
 }
 
-val exec_fxrstor : (qword, bool) -> unit
+val exec_fxrstor : (LegacyArea, bool) -> unit
 function exec_fxrstor(base, w) = {
-  let _ = translate_addr(base + 511, PT_Read);
+  let _ = translate_addr(legacy_at(base, 511), PT_Read);
   check_image_mxcsr(base);
   xrstor_x87(base, w, true);
   xrstor_mxcsr(base);
@@ -648,9 +682,9 @@ function xsave_standard(base, mask, w, opt) = {
   let used : qword = xinuse_saved();
   let save : qword = if opt then rfbm & used else rfbm;
 
-  if save[0] == bitone then xsave_x87(base, w, false);
-  if save[1] == bitone then xsave_sse(base)
-  else if rfbm[1] == bitone | rfbm[2] == bitone then xsave_mxcsr(base);
+  if save[0] == bitone then xsave_x87(LegacyLinear(base), w, false);
+  if save[1] == bitone then xsave_sse(LegacyLinear(base))
+  else if rfbm[1] == bitone | rfbm[2] == bitone then xsave_mxcsr(LegacyLinear(base));
   if save[2] == bitone then xsave_avx(base);
   if save[5] == bitone then xsave_opmask(base);
   if save[6] == bitone then xsave_zmm_hi256(base);
@@ -695,8 +729,8 @@ function exec_xsavec(base, mask, w) = {
   save[1] = save[1] | (rfbm[1] & is_ne(__stmxcsr(), 0x00001F80));
 
   // Save legacy region (same offsets as standard format)
-  if save[0] == bitone then xsave_x87(base, w, false);
-  if save[1] == bitone then xsave_sse(base);
+  if save[0] == bitone then xsave_x87(LegacyLinear(base), w, false);
+  if save[1] == bitone then xsave_sse(LegacyLinear(base));
 
   var offset : qword = to_bits(64, 576);
   foreach (i from 2 to 18) {
@@ -727,14 +761,14 @@ function xrstor_standard(base, rfbm, xstate_bv, w) = {
   let to_restore : qword = rfbm & xstate_bv;
   let to_init : qword = rfbm & ~(xstate_bv);
 
-  if to_restore[0] == bitone then xrstor_x87(base, w, false);
+  if to_restore[0] == bitone then xrstor_x87(LegacyLinear(base), w, false);
   if to_init[0] == bitone then xinit_x87();
 
   // The standard form loads MXCSR from the image for RFBM[1] or RFBM[2],
   // whatever XSTATE_BV says, and the SSE component then loads or
   // initializes only the XMM registers (SDM Vol.2B XRSTOR, Operation).
-  if rfbm[1] == bitone | rfbm[2] == bitone then xrstor_mxcsr(base);
-  if to_restore[1] == bitone then xrstor_xmm(base);
+  if rfbm[1] == bitone | rfbm[2] == bitone then xrstor_mxcsr(LegacyLinear(base));
+  if to_restore[1] == bitone then xrstor_xmm(LegacyLinear(base));
   if to_init[1] == bitone then xinit_xmm();
 
   if to_restore[2] == bitone then xrstor_avx(base);
@@ -761,12 +795,12 @@ function xrstor_standard(base, rfbm, xstate_bv, w) = {
 val xrstor_compacted : (qword, qword, qword, qword, bool) -> unit
 function xrstor_compacted(base, rfbm, xstate_bv, xcomp_bv, w) = {
   if rfbm[0] == bitone then {
-    if xstate_bv[0] == bitone then xrstor_x87(base, w, false)
+    if xstate_bv[0] == bitone then xrstor_x87(LegacyLinear(base), w, false)
     else xinit_x87()
   };
 
   if rfbm[1] == bitone then {
-    if xstate_bv[1] == bitone then xrstor_sse(base)
+    if xstate_bv[1] == bitone then xrstor_sse(LegacyLinear(base))
     else xinit_sse()
   };
 
@@ -819,7 +853,7 @@ function exec_xrstor(base, mask, w) = {
       if read_mem(64, base + 528 + 8 * i) != zeros() then raise_GP0()
     };
     // The compacted form loads MXCSR with the SSE component.
-    if rfbm[1] == bitone & xstate_bv[1] == bitone then check_image_mxcsr(base);
+    if rfbm[1] == bitone & xstate_bv[1] == bitone then check_image_mxcsr(LegacyLinear(base));
     xrstor_check_xfd(rfbm, xstate_bv);
     xrstor_compacted(base, rfbm, xstate_bv, xcomp_bv, w)
   } else {
@@ -827,7 +861,7 @@ function exec_xrstor(base, mask, w) = {
     if (xstate_bv & ~(XCR0)) != zeros() then raise_GP0();
     if xcomp_bv != zeros() then raise_GP0();
     // The standard form loads MXCSR for RFBM[1] or RFBM[2] (xrstor_standard).
-    if rfbm[1] == bitone | rfbm[2] == bitone then check_image_mxcsr(base);
+    if rfbm[1] == bitone | rfbm[2] == bitone then check_image_mxcsr(LegacyLinear(base));
     xrstor_check_xfd(rfbm, xstate_bv);
     xrstor_standard(base, rfbm, xstate_bv, w)
   }
@@ -854,7 +888,7 @@ function exec_xrstors(base, mask, w) = {
   foreach (i from 0 to 5) {
     if read_mem(64, base + 528 + 8 * i) != zeros() then raise_GP0()
   };
-  if rfbm[1] == bitone & xstate_bv[1] == bitone then check_image_mxcsr(base);
+  if rfbm[1] == bitone & xstate_bv[1] == bitone then check_image_mxcsr(LegacyLinear(base));
   xrstor_check_xfd(rfbm, xstate_bv);
   xrstor_compacted(base, rfbm, xstate_bv, xcomp_bv, w)
 }
