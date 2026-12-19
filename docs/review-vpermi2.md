@@ -90,3 +90,14 @@ The model-only 16-bit suite also passed 768 cases. Protected-mode
 tests include the final legal and first excessive segment offsets.
 VM86 requires #UD. Real mode, independent CPUID feature toggles,
 CPL3 alignment checks and AVX10.1 hardware remain untested.
+
+The [SMT checks](../proofs/check-permute-expand.py) compare the two
+lookups and blend for one symbolic index with a single lookup in
+the concatenated tables. Sail 0.20.1 narrows the dividend of a
+qword remainder to signed 64 bits in SMT. The check removes bit 63
+before taking the remainder because it is a multiple of every
+possible modulus. The hardware tests keep that bit set. Z3 proved
+all 12 combinations of vector and element width and the expansion
+index calculation for every position in a 64-bit mask. The latter
+uses an independent sum of the selected lower bits. These checks
+start after operand decoding and exclude memory accesses.
