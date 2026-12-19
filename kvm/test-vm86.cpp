@@ -3266,6 +3266,30 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       load("vlddqu ymm", {0xc5, 0xff, 0xf0, 5}, false, 32);
     }
 
+    // VEX and EVEX gathers require VSIB. In protected
+    // mode, 67h makes EDI + vector[2] available. The two fills select
+    // no elements or all elements with index -1 (DS:0400). VM86 and
+    // the default 16-bit address size each independently forbid VSIB.
+    for (bool evex : {false, true}) {
+      for (int ll = 0; ll <= (evex ? 2 : 1); ++ll) {
+        if (evex ? !avx512 || (ll < 2 && !(ebx7 & bit_AVX512VL)) : !avx || !(ebx7 & bit_AVX2))
+          continue;
+        for (bool fp : {false, true}) for (bool qi : {false, true}) for (bool pd : {false, true}) {
+          auto name = std::format("vsib gather {}{}{} {}.{}", fp ? "VGATHER" : "VPGATHER",
+                                  qi ? 'Q' : 'D', fp ? (pd ? "PD" : "PS") : (pd ? "Q" : "D"),
+                                  evex ? "EVEX" : "VEX", 128 << ll);
+          Bytes code = evex ? Bytes{0x62, 0xf2, u8(pd ? 0xfd : 0x7d), u8(9 | ll << 5)}
+                            : Bytes{0xc4, 0xe2, u8((pd ? 0xf1 : 0x71) | ll << 2)};
+          code.insert(code.end(), {u8(0x90 + 2 * fp + qi), 4, 0x17});
+          add(name + " a16", code, false, false, false);
+          ts.back().simd_reads = 0;
+          ts.back().vector = 6;
+          code.insert(code.begin(), 0x67);
+          add(name + " a32", code, false, false, true, {0x66, 0xbf, 1, 4, 0, 0});
+        }
+      }
+    }
+
     // SDM Vol. 2B pp. 4-72–98 and 4-108–119. Use DS:[DI] for
     // loads and SS:[DI] for stores (DS aliases the code segment).
     auto move = [&](std::string name, u8 pp, u8 op, u8 modrm, bool merge = false,
