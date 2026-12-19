@@ -255,8 +255,13 @@ Replacing the unprefixed instructions with ordinary MOV loads
 and stores kept the same addresses, widths and privilege.
 Both KVM guests raised #AC on all 56 unaligned cases within
 the segment, including 32 with an absent page. Sail's ordinary
-MOV still completed 24 and raised #PF on 32. The remaining 88
-comparisons agreed, including #GP at FFFFh for a word or dword.
+MOV originally completed 24 and raised #PF on 32. The remaining
+88 comparisons agreed, including #GP at FFFFh for a word or
+dword. The [scalar MOV fix](review-mov.md#scalar-alignment-checks)
+brought all 144 into agreement on both hosts. Repeating the
+string I/O comparisons still gave the same 128 differences at
+E0h and 68 at 80h.
+
 The string I/O fix uses this observed ordering. SDM Vol. 3A
 §7.9 excludes faults during execution from Table 7-2, and APM
 Vol. 2 Table 8-9 groups data #PF and #AC at priority 7. The

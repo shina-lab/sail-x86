@@ -80,8 +80,69 @@ CRC32 and F3 is invalid. Data MOV, MOVBE and both direct stores
 preserve flags. All instructions in this review reject LOCK.
 A valid memory transfer checks segment rights and limits or
 canonicality (#SS for SS, #GP otherwise) before paging. The
-access type determines the #PF write bit. CPL3 alignment checking
-remains a shared gap.
+access type determines the #PF write bit. The alignment checks
+below apply to scalar MOV and MOVBE. They leave the separate
+direct-store paths unchanged.
+
+## Scalar alignment checks
+
+The [INS and OUTS controls](review-io.md#separating-interception-from-alignment)
+exposed 56 missing #AC faults in 144 MOV comparisons per host.
+The ordinary memory helpers perform segmentation and paging
+without a natural-alignment check. SDM Vol. 2B pp. 4-30–31,
+4-45–46, 4-120–121 and 4-130–131 and APM Vol. 3 pp. 242,
+243–244 and 261–263 specify #AC for these scalar transfers.
+The [MOV helpers](../model/insn_modrm.sail) check the linear
+address against the memory width at CPL 3 with CR0.AM and
+RFLAGS.AC set. Register operands, byte transfers and implicit
+descriptor reads need no such check.
+
+Segmentation and canonicality precede #AC. Both CPUs raised
+#AC(0) before a data #PF for an unaligned word, dword or qword,
+even when the first byte was inaccessible. For a segment load,
+the two-byte selector read can raise #AC before the selector
+itself would raise #GP. The alignment unit stays two bytes on
+8Ch and 8Eh even with REX.W. A qword store with C7h checks
+eight bytes despite its four-byte immediate.
+
+A separate [monitor](../kvm/test-vm86.cpp) sweep used 16-bit
+protected and virtual-8086 code, both register fills and both
+AC settings with AM set. The segment base was 30000h with
+limit FFFFh and the page at 31000h missing. Offsets were 1,
+2, 4, FFFh, 1001h and FFFFh. Data transfers used byte, word
+and dword operands. The selector tests used both operand sizes
+and loaded 2Bh or FFFFh. MOVBE used words and dwords. MOVSX
+and MOVZX extended a word to a dword.
+
+| Group | Before, per host | After, per host |
+|---|---:|---:|
+| 88h–8Bh, A0h–A3h, C6h and C7h | 580/720 | 720/720 |
+| 8Ch and 8Eh | 216/288 | 288/288 |
+| MOVBE | 136/192 | 192/192 |
+| MOVSX and MOVZX | 72/96 | 96/96 |
+
+All 292 differences were #AC on KVM. Sail had completed 112
+transfers and raised 176 page faults and four selector faults.
+
+Native 64-bit probes used 21 encodings, two AC settings,
+offsets 0, 1, 2, 4, 8, 4092, 4094, 4095, 4096, 4097 and 4098
+with the second page protected, and 0100000000000001h.
+They exercised 89h, 8Bh, C7h and both MOVBE directions at all
+three widths, REX.W selector loads and stores, word MOVSX and
+MOVZX, and MOVSXD with REX.W or 66h. All 504 outcomes on each
+host matched the access widths. In particular, the [66 63
+difference](review-extend.md#movsx-movsxd-and-movzx) applies
+to #AC too. A word-aligned address ending in 2 gave #AC on
+Zen 4 and completed on Emerald Rapids.
+
+The [system regression](../system-emu/tests/test-basic.cpp)
+`mov_alignment` failed on the old model. After the fix both
+hosts passed 182/182 system basic tests and 990 focused KVM
+comparisons. These covered Move operands (394), Extend moves
+(320), baseline data movement (82), MOVBE (12), MOVSX/MOVSXD
+(18), moffs (34), segment register stores (76) and compatibility
+segment access (54). The [I/O control](review-io.md#separating-interception-from-alignment)
+passed all 144 MOV comparisons.
 
 ## Direct stores
 

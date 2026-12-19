@@ -132,5 +132,7 @@ all 256 immediates to scalar sums on 260 input pairs, including both
 maximum-contrast directions, the KVM patterns and 257 pseudorandom
 pairs. All 2,129,920 result words agreed on each CPU. These checks
 sample two CPU models. Unavailable feature profiles were inspected
-in Sail only. CPL3 #AC remains outside the model. No exhaustive proof
+in Sail only. [CPL 3 alignment checks](review-mov.md#scalar-alignment-checks)
+now cover MOVSX, MOVSXD and MOVZX at the source width. The other
+instructions here were outside those checks. No exhaustive proof
 of all products, byte patterns or competing faults is claimed.
