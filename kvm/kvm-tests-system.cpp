@@ -1266,6 +1266,22 @@ void add_system_tests(std::vector<TestCase> &tests) {
       sys(std::format("lock 0f {:02x}", op), {0xF0,0x0F,op}, {}, to_cpl3, 6);
     sys("lock swapgs", {0xF0,0x0F,0x01,0xF8}, {}, {}, 6);
 
+    // Install a nonflat SS before SYSRETD. AMD retains its base
+    // and B bit. Intel installs a flat stack. With ESP = ESI =
+    // CODE_ADDR, AMD reads the data pattern and Intel the code bytes.
+    for (bool pop : {false, true}) {
+      u64 base = pop ? DATA_ADDR : DATA_ADDR - CODE_ADDR;
+      u64 desc = 0x008F93000000FFFFULL | (base << 16) | (pop ? 0 : 1ULL << 54);
+      std::vector<u8> code = {0x48,0x89,0x17, 0x8E,0xD0, 0x0F,0x07, 0x90};
+      if (pop) code.push_back(0x5B); // pop ebx with incoming SS.B = 0
+      else code.insert(code.end(), {0x36,0x8B,0x1E}); // mov ebx,ss:[esi]
+      code.insert(code.end(), ud2.begin(), ud2.end());
+      sys(pop ? "sysretd stack width" : "sysretd stack base", code,
+          {.rax = 0x10, .rcx = TARGET, .rdx = desc, .rsi = CODE_ADDR,
+           .rdi = GDT_ADDR + 16, .rsp = CODE_ADDR, .r11 = 0x202}, to_cpl3, 6);
+      tests.back().init_data = {1,2,3,4};
+    }
+
     // Give GS and KERNEL_GS_BASE distinct bases. Read the swapped
     // MSR and access the same GS offset before and after restoring GS.
     sys("swapgs twice with GS loads and kernel base readback",
