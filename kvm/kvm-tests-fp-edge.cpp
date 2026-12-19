@@ -101,8 +101,107 @@ static void add_dot_product_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SSE3 horizontal operations reduce adjacent pairs in each 128-bit
+// lane. Put the exceptional pair at the very end of the second source.
+static void add_horizontal_fp_tests(std::vector<TestCase> &tests) {
+  for (bool dbl : {false, true}) for (bool sub : {false, true}) {
+    u8 op = sub ? 0x7D : 0x7C;
+    u64 sign = 1ULL << (dbl ? 63 : 31);
+    u64 inf = dbl ? 0x7FF0000000000000ULL : 0x7F800000;
+    u64 quiet = 1ULL << (dbl ? 51 : 22);
+    u64 one = dbl ? 0x3FF0000000000000ULL : 0x3F800000;
+    u64 tiny = quiet << 1; // smallest positive normal
+    auto put = [&](ZmmVal &x, int i, u64 value) {
+      if (dbl) x.set<u64>(i, value);
+      else x.set<u32>(i, value);
+    };
+    auto form = [&](bool legacy, int bytes, std::vector<u8> code) {
+      for (bool compat : {false, true}) {
+        auto name = std::format("{} {}.{} h{}p{} ", compat ? 32 : 64, legacy ? "legacy" : "VEX",
+                                bytes * 8, sub ? "sub" : "add", dbl ? "d" : "s");
+        int lanes = bytes / (dbl ? 8 : 4);
+        int src = legacy ? 0 : 1;
+        TestCase base{name, "Horizontal FP", code};
+        base.compat_mode = compat;
+        TestCase reg = base;
+        for (int i = 0; i < lanes; ++i) {
+          // Different exponents distinguish every input and lane.
+          put(base.initial.xmm[src], i, one + tiny * i);
+          put(reg.initial.xmm[2], i, one + tiny * (i + lanes));
+        }
+        reg.initial.xmm[src] = base.initial.xmm[src];
+        auto check = [&](TestCase tc, std::string label, int fault = -1) {
+          tc.name += label;
+          tc.expect_fault = fault >= 0;
+          tc.expected_vector = fault;
+          tests.push_back(std::move(tc));
+        };
+        check(reg, "register");
+        TestCase alias = legacy ? base : reg;
+        alias.code.back() = legacy ? 0xC0 : 0xD2;
+        check(alias, "overwrite r/m");
+
+        // Exercise competing payloads in both inputs. SDM Figures
+        // 3-12 through 3-15 show the low addend first.
+        TestCase nan = reg;
+        put(nan.initial.xmm[src], 0, inf | quiet | 1);
+        put(nan.initial.xmm[src], 1, sign | inf | quiet | 2);
+        put(nan.initial.xmm[2], lanes - 2, inf | 3);
+        put(nan.initial.xmm[2], lanes - 1, sign | inf | quiet | 4);
+        check(nan, "NaN payloads");
+        nan.initial.mxcsr = 0x1F01; // invalid unmasked, IE already set
+        check(nan, "SNaN", 19);
+        auto pair = [&](u64 a, u64 b, u32 csr, std::string label, int fault = -1) {
+          TestCase tc = reg;
+          put(tc.initial.xmm[2], lanes - 2, a);
+          put(tc.initial.xmm[2], lanes - 1, b ^ (sub ? sign : 0));
+          tc.initial.mxcsr = csr;
+          check(tc, label, fault);
+        };
+        pair(inf, sign | inf, 0x1F00, "opposite infinities", 19);
+        pair(inf - 1, inf - 1, 0x1B80, "overflow", 19);
+        pair(tiny + 1, sign | tiny, 0x1780, "exact tiny result", 19);
+        pair(tiny + 1, sign | tiny, 0x9F80, "flush tiny result");
+        pair(1, sign, 0x1E80, "denormal", 19);
+        pair(1, sign, 0x1EC0, "signed zero with DAZ");
+        pair(one, tiny, 0x0F80, "inexact", 19);
+        for (int rc = 0; rc < 4; ++rc)
+          pair(one, tiny, 0x1F80 | rc << 13, std::format("rounding={}", rc));
+
+        base.code.back() = 7; // [RDI] or [EDI]
+        base.initial.rdi = DATA_ADDR;
+        base.enable_paging = true;
+        base.init_data.resize(bytes + 1);
+        memcpy(base.init_data.data(), reg.initial.xmm[2].q, bytes);
+        check(base, "memory");
+        ++base.initial.rdi;
+        check(base, "misaligned", legacy ? 13 : -1);
+        if (legacy && (host_mxcsr_mask() & (1u << 17))) {
+          TestCase mm = base;
+          mm.initial.mxcsr |= 1u << 17;
+          check(mm, "misaligned with MXCSR.MM");
+        }
+        base.init_data.clear();
+        base.initial.rdi = GUEST_MEM_SIZE - bytes;
+        check(base, "page end");
+        base.initial.rdi += legacy ? bytes : 1;
+        base.initial.mxcsr = 0x1F00;
+        put(base.initial.xmm[src], 0, inf | 1);
+        check(base, "page fault before invalid", 14);
+      }
+    };
+    if (host_has(feature::SSE3))
+      form(true, 16, {u8(dbl ? 0x66 : 0xF2), 0x0F, op, 0xC2});
+    if (host_has(feature::AVX)) for (bool wide : {false, true}) {
+      Vex v{.pp = dbl ? 1 : 3, .W = true, .L = wide, .vvvv = 1, .rm = 2, .opcode = op};
+      form(false, wide ? 32 : 16, v.encode_rr());
+    }
+  }
+}
+
 void add_fp_edge_tests(std::vector<TestCase> &tests) {
   add_dot_product_tests(tests);
+  add_horizontal_fp_tests(tests);
   std::string cat;
 
   auto add_xmm = [&](const std::string &name, std::vector<u8> code, ArchState init,
