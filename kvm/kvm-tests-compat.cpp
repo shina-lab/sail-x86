@@ -1185,7 +1185,7 @@ void add_compat_tests(std::vector<TestCase> &tests) {
 
   // =====================================================================
   // BCD Instructions (DAA, DAS, AAA, AAS, AAM, AAD)
-  // These are invalid in 64-bit mode; must run in compat mode.
+  // Only compatibility mode can execute these in the long-mode guest.
   // OF is undefined for DAA/DAS; OF/SF/ZF/PF are undefined for AAA/AAS.
   // =====================================================================
   cat = "BCD";
@@ -1298,6 +1298,20 @@ void add_compat_tests(std::vector<TestCase> &tests) {
       add("das 05 AF=1 -> FF CF=1", {0x2F}, s, FL_DAA_DAS);
     }
 
+    // Sweep both inputs to the adjustment decision. The correction is
+    // on AX, so AAA at AL >= FAh and AAS at AL < 6 with AF set change
+    // AH by two. Choose AH so these cases wrap at the word boundary.
+    for (unsigned al = 0; al < 256; al++) {
+      for (u64 af : {u64(0), FL_AF}) {
+        ArchState s;
+        s.rflags = initial_flags(FL_AF, af);
+        s.rax = (s.rax & ~0xffffULL) | 0xfe00 | al;
+        add(std::format("aaa AX={:#06x} AF={}", 0xfe00 | al, !!af), {0x37}, s, FL_AAA_AAS);
+        s.rax = (s.rax & ~0xffffULL) | 0x0100 | al;
+        add(std::format("aas AX={:#06x} AF={}", 0x0100 | al, !!af), {0x3F}, s, FL_AAA_AAS);
+      }
+    }
+
     // --- AAA (opcode 0x37) ---
     // AX=0x0109: low nibble 9 <= 9, AF=0 -> no adjust, AL=09&0F=09
     {
@@ -1349,6 +1363,21 @@ void add_compat_tests(std::vector<TestCase> &tests) {
       s.rax = 0x0100;
       s.rflags = initial_flags(FL_AF, FL_AF);
       add("aas AX=0100 AF=1 -> AX=FF0A", {0x3F}, s, FL_AAA_AAS);
+    }
+
+    // With AX=01FFh, AAD produces every possible AL, including FFh
+    // for base zero and 00h on wraparound. AAM ignores the old AH.
+    // FEh / 1 gives a nonzero AH and zero AL, while FEh / FFh leaves
+    // the sign bit set in AL. Only AL determines SF, ZF and PF.
+    for (unsigned base = 0; base < 256; base++) {
+      ArchState aad;
+      aad.rax = (aad.rax & ~0xffffULL) | 0x01ff;
+      add(std::format("aad {:#04x} AX=01ff", base), {0xD5, u8(base)}, aad, FL_AAM_AAD);
+      if (base != 0) {
+        ArchState aam;
+        aam.rax = (aam.rax & ~0xffULL) | 0xfe;
+        add(std::format("aam {:#04x} AL=fe", base), {0xD4, u8(base)}, aam, FL_AAM_AAD);
+      }
     }
 
     // --- AAM (opcode 0xD4 imm8) ---
@@ -1431,6 +1460,28 @@ void add_compat_tests(std::vector<TestCase> &tests) {
       s.rflags = initial_flags();
       add("aad 0A AX=FF01 -> AL=F7h", {0xD5, 0x0A}, s, FL_AAM_AAD);
     }
+
+    // Neither size override changes the implicit registers or the imm8.
+    ArchState digits = {.rax = 0x123405f9, .rflags = initial_flags(FL_AF, FL_AF)};
+    add("66 67 aaa", {0x66, 0x67, 0x37}, digits, FL_AAA_AAS);
+    add("66 67 aas", {0x66, 0x67, 0x3F}, digits, FL_AAA_AAS);
+    add("66 67 aad", {0x66, 0x67, 0xD5, 0x0A}, {.rax = 0x12340509}, FL_AAM_AAD);
+    add("66 67 aam", {0x66, 0x67, 0xD4, 0x0A}, {.rax = 0x12340509}, FL_AAM_AAD);
+
+    // Both 64-bit mode and LOCK in compatibility mode cause #UD,
+    // even for AAM 0. Compare all flags on the fault paths.
+    auto invalid = [&](std::string name, std::vector<u8> code) {
+      tests.push_back({.name = name + " in 64-bit mode", .category = cat, .code = code,
+                       .expect_fault = true, .expected_vector = 6});
+      code.insert(code.begin(), 0xF0);
+      tests.push_back({.name = "lock " + name, .category = cat, .code = code,
+                       .expect_fault = true, .expected_vector = 6, .compat_mode = true});
+    };
+    invalid("aaa", {0x37});
+    invalid("aas", {0x3F});
+    invalid("aad 0A", {0xD5, 0x0A});
+    invalid("aam 0A", {0xD4, 0x0A});
+    invalid("aam 00", {0xD4, 0x00});
   }
 
   // =====================================================================
