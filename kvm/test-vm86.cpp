@@ -9,6 +9,7 @@
 #include "shuffle-forms.h"
 #include "packed-arithmetic.h"
 #include "ne-convert.h"
+#include "fma3-forms.h"
 #include "packed-conversions.h"
 #include "vector-moves.h"
 #include "packed-select.h"
@@ -3377,6 +3378,29 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         }
       }
     }
+    fma3_forms(avx && (ecx1 & bit_FMA), avx512, ebx7 & bit_AVX512VL, [&](Fma3Form f) {
+      // Destination = register 0, vvvv = register 1, r/m = register 2 or [DI].
+      u8 p = f.w ? 0xf1 : 0x71;
+      Bytes code = f.evex ? Bytes{0x62,0xf2,u8(p | 4),u8(8 | (f.ll << 5)),f.opcode,0xc2}
+                          : Bytes{0xc4,0xe2,u8(p | (f.ll << 2)),f.opcode,0xc2};
+      std::string tag = "FMA3 " + f.name;
+      add(tag + " reg", code, false, true, false);
+      if (!vm86) ts.back().simd_reads |= 1;
+      code.back() = 5;
+      for (bool b : {false, true}) {
+        if (b && (!f.evex || f.scalar)) continue;
+        if (b) code[3] |= 0x10;
+        for (bool over : {false, true}) {
+          int pos = 0x10000 - (b ? f.elem() : f.bytes()) + over;
+          add(tag + (b ? " broadcast" : " memory") + (over ? " over limit" : " at limit"),
+              code, false, true, true, {0xbf,u8(pos),0xff}, pos);
+          if (!vm86) {
+            ts.back().simd_reads |= 1;
+            if (over) ts.back().vector = 13;
+          }
+        }
+      }
+    });
 
     // VL names the wider operand. Even with CS.D=0, an EVEX.128
     // widening conversion takes two singles from the last eight bytes.
