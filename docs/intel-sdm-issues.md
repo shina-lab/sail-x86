@@ -1982,6 +1982,130 @@ whereas the description and APM Vol. 3 p. 424 specify ECX. The
 treatment of RCX[63:32] on Intel remains unverified. The KVM guests
 do not expose MONITOR.
 
+<a name="sdm-122"></a>
+
+## LAR gives a dword destination for REX.W
+
+[Vol. 2A, p. 3-533](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=651)
+lists r32 in the REX.W row. The description specifies a 64-bit
+operand and zero-extension of the 32-bit result. The two widths give
+identical register contents. [The operation on p. 3-534](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=652)
+also omits the null-selector test and leaves the scope of the
+conforming-code exception ambiguous. Both hosts accept a conforming
+code segment even when RPL alone exceeds DPL.
+
+**Suggested correction.** Use r64 for the REX.W destination. Reject
+a null selector before looking up an entry. Apply both privilege
+comparisons only to segments other than conforming code.
+
+<a name="sdm-123"></a>
+
+## The LxS operation masks the selector and its exception list requires both privilege violations
+
+[Vol. 2A, p. 3-542](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=660)
+ANDs the incoming selector with RPL in the protected and compatibility
+mode path for DS, ES, FS and GS. This loses the selector index. The
+same page and [p. 3-543](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=661)
+require *both* RPL and CPL to exceed DPL for one #GP(selector) case.
+The [operation on p. 3-541](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=659)
+uses OR. At CPL 0 with selector 13h pointing to a DPL 0 data segment,
+LFS and LGS raise #GP(10h) on both hosts in compatibility and 64-bit
+modes. With selector 10h the visible selector reads back as 10h.
+
+**Suggested correction.** Retain the full selector. For data and
+nonconforming code, either privilege violation is sufficient.
+
+<a name="sdm-124"></a>
+
+## LGDT and LIDT can fault on the base stored in memory
+
+[Vol. 2A, p. 3-555](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=673)
+lists a noncanonical memory address under #GP(0). There are two
+independent addresses. With a canonical, mapped ten-byte operand,
+both hosts raise #GP(0) when its base field is 0100000000000000h.
+They accept 0001000000000000h with CR4.LA57 clear on these 57-bit
+processors. APM Vol. 3 pp. 414 and 416 explicitly mention the new
+table base.
+
+**Suggested correction.** Distinguish the source address from the
+loaded base, and specify the linear width used to check each one.
+
+<a name="sdm-125"></a>
+
+## LKGS omits the absent descriptor exception from its list
+
+[Vol. 2A, p. 3-556](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=674)
+raises #NP(selector) when a valid descriptor has P clear. The
+[64-bit exception list on p. 3-557](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=675)
+omits that vector. This is an internal discrepancy. Neither KVM
+guest advertises LKGS.
+
+**Suggested correction.** Include #NP(selector) in the 64-bit list.
+
+<a name="sdm-126"></a>
+
+## LLDT has two more checks on the upper half of an LDT descriptor
+
+[Vol. 2A, pp. 3-558–559](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=676)
+describes a 16-byte descriptor in 64-bit mode. Its operation and
+exception list leave the checks on the upper eight bytes implicit.
+With a present type 2 descriptor at 18h, setting bit 8 of the last
+dword or supplying a base of 0100000000000000h independently causes
+#GP(18h) on each host. The operand was a register. APM Vol. 3 p. 418
+lists both checks.
+
+**Suggested correction.** Include the nonzero upper type and
+noncanonical new LDT base among the causes of #GP(selector).
+
+<a name="sdm-127"></a>
+
+## The LMSW assignment could clear PE
+
+[Vol. 2A, p. 3-560](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=678)
+copies all four low source bits into CR0 in the operation. The text
+on the same page forbids clearing PE. On both hosts, LMSW with a
+zero source followed by SMSW leaves PE set and clears MP, EM and TS.
+
+**Suggested correction.** Assign bits 3 through 1 from the source,
+and use the OR of old PE and source bit 0 for new PE.
+
+<a name="sdm-128"></a>
+
+## LSL omits the successful flag update and skips the write for page granularity
+
+[Vol. 2A, p. 3-573](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=691)
+requires a byte limit even for page-granular segments. In the
+[operation on p. 3-574](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=692),
+the destination assignments occur under ELSE following the
+granularity test. ZF is never set on success. An out-of-bounds
+selector still reaches the descriptor read. Also, the REX.W row
+labels compatibility and legacy mode valid.
+
+The IA-32e footnote to Table 3-59 describes 16-byte TSS and LDT
+descriptors. In compatibility mode the Xeon accepts the last eight
+bytes of the GDT as a complete entry and ignores the upper type.
+The Threadripper requires space for all 16 bytes but also ignores
+the upper type. In 64-bit mode both enforce the full check.
+
+**Suggested correction.** Stop on null or out-of-bounds selectors.
+Compute the byte limit first, then write it at the selected width
+and set ZF. Restrict REX.W to 64-bit mode. Clarify the compatibility
+mode scope of the footnote.
+
+<a name="sdm-129"></a>
+
+## LTR can fault on the new TSS base
+
+[Vol. 2A, p. 3-577](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=695)
+mentions a noncanonical memory address and the descriptor's upper
+type. With a register operand selecting a present available TSS at
+18h and a zero upper type, a base of 0100000000000000h raises
+#GP(18h) on both hosts in 64-bit mode. APM Vol. 3 p. 423 explicitly
+lists the noncanonical new TSS base.
+
+**Suggested correction.** Add this case to #GP(selector) before
+the busy-bit update.
+
 <a name="sdm-130"></a>
 
 ## MASKMOVQ stores its last byte at offset 7
@@ -2401,6 +2525,98 @@ order. Both the product and the copied elements select XMM17.
 **Suggested correction.** Specify VEX.vvvv for VEX and EVEX.vvvv
 with EVEX.V′ for EVEX.
 
+<a name="sdm-165"></a>
+
+## Which MWAIT extension bits does 64-bit mode check?
+
+The [description](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=162)
+and [Table 4-10](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=163)
+describe extensions in ECX. The 64-bit exception list on
+[p. 4-157](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=165)
+also makes RCX[63:32] nonzero a #GP condition. AMD explicitly gives
+the operand a width of 32 bits (APM Vol. 3 p. 430).
+
+**Question for Intel.** Does RCX = 1_00000000h fault with MWAIT
+enabled and CPL = 0? If so, please state the high-half restriction
+alongside the table. The [KVM probe](review-out.md#mwait) uses
+guests without MWAIT and cannot settle this question.
+
+<a name="sdm-166"></a>
+
+## NEG and NOT use REX.B to extend the register operand
+
+The [NEG](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=166)
+and [NOT](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=169)
+descriptions name REX.R. ModR/M.reg is fixed at /3 or /2. The
+operand uses ModR/M.r/m. In both KVM guests, prefix 41h selected
+R9D and 44h selected ECX for both F7 D9 and F7 D1. The same holds
+for Group 1 OR, 83 C9 80. REX.R does extend the separate register
+operand in 08–0B.
+
+**Suggested correction.** Name REX.B in the two Group 3 entries
+and distinguish the fields in the
+[OR description](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=171).
+
+<a name="sdm-167"></a>
+
+## Multi-byte NOP checks the base family field
+
+The [NOP description and Table 4-12](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=168)
+identify a model encoding in bytes 11 through 8 of CPUID.01H:EAX.
+The four-bit values 6h and Fh refer to the base family field,
+EAX bits 11 through 8. The NP notation on both forms also appears
+to exclude 66h under Vol. 2A §3.1.1.1, yet the table recommends
+it for the 2-, 6- and 9-byte sequences.
+
+**Suggested correction.** Use Family ID and bits 11 through 8.
+Clarify that 66h is allowed on both forms.
+
+<a name="sdm-168"></a>
+
+## OUT with a byte transfer can use a port above FFh
+
+The [OUT description](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=179)
+has the same [ambiguity as IN](#sdm-105). The upper eight address
+bits are zero with an immediate regardless of the width of the
+data. Opcode EE wrote a byte to FF80h in both KVM guests, while
+E6 FF, 66 E7 FF and E7 FF all wrote to 00FFh.
+
+<a name="sdm-169"></a>
+
+## OUTS transfers a block to the port and updates the source index
+
+[Vol. 2B p. 4-173](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=181)
+describes REP OUTS as block input and names only ECX. The
+[64-bit index updates](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=182)
+on pp. 4-174–175 repeat RSI before addition and insert an OR
+before subtraction for each of the three element sizes.
+
+**Suggested correction.** Describe block output with CX, ECX or
+RCX selected by address size, as on
+[p. 4-563](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=571).
+At 64-bit address size use RSI := RSI + size for DF clear and
+RSI := RSI − size for DF set.
+
+<a name="sdm-170"></a>
+
+## OUTS can raise #SS in protected and virtual-8086 modes
+
+The [protected-mode list](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=183)
+on p. 4-175 omits an SS limit fault. The
+[virtual-8086 list](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=184)
+also omits other source-segment limit faults. Real mode lists
+both. APM Vol. 3 p. 279 lists both faults in all three modes.
+
+With CS.D clear, SI = FFFFh, a 64 KiB segment and a permitted
+port, 6F delivered #GP(0) and 36 6F delivered #SS(0) in protected
+and virtual-8086 mode in both KVM guests. The [64-bit KVM
+difference](review-out.md#ss-override-in-64-bit-mode) involves
+a different rule and a noncanonical address.
+
+**Suggested correction.** Add #SS(0) for an SS limit violation to
+the protected and virtual-8086 lists and a #GP(0) for other source
+segment limit violations to the virtual-8086 list.
+
 <a name="sdm-171"></a>
 
 ## MOV to CR3 retains ignored bits and MOV to CR4 checks reserved bits
@@ -2420,6 +2636,371 @@ omits this condition, although the protected and 64-bit lists include
 it. Setting bit 15 in the guest's CR4 gives #GP(0) on both hosts in
 both tested modes. The [System CR tests](../kvm/kvm-tests-system.cpp)
 cover both questions.
+
+<a name="sdm-172"></a>
+
+## VORPD describes a dword broadcast for qword elements
+
+The description on [Vol. 2B, p. 4-165](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=173)
+gives a 32-bit memory source for EVEX broadcast. The table on the
+same page gives m64bcst at all three vector lengths. The operation on
+p. 4-166 uses bits 63:0. AMD APM Vol. 4 pp. 368–369 agrees with the
+table. Both KVM hosts completed an active VORPD broadcast with eight
+mapped bytes and raised #PF with seven. For VORPS the boundary was
+four bytes.
+
+<a name="sdm-173"></a>
+
+## The PABS and PACKSS operations omit some MMX forms
+
+[Vol. 2B, pp. 4-179–181](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=187)
+give the MMX operation for PABSB. PABSW and PABSD start at 128 bits
+despite the MMX entries on p. 4-177. The [PACKSSWB and PACKSSDW
+operations](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=193)
+also start at 128 bits. Page 4-183 lists MMX forms for both, and
+Figure 4-6 illustrates MMX PACKSSDW. Both hosts took four word or
+two doubleword absolute values per MMX register. The packs filled
+the low 32 bits from the old destination and the high 32 bits from
+the second input after signed saturation.
+
+<a name="sdm-174"></a>
+
+## EVEX VPACKUSDW reads an undefined temporary for masking
+
+[Vol. 2B, pp. 4-193–195](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=201)
+assign the saturated words directly to DEST. The final mask loop reads
+TMP_DEST, which the operation never initializes. An early write to
+DEST would also lose the old values required for merging. Each word
+should go to TMP_DEST first, as for VPACKSSDW on pp. 4-189–190.
+The [description on p. 4-191](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=199)
+names only ZMM as the destination, though the table also gives XMM
+and YMM. The two hosts agreed on merging, zeroing and clearing bits
+above VL at all three widths.
+
+<a name="sdm-175"></a>
+
+## VPACKUSDW has overlapping and reversed bit ranges in its upper lanes
+
+The 512-bit case on [Vol. 2B, pp. 4-194–195](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=202)
+has several indexing errors. Numbering from zero, word 20 should
+occupy bits 335:320 and take its in-range value from TMP at the same
+offset. The printed range 335:304 also covers word 19 and the
+in-range branch reads word 4. For word 22, the low half of the
+second source's doubleword 10 is 335:320, printed as 315:320.
+Words 29–31 should use 479:464, 495:480 and 511:496. The printed
+ranges have widths 12, 16 and 20. With distinct in-range inputs,
+both hosts produced four independent 128-bit lanes, each containing
+four words from the first source followed by four from the second.
+
+<a name="sdm-176"></a>
+
+## VPADDD and PADDSW give inconsistent repetition bounds
+
+[Vol. 2B, p. 4-205](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=213)
+names the second and seventh doublewords between the explicitly
+written first and eighth sums of VEX.256 VPADDD. All six intermediate
+sums are required. The [MMX PADDSW operation on p. 4-210](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=218)
+also names the second and seventh words. Its four-word result has
+only two intermediate words, the second and third. Both hosts added
+all elements in each form.
+
+<a name="sdm-177"></a>
+
+## Four VEX.128 saturating adds say to subtract the middle elements
+
+The repetition comments for [VPADDSB and VPADDSW](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=217)
+on pp. 4-209–210 and [VPADDUSB and VPADDUSW](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=221)
+on pp. 4-213–214 specify subtraction for the intermediate elements.
+The explicit sums at either end, the descriptions and the EVEX loops
+agree with the two KVM hosts. Every element uses addition with the
+specified signed or unsigned saturation.
+
+<a name="sdm-178"></a>
+
+## The 128-bit saturating byte additions skip a byte and reverse a slice
+
+[Vol. 2B, p. 4-209](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=217)
+and [p. 4-213](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=221)
+end the repetition at the fourteenth byte in both the legacy and
+VEX.128 forms of PADDSB and PADDUSB. The next explicit sum is the
+sixteenth. The repetitions should include the fifteenth byte. The
+last sum uses the reversed range 111:120 for the first input in
+legacy PADDSB, VEX.128 VPADDSB and VEX.128 VPADDUSB. That input
+should use bits 127:120, matching the second input. Both hosts
+performed all sixteen additions.
+
+<a name="sdm-186"></a>
+
+## PCMPESTRM and PCMPISTRM expand each bit to the source element width
+
+[Vol. 2B, Table 4-6, p. 4-3](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=5)
+says the expanded mask width depends on `imm8[1]`.
+[Table 4-1](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=3)
+assigns signedness to bit 1 and element width to bit 0.
+
+Fill the first operand with 11h and use three low bytes of 11h followed
+by thirteen of 22h in the second. Set both explicit lengths to nine.
+On the Xeon and Ryzen, both instructions and their VEX forms gave
+XMM0 = FFFFh for 41h (one matching word) and XMM0 = FFFFFFh for 42h
+(three matching bytes).
+
+**Suggested correction.** Change the bit reference in the byte/word
+mask row to `imm8[0]`.
+
+<a name="sdm-187"></a>
+
+## PCMPESTRI and PCMPESTRM select the length limit with bit 0
+
+The length saturation paragraphs for
+[PCMPESTRI, p. 4-254](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=262)
+and [PCMPESTRM, p. 4-256](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=264)
+refer to `imm8[bit3]`. That bit is part of the aggregation mode in
+[Table 4-2](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=4).
+With EAX = EDX = 9 on both hosts, SF and ZF were both set for 00h and
+08h, and both clear for 01h and 09h, with either legacy or VEX encoding.
+
+**Suggested correction.** Use `imm8[0]` to select a limit of 16 bytes
+or 8 words, as in Table 4-1.
+
+<a name="sdm-188"></a>
+
+## PCMPESTRI and PCMPESTRM flag descriptions omit the wide lengths
+
+The SF and ZF definitions on
+[pp. 4-254](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=262)
+and [4-256](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=264)
+name only EAX and EDX. The effective operand size tables on pp. 4-254
+and [4-257](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=265)
+already give RAX and RDX for REX.W. The same choice governs the flags.
+
+With RAX = RDX = 100000000h and imm8 = 0, both CPUs set SF and ZF
+with W=0 and cleared both with W=1 in 64-bit code. REX.W and VEX.W
+gave the same result. The [earlier model fix](#reviewed-and-set-aside)
+addressed truncation before taking the magnitude.
+
+**Suggested correction.** Refer to Length 1 and Length 2 from the
+tables in the flag definitions. Label the 64-bit length rows for both
+REX.W and VEX.W.
+
+<a name="sdm-189"></a>
+
+## EVEX.512 VPCMPGTD writes sixteen mask bits
+
+The operation on
+[Vol. 2B, p. 4-262](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=270)
+uses `(KL, VL) = (4, 128), (8, 256), (8, 512)`. The last pair would
+discard comparisons 8–15. On both hosts, `62 F1 75 48 66 C2` compared
+ZMM1 with ZMM2 and wrote AAAAh to K0. ZMM1 alternated INT32_MIN and
+INT32_MAX, starting with INT32_MIN. ZMM2 matched every fourth element
+starting at index zero and held the bitwise complement elsewhere.
+
+**Suggested correction.** Use `(16, 512)` for the last pair, consistent
+with the 16-bit mask intrinsic on p. 4-263.
+
+<a name="sdm-190"></a>
+
+## PCMPGTD intrinsic label
+
+[Vol. 2B, p. 4-263](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=271)
+labels `_mm_cmpgt_epi32` as `(V)DCMPGTD`. The opcode table on p. 4-258
+and GCC output with `-msse2` and `-mavx` both identify PCMPGTD and
+VPCMPGTD.
+
+**Suggested correction.** Use `(V)PCMPGTD`.
+
+<a name="sdm-191"></a>
+
+## VPCMPGTD and VPCMPGTQ broadcast different element sizes
+
+The last paragraph of
+[PCMPGTQ, p. 4-264](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=272)
+names VPCMPGTD/Q together for a 64-bit memory broadcast.
+[Page 4-260](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=268)
+specifies a 32-bit broadcast for VPCMPGTD. In KVM on both hosts, the
+last four mapped bytes sufficed for VPCMPGTD and the last eight for
+VPCMPGTQ. Moving the source forward by one byte in each case gave
+#PF at all three vector lengths.
+
+**Suggested correction.** Restrict the paragraph on p. 4-264 to VPCMPGTQ.
+
+<a name="sdm-198"></a>
+
+## Six AVX2 horizontal operations allow VEX.L=1
+
+The Other Exceptions lists for
+[PHADDSW](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=301),
+[PHADDW/PHADDD](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=305),
+[PHSUBSW](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=309)
+and [PHSUBW/PHSUBD](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=312)
+give #UD for VEX.L=1. Their own opcode tables and APM Vol. 4
+pp. 487–494 and 497–504 include the AVX2 forms. On both CPUs
+`C4 E2 F5 op C2` executes with op = 01, 02, 03, 05, 06 and 07.
+The m256 forms also complete with 32 bytes left on the mapped
+page and fault with just 31.
+
+**Suggested correction.** Remove the unconditional length restriction
+from these four entries. Keep it for VPHMINPOSUW on p. 4-299.
+
+<a name="sdm-199"></a>
+
+## VPHADDSW and VPHADDW pair the wrong source words
+
+The VEX.256 operations on
+[Vol. 2B p. 4-293](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=301)
+and [p. 4-296](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=304)
+start the upper half of SRC2 at word 7. This crosses the 128-bit
+boundary. VPHADDSW also uses two 32-bit slices for result word 14.
+With SRC2 words 100 through 115, both instructions on both CPUs
+return 217, 221, 225 and 229 in words 12 through 15, as in APM
+Vol. 4 pp. 489 and 492.
+
+**Suggested correction.** Pair SRC2 words (8,9), (10,11), (12,13)
+and (14,15) in order. Apply signed word saturation for VPHADDSW.
+
+<a name="sdm-200"></a>
+
+## Two VPHADDD sums share the wrong label
+
+[Figure 4-10 on p. 4-295](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=303)
+labels three intermediate sums S3. For X = 0 through 7 and
+Y = 100 through 107, both processors returned 1, 5, 201, 205,
+9, 13, 209, 213 in low-to-high order. The Operation on p. 4-296
+and APM Vol. 4 p. 487 give the same lane order.
+
+**Suggested correction.** Label Y5 + Y4 as S6 and Y3 + Y2 as S5.
+Keep S3 for X7 + X6.
+
+<a name="sdm-201"></a>
+
+## VPHSUB and VPMADD operand roles
+
+The RVM rows on [p. 4-300](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=308)
+and [p. 4-302](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=310)
+mark ModRM.reg as read and written. VPHSUBSW, VPHSUBW and VPHSUBD
+take both inputs from VEX.vvvv and ModRM.r/m. The opening prose
+for [(V)PMADDUBSW](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=318)
+and [PMADDWD](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=321)
+also describes the destination as the first multiplicand. This
+applies to the legacy forms. On both CPUs changing the old VEX
+destination leaves the result unchanged.
+
+**Suggested correction.** Mark the RVM destination write-only.
+Describe the two sources separately from the destination in the
+extended forms. EVEX merging retains the old inactive elements.
+
+<a name="sdm-202"></a>
+
+## Horizontal integer m128 alignment depends on the encoding
+
+The descriptions on [pp. 4-292 and 4-294](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=300),
+[pp. 4-300 and 4-302](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=308)
+and [p. 4-310](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=318)
+appear to require every m128 source to be 16-byte aligned. With
+MXCSR.MM clear on both CPUs, an address one byte past a 16-byte
+boundary raised #GP for the legacy XMM forms. The same address
+worked for all seven VEX.128 forms and EVEX.128 VPMADDUBSW.
+
+**Suggested correction.** Limit the alignment sentence to legacy
+XMM encodings. See Vol. 2A Tables 2-21 and 2-52.
+
+<a name="sdm-203"></a>
+
+## Four VPMADDWD intrinsics use oversized masks
+
+[Vol. 2B p. 4-315](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=323)
+lists a 32-bit mask for the 512-bit mask and maskz intrinsics and
+a 16-bit mask for their 256-bit counterparts. Each mask bit controls
+one 32-bit sum, as in the KL values above the list and APM Vol. 4
+p. 518. Native tests on both CPUs selected the last result with
+bit 15 for ZMM and bit 7 for YMM.
+
+**Suggested correction.** Use `__mmask16` for the two
+`_mm512_*madd_epi16` intrinsics and `__mmask8` for the corresponding
+`_mm256_*` functions, as in GCC 13's `avx512bwintrin.h` and
+`avx512vlbwintrin.h`.
+
+<a name="sdm-204"></a>
+
+## Packed byte comparisons use eight-bit operands and destinations
+
+The MMX operations for
+[PMAXUB, Vol. 2B p. 4-324](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=332)
+and [PMINUB, p. 4-342](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=350)
+compare the low byte of the destination to SRC[17:0]. Use SRC[7:0]
+in both comparisons. An input with low bytes 80h and 7Fh and nonzero
+bits 17:8 in the second source distinguishes the two readings. Both
+CPUs select 80h for PMAXUB and 7Fh for PMINUB.
+
+The second-source assignments for the low byte of legacy XMM and
+VEX.256 PMAXUB (pp. 4-324–325),
+[PMINSB (pp. 4-333–334)](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=341)
+and PMINUB (pp. 4-342–343) write DEST[15:0]. Use DEST[7:0] there
+as well. Each byte is independent.
+
+<a name="sdm-205"></a>
+
+## VEX.256 VPMAXUB and VPMAXUW preserve all 256 result bits
+
+The final assignments in
+[Vol. 2B, pp. 4-325–326](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=333)
+clear DEST[MAXVL−1:128] after computing the upper half of the YMM
+result. Start the clear at bit 256. Both CPUs return nonzero maxima
+above bit 127 with the [packed input patterns](../kvm/kvm-tests-avx-int.cpp).
+Compare the corresponding minima on pp. 4-343–344.
+
+<a name="sdm-206"></a>
+
+## Legacy packed dword minima and maxima repeat for two middle dwords
+
+The 128-bit legacy operations for
+[PMAXSD, Vol. 2B p. 4-320](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=328),
+[PMAXUD, p. 4-329](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=337),
+[PMINSD, p. 4-338](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=346)
+and [PMINUD, p. 4-347](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=355)
+repeat the comparison for words two through seven. The explicit
+first and last comparisons cover bits 31:0 and 127:96. Repeat for
+the second and third dwords, as in the VEX.128 operations.
+
+<a name="sdm-207"></a>
+
+## PMOVMSKB uses REX.B to extend the XMM source
+
+[Vol. 2B, p. 4-350](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=358)
+attributes both additional register sets to REX.R. That bit extends
+ModR/M.reg, the destination GPR. REX.B extends ModR/M.r/m for the
+XMM source. Both CPUs decode `66 44 0f d7 c2` as PMOVMSKB R8D,XMM2
+and `66 41 0f d7 c2` as PMOVMSKB EAX,XMM10.
+
+The opening description allows just the low byte or word of the
+destination. Include the low dword for the YMM form. Its mask has
+32 bits, as stated in the next sentence and shown on p. 4-351.
+
+<a name="sdm-208"></a>
+
+## VPMOVSXWD and VPMOVZXWD read exactly 256 source bits at VL = 512
+
+The last word-to-dword expansion on
+[Vol. 2B, p. 4-357](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=365)
+and [p. 4-367](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=375)
+passes SRC[256:192] to a helper expecting four words. Use
+SRC[255:192]. The operand tables specify YMM or m256, and both
+hosts successfully load from the last 32 mapped bytes. An
+unmasked load one byte farther on faults.
+
+<a name="sdm-209"></a>
+
+## EVEX PMOVSX and PMOVZX refer to two names for the temporary result
+
+The EVEX operations on
+[Vol. 2B, pp. 4-355–358](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=363)
+and [pp. 4-365–368](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=373)
+write extended elements to TMP_DEST, then read TEMP_DEST for
+enabled lanes. Use TMP_DEST throughout the twelve operations.
+
+The [opcode table on p. 4-363](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=371)
+also prints the first EVEX.128 opcode as `EVEX.128.66.0F38 30.WIG`.
+Use `EVEX.128.66.0F38.WIG 30 /r`, matching the longer forms and
+the [indexed encoding](instruction-forms.tsv).
 
 ## Reviewed and set aside
 
