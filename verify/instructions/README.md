@@ -58,17 +58,19 @@ claiming coverage of the documented F3 encoding.
 ## KVM snapshot
 
 The inputs come from the same `kvm_harness` binary on a Ryzen Threadripper
-7980X and a Xeon Platinum 8562Y+ at `921ed118`.
-The listings include both register fills, variants and cases that the
-host may lack the features to run. They exclude the separate VM86 runner.
+7980X and a Xeon Platinum 8562Y+ at `fed5daf2`.
+The listings contain the template cases that passed host filtering
+under both register fills, followed by the generated variants. They
+exclude the separate VM86 runner. The final listings matched the
+[full-suite pass counts](../../docs/review-runs.md#runtime-and-differential-coverage).
 
 | Listing | Inputs | Forms mentioned | Normal single-instruction forms | Undecoded fault or variant inputs |
 | --- | ---: | ---: | ---: | ---: |
-| AMD | 943,962 | 4,415 | 3,367 | 227,728 |
-| Intel | 1,042,651 | 4,639 | 3,627 | 265,200 |
+| AMD | 945,634 | 4,440 | 3,391 | 228,058 |
+| Intel | 1,044,231 | 4,665 | 3,645 | 265,522 |
 
 The third numeric column counts keys with an R, M, B or P marker.
-Across both hosts 4,645 keys occur and 3,639 have such a marker.
+Across both hosts 4,670 keys occur and 3,663 have such a marker.
 The 399 raw keys include 397 AMD encodings and two IRET sequences that
 switch bitness. The 360 AMD register forms with EVEX.b set are listed
 separately for [comparisons](../../docs/review-pcmp.md),
@@ -153,7 +155,7 @@ The scalar pass reads outer opcode arms in `decode_execute` and
 It depends on their Sail source layout. The helper queries the generated
 model directly for x87 opcode/ModR/M pairs and the MMX/SSE, VEX and
 EVEX map, prefix and opcode combinations. The current snapshot has
-372 scalar keys, 1,860 x87 pairs and 359, 395 and 525 SIMD keys,
+374 scalar keys, 1,860 x87 pairs and 359, 395 and 525 SIMD keys,
 respectively. Keys can overlap. The four unassigned AMX prefixes
 listed by the check reach [dispatch_amx](../../model/insn_amx.sail),
 which rejects them.
