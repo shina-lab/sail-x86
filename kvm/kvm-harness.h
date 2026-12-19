@@ -564,6 +564,14 @@ struct TestCase {
   std::vector<std::pair<u16, u8>> data_undefined;
   UndefinedState undefined;
 
+  // For a single instruction whose fault precedes all flag writes.
+  // Sequences can already have undefined flags at a later fault.
+  bool preserve_flags_on_fault = false;
+
+  u64 compared_flags(const FaultInfo &outcome) const {
+    return outcome.faulted && preserve_flags_on_fault ? FL_ALL : flags_mask;
+  }
+
   // Case expectations can only narrow the set of matching outcomes.
   // On a match the caller still has to compare the resulting state.
   bool outcomes_match(const FaultInfo &kvm, const FaultInfo &sail) const {

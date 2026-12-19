@@ -11,6 +11,18 @@ static void expect(bool result, const char *name) {
 int main() {
   expect(TestCase{}.flags_mask == FL_ALL, "default flag comparison");
   {
+    const FaultInfo done, pf{.faulted = true, .vector = 14};
+    TestCase tc;
+    tc.flags_mask = shift_flags_mask(4, 32, 1);
+    expect(tc.compared_flags(pf) == FL_NO_AF, "a sequence can fault after a shift");
+    tc.preserve_flags_on_fault = true;
+    tc.may_fault = true;
+    expect(tc.compared_flags(done) == FL_NO_AF, "completed one-bit shift leaves AF undefined");
+    expect(tc.compared_flags(pf) == FL_ALL, "faulting shift preserves every flag");
+    tc.flags_mask = shift_flags_mask(4, 32, 32);
+    expect(tc.compared_flags(done) == FL_ALL, "zero effective shift count preserves AF");
+  }
+  {
     const FaultInfo done, ud{.faulted = true, .vector = 6}, nm{.faulted = true, .vector = 7};
     TestCase tc;
     expect(tc.outcomes_match(done, done), "both complete");
