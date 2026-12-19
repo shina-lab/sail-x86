@@ -138,7 +138,35 @@ static void add_vpmaskmov_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// VZEROALL and VZEROUPPER affect 16 registers in 64-bit code,
+// eight in compatibility mode, and leave ZMM16-31 untouched.
+static void add_vzero_modes(std::vector<TestCase> &tests) {
+  if (!host_has(feature::AVX)) return;
+  for (bool compat : {false, true}) for (bool all : {false, true}) {
+    auto label = std::format("{} {} ", compat ? 32 : 64, all ? "vzeroall" : "vzeroupper");
+    auto emit = [&](const char *suffix, std::vector<u8> code, int fault = -1) -> TestCase & {
+      TestCase t{label + suffix, "VZERO modes", std::move(code)};
+      t.compat_mode = compat;
+      t.expect_fault = fault >= 0;
+      t.expected_vector = fault;
+      t.initial.mxcsr = 0x9fc5;
+      t.initial.rflags = 0x8d7;
+      for (int i = 0; i < 32; ++i)
+        for (int j = 0; j < 8; ++j)
+          t.initial.xmm[i].q[j] = 0x1234000000000000ULL | (i << 8) | j;
+      return tests.emplace_back(std::move(t));
+    };
+    u8 p = all ? 0xfc : 0xf8;
+    emit("VEX2", {0xc5, p, 0x77});
+    emit("W0", {0xc4, 0xe1, u8(p & 0x7f), 0x77});
+    emit("W1", {0xc4, 0xe1, p, 0x77});
+    emit("reserved vvvv", {0xc5, u8(p ^ 8), 0x77}, 6);
+    emit("YMM disabled", {0xc5, p, 0x77}, 6).xcr0_override = 3;
+  }
+}
+
 void add_avx_vex_only_tests(std::vector<TestCase> &tests) {
+  add_vzero_modes(tests);
   add_vpmaskmov_tests(tests);
   add_blend_forms(tests);
   std::string cat = "AVX VEX-only";

@@ -202,16 +202,11 @@ function dispatch_vex_0f_int(op, pfx) = {
   // SDM: VEX.vvvv must be 1111b
   119 => {
     if pfx.vex_vvvv != 0 then raise_UD();
-    if pfx.vex_l then {
-      // VZEROALL: zero ZMM0-ZMM15 entirely (in 64-bit mode)
-      foreach (i from 0 to 15) {
-        ZMM[i] = zeros()
-      }
-    } else {
-      // VZEROUPPER: zero upper bits (255:128) of ZMM0-ZMM15
-      foreach (i from 0 to 15) {
-        ZMM[i][511..128] = zeros()
-      }
+    // SDM Vol. 2C pp. 5-775–776. Both forms stop at register 7
+    // outside 64-bit mode. VZEROUPPER preserves the low 128 bits.
+    foreach (i from 0 to legacy_xmm_count() - 1) {
+      if pfx.vex_l then ZMM[i] = zeros()
+      else ZMM[i][511..128] = zeros()
     }
   },
 
