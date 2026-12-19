@@ -1904,6 +1904,202 @@ whereas the description and APM Vol. 3 p. 424 specify ECX. The
 treatment of RCX[63:32] on Intel remains unverified. The KVM guests
 do not expose MONITOR.
 
+<a name="sdm-130"></a>
+
+## MASKMOVQ stores its last byte at offset 7
+
+[Vol. 2B, p. 4-3](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=11)
+uses offset 15 for the byte selected by mask bit 63. MASKMOVQ has
+an eight-byte destination. Use offset 7 and repeat the middle step
+through the seventh byte. Likewise the repeat on
+[p. 4-2](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=10)
+should include the fifteenth byte of MASKMOVDQU. Both operations also
+omit RDI from the address alternatives given in the descriptions.
+
+The [masked store tests](../kvm/kvm-tests-mmx.cpp) select the last two
+bytes separately. With exactly eight mapped bytes left and mask bit 63
+alone set, both CPUs write the last byte and complete MASKMOVQ.
+
+<a name="sdm-131"></a>
+
+## MASKMOVDQU requires the register ModR/M form
+
+The operand encoding footnote on
+[Vol. 2B, p. 4-1](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=9)
+writes `ModRM.MOD = 011B`. The field has two bits. Use `11B`, and
+specify the same constraint for MASKMOVQ on p. 4-3. Both source and
+mask are registers, with an implicit memory destination. With RDI
+unmapped both hosts give #UD for `0f f7 07`, `66 0f f7 07` and
+`c5 f9 f7 07` before an operand fault.
+
+<a name="sdm-132"></a>
+
+## Legacy MINSS preserves the destination above bit 31
+
+[Vol. 2B, p. 4-25](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=33)
+marks only bits MAXVL−1:128 as unmodified in the legacy operation.
+Include bits 127:32 as well. Compare MAXSS on p. 4-14 and the MINSS
+description on p. 4-24. Both CPUs preserve those bits. The corresponding
+description on p. 4-24 refers to emulating MINSD in the NaN paragraph.
+It should refer to MINSS. The legacy upper bound on pp. 4-13 and 4-24,
+and the VEX/EVEX upper bound on p. 4-13, should read MAXVL−1.
+
+<a name="sdm-133"></a>
+
+## MINSS cites packed exception classes
+
+[Vol. 2B, p. 4-25](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=33)
+points to Types 2 and E2. MINSS has a four-byte memory source and
+VMINSS supports scalar mask suppression. The class descriptions in
+[Vol. 2A §§2.5.2–3](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=57)
+and §§2.8.2–3 instead suggest Types 3 and E3, as for MAXSS and MINSD.
+Type 3 includes #AC for a misaligned four-byte access with alignment
+checking enabled at CPL3. Type 2 is for accesses of at least 16 bytes.
+
+**Question for Intel.** Should the MINSS entry cite Tables 2-20 and
+2-49?
+
+<a name="sdm-136"></a>
+
+## MOV segment selector memory width
+
+The REX.W + 8E row on [Vol. 2B, p. 4-28](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=36)
+uses r/m64. The register supplies its low 16 bits and the memory
+form reads only two bytes. With RDI two bytes before an unmapped
+page, both hosts execute `48 8E 1F` with a valid selector there.
+Moving RDI one byte forward gives #PF. The APM specifies a word
+source on p. 241. Both REX.W segment rows (8Ch and 8Eh) also mark
+compatibility and legacy modes valid even though REX prefixes are
+available only in 64-bit mode.
+
+<a name="sdm-137"></a>
+
+## MOV segment checks in 64-bit mode
+
+The [64-bit #GP list on p. 4-31](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=39)
+requires *both* RPL and CPL to exceed DPL for a data or
+nonconforming code segment. Either suffices, as in the
+[operation on p. 4-30](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=38).
+With CPL = DPL = 0 and RPL = 3, loading DS with 13h raises
+#GP(10h) on both hosts. The same 64-bit list omits #NP(selector)
+for a non-present, otherwise valid data segment. The protected
+mode list and APM Vol. 3 p. 242 include it.
+
+<a name="sdm-138"></a>
+
+## MOVBE dword destination range
+
+The 32-bit operation on [Vol. 2B, p. 4-45](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=53)
+copies TEMP[7:0] to DEST[31:23], overlapping the preceding byte.
+The correct destination is DEST[31:24]. Swapping FEDC81ABh
+gives AB81DCFEh in either direction, with bit 23 supplied by
+source bit 15.
+
+<a name="sdm-139"></a>
+
+## MOVDIR64B register access and destination alignment
+
+The operand encoding on [Vol. 2B, p. 4-50](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=58)
+marks ModR/M.reg as written. The register supplies the ES-relative
+offset and stays unchanged. The 64-byte write goes to memory.
+
+The [exception list on p. 4-51](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=59)
+describes alignment of the address in the register. On Emerald
+Rapids it is the linear destination that must be 64-byte aligned.
+With ES = 3001h in virtual-8086 mode, AX = 0200h gives #GP(0)
+(linear 30210h), while AX = 0230h succeeds (linear 30240h).
+The source was SS:0101h in both cases.
+
+<a name="sdm-140"></a>
+
+## MOVDIRI destination width
+
+The title and opening of [Vol. 2B, p. 4-52](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=60)
+describe a doubleword transfer to a 32-bit memory location. The
+opcode table, REX.W rule and atomicity paragraph include a qword
+form. With RAX = 89ABCDEF12345678h, Emerald Rapids stores all
+eight bytes for `48 0F 38 F9 07` and the low four for `0F 38 F9 07`.
+
+<a name="sdm-141"></a>
+
+## MOVAPD refers to single precision in its unaligned alternatives
+
+On [p. 4-38](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=46)
+the EVEX.512 and 128-bit paragraphs recommend VMOVUPD for single
+precision. The corresponding 256-bit paragraph says double precision.
+VMOVUPD is the double-precision counterpart of VMOVAPD at all widths.
+The distinction matters with masking. VMOVUPD assigns one mask bit
+to each qword, VMOVUPS one to each dword.
+
+<a name="sdm-142"></a>
+
+## VMOVDDUP has inconsistent bounds in the last 128-bit lane
+
+The last two assignments to TMP_SRC on
+[p. 4-48](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=56)
+use 477 and 484 as boundaries, leaving bits 483 through 478 unassigned.
+Both destination ranges [447:384] and [511:448] take source bits
+[447:384]. APM Vol. 4 p. 290 gives the correct destinations but prints
+[191:384] for the source. The [vector move tests](review-vector-move.md)
+use distinct data in all eight qwords and confirm the fourth pair
+on both processors.
+
+<a name="sdm-143"></a>
+
+## VMOVD and VMOVQ need consistent ModR/M and W annotations
+
+On [p. 4-54](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=62)
+the VEX.W0 6E opcode ends in a bare slash. It takes /r, as operand
+encoding A on p. 4-55 specifies. The EVEX.W1 6E row lacks footnote 1
+on ignoring W outside 64-bit mode. The other three VEX/EVEX.W1
+rows have it. In 16-bit protected and 32-bit compatibility mode
+both CPUs executed all four encodings as 32-bit transfers. In
+64-bit mode all four transferred a full qword.
+
+<a name="sdm-144"></a>
+
+## MOVDQ2Q uses REX.B for the XMM source
+
+The description on
+[p. 4-58](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=66)
+says that REX.R selects XMM8 through XMM15. For F2 0F D6 the XMM
+source is in ModR/M.r/m. F2 41 0F D6 C7 reads XMM15 and F2 44 0F
+D6 C7 reads XMM7 on both hosts. REX.R extends the XMM destination
+in the reverse direction, MOVQ2DQ on
+[p. 4-102](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=110).
+
+<a name="sdm-145"></a>
+
+## The MOVQ memory operations and exception reference need clarification
+
+The EVEX 7E memory load on
+[p. 4-100](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=108)
+has a stray colon before MAXVL. It clears DEST[MAXVL-1:64].
+The D6 store names SRC2 although the sole source is the XMM
+register encoded by ModR/M.reg. The exception reference covers
+only MMX. The XMM forms in the same entry also need the SSE2,
+AVX or AVX-512 state checks and the reserved-field rules on p. 4-99.
+The intrinsic signatures spell `__m128i` as `m128i` here and as `__128i`
+on p. 4-102. The MOVD signature on p. 4-56 joins `__m64` to the
+parameter name.
+
+<a name="sdm-146"></a>
+
+## A faulting MMX store can change TOP without changing the tags
+
+The operations for
+[MOVD/MOVQ](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=63),
+[MOVQ](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=107)
+and [MOVNTQ](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=106)
+leave the timing of the MMX transition on a store fault unclear.
+With TOP = 7 and only physical register 7 nonempty, a store #GP or
+#PF left TOP = 0 on Emerald Rapids and TOP = 7 on Zen 4. Both kept
+the original tags. A faulting
+[MASKMOVQ](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=11)
+set TOP to zero and marked every register valid on both hosts.
+See [the KVM and native observations](review-vector-move.md).
+Other implementations may differ.
+
 <a name="sdm-147"></a>
 
 ## WRFSBASE and WRGSBASE intrinsics return void
@@ -1914,6 +2110,167 @@ omits the return types of `_writefsbase_u64`, `_writegsbase_u32` and
 `_writefsbase_u32`. G++ 13.3 with `-mfsgsbase` accepts
 `static_assert(std::is_same_v<void, decltype(_writegsbase_u32(0))>)`
 for all four names.
+
+<a name="sdm-148"></a>
+
+## VMOVHLPS and VMOVLPD operand selection
+
+The VEX and EVEX rows on [Vol. 2B p. 4-72](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=80)
+take the low half of the first source. The description and operation
+on that page use its high half. With distinct source halves,
+`C5 F0 12 C2` and `62 F1 74 08 12 C2` put XMM1[127:64] in
+XMM0[127:64] and XMM2[127:64] in XMM0[63:0].
+
+[VMOVLPD, p. 4-80](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=88)
+lists ModRM.r/m as a read operand in both columns 1 and 3 of row B.
+In `C5 F1 12 07`, ModRM.reg selects the destination XMM0. ModRM.r/m
+selects the memory source for the low half. The [Lane moves tests](../kvm/kvm-tests-avx-mov.cpp)
+reproduce both results on the Xeon Platinum 8562Y+ and Threadripper
+7980X, in agreement with APM Vol. 4 pp. 302 and 310–311.
+
+<a name="sdm-149"></a>
+
+## MOVMSKPD and MOVMSKPS source registers
+
+The descriptions on [Vol. 2B pp. 4-84](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=92)
+and [4-86](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=94)
+specify a YMM source for the 128-bit forms. The opcode tables and
+operations use XMM, producing two sign bits for PD and four for PS.
+Only VEX.256 uses YMM. Both pages also attribute access to XMM8–15
+and R8–15 to REX.R. In the legacy encodings, REX.R extends the GPR
+destination in ModRM.reg and REX.B extends the XMM source in ModRM.r/m.
+
+<a name="sdm-150"></a>
+
+## VMOVNTDQ and VMOVNTPD allow VEX.L=1
+
+The notes on [Vol. 2B pp. 4-88](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=96)
+and [4-94](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=102)
+require VEX.L=0 on pain of #UD. Both tables include VEX.256.
+The [Streaming moves tests](../kvm/kvm-tests-avx-mov.cpp) execute
+`C5 FD E7 17` and `C5 FD 2B 17` on both CPUs. Each stores 32 bytes
+from YMM2 at a 32-byte aligned address. Adding one to that address
+raises #GP(0). The reserved vvvv check applies at either length.
+
+<a name="sdm-151"></a>
+
+## EVEX streaming stores end at VL
+
+The operations for [VMOVNTDQ, p. 4-89](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=97),
+[VMOVNTPD, p. 4-95](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=103)
+and [VMOVNTPS, p. 4-96](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=104)
+clear DEST[MAXVL-1:VL]. These instructions have only memory
+destinations. The extra assignment should be removed. With VL=128
+or 256, the [Streaming moves tests](../kvm/kvm-tests-avx-mov.cpp)
+leave nonzero bytes following the destination intact. Each store
+also succeeds when it ends at the last mapped byte on both hosts.
+
+The [MOVNTPS intrinsics on p. 4-97](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=105)
+give the double-precision argument types for the 128- and 512-bit
+stores. The corresponding single-precision types are `__m128` and
+`__m512`.
+
+<a name="sdm-152"></a>
+
+## MOVNTI operand sizes
+
+The title and opening description on [Vol. 2B p. 4-92](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=100)
+describe only a doubleword store. The table and the 64-bit mode
+paragraph also define a quadword store with REX.W. A clarification
+for CS.D=0 would help. On both CPUs, `0F C3 05` in 16-bit protected
+mode or virtual-8086 mode writes all four bytes of EAX at DS:DI.
+DI=FFFCh succeeds with a FFFFh limit and FFFDh raises #GP(0).
+Adding 66h raises #UD. See the [16-bit tests](../kvm/test-vm86.cpp)
+and the two widths in [Streaming moves](../kvm/kvm-tests-avx-mov.cpp).
+
+<a name="sdm-153"></a>
+
+## Scalar move directions and opcode labels
+
+The first two EVEX operations on [Vol. 2B p. 4-118](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=126)
+reverse the VMOVSS opcodes. The load uses 10h and the store uses
+11h, as in the table on p. 4-117. [VMOVSD, p. 4-109](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=117)
+calls the zero-extending memory load a store. Its EVEX register
+operation labels only 11h, though 10h performs the same merge with
+the ModRM register fields exchanged. The [Scalar moves tests](../kvm/kvm-tests-avx-mov.cpp)
+exercise both directions, with mask bit zero set and clear.
+
+<a name="sdm-154"></a>
+
+## VMOVSD and VMOVSS use vvvv for register moves
+
+The #UD entries on [Vol. 2B pp. 4-110](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=118)
+and [4-119](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=127)
+reserve VEX.vvvv without qualifying the operand form. Only the
+memory forms require 1111b. The register forms use vvvv for the
+upper portion of XMM. For example, `C5 F3 10 C2` and `C5 F3 11 D0`
+both copy the high quadword from XMM1 and the low quadword from
+XMM2 to XMM0 on both CPUs. The operand encoding tables on pp. 4-108
+and 4-117 could show both VEX.vvvv and EVEX.vvvv on rows B and E,
+as both prefix families use each row.
+
+<a name="sdm-161"></a>
+
+## MULPS describes double-precision results
+
+The opening Description on [Vol. 2B, p. 4-145](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=153)
+says the packed single-precision inputs produce double-precision
+results. The opcode table, the 32-bit elements in the Operation on
+p. 4-146 and APM Vol. 4 pp. 359–360 all give single precision.
+
+**Suggested correction.** Use single precision for the products.
+
+<a name="sdm-162"></a>
+
+## Six packed multiply maskz intrinsics include a merge source
+
+[Vol. 2B, p. 4-144](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=152)
+and [p. 4-147](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=155)
+give a leading vector parameter `s` for these zero-masked operations.
+
+| Function | Arguments |
+| --- | --- |
+| `_mm512_maskz_mul_pd`, `_mm512_maskz_mul_ps` | mask, a, b |
+| `_mm512_maskz_mul_round_pd`, `_mm512_maskz_mul_round_ps` | mask, a, b, rounding |
+| `_mm256_maskz_mul_ps`, `_mm_maskz_mul_ps` | mask, a, b |
+
+The zero-masking paths write zero to inactive elements. GCC 13's
+`avx512fintrin.h` and `avx512vlintrin.h` declare the argument lists
+above. Calls with mask 1 and operands 1.5 and 2 produced 3 in lane
+zero for all six functions on both hosts.
+
+**Suggested correction.** Drop the initial vector parameter from
+the six maskz signatures.
+
+<a name="sdm-163"></a>
+
+## Scalar VMULSD and VMULSS end a nonexistent loop
+
+The EVEX Operations on [p. 4-149](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=157)
+and [p. 4-151](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=159)
+include an ENDFOR after testing mask bit zero. Each scalar operation
+has just one product. The upper portion of XMM comes from the first
+source regardless of the mask.
+
+**Suggested correction.** Remove the unmatched ENDFOR and the extra
+THEN in the zeroing alternative on both pages.
+
+<a name="sdm-164"></a>
+
+## VMULSS describes the EVEX first source using only VEX.vvvv
+
+[Vol. 2B, p. 4-150](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=158)
+attributes the first source in the combined VEX and EVEX description
+to VEX.vvvv. The EVEX form also uses V′ to reach XMM16–31 in 64-bit
+mode. The encoding table on APM Vol. 4 p. 366 shows both fields.
+
+With k1 = 1, XMM1 = (1, 2, 3, 4), XMM17 = (2, 1.5, 5, 6) and the
+low element of XMM2 equal to 1.5, `62 F1 76 01 59 C2` produces
+XMM0 = (3, 1.5, 5, 6) on both hosts. Elements are in low-to-high
+order. Both the product and the copied elements select XMM17.
+
+**Suggested correction.** Specify VEX.vvvv for VEX and EVEX.vvvv
+with EVEX.V′ for EVEX.
 
 ## Reviewed and set aside
 
