@@ -74,6 +74,7 @@ struct Test {
   int blend_mask = -1;
   bool x87 = false;
   bool has_enqcmd = true;
+  bool has_ptwrite = false;
 
   u16 gdt_limit() const { return (flags & VM_FLAG) ? 31 : 55; }
 };
@@ -212,6 +213,7 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill) {
   m.zinitializze_registers(UNIT);
   x86::enable_all_features(m);
   m.zhas_enqcmd = t.has_enqcmd;
+  m.zhas_ptwrite = t.has_ptwrite;
   m.zx87_init(UNIT);
   // A fault on a near CALL target leaves a stack write only on Intel.
   m.zvendor = __builtin_cpu_is("amd") ? x86::zVendor_AMD : x86::zVendor_Intel;
@@ -887,6 +889,22 @@ static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
       ts.back().has_enqcmd = supported;
       ts.back().vector = supported ? 13 : 6;
     }
+    // PTWRITE executes natively even when KVM omits the CPUID bit.
+    // No 66h is needed for a dword read in 16-bit code.
+    bool ptwrite = model_only || (__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) &&
+                   (ebx & (1U << 25)) && __get_cpuid_count(0x14, 0, &eax, &ebx, &ecx, &edx) &&
+                   (ebx & (1U << 4)));
+    add("ptwrite eax", {0xf3,0x0f,0xae,0xe0});
+    ts.back().has_ptwrite = ptwrite;
+    ts.back().vector = ptwrite ? 3 : 6;
+    for (u8 low : {0xfc, 0xfd}) {
+      add("ptwrite ss:" + std::to_string(0xff00 + low), {0x36,0xf3,0x0f,0xae,0x26,low,0xff});
+      ts.back().has_ptwrite = ptwrite;
+      ts.back().vector = !ptwrite ? 6 : low == 0xfc ? 3 : 12;
+    }
+    add("66 ptwrite eax", {0x66,0xf3,0x0f,0xae,0xe0});
+    ts.back().has_ptwrite = ptwrite;
+    ts.back().vector = 6;
     // With ES = 3001h the base contributes 10h to the low six bits.
     // The store to ES:0200h is misaligned and ES:0230h is aligned.
     if (vm86 && (model_only || (leaf(7).ecx & (1u << 28)))) {
@@ -2246,6 +2264,19 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         }
       }
     });
+    // VPTEST reads the first operand from ModRM.reg and reserves vvvv.
+    for (bool mem : {false, true}) {
+      auto ptest = [&](std::string name, Bytes code, bool legacy) {
+        code.push_back(mem ? 5 : 0xc2);
+        add(name + (mem ? " [di]" : " reg"), code, legacy, false, mem);
+        if (legacy || !vm86) ts.back().simd_reads |= 1;
+      };
+      if (ecx1 & bit_SSE4_1) ptest("ptest", {0x66,0x0f,0x38,0x17}, true);
+      if (avx) {
+        ptest("vptest xmm", {0xc4,0xe2,0x79,0x17}, false);
+        ptest("vptest ymm", {0xc4,0xe2,0xfd,0x17}, false);
+      }
+    }
     // Packed integer operations with a register or a 16-bit [DI]
     // address. WIG is set to one. VM86 rejects VEX and EVEX.
     for (bool mem : {false, true}) {
