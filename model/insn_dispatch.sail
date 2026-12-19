@@ -610,6 +610,17 @@ function decode_sha_src(src) =
 val dispatch_opcode_2byte : (byte, Prefixes) -> unit
 function dispatch_opcode_2byte(opcode, pfx) = {
   let op : range(0, 255) = unsigned(opcode);
+  // UD0 (0F FF) and UD1 (0F B9). Emerald Rapids fetches ModR/M and
+  // any SIB and displacement even with LOCK, but never accesses the
+  // operand. Zen 4 stops at the opcode (SDM Vol. 2B p. 4-737 note 1,
+  // APM Vol. 3 p. 366). An instruction fetch fault takes precedence.
+  if op == 255 | op == 185 then {
+    if vendor == Vendor_Intel then {
+      let _ = fetch_modrm(pfx);
+      ()
+    };
+    raise_UD()
+  };
   // LOCK prefix is only valid on specific 2-byte opcodes; #UD otherwise.
   if pfx.has_lock & ~(is_lockable_2byte(op)) then raise_UD();
   match op {
@@ -799,7 +810,7 @@ function dispatch_opcode_2byte(opcode, pfx) = {
     // and, without a mandatory prefix, MMX (dispatch_mmx)
     op if (96 <= op & op <= 118) | op == 126 | op == 127 | op == 196 | op == 197
         | (209 <= op & op <= 213) | (215 <= op & op <= 229)
-        | (231 <= op & op <= 255) => {
+        | (231 <= op & op <= 254) => {
       check_legacy_simd(1, op, pfx);
       dispatch_2byte_sse_int(op, pfx)
     },

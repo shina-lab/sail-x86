@@ -83,6 +83,46 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   add_fault("idiv ecx (INT32_MIN / -1 overflow)", {0xF7, 0xF9},
             {.rax = 0x80000000, .rcx = 0xFFFFFFFF, .rdx = 0xFFFFFFFF}, 0);
 
+  // End an instruction at the last mapped byte and at the 15-byte
+  // length limit. Missing encoding bytes should give #PF and #GP,
+  // respectively. A complete invalid instruction gives #UD in both.
+  auto fetch_boundary = [&](const std::string &name, std::vector<u8> code, bool needs_more) {
+    // MOV [RDI],RAX installs the instruction, then JMP RBX executes it.
+    assert(code.size() <= sizeof(u64));
+    u64 word = 0;
+    memcpy((u8 *)&word + sizeof(word) - code.size(), code.data(), code.size());
+    add_fault(name + " at page end", {0x48, 0x89, 0x07, 0xFF, 0xE3},
+              {.rax = word, .rbx = GUEST_MEM_SIZE - code.size(), .rdi = GUEST_MEM_SIZE - 8},
+              needs_more ? 14 : 6);
+    tests.back().enable_paging = true;
+    code.insert(code.begin(), 15 - code.size(), 0x2E);
+    add_fault(name + " at byte 15", std::move(code), {}, needs_more ? 13 : 6);
+  };
+
+  cat = "UD fetch";
+  // Zen 4 stops after the opcode. Emerald Rapids also fetches
+  // ModR/M, SIB and displacement, without reading the data operand.
+  for (u8 op : {0xFF, 0xB9}) {
+    std::string name = op == 0xFF ? "UD0" : "UD1";
+    fetch_boundary(name + " before ModRM", {0x0F, op}, !amd_host());
+    fetch_boundary(name + " before SIB", {0x0F, op, 0x04}, !amd_host());
+    fetch_boundary(name + " before disp8", {0x0F, op, 0x47}, !amd_host());
+    fetch_boundary(name + " partial disp32", {0x0F, op, 0x05, 1, 2, 3}, !amd_host());
+    fetch_boundary(name + " SIB partial disp32", {0x0F, op, 0x04, 0x25, 1, 2, 3}, !amd_host());
+    fetch_boundary("LOCK " + name + " before SIB", {0xF0, 0x0F, op, 0x04}, !amd_host());
+    fetch_boundary(name + " complete register", {0x0F, op, 0xC1}, false);
+    fetch_boundary(name + " complete SIB unmapped", {0x0F, op, 0x04, 0x25, 0, 0, 0x30, 0}, false);
+    for (int width : {16, 32, 64}) {
+      std::vector<u8> code{0x0F, op, 0x07};
+      if (width != 32) code.insert(code.begin(), width == 16 ? 0x66 : 0x48);
+      add_fault(std::format("{} {} non-canonical", name, width), code, {.rdi = 1ULL << 60}, 6);
+      code.back() = 0xC1;
+      add_fault(std::format("{} {} register", name, width), code, {}, 6);
+    }
+  }
+  fetch_boundary("UD2", {0x0F, 0x0B}, false);
+  fetch_boundary("UDB", {0xD6}, false);
+
   // ---- #UD (vector 6): Invalid opcode ----
   cat = "Exception #UD";
 
