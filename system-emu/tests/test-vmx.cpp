@@ -1856,6 +1856,76 @@ TEST(vmx_unsupported_forms) {
   }
 }
 
+// SDM Vol.3D Tables B-4, B-6, B-7, B-10 and B-13. Exercise adjacent
+// fields together so aliases and lost state across VMCLEAR are visible.
+TEST(vmcs_profile_fields) {
+  x86::Model m;
+  init_vmx_model(m);
+  const u8 cpuid[] = {0x0f,0xa2};
+  setup_guest_vmcs(m, cpuid, sizeof(cpuid));
+  const u16 fields[] = {0x2006, 0x2008, 0x200a, 0x200c, 0x202c, 0x2808,
+                        0x280a, 0x280c, 0x280e, 0x2810, 0x2c04, 0x4828};
+  for (u64 f : fields) {
+    m.zGPR.data[0] = f;
+    m.zGPR.data[1] = (f << 32) | f;
+    ASSERT_EQ(run_one(m, {0x0f,0x79,0xc1}), RUN_OK);
+    ASSERT_TRUE(!m.zCF && !m.zZF);
+  }
+  ASSERT_EQ(m.zvmcs.zexit_msr_store_addr, 0x200600002006UL);
+  ASSERT_EQ(m.zvmcs.zexit_msr_load_addr, 0x200800002008UL);
+  ASSERT_EQ(m.zvmcs.zentry_msr_load_addr, 0x200a0000200aUL);
+  m.zGPR.data[7] = DATA_ADDR;
+  m.phys_mem.write64(DATA_ADDR, VMCS_REGION);
+  ASSERT_EQ(run_one(m, {0x66,0x0f,0xc7,0x37}), RUN_OK);
+  ASSERT_TRUE(!m.zCF && !m.zZF);
+  ASSERT_EQ(run_one(m, {0x0f,0xc7,0x37}), RUN_OK);
+  ASSERT_TRUE(!m.zCF && !m.zZF);
+  for (u64 f : fields) {
+    m.zGPR.data[0] = f;
+    m.zGPR.data[1] = ~0UL;
+    ASSERT_EQ(run_one(m, {0x0f,0x78,0xc1}), RUN_OK);
+    ASSERT_TRUE(!m.zCF && !m.zZF);
+    ASSERT_EQ(m.zGPR.data[1], f == 0x4828 ? f : (f << 32) | f);
+  }
+  m.zvmcs.zguest_linear_address = 0x1234567;
+  for (u64 f = 0x6402; f <= 0x640a; f += 2) {
+    m.zGPR.data[0] = f;
+    ASSERT_EQ(run_one(m, {0x0f,0x78,0xc1}), RUN_OK);
+    ASSERT_TRUE(!m.zCF && !m.zZF);
+    // I/O RCX through RIP are undefined on ordinary exits.
+    if (f == 0x640a) ASSERT_EQ(m.zGPR.data[1], 0x1234567);
+    ASSERT_EQ(run_one(m, {0x0f,0x79,0xc1}), RUN_OK);
+    ASSERT_EQ(m.zvmcs.zvm_instruction_error, 13);
+  }
+  m.zGPR.data[1] = 0x48a; // IA32_VMX_VMCS_ENUM[9:1]
+  ASSERT_EQ(run_one(m, {0x0f,0x32}), RUN_OK);
+  ASSERT_EQ(m.zGPR.data[0], 0x2c);
+  m.model_fini();
+}
+
+// Structurally well-formed encodings of absent fields still fail.
+// Include unsupported VM functions, shadowing, the preemption timer,
+// CET, PML and an index above IA32_VMX_VMCS_ENUM.
+TEST(vmcs_unsupported_fields) {
+  x86::Model m;
+  init_vmx_model(m);
+  const u8 cpuid[] = {0x0f,0xa2};
+  setup_guest_vmcs(m, cpuid, sizeof(cpuid));
+  for (u64 f : {0x0002,0x0812,0x200e,0x2018,0x2019,0x2026,0x2034,
+                0x2820,0x4020,0x482e,0x4830,0x6828,0x6c18}) {
+    m.zGPR.data[0] = f;
+    m.zGPR.data[1] = 0xabcdef;
+    ASSERT_EQ(run_one(m, {0x0f,0x78,0xc1}), RUN_OK);
+    ASSERT_TRUE(m.zZF && !m.zCF);
+    ASSERT_EQ(m.zvmcs.zvm_instruction_error, 12);
+    ASSERT_EQ(m.zGPR.data[1], 0xabcdef);
+    ASSERT_EQ(run_one(m, {0x0f,0x79,0xc1}), RUN_OK);
+    ASSERT_TRUE(m.zZF && !m.zCF);
+    ASSERT_EQ(m.zvmcs.zvm_instruction_error, 12);
+  }
+  m.model_fini();
+}
+
 int main() {
   printf("VMX tests:\n");
   run_test_vmxon_basic();
@@ -1874,6 +1944,8 @@ int main() {
   run_test_vmx_guest_intercepts();
   run_test_invept_operands();
   run_test_vmx_unsupported_forms();
+  run_test_vmcs_profile_fields();
+  run_test_vmcs_unsupported_fields();
   run_test_msr_vmx_basic();
   run_test_vmxon_feature_control_locked();
   run_test_vmxon_cr0_fixed_bits();

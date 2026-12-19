@@ -47,9 +47,10 @@ function vmcs_read_field(encoding) = {
     0x00002000 => Some(vmcs.io_bitmap_a),
     0x00002002 => Some(vmcs.io_bitmap_b),
     0x00002004 => Some(vmcs.msr_bitmap),
-    0x00002008 => Some(vmcs.exit_msr_store_addr),
-    0x0000200A => Some(vmcs.exit_msr_load_addr),
-    0x0000200C => Some(vmcs.entry_msr_load_addr),
+    0x00002006 => Some(vmcs.exit_msr_store_addr),
+    0x00002008 => Some(vmcs.exit_msr_load_addr),
+    0x0000200A => Some(vmcs.entry_msr_load_addr),
+    0x0000200C => Some(vmcs.executive_vmcs_pointer),
     0x00002010 => Some(vmcs.tsc_offset),
 
     // --- 64-bit read-only data field ---
@@ -58,16 +59,23 @@ function vmcs_read_field(encoding) = {
     // --- 64-bit control fields (continued) ---
     0x00002012 => Some(vmcs.virtual_apic_page_addr),
     0x0000201A => Some(vmcs.ept_pointer),
+    0x0000202C => Some(vmcs.xss_exiting_bitmap),
 
     // --- 64-bit guest-state fields ---
     0x00002800 => Some(vmcs.guest_vmcs_link_pointer),
     0x00002802 => Some(vmcs.guest_debugctl),
     0x00002804 => Some(vmcs.guest_pat),
     0x00002806 => Some(vmcs.guest_efer),
+    0x00002808 => Some(vmcs.guest_perf_global_ctrl),
+    0x0000280A => Some(vmcs.guest_pdpte0),
+    0x0000280C => Some(vmcs.guest_pdpte1),
+    0x0000280E => Some(vmcs.guest_pdpte2),
+    0x00002810 => Some(vmcs.guest_pdpte3),
 
     // --- 64-bit host-state fields ---
     0x00002C00 => Some(vmcs.host_pat),
     0x00002C02 => Some(vmcs.host_efer),
+    0x00002C04 => Some(vmcs.host_perf_global_ctrl),
 
     // --- 32-bit control fields ---
     0x00004000 => Some(zero_extend(vmcs.pin_based_controls)),
@@ -118,7 +126,7 @@ function vmcs_read_field(encoding) = {
     0x00004822 => Some(zero_extend(vmcs.guest_tr_access)),
     0x00004824 => Some(zero_extend(vmcs.guest_interruptibility)),
     0x00004826 => Some(zero_extend(vmcs.guest_activity_state)),
-    0x0000482E => Some(zero_extend(vmcs.guest_preempt_timer)),
+    0x00004828 => Some(zero_extend(vmcs.guest_smbase)),
     0x0000482A => Some(zero_extend(vmcs.guest_sysenter_cs)),
 
     // --- 32-bit host-state fields ---
@@ -136,7 +144,13 @@ function vmcs_read_field(encoding) = {
 
     // --- Natural-width read-only data fields ---
     0x00006400 => Some(vmcs.exit_qualification),
-    0x00006402 => Some(vmcs.guest_linear_address),
+    // I/O RCX, RSI, RDI and RIP are undefined for the ordinary VM
+    // exits modeled here (Vol.3C §30.2.5, Vol.3D Table B-13).
+    0x00006402 => Some(undefined : qword),
+    0x00006404 => Some(undefined : qword),
+    0x00006406 => Some(undefined : qword),
+    0x00006408 => Some(undefined : qword),
+    0x0000640A => Some(vmcs.guest_linear_address),
 
     // --- Natural-width guest-state fields ---
     0x00006800 => Some(vmcs.guest_cr0),
@@ -174,11 +188,8 @@ function vmcs_read_field(encoding) = {
     0x00006C14 => Some(vmcs.host_rsp),
     0x00006C16 => Some(vmcs.host_rip),
 
-    // Retain the compatibility stub for unmodeled VMCS components used
-    // by KVM. Reserved bits and illegal high accesses cannot name a
-    // component. All supported exit information fields are listed above.
-    _ if encoding[31..15] == zeros() & encoding[12] == bitzero &
-         encoding[0] == bitzero & encoding[11..10] != 0b01 => Some(zeros()),
+    // Vol.3C pp.33-21, 33-24. Only implemented components of the
+    // advertised VMX profile have encodings (Vol.3D Appendix B).
     _ => None(),
   }
 }
@@ -220,9 +231,10 @@ function vmcs_write_field(encoding, value) = {
     0x00002000 => { vmcs.io_bitmap_a = value; true },
     0x00002002 => { vmcs.io_bitmap_b = value; true },
     0x00002004 => { vmcs.msr_bitmap = value; true },
-    0x00002008 => { vmcs.exit_msr_store_addr = value; true },
-    0x0000200A => { vmcs.exit_msr_load_addr = value; true },
-    0x0000200C => { vmcs.entry_msr_load_addr = value; true },
+    0x00002006 => { vmcs.exit_msr_store_addr = value; true },
+    0x00002008 => { vmcs.exit_msr_load_addr = value; true },
+    0x0000200A => { vmcs.entry_msr_load_addr = value; true },
+    0x0000200C => { vmcs.executive_vmcs_pointer = value; true },
     0x00002010 => { vmcs.tsc_offset = value; true },
 
     0x00002400 => false,  // guest_physical_address (read-only)
@@ -230,16 +242,23 @@ function vmcs_write_field(encoding, value) = {
     // --- 64-bit control fields (continued) ---
     0x00002012 => { vmcs.virtual_apic_page_addr = value; true },
     0x0000201A => { vmcs.ept_pointer = value; true },
+    0x0000202C => { vmcs.xss_exiting_bitmap = value; true },
 
     // --- 64-bit guest-state fields ---
     0x00002800 => { vmcs.guest_vmcs_link_pointer = value; true },
     0x00002802 => { vmcs.guest_debugctl = value; true },
     0x00002804 => { vmcs.guest_pat = value; true },
     0x00002806 => { vmcs.guest_efer = value; true },
+    0x00002808 => { vmcs.guest_perf_global_ctrl = value; true },
+    0x0000280A => { vmcs.guest_pdpte0 = value; true },
+    0x0000280C => { vmcs.guest_pdpte1 = value; true },
+    0x0000280E => { vmcs.guest_pdpte2 = value; true },
+    0x00002810 => { vmcs.guest_pdpte3 = value; true },
 
     // --- 64-bit host-state fields ---
     0x00002C00 => { vmcs.host_pat = value; true },
     0x00002C02 => { vmcs.host_efer = value; true },
+    0x00002C04 => { vmcs.host_perf_global_ctrl = value; true },
 
     // --- 32-bit control fields ---
     0x00004000 => { vmcs.pin_based_controls = value[31..0]; true },
@@ -290,7 +309,7 @@ function vmcs_write_field(encoding, value) = {
     0x00004822 => { vmcs.guest_tr_access = value[31..0]; true },
     0x00004824 => { vmcs.guest_interruptibility = value[31..0]; true },
     0x00004826 => { vmcs.guest_activity_state = value[31..0]; true },
-    0x0000482E => { vmcs.guest_preempt_timer = value[31..0]; true },
+    0x00004828 => { vmcs.guest_smbase = value[31..0]; true },
     0x0000482A => { vmcs.guest_sysenter_cs = value[31..0]; true },
 
     // --- 32-bit host-state fields ---
@@ -308,7 +327,11 @@ function vmcs_write_field(encoding, value) = {
 
     // --- Natural-width read-only fields: writes rejected ---
     0x00006400 => false,  // exit_qualification
-    0x00006402 => false,  // guest_linear_address
+    0x00006402 => false,  // I/O RCX
+    0x00006404 => false,  // I/O RSI
+    0x00006406 => false,  // I/O RDI
+    0x00006408 => false,  // I/O RIP
+    0x0000640A => false,  // guest_linear_address
 
     // --- Natural-width guest-state fields ---
     0x00006800 => { vmcs.guest_cr0 = value; true },
@@ -346,10 +369,7 @@ function vmcs_write_field(encoding, value) = {
     0x00006C14 => { vmcs.host_rsp = value; true },
     0x00006C16 => { vmcs.host_rip = value; true },
 
-    // Catch-all: accept writes to unrecognized fields (silently discard).
-    // This allows KVM to write fields we haven't modeled yet without
-    // triggering VMfailValid, which causes KVM to enter an error loop.
-    _ => true,
+    _ => false,
   }
 }
 
@@ -470,7 +490,7 @@ function vmcs_serialize(pa) = {
   phys_write(32, guest_base + 264, vmcs.guest_interruptibility);
   phys_write(64, guest_base + 268, vmcs.guest_pending_dbg_exc);
   phys_write(64, guest_base + 276, vmcs.guest_vmcs_link_pointer);
-  phys_write(32, guest_base + 284, vmcs.guest_preempt_timer);
+  phys_write(32, guest_base + 284, vmcs.guest_smbase);
 
   // Host-state area (offset 474)
   let host_base : qword = base + 474;
@@ -523,7 +543,15 @@ function vmcs_serialize(pa) = {
   phys_write(32, base + 676, vmcs.tpr_threshold);
   phys_write(64, base + 680, vmcs.guest_pat);
   phys_write(64, base + 688, vmcs.host_pat);
-  phys_write(64, base + 696, vmcs.ept_pointer)
+  phys_write(64, base + 696, vmcs.ept_pointer);
+  phys_write(64, base + 704, vmcs.executive_vmcs_pointer);
+  phys_write(64, base + 712, vmcs.xss_exiting_bitmap);
+  phys_write(64, base + 720, vmcs.guest_perf_global_ctrl);
+  phys_write(64, base + 728, vmcs.guest_pdpte0);
+  phys_write(64, base + 736, vmcs.guest_pdpte1);
+  phys_write(64, base + 744, vmcs.guest_pdpte2);
+  phys_write(64, base + 752, vmcs.guest_pdpte3);
+  phys_write(64, base + 760, vmcs.host_perf_global_ctrl)
 }
 
 val vmcs_deserialize : qword -> unit
@@ -623,7 +651,7 @@ function vmcs_deserialize(pa) = {
   vmcs.guest_interruptibility = phys_read(32, guest_base + 264);
   vmcs.guest_pending_dbg_exc = phys_read(64, guest_base + 268);
   vmcs.guest_vmcs_link_pointer = phys_read(64, guest_base + 276);
-  vmcs.guest_preempt_timer = phys_read(32, guest_base + 284);
+  vmcs.guest_smbase = phys_read(32, guest_base + 284);
 
   let host_base : qword = base + 474;
   vmcs.host_cr0 = phys_read(64, host_base + 0);
@@ -673,5 +701,13 @@ function vmcs_deserialize(pa) = {
   vmcs.tpr_threshold = phys_read(32, base + 676);
   vmcs.guest_pat = phys_read(64, base + 680);
   vmcs.host_pat = phys_read(64, base + 688);
-  vmcs.ept_pointer = phys_read(64, base + 696)
+  vmcs.ept_pointer = phys_read(64, base + 696);
+  vmcs.executive_vmcs_pointer = phys_read(64, base + 704);
+  vmcs.xss_exiting_bitmap = phys_read(64, base + 712);
+  vmcs.guest_perf_global_ctrl = phys_read(64, base + 720);
+  vmcs.guest_pdpte0 = phys_read(64, base + 728);
+  vmcs.guest_pdpte1 = phys_read(64, base + 736);
+  vmcs.guest_pdpte2 = phys_read(64, base + 744);
+  vmcs.guest_pdpte3 = phys_read(64, base + 752);
+  vmcs.host_perf_global_ctrl = phys_read(64, base + 760)
 }

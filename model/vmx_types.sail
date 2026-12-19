@@ -125,6 +125,8 @@ struct VMCS_data = {
   page_fault_error_match  : dword,   // Page-fault error-code match
   tpr_threshold           : dword,   // TPR threshold
   ept_pointer             : qword,   // EPT pointer (root of EPT page tables)
+  executive_vmcs_pointer  : qword,
+  xss_exiting_bitmap      : qword,
   cr0_guest_host_mask     : qword,   // CR0 guest/host mask
   cr0_read_shadow         : qword,   // CR0 read shadow
   cr4_guest_host_mask     : qword,   // CR4 guest/host mask
@@ -203,6 +205,11 @@ struct VMCS_data = {
 
   guest_efer              : qword,
   guest_pat               : qword,   // Guest IA32_PAT
+  guest_perf_global_ctrl  : qword,
+  guest_pdpte0            : qword,
+  guest_pdpte1            : qword,
+  guest_pdpte2            : qword,
+  guest_pdpte3            : qword,
   guest_debugctl          : qword,
   guest_sysenter_cs       : dword,
   guest_sysenter_esp      : qword,
@@ -211,7 +218,7 @@ struct VMCS_data = {
   guest_interruptibility  : dword,   // Interruptibility state
   guest_pending_dbg_exc   : qword,   // Pending debug exceptions
   guest_vmcs_link_pointer : qword,   // VMCS link pointer (for VMCS shadowing)
-  guest_preempt_timer     : dword,   // VMX-preemption timer value
+  guest_smbase            : dword,
 
   // --- Host-state area (SDM §24.5) ---
   host_cr0                : qword,
@@ -236,6 +243,7 @@ struct VMCS_data = {
 
   host_efer               : qword,
   host_pat                : qword,   // Host IA32_PAT
+  host_perf_global_ctrl   : qword,
   host_sysenter_cs        : dword,
   host_sysenter_esp       : qword,
   host_sysenter_eip       : qword,
@@ -273,6 +281,8 @@ function default_vmcs() = struct {
   page_fault_error_match  = zeros(),
   tpr_threshold           = zeros(),
   ept_pointer             = zeros(),
+  executive_vmcs_pointer  = zeros(),
+  xss_exiting_bitmap      = zeros(),
   cr0_guest_host_mask     = zeros(),
   cr0_read_shadow         = zeros(),
   cr4_guest_host_mask     = zeros(),
@@ -348,6 +358,11 @@ function default_vmcs() = struct {
 
   guest_efer              = zeros(),
   guest_pat               = zeros(),
+  guest_perf_global_ctrl  = zeros(),
+  guest_pdpte0            = zeros(),
+  guest_pdpte1            = zeros(),
+  guest_pdpte2            = zeros(),
+  guest_pdpte3            = zeros(),
   guest_debugctl          = zeros(),
   guest_sysenter_cs       = zeros(),
   guest_sysenter_esp      = zeros(),
@@ -356,7 +371,7 @@ function default_vmcs() = struct {
   guest_interruptibility  = zeros(),
   guest_pending_dbg_exc   = zeros(),
   guest_vmcs_link_pointer = 0xFFFFFFFFFFFFFFFF,
-  guest_preempt_timer     = zeros(),
+  guest_smbase            = zeros(),
 
   host_cr0                = zeros(),
   host_cr3                = zeros(),
@@ -380,6 +395,7 @@ function default_vmcs() = struct {
 
   host_efer               = zeros(),
   host_pat                = zeros(),
+  host_perf_global_ctrl   = zeros(),
   host_sysenter_cs        = zeros(),
   host_sysenter_esp       = zeros(),
   host_sysenter_eip       = zeros(),
