@@ -957,6 +957,38 @@ TEST(mov_cr_reserved_bits) {
   m.model_fini();
 }
 
+TEST(mov_cr0_activate_long_mode) {
+  // APM Vol. 2 Table 14-5 and SDM Vol. 2B p. 4-33. A failed
+  // transition must preserve CR0, EFER.LMA and the current mode.
+  for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
+    enum State { Ready, NoPAE, LongCS, TSS16 };
+    for (State state : {Ready, NoPAE, LongCS, TSS16}) {
+      if (state == TSS16 && vendor != x86::zVendor_Intel) continue;
+      x86::Model m;
+      init_model(m);
+      m.zvendor = vendor;
+      m.zcur_mode = x86::zProtectedMode;
+      auto &cs = m.zSegCache.data[x86::SEG_CS];
+      cs.zseg_l = state == LongCS;
+      cs.zseg_db = !cs.zseg_l;
+      cs.zseg_limit = 0xFFFF;
+      m.zTR_type = state == TSS16 ? 3 : 0xB;
+      m.zEFER = 0x100; // LME
+      m.zCR0 = 0x11;
+      m.zCR4 = state == NoPAE ? 0 : 0x20;
+      m.zGPR.data[0] = 0x80000011;
+      const u8 mov[] = {0x0F, 0x22, 0xC0};
+      bool fault = state != Ready;
+      ASSERT_EQ(run_code(m, 0x5000, mov, sizeof(mov), 1), fault ? RUN_FAULTED : RUN_OK);
+      if (fault) ASSERT_EQ(m.zfault_vector, 13);
+      ASSERT_EQ(m.zCR0, fault ? 0x11 : 0x80000011);
+      ASSERT_EQ(m.zEFER, fault ? 0x100 : 0x500);
+      ASSERT_EQ(m.zcur_mode, fault ? x86::zProtectedMode : x86::zCompatibilityMode);
+      m.model_fini();
+    }
+  }
+}
+
 TEST(mov_cr3_write) {
   x86::Model model;
   init_model(model);
@@ -4637,6 +4669,7 @@ int main() {
   run_test_sysret_compatibility_mode();
   run_test_invalid_system_register_encodings();
   run_test_mov_cr_reserved_bits();
+  run_test_mov_cr0_activate_long_mode();
   run_test_mov_cr3_write();
   run_test_lgdt_sgdt();
   run_test_lidt_sidt();

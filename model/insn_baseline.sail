@@ -1495,16 +1495,21 @@ function dispatch_2byte_gpr(op, pfx) = {
           // PE MP EM TS ET NE (5:0), WP (16), AM (18), NW CD PG (31:29).
           // ET is read-only and always set (APM Vol. 2 p. 44).
           let cr_val : qword = (cr_val & 0x00000000E005003F) | 0x0000000000000010;
-          // #GP(0) on invalid combinations: PG = 1 with PE = 0, or CD = 0
-          // with NW = 1; and in 64-bit mode on clearing PG.
-          if cr_val[31] == 0b1 & cr_val[0] == 0b0 then raise_GP0();
-          if cr_val[29] == 0b1 & cr_val[30] == 0b0 then raise_GP0();
+          // Before enabling paging with LME, check PAE and CS.L
+          // (APM Vol. 2 Table 14-5). Intel also rejects a 16-bit TSS
+          // (SDM Vol. 2B p. 4-33). A write with PG already set may
+          // keep CS.L set, as in a normal 64-bit write to CR0.
+          let pg = cr_val[31];
+          let entering = EFER[8] & pg & ~(CR0[31]);
+          let tss16 = bool_to_bit(vendor == Vendor_Intel) & ~(TR_type[3]);
+          let bad_entry = entering & (~(CR4[5]) | SegCache[CS].seg_l | tss16);
           let pg_required = bool_to_bit(cur_mode == LongMode) | CR4[17];
-          if (pg_required & ~(cr_val[31])) == bitone then raise_GP0();
+          let bad_pg = (pg & ~(cr_val[0])) | (pg_required & ~(pg));
+          let bad_cache = cr_val[29] & ~(cr_val[30]);
+          if (bad_pg | bad_entry | bad_cache) == bitone then raise_GP0();
           CR0 = cr_val;
           // EFER.LMA = EFER.LME & CR0.PG (SDM Vol.3 §4.1.1)
           let lme = EFER[8];
-          let pg  = cr_val[31];
           EFER[10] = lme & pg;  // Update LMA
           if lme == 0b1 & pg == 0b1 then {
             // IA-32e mode: 64-bit if CS.L=1, compatibility if CS.L=0
