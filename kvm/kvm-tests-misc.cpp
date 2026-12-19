@@ -1,7 +1,108 @@
 #include "kvm-harness.h"
 #include <cpuid.h>
 
+// SDM Vol. 2A pp. 3-157 through 3-162. CMOVcc always reads its source,
+// and even a false dword move clears bits 63:32 in 64-bit mode. CMP
+// reads both operands without writing either back, including memory.
+static void add_compare_tests(std::vector<TestCase> &tests) {
+  constexpr u64 a = 0x800000008000807F;
+  constexpr u64 b = 0x7FFFFFFFFFFF7FFF;
+  std::vector<u8> data(sizeof(b));
+  memcpy(data.data(), &b, sizeof(b));
+
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState init,
+                   int fault = -1, bool memory = false) {
+      TestCase tc = {std::move(name), compat ? "Compare compatibility" : "Compare long mode",
+                     std::move(code), init};
+      if (memory) tc.init_data = data;
+      tc.compat_mode = compat;
+      tc.enable_paging = true;
+      tc.expect_fault = fault >= 0;
+      tc.expected_vector = fault;
+      tests.push_back(std::move(tc));
+    };
+
+    for (int bits : {8, 16, 32, 64}) {
+      if (compat && bits == 64) continue;
+      auto encode = [&](std::initializer_list<u8> bytes, int imm_bytes = 0) {
+        std::vector<u8> code;
+        if (bits == 16) code.push_back(0x66);
+        if (bits == 64) code.push_back(0x48);
+        code.insert(code.end(), bytes);
+        // Negative whether taken as an imm8, imm16 or imm32.
+        constexpr u8 imm[] = {0x80, 0xAB, 0xCD, 0xF0};
+        code.insert(code.end(), imm, imm + imm_bytes);
+        return code;
+      };
+
+      int size = bits == 64 ? 4 : bits / 8;
+      bool byte = bits == 8;
+      add(std::format("cmp accumulator{} imm{}", bits, size * 8),
+          encode({u8(byte ? 0x3C : 0x3D)}, size), {.rax = a});
+      for (bool mem : {false, true}) {
+        auto rm = std::format("{}{}", mem ? "m" : "r", bits);
+        u8 modrm = mem ? 0x07 : 0xC1;  // reg = accumulator, r/m = [(E/R)DI] or (E/R)CX
+        ArchState s = mem ? ArchState{.rdi = DATA_ADDR} : ArchState{.rcx = b};
+        add(std::format("cmp {} imm{}", rm, size * 8),
+            encode({u8(byte ? 0x80 : 0x81), u8(modrm | 0x38)}, size), s, -1, mem);
+        if (!byte)
+          add("cmp " + rm + " imm8", encode({0x83, u8(modrm | 0x38)}, 1), s, -1, mem);
+        s.rax = a;
+        add("cmp " + rm + ",acc", encode({u8(byte ? 0x38 : 0x39), modrm}), s, -1, mem);
+        add("cmp acc," + rm, encode({u8(byte ? 0x3A : 0x3B), modrm}), s, -1, mem);
+      }
+      if (byte) continue;
+
+      // Cover every assignment to the flags read by each condition.
+      // Set only those bits and let the two fills supply unrelated flags.
+      for (unsigned cc = 0; cc < 16; cc++) {
+        constexpr const char *names[] = {"o", "no", "b", "ae", "e", "ne", "be", "a",
+                                         "s", "ns", "p", "np", "l", "ge", "le", "g"};
+        u8 op = 0x40 + cc;
+        u64 mask = condition_flags_mask(cc);
+        for (u64 flags = mask;; flags = (flags - 1) & mask) {
+          auto name = std::format("cmov{} r{} flags={:#x}", names[cc], bits, flags);
+          ArchState s = {.rcx = b, .rflags = initial_flags(mask, flags)};
+          add(name + " reg", encode({0x0F, op, 0xC1}), s);
+          ArchState m = {.rdi = DATA_ADDR, .rflags = s.rflags};
+          add(name + " memory", encode({0x0F, op, 0x07}), m, -1, true);
+          m.rdi = GUEST_MEM_SIZE - bits / 8 + 1;
+          add(name + " crosses page", encode({0x0F, op, 0x07}), m, 14);
+          if (!flags) break;
+        }
+      }
+    }
+
+    add("cmp dh,bh", {0x3A, 0xF7}, {.rbx = b, .rdx = a});
+    if (compat) {
+      add("cmp ah,imm8 alias", {0x82, 0xFC, 0x80}, {.rax = a});
+    } else {
+      add("cmp sil,dil", {0x40, 0x3A, 0xF7}, {.rsi = a, .rdi = b});
+      add("cmp 82 /7 in long mode", {0x82, 0xFC, 0x80}, {}, 6);
+      constexpr u64 bad = 0x0200000000000000;
+      add("cmove eax,[rdi] false #GP", {0x0F, 0x44, 0x07},
+          {.rdi = bad, .rflags = initial_flags(FL_ZF, 0)}, 13);
+      add("cmove eax,[rbp] false #SS", {0x0F, 0x44, 0x45, 0},
+          {.rbp = bad, .rflags = initial_flags(FL_ZF, 0)}, 12);
+      add("cmp [rdi],eax #GP", {0x39, 0x07}, {.rax = a, .rdi = bad}, 13);
+      add("cmp eax,[rbp] #SS", {0x3B, 0x45, 0}, {.rax = a, .rbp = bad}, 12);
+    }
+    // A write-intent translation would set W/R in the #PF error code.
+    ArchState unmapped = {.rdi = GUEST_MEM_SIZE};
+    add("cmp [edi],-1 read fault", {0x83, 0x3F, 0xFF}, unmapped, 14);
+    unmapped.rax = a;
+    add("cmp [edi],eax read fault", {0x39, 0x07}, unmapped, 14);
+    add("cmp eax,[edi] read fault", {0x3B, 0x07}, unmapped, 14);
+    add("lock cmp [edi],eax", {0xF0, 0x39, 0x07}, {.rdi = GUEST_MEM_SIZE}, 6);
+    add("lock cmp [edi],-1", {0xF0, 0x83, 0x3F, 0xFF}, {.rdi = GUEST_MEM_SIZE}, 6);
+    add("lock cmp al,1", {0xF0, 0x3C, 1}, {}, 6);
+    add("lock cmove eax,[edi]", {0xF0, 0x0F, 0x44, 0x07}, {.rdi = GUEST_MEM_SIZE}, 6);
+  }
+}
+
 void add_misc_instruction_tests(std::vector<TestCase> &tests) {
+  add_compare_tests(tests);
   std::string cat;
 
   auto add = [&](const std::string &name, std::vector<u8> code, ArchState init,
