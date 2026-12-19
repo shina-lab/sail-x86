@@ -2729,6 +2729,127 @@ legacy PADDSB, VEX.128 VPADDSB and VEX.128 VPADDUSB. That input
 should use bits 127:120, matching the second input. Both hosts
 performed all sixteen additions.
 
+<a name="sdm-179"></a>
+
+## PALIGNR alignment and the upper lane of VPALIGNR
+
+The 128-bit memory alignment requirement on
+[Vol. 2B, p. 4-217](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=225)
+appears to include the vector encodings. With ordinary alignment
+checking disabled and the data at an aligned address plus one, the
+legacy instruction raises #GP on both hosts. VEX.128 and EVEX.128
+complete. The [packed immediate tests](../kvm/kvm-tests-avx-perm.cpp)
+check the same address with all three encodings.
+
+For VEX.256 the last assignment on
+[p. 4-218](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=226)
+writes a 128-bit value to bits MAXVL−1 through 128. On a processor
+with ZMM registers this range is 384 bits wide.
+
+**Question for Intel.** Should the alignment rule be limited to the
+legacy encoding, and should the last assignment write bits 255:128
+and separately clear the bits above 255?
+
+<a name="sdm-180"></a>
+
+## PAUSE and the B bit in a REX prefix
+
+[PAUSE, Vol. 2B, p. 4-226](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=234)
+gives F3 90. [XCHG, Vol. 2D, p. 6-32](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=35)
+uses 90h plus the register number. REX.B selects register 8 even
+when the low three bits of that number are zero. Which decoding
+applies with both F3 and REX.B?
+
+| Bytes in 64-bit mode | Emerald Rapids | Zen 4 |
+|---|---|---|
+| 41 90 or F2 41 90 | XCHG EAX, R8D | XCHG EAX, R8D |
+| 66 F3 41 90 | PAUSE | XCHG AX, R8W |
+| F3 41 90 | PAUSE | XCHG EAX, R8D |
+| F3 49 90 | PAUSE | XCHG RAX, R8 |
+| F3 41 91 | XCHG EAX, R9D | XCHG EAX, R9D |
+
+Both native execution and [KVM](../kvm/kvm-tests-hints.cpp) give
+these register effects. On the Xeon the F3 90 cases with REX.B
+also take about as long as ordinary PAUSE in a tight loop.
+
+**Question for Intel.** Is the F3 90 decoding guaranteed to ignore
+REX.B on Intel processors?
+
+<a name="sdm-181"></a>
+
+## The middle elements and final word of packed averages
+
+The repetitions on [Vol. 2B, p. 4-228](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=236)
+omit the penultimate byte for both legacy PAVGB widths and the
+penultimate word for XMM PAVGW, counting elements from one as on
+the next page. The VEX.256 VPAVGW operation on
+[p. 4-229](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=237)
+ends with a destination range starting at bit 14 for a single
+16-bit result whose source ranges start at bit 240.
+
+**Question for Intel.** Should the middle ranges be bytes 2–7
+and 2–15 and words 2–7, and the last VPAVGW word bits 255:240?
+
+<a name="sdm-182"></a>
+
+## Upper bits of the 256-bit packed averages and blends
+
+The VEX.256 operations for [VPAVGB and VPAVGW](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=237),
+[VPBLENDVB](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=242)
+and [VPBLENDW](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=244)
+stop with the last YMM element. Their VEX.128 counterparts specify
+the upper zeroing. Both test CPUs clear bits 511:256 on the 256-bit
+forms as well. The [16-bit protected-mode tests](../kvm/test-vm86.cpp)
+compare those bits after starting with all ones.
+
+**Question for Intel.** Could the four operations explicitly clear
+bits MAXVL−1 through 256 as well?
+
+<a name="sdm-183"></a>
+
+## PBNDKB references two names for the input and control byte
+
+The Operation on [Vol. 2B, p. 4-239](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=247)
+loads TMP_BIND_STRUCT and tests KEY_GENERATION_CTRL, then refers to
+KEY_GENERATION_CONTROL. On [p. 4-240](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=248)
+the output assignment refers to IN_BIND_STRUCT, which has no prior
+definition. Neither of the two test machines advertises PBNDKB.
+
+**Question for Intel.** Should both references use
+`TMP_BIND_STRUCT.BTDATA.KEY_GENERATION_CTRL`?
+
+<a name="sdm-184"></a>
+
+## VPCLMULQDQ with VEX.L set
+
+The exception list on [Vol. 2B, p. 4-244](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=252)
+requires #UD whenever VEX.L is one. This conflicts with the
+VEX.256 row on [p. 4-242](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=250)
+and the two iterations in the operation. Both hosts advertise
+CPUID.07H.00H:ECX[10]. The [KVM tests](../kvm/kvm-tests-avx-perm.cpp)
+execute the 256-bit form with four combinations of selection bits.
+
+**Question for Intel.** Should the VEX.L check be qualified by the
+absence of the VPCLMULQDQ extension?
+
+<a name="sdm-185"></a>
+
+## VPCLMULQDQ source identity and product count
+
+The 256- and 512-bit opcode rows on
+[Vol. 2B, p. 4-242](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=250)
+describe two multiplies per 128-bit lane. Also, the note below
+[Table 4-14](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=251)
+identifies the first source with the destination and preserves
+bits above bit 127. The operand table gives the first source its
+own vvvv field on VEX and EVEX forms. The Operation uses one
+multiply per lane and clears the bits above the selected width.
+Tests with three distinct registers confirm that reading.
+
+**Question for Intel.** Should the opcode rows give one product per
+lane and the note limit the implicit first source and upper-bit
+preservation to the legacy encoding?
+
 <a name="sdm-186"></a>
 
 ## PCMPESTRM and PCMPISTRM expand each bit to the source element width
@@ -2822,6 +2943,78 @@ VPCMPGTQ. Moving the source forward by one byte in each case gave
 #PF at all three vector lengths.
 
 **Suggested correction.** Restrict the paragraph on p. 4-264 to VPCMPGTQ.
+
+<a name="sdm-192"></a>
+
+## The PDEP intrinsic takes a 64-bit mask
+
+[Vol. 2B p. 4-283](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=291)
+declares the mask of `_pdep_u64` as `unsigned __int32`. The W1 row on
+p. 4-282 and the loop bound both require 64 bits. With source 1 and just
+mask bit 63 set, the result is 8000000000000000h. G++ 13.3 with
+`-mbmi2` declares both arguments as `unsigned long long`.
+The [BMI tests](../kvm/kvm-tests-alu.cpp) exercise every single-bit mask
+in the instruction on both hosts.
+
+<a name="sdm-193"></a>
+
+## VPEXTRQ selects a qword
+
+The VEX and EVEX rows on [Vol. 2B p. 4-286](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=294)
+describe a dword offset for VPEXTRQ. The offset unit is a qword.
+The operation on p. 4-287 uses bit 0 of the immediate and multiplies
+by 64. The heading there calls VPEXTRD `VPEXTRTD`. Both CPUs extracted
+the high qword for FFh and the low qword for F0h in the
+[element tests](../kvm/kvm-tests-avx-mov.cpp).
+
+<a name="sdm-194"></a>
+
+## PEXTRW clears bit 16 and extends the register fields separately
+
+[Vol. 2B p. 4-289](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=297)
+says the destination above bit 16 is cleared. Bit 16 is cleared too,
+as p. 4-290 specifies. The same paragraph on extended registers
+mentions only REX.R. With C5, REX.R extends the GPR destination and
+REX.B extends the XMM source. With 0F 3A 15 their roles switch.
+The corresponding note for PINSRB/D/Q on
+[p. 4-306](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=314)
+also needs REX.B to name an extended GPR source.
+
+<a name="sdm-195"></a>
+
+## VPINSRQ outside 64-bit mode
+
+Note 2 on [Vol. 2B p. 4-305](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=313)
+says W is ignored outside 64-bit mode. The VEX paragraph on p. 4-306
+says VPINSRQ raises #UD there. In 32-bit compatibility mode the
+Xeon executed VEX.W1 opcode 22 as VPINSRD for both register and
+memory sources. Zen 4 raised #UD. Both hosts executed EVEX.W1 as
+VPINSRD. The [element tests](review-extract.md) distinguish these
+cases. The last sentence on p. 4-305 also omits the count width for
+qwords. The selector uses 1, 2 or 4 low bits for qwords, dwords or
+bytes respectively.
+
+<a name="sdm-196"></a>
+
+## PINSR exception classes
+
+[Vol. 2B p. 4-307](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=315)
+and [p. 4-309](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=317)
+label both exception classes EVEX. The first entry should say non-EVEX
+for Table 2-22 (Type 5). Table 2-59 (Type E9NF) applies to EVEX.
+The corresponding extraction instructions distinguish them on
+pp. 4-288 and 4-291. The MMX form also has its own note on p. 4-308.
+
+<a name="sdm-197"></a>
+
+## VPINSRW source order
+
+The four-operand paragraph on [Vol. 2B p. 4-308](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=316)
+takes the inserted word from the first source. The operation on
+p. 4-309 takes it from the second source, a GPR or memory. The first
+source is the XMM register supplying the other seven words. Both CPUs
+follow the operation with distinct source and destination registers
+in the [element tests](../kvm/kvm-tests-avx-mov.cpp).
 
 <a name="sdm-198"></a>
 
