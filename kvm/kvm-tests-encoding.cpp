@@ -22,6 +22,59 @@ static void add_bit_string_tests(std::vector<TestCase> &tests) {
         if (bits == 16) prefix.push_back(0x66);
         if (bits == 64) prefix.push_back(0x48);
 
+        int n = bits / 8;
+        auto label = std::format("{}-bit ", bits);
+        constexpr u64 value = 0xA512346789AB8100;
+        for (bool imm : {false, true}) {
+          auto form = label + (imm ? "imm8" : "index");
+          // F8h selects bit 8, 24 or 56. In particular BT m16, F8h
+          // reads bit 8 despite the three-bit description on SDM p. 3-112.
+          auto encode = [&](u8 rm, int index = 0xF8) {
+            auto code = prefix;
+            code.insert(code.end(), {0x0F, u8(imm ? 0xBA : op.opcode),
+                                     u8(rm | ((imm ? op.digit : 1) << 3))});
+            if (imm) code.push_back(index);
+            return code;
+          };
+          ArchState reg = {.rax = value};
+          if (!imm) reg.rcx = 0xF8;
+          add(form + " register", encode(0xC0), reg);
+
+          std::vector<u8> data(3 * n);
+          data[n - 1] = 0x80;
+          data[n + 1] = 1;
+          ArchState mem = {.rdi = DATA_ADDR + u64(n)};
+          if (!imm) mem.rcx = 8;
+          add(form + " memory", encode(7), mem, -1, data);
+
+          // Even bit 0 requires the whole operand to fit. Faults compare
+          // every flag, the page fault access type and the fault address.
+          ArchState page = {.rdi = GUEST_MEM_SIZE - n};
+          if (!imm) page.rcx = 0;
+          add(form + " page end", encode(7, 0), page);
+          ++page.rdi;
+          add(form + " crosses page", encode(7, 0), page, 14);
+
+          auto locked = encode(0xC0);
+          locked.insert(locked.begin(), 0xF0);
+          add(form + " lock register", locked, {}, 6);
+          locked = encode(7);
+          locked.insert(locked.begin(), 0xF0);
+          if (op.digit == 4)
+            add(form + " lock BT before paging", locked, {.rdi = GUEST_MEM_SIZE}, 6);
+          else
+            add(form + " lock memory", locked, mem, -1, data);
+
+          if (!imm) {
+            // Bit -1 lies in the preceding unit and -width-1 in
+            // the unit before that. Only the latter has its MSB set.
+            for (int i : {-1, -bits - 1})
+              add(form + std::format(" memory {}", i), encode(7),
+                  {.rcx = u64(i), .rdi = DATA_ADDR + 2 * u64(n)}, -1, data);
+            add(form + " aliased registers", encode(0xC1), {.rcx = value | 1});
+          }
+        }
+
         // Crossing either end of the address space wraps before the
         // segment check. Check CR2 even where both addresses fault.
         for (bool override_size : {false, true}) {
@@ -31,9 +84,9 @@ static void add_bit_string_tests(std::vector<TestCase> &tests) {
           // [DI] uses r/m=5, [EDI] and [RDI] use r/m=7. Index in (E)CX or RCX.
           code.insert(code.end(), {0x0F, op.opcode, u8(addr == 16 ? 0x0D : 0x0F)});
           u64 mask = ~u64(0) >> (64 - addr);
-          auto label = std::format("m{} addr{}", bits, addr);
-          add(label + " previous", code, {.rcx = u64(-bits), .rdi = 0}, 14);
-          add(label + " next", code, {.rcx = u64(bits), .rdi = mask - bits / 8 + 1}, 14);
+          auto where = std::format("m{} addr{}", bits, addr);
+          add(where + " previous", code, {.rcx = u64(-bits), .rdi = 0}, 14);
+          add(where + " next", code, {.rcx = u64(bits), .rdi = mask - bits / 8 + 1}, 14);
         }
       }
       if (!compat) {
@@ -42,8 +95,31 @@ static void add_bit_string_tests(std::vector<TestCase> &tests) {
         u32 disp = 0xFFFFFFFC - (CODE_ADDR + 8);
         for (int i = 0; i < 4; ++i) code.push_back(disp >> (8 * i));
         add("m32 [eip+disp32] next", code, {.rcx = 32}, 14);
+        // REX.R selects the register offset, REX.B the bit base.
+        add("r9,r10", {0x4D, 0x0F, op.opcode, 0xD1}, {.r9 = 1ULL << 40, .r10 = 104});
+        add("r9,imm8", {0x49, 0x0F, 0xBA, u8(0xC1 | (op.digit << 3)), 104},
+            {.r9 = 1ULL << 40});
+        // The signed 64-bit index moves a canonical base outside
+        // the canonical range. RBP selects SS and RDI selects DS.
+        add("noncanonical DS", {0x48, 0x0F, op.opcode, 0x0F},
+            {.rcx = 1ULL << 63, .rdi = DATA_ADDR}, 13);
+        add("noncanonical SS", {0x48, 0x0F, op.opcode, 0x4D, 0},
+            {.rcx = 1ULL << 63, .rbp = DATA_ADDR}, 12);
+      } else {
+        // A read-only data segment permits BT. The other three
+        // instructions need write permission before checking paging.
+        add("read-only DS", {0x8E, 0xD8, 0x0F, op.opcode, 0x0F},
+            {.rax = 0x38, .rcx = 32, .rdi = GUEST_MEM_SIZE - 4},
+            op.digit == 4 ? 14 : 13);
       }
     }
+  }
+
+  for (u8 digit = 0; digit < 4; ++digit) {
+    tests.push_back({.name = std::format("reserved 0F BA /{}", digit),
+                     .category = "BT addressing", .code = {0x0F, 0xBA, u8(digit << 3 | 7), 0},
+                     .initial = {.rdi = GUEST_MEM_SIZE}, .expect_fault = true,
+                     .expected_vector = 6, .enable_paging = true});
   }
 }
 
