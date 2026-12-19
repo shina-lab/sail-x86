@@ -8864,6 +8864,18 @@ saw a directory change made in the handler. A second change after
 RSM took effect only on a CR3 reload. KVM emulates the transition,
 so this does not establish how hardware handles a physical SMI.
 
+<a name="sdm-858"></a>
+
+## Identify the host in the example for CS.D/B on VM exit
+
+[Vol. 3C §30.5.2, p. 30-32](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=132)
+describes a zero host address-space size control as indicating
+a “32-bit guest”. Please change “guest” to “host”. Bit 9 of the
+[VM-exit controls](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=28)
+selects the mode after the exit. A virtual-8086 guest, for example,
+can exit to a 32-bit host. The rule for CS.D/B itself is consistent
+with the control definition.
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the
