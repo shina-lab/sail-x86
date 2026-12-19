@@ -51,6 +51,46 @@ checks KVM's emulated SMI and RSM. Its save map had revision
 20064h, with zero at the Intel SMBASE offset. It cannot validate
 the model's Intel 30064h layout or physical firmware behavior.
 
+### Translations and live handler registers
+
+APM Vol. 2 §15.16.1 p. 552 explicitly flushes translations for
+all ASIDs on SMI and RSM. SDM Vol. 3A §5.10.4.1 permits extra
+invalidations. The [software TLB](../system-emu/x86-externals.cpp)
+looks up a linear page and checks write access. Its key does not
+include CR3. A handler can enable paging under its own root and
+then use RSM to return directly to the interrupted address space
+(SDM Vol. 3C §34.5.2). Both transitions now flush the TLB.
+
+Two [direct tests](../system-emu/tests/test-smm.cpp) install
+different roots for the program and handler. They assign the
+control registers directly to isolate each transition from the
+flush performed by MOV CR. With the model at `266f1497`, both
+hosts reproduced stale translations in both directions.
+
+| First lookup after | Linear | Expected physical | Before fix |
+| --- | ---: | ---: | ---: |
+| SMI and handler paging setup | 9123h | 209123h | 9123h |
+| RSM to interrupted CR3 | 9123h | 9123h | 209123h |
+
+[Table 34-4](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=222)
+leaves the handler's GPRs and DR6 undefined. Sail previously
+carried the interrupted values into the Intel handler. After
+saving the image, the Intel profile now uses `undefined` for all
+16 live GPRs and for DR6 status. Reserved DR6 bits use the same
+rule as MOV DR6. APM Vol. 2 Table 10-3 omits these registers from
+its initialization list. The AMD profile is unchanged here.
+The direct test checks the saved GPRs and DR6, overwrites the live
+registers and verifies their recovery on RSM. It asserts no
+particular value for the undefined handler inputs.
+
+Both hosts passed all eight system SMM tests and 148 KVM
+`System stores and controls` comparisons. The two independent
+SMI injections again returned to HLT and reported KVM revision
+20064h. See [SDM-819](intel-sdm-issues.md#sdm-819) for the
+visibility of the saved CR4.
+
+### Remaining limits
+
 The model uses the Intel map for both profiles. APM Vol. 2
 §§10.2–10.4 has a distinct layout and AMD-specific restore
 rules, including EFER.SVME preservation. These, shutdown on

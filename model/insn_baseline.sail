@@ -1636,8 +1636,7 @@ function dispatch_2byte_gpr(op, pfx) = {
       let dr_val = read_system_gpr(rm_idx);
       let status_reg : bool = dr_idx >= 4;
       if status_reg & dr_val[63..32] != zeros() then raise_GP0();
-      let writable = 0x000000000000E00F | (dr6_writable_extra & 0x0000000000010800);
-      let status = (dr_val & writable) | (0x00000000FFFF0FF0 & ~(writable));
+      let status = dr6_with_reserved_bits(dr_val);
       // DR7.RTM (11) shares the DR6.RTM (16) capability. APM Vol.2
       // p.399 reserves bit 11, while SDM Vol.3B §20.2.4 defines it.
       let rtm_control = (dr6_writable_extra & 0x0000000000010000) >> 5;

@@ -196,6 +196,77 @@ TEST(smi_preserves_mp_and_clears_em) {
   model.model_fini();
 }
 
+// APM Vol. 2 §15.16.1 invalidates all translations on SMI and RSM.
+// Install the page tables directly so MOV CR's own flush cannot
+// accidentally satisfy either check.
+static void smm_translation(x86::Model &m, u64 cr3) {
+  m.zCR0 = 0x80000011;
+  m.zCR3 = cr3;
+  m.zCR4 = 0x20;
+  m.zEFER = 0x500;
+  m.zcur_mode = x86::zLongMode;
+  m.zSegCache.data[x86::SEG_CS].zseg_l = 1;
+  m.zSegCache.data[x86::SEG_CS].zseg_base = 0;
+  m.phys_mem.write64(cr3, (cr3 + 0x1000) | 3);
+  m.phys_mem.write64(cr3 + 0x1000, (cr3 + 0x2000) | 3);
+  m.phys_mem.write64(cr3 + 0x2000, cr3 == 0x1000 ? 0x83 : 0x200083);
+}
+
+TEST(smi_invalidates_translations) {
+  for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
+    x86::Model m;
+    init_model(m);
+    m.zvendor = vendor;
+    smm_translation(m, 0x1000);
+    ASSERT_EQ(m.ztranslate_addr(0x9123, x86::zPT_Read), 0x9123);
+    m.zdeliver_smi(UNIT);
+    smm_translation(m, 0x4000);
+    ASSERT_EQ(m.ztranslate_addr(0x9123, x86::zPT_Read), 0x209123);
+    m.model_fini();
+  }
+}
+
+TEST(rsm_invalidates_translations) {
+  for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
+    x86::Model m;
+    init_model(m);
+    m.zvendor = vendor;
+    smm_translation(m, 0x1000);
+    m.zdeliver_smi(UNIT);
+    smm_translation(m, 0x4000);
+    ASSERT_EQ(m.ztranslate_addr(0x9123, x86::zPT_Read), 0x209123);
+    m.zexec_rsm(UNIT);
+    ASSERT_EQ(m.zCR3, 0x1000);
+    ASSERT_EQ(m.ztranslate_addr(0x9123, x86::zPT_Read), 0x9123);
+    m.model_fini();
+  }
+}
+
+// SDM Vol. 3C Tables 34-3 and 34-4. Only the live handler state
+// is unspecified. Check the image and RSM without constraining it.
+TEST(rsm_restores_saved_gprs_and_dr6) {
+  x86::Model m;
+  init_model(m);
+  m.zvendor = x86::zVendor_Intel;
+  constexpr u64 base = SMBASE_DEFAULT + 0x8000;
+  constexpr u64 value = 0x1234567800000000;
+  constexpr u64 status = 0xffff6ff3;
+  for (unsigned i = 0; i < 16; i++) m.zGPR.data[i] = value + i;
+  m.zDR6 = status;
+  m.zdeliver_smi(UNIT);
+  for (unsigned i = 0; i < 16; i++) {
+    u64 offset = i < 8 ? 0x7f5c + i * 8 : 0x7f54 - (i - 8) * 8;
+    ASSERT_EQ(m.phys_mem.read64(base + offset), value + i);
+    m.zGPR.data[i] = 0;
+  }
+  ASSERT_EQ(m.phys_mem.read64(base + 0x7fd0), status);
+  m.zDR6 = 0xffff0ff0;
+  m.zexec_rsm(UNIT);
+  for (unsigned i = 0; i < 16; i++) ASSERT_EQ(m.zGPR.data[i], value + i);
+  ASSERT_EQ(m.zDR6, status);
+  m.model_fini();
+}
+
 TEST(rsm_restores_mode_and_hidden_descriptors) {
   for (auto mode : {x86::zLongMode, x86::zCompatibilityMode, x86::zProtectedMode,
                     x86::zRealMode}) {
@@ -317,6 +388,9 @@ int main() {
   run_test_smi_saves_state_at_smbase_plus_8000h();
   run_test_smbase_relocation_moves_handler_and_save_area();
   run_test_smi_preserves_mp_and_clears_em();
+  run_test_smi_invalidates_translations();
+  run_test_rsm_invalidates_translations();
+  run_test_rsm_restores_saved_gprs_and_dr6();
   run_test_rsm_restores_mode_and_hidden_descriptors();
   run_test_rsm_restores_virtual_8086_context();
   printf("\n%d passed, %d failed\n", tests_passed, tests_failed);

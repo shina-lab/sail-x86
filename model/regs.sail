@@ -669,6 +669,14 @@ register DR7  : qword = 0x0000000000000400  // Debug control
 // The RTM bit also enables writes to DR7.RTM (11).
 register dr6_writable_extra : qword = 0x0000000000000000
 
+// The reserved bits of DR6 retain their architectural values even
+// when the status bits are undefined (SDM Vol. 3B §20.2.3).
+val dr6_with_reserved_bits : qword -> qword
+function dr6_with_reserved_bits(value) = {
+  let writable = 0x000000000000E00F | (dr6_writable_extra & 0x0000000000010800);
+  (value & writable) | (0x00000000FFFF0FF0 & ~(writable))
+}
+
 // RTM can be disabled while its instructions remain decodable. This
 // profile always aborts XBEGIN and never enters transactional execution.
 // CPUID.RTM and CPUID.HLE stay clear.

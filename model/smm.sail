@@ -157,6 +157,18 @@ function deliver_smi() = {
 
   // === Set up initial SMM execution environment (Table 34-4) ===
 
+  // The interrupted context is already in SMRAM. Table 34-4 leaves
+  // live GPRs and DR6 status undefined for the Intel handler. APM
+  // Vol. 2 Table 10-3 does not list them among the initialized registers.
+  if vendor == Vendor_Intel then {
+    foreach (i from 0 to 15) GPR[i] = undefined;
+    DR6 = dr6_with_reserved_bits(undefined)
+  };
+
+  // SMI and RSM invalidate translations (APM Vol. 2 §15.16.1).
+  // The software TLB is shared across paging modes and CR3 values.
+  __tlb_flush();
+
   // CR0: clear PE (0), EM (2), TS (3), PG (31)
   // SDM Table 34-4: "PE, EM, TS, and PG flags in CR0 are cleared"
   CR0 = CR0 & ~(0x000000008000000D : qword);
@@ -243,6 +255,8 @@ function exec_rsm() = {
   CR3 = smram_load64(0x7FF0);
   EFER = smram_load64(0x7FE0);
   CR4 = smram_load64(0x7E40);
+  // Discard any translations installed by a paged SMI handler.
+  __tlb_flush();
 
   // Restore RFLAGS
   let restored_flags = smram_load64(0x7FE8);
