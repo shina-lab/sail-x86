@@ -144,5 +144,6 @@ both register fills on the Threadripper 7980X and Xeon Platinum
 | [Prefetch hints and PREFETCHW](../kvm/kvm-tests-hints.cpp), 32/64 | 292 / 324 | 324 / 324 |
 | [Hints](../kvm/test-vm86.cpp), 16-bit and VM86 | 224 / 256 | 256 / 256 |
 
-All 64 differences were AMD register forms of 0F 0D. The
-[combined test record](review-runs.md) tracks integrated runs.
+All 64 differences were AMD register forms of 0F 0D. After the
+correction both hosts passed all 1,886 comparisons in 32/64-bit
+code and all 732 in protected 16-bit and virtual-8086 code.
