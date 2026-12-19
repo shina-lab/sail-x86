@@ -642,23 +642,23 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 5-148 | `VCVTUSI2SS` | Reviewed | [Scalar conversions](review-vcvts.md) |
 | 5-150 | `VCVTUW2PH` | Reviewed | [Conversions from integers](review-vcvtu.md#integer-sources) |
 | 5-152 | `VCVTW2PH` | Reviewed | [Conversions from integers](review-vcvtu.md#integer-sources) |
-| 5-154 | `VDBPSADBW` | Pending |  |
-| 5-157 | `VDIVPH` | Pending |  |
-| 5-159 | `VDIVSH` | Pending |  |
-| 5-160 | `VDPBF16PS` | Pending |  |
-| 5-162 | `VERR/VERW` | Pending |  |
-| 5-164 | `VEXPANDPD` | Pending |  |
-| 5-166 | `VEXPANDPS` | Pending |  |
-| 5-168 | `VEXTRACTF128/VEXTRACTF32x4/VEXTRACTF64x2/VEXTRACTF32x8/VEXTRACTF64x4` | Pending |  |
-| 5-174 | `VEXTRACTI128/VEXTRACTI32x4/VEXTRACTI64x2/VEXTRACTI32x8/VEXTRACTI64x4` | Pending |  |
-| 5-180 | `VFCMADDCPH/VFMADDCPH` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
-| 5-183 | `VFCMADDCSH/VFMADDCSH` | Pending |  |
-| 5-185 | `VFCMULCPH/VFMULCPH` | Pending |  |
-| 5-189 | `VFCMULCSH/VFMULCSH` | Pending |  |
-| 5-191 | `VFIXUPIMMPD` | Pending |  |
-| 5-195 | `VFIXUPIMMPS` | Pending |  |
-| 5-199 | `VFIXUPIMMSD` | Pending |  |
-| 5-203 | `VFIXUPIMMSS` | Pending |  |
+| 5-154 | `VDBPSADBW` | Reviewed | [SAD and BF16 dot product](review-vexpand.md#vdbpsadbw-and-vdpbf16ps) |
+| 5-157 | `VDIVPH` | Reviewed | [FP16 division](review-vcomplex.md#vdivph-and-vdivsh) |
+| 5-159 | `VDIVSH` | Reviewed | [FP16 division](review-vcomplex.md#vdivph-and-vdivsh) |
+| 5-160 | `VDPBF16PS` | Reviewed | [SAD and BF16 dot product](review-vexpand.md#vdbpsadbw-and-vdpbf16ps) |
+| 5-162 | `VERR/VERW` | Partial | [Selector verification and AMD differences](review-verr.md) |
+| 5-164 | `VEXPANDPD` | Reviewed | [Masked expansion](review-vexpand.md#vexpandpd-and-vexpandps) |
+| 5-166 | `VEXPANDPS` | Reviewed | [Masked expansion](review-vexpand.md#vexpandpd-and-vexpandps) |
+| 5-168 | `VEXTRACTF128/VEXTRACTF32x4/VEXTRACTF64x2/VEXTRACTF32x8/VEXTRACTF64x4` | Reviewed | [Lane extraction](review-vexpand.md#vextract) |
+| 5-174 | `VEXTRACTI128/VEXTRACTI32x4/VEXTRACTI64x2/VEXTRACTI32x8/VEXTRACTI64x4` | Reviewed | [Lane extraction](review-vexpand.md#vextract) |
+| 5-180 | `VFCMADDCPH/VFMADDCPH` | Reviewed | [Complex arithmetic](review-vcomplex.md#complex-arithmetic) |
+| 5-183 | `VFCMADDCSH/VFMADDCSH` | Reviewed | [Complex arithmetic](review-vcomplex.md#complex-arithmetic) |
+| 5-185 | `VFCMULCPH/VFMULCPH` | Reviewed | [Complex arithmetic](review-vcomplex.md#complex-arithmetic) |
+| 5-189 | `VFCMULCSH/VFMULCSH` | Reviewed | [Complex arithmetic](review-vcomplex.md#complex-arithmetic) |
+| 5-191 | `VFIXUPIMMPD` | Reviewed | [Classification and response tables](review-vfixup.md) |
+| 5-195 | `VFIXUPIMMPS` | Reviewed | [Classification and response tables](review-vfixup.md) |
+| 5-199 | `VFIXUPIMMSD` | Reviewed | [Classification and response tables](review-vfixup.md) |
+| 5-203 | `VFIXUPIMMSS` | Reviewed | [Classification and response tables](review-vfixup.md) |
 | 5-207 | `VFMADD132PD/VFMADD213PD/VFMADD231PD` | Pending |  |
 | 5-214 | `VF[,N]MADD[132,213,231]PH` | Pending |  |
 | 5-220 | `VFMADD132PS/VFMADD213PS/VFMADD231PS` | Pending |  |
