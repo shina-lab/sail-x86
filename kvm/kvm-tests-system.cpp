@@ -420,6 +420,22 @@ void add_system_tests(std::vector<TestCase> &tests) {
   add_selector_store_tests(tests);
   std::string cat;
 
+  // SDM Vol. 3D pp. 41-8–12. Without SGX1, ENCLS and ENCLU
+  // fault before leaf dispatch. Also check the old ENCLV slot.
+  if (!(guest_cpuid(0x12, 0)[CPUID_EAX] & 1)) {
+    for (bool compat : {false, true}) {
+      auto check = [&](const char *name, u8 modrm) {
+        tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name),
+                         .category = "SGX disabled", .code = {0x0f, 0x01, modrm},
+                         .initial = {.rax = 0xffffffff}, .expect_fault = true,
+                         .expected_vector = 6, .compat_mode = compat});
+      };
+      check("ENCLS", 0xcf);
+      check("ENCLU", 0xd7);
+      check("ENCLV", 0xc0);
+    }
+  }
+
   // SDM Vol. 2B pp. 4-271, 4-280–281. With PCONFIG absent from
   // guest CPUID, #UD takes priority over the unsupported leaf's #GP.
   if (!(guest_cpuid(7, 0)[CPUID_EDX] & (1u << 18))) {
