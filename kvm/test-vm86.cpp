@@ -2861,6 +2861,53 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       t.code.insert(t.code.end(), op.begin(), op.end());
       ts.push_back(std::move(t));
     };
+    // SDM pp. 5-154–179. VEXTRACT reverses the ModRM operands.
+    // Give its stores a writable DS and compare the whole memory image.
+    auto vector_operand = [&](std::string name, Bytes code, int bytes,
+                              bool binary, bool imm, bool store = false) {
+      name = "vector operands " + name;
+      add(name + " reg", code, false, binary, false);
+      code[code.size() - 1 - int(imm)] = store ? 0x15 : 0x05;
+      for (int over : {0, 1}) {
+        int pos = 0x10000 - bytes + over;
+        add(name + (over ? " split" : " end"), code, false, binary, true,
+            {0xbf, u8(pos), 0xff}, pos);
+        auto &t = ts.back();
+        if (!vm86 && store) {
+          t.simd_reads = 4;
+          t.code[0] = 0x16; // push ss in place of push cs
+          t.patches[0].first = VM_STACK + pos;
+        }
+        if (!vm86 && over) t.vector = 13;
+      }
+    };
+    if (avx) {
+      vector_operand("vextractf128", {0xc4,0xe3,0x7d,0x19,0xd0,0xff}, 16, false, true, true);
+      if (ebx7 & bit_AVX2)
+        vector_operand("vextracti128", {0xc4,0xe3,0x7d,0x39,0xd0,0xff}, 16, false, true, true);
+    }
+    if (avx512) for (int ll : {0, 1, 2}) {
+      if (ll != 2 && !(ebx7 & bit_AVX512VL)) continue;
+      auto vl = std::format(" VL={}", 128 << ll);
+      u8 p2 = 8 | (ll << 5);
+      if (ebx7 & bit_AVX512BW)
+        vector_operand("vdbpsadbw" + vl, {0x62,0xf3,0x75,p2,0x42,0xc2,0x1b}, 16 << ll, true, true);
+      if (model_only || (leaf(7, 1).eax & (1u << 5)))
+        vector_operand("vdpbf16ps" + vl, {0x62,0xf2,0x76,p2,0x52,0xc2}, 16 << ll, true, false);
+      for (bool w : {false, true}) {
+        u8 p1 = w ? 0xfd : 0x7d;
+        vector_operand((w ? "vexpandpd" : "vexpandps") + vl,
+                       {0x62,0xf2,p1,p2,0x88,0xc2}, 16 << ll, false, false);
+        for (int bytes : {16, 32}) for (bool integer : {false, true}) {
+          if (bytes >= (16 << ll)) continue;
+          if ((bytes == 16 ? w : !w) && !(ebx7 & bit_AVX512DQ)) continue;
+          u8 op = (integer ? 0x39 : 0x19) + (bytes == 32 ? 2 : 0);
+          int elem = w ? 8 : 4;
+          auto name = std::format("vextract{}{}x{}", integer ? 'i' : 'f', 8 * elem, bytes / elem);
+          vector_operand(name + vl, {0x62,0xf3,p1,p2,op,0xd0,0xff}, bytes, false, true, true);
+        }
+      }
+    }
     // AVX_NE_CONVERT is absent from the model and both review hosts.
     // With VEX otherwise enabled, the unadvertised forms still #UD.
     if (avx && (model_only || !(leaf(7, 1).edx & (1u << 5)))) {
