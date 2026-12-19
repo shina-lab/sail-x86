@@ -1,5 +1,6 @@
 #include "kvm-avx-encoder.h"
 #include "packed-shifts.h"
+#include "evex-bitops.h"
 
 static void add_packed_shifts(std::vector<TestCase> &tests) {
   ZmmVal data{};
@@ -105,8 +106,106 @@ static void add_packed_shifts(std::vector<TestCase> &tests) {
   }
 }
 
+static void add_evex_bitops(std::vector<TestCase> &tests) {
+  for (auto op : evex_bitops) for (int ll : {0, 1, 2}) {
+    const int bytes = 16 << ll;
+    const int width = op.bits / 8;
+    ArchState s;
+    for (int i = 0; i < 8; i++) {
+      s.xmm[0].q[i] = 0x935ba803d17e460fULL ^ i;
+      // Offsets 57..63 cross the qword boundary. Include high bits
+      // that the byte controls must ignore.
+      s.xmm[1].q[i] = op.multishift() ? 0xfffefdfcfbfaf900ULL + i
+                                      : 0x68b51dac8034e791ULL + i;
+      s.xmm[2].q[i] = 0x0192837465abfedcULL + i;
+    }
+    if (op.popcnt()) {
+      s.xmm[2].q[0] = 0xfedcba9800000000ULL;
+      s.xmm[2].q[1] = ~0ULL;
+    }
+    for (bool compat : {false, true}) {
+      auto name = std::format("{} {} mode{} ", op.name, bytes * 8, compat ? 32 : 64);
+      auto add = [&](std::string desc, std::vector<u8> code, int fault = -1,
+                     u64 addr = DATA_ADDR, u64 mask = ~0ULL) -> TestCase & {
+        TestCase t{name + desc, "EVEX bit operations", std::move(code), s};
+        t.compat_mode = compat;
+        t.initial.rdi = addr;
+        t.initial.kregs[1] = mask;
+        t.enable_paging = true;
+        t.expect_fault = fault >= 0;
+        t.expected_vector = fault;
+        return tests.emplace_back(std::move(t));
+      };
+      if (op.variable() || op.immediate()) {
+        for (int count : {0, 1, op.bits - 1, op.bits, op.bits + 1, 255}) {
+          auto &t = add(std::format("count={}", count), op.encode(ll, count));
+          if (op.variable()) for (int i = 0; i < bytes / width; i++) {
+            u64 c = i & 1 ? ~u64(count) : count;
+            memcpy(reinterpret_cast<u8 *>(t.initial.xmm[2].q) + i * width, &c, width);
+          }
+        }
+      }
+      for (bool zero : {false, true}) {
+        auto code = op.encode(ll, 7, 0xc2, 2);
+        code[3] |= 1 | (zero << 7);
+        add(zero ? "alias zero" : "alias merge", code, -1, DATA_ADDR, 0xaaa5555aa55a5aa5ULL);
+      }
+      if (op.vvvv_source())
+        add("destination equals vvvv", op.encode(ll, 7, 0xc2, 1));
+      auto reg = op.encode(ll, 3);
+      reg[3] |= 0x10;
+      add("register EVEX.b", reg, amd_host() && op.broadcast_bytes() ? -1 : 6);
+      if (op.digit >= 0 && !compat) {
+        auto code = op.encode(ll, 31);
+        code[3] ^= 8; // EVEX.V' extends the destination to register 16.
+        add("high destination", code);
+        code[1] ^= 0x90; // R and R' cannot extend an opcode digit.
+        add("extended digit", code);
+      }
+      auto mem = op.encode(ll, 3, 7);
+      mem[3] |= 1;
+      auto &data = add("unaligned", mem, -1, DATA_ADDR + 1);
+      data.init_data.resize(bytes + 1);
+      memcpy(data.init_data.data() + 1, s.xmm[2].q, bytes);
+      add("end of page", mem, -1, GUEST_MEM_SIZE - bytes);
+      add("short tuple", mem, 14, GUEST_MEM_SIZE - bytes + 1);
+      // VPMULTISHIFTQB uses E4NF, so an empty mask cannot suppress
+      // the load. The other operations can read a single active lane.
+      int masked = op.multishift() ? 14 : -1;
+      add("empty", mem, masked, GUEST_MEM_SIZE, 0);
+      add("first lane", mem, masked, GUEST_MEM_SIZE - width, 1);
+      add("partial first lane", mem, 14, GUEST_MEM_SIZE - width + 1, 1);
+      add("disabled", mem, 6, GUEST_MEM_SIZE, 0).xcr0_override = 7;
+      for (bool broadcast : {false, true}) {
+        int scale = broadcast ? op.broadcast_bytes() : bytes;
+        auto code = mem;
+        if (broadcast) {
+          code[3] |= 0x10;
+          if (!scale) {
+            add("reserved broadcast", code, 6, GUEST_MEM_SIZE);
+            continue;
+          }
+          add("broadcast end", code, -1, GUEST_MEM_SIZE - scale);
+          add("short broadcast", code, 14, GUEST_MEM_SIZE - scale + 1);
+          add("empty broadcast", code, masked, GUEST_MEM_SIZE, 0);
+        }
+        code[5] |= 0x40;
+        code.insert(code.begin() + 6, 1);
+        auto &t = add(broadcast ? "broadcast disp8" : "disp8", code);
+        t.init_data.assign(scale * 2, 0xff);
+        memcpy(t.init_data.data() + scale, s.xmm[2].q, scale);
+      }
+      if (op.popcnt()) {
+        mem[2] ^= 8;
+        add("reserved vvvv", mem, 6, GUEST_MEM_SIZE);
+      }
+    }
+  }
+}
+
 void add_avx_shift_tests(std::vector<TestCase> &tests) {
   add_packed_shifts(tests);
+  add_evex_bitops(tests);
   std::string cat = "AVX shift";
 
   auto zmm_to_data = [](const ZmmVal &v) {

@@ -21,6 +21,7 @@
 #include "packed-multiply.h"
 #include "packed-shifts.h"
 #include "permute-forms.h"
+#include "evex-bitops.h"
 #include "scalar-conversions.h"
 #include <algorithm>
 #include <array>
@@ -3879,6 +3880,25 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         }
       }
     });
+    if (avx512) for (auto op : evex_bitops) {
+      u32 required = op.multishift() ? bit_AVX512VBMI :
+                     op.popcnt() ? (op.bits < 32 ? bit_AVX512BITALG : bit_AVX512VPOPCNTDQ) :
+                     op.double_shift() ? bit_AVX512VBMI2 : 0;
+      if (required && !model_only && !(leaf(7).ecx & required)) continue;
+      for (int ll : {0, 1, 2}) {
+        if (ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
+        int width = 16 << ll;
+        auto label = std::format("EVEX bits {} {}", op.name, width * 8);
+        bool has_src1 = op.vvvv_source();
+        add(label + " register", op.encode(ll, 7), false, has_src1, false);
+        if (vm86) continue;
+        for (int pos : {65536 - width, 65537 - width}) {
+          add(std::format("{} DI={:#x}", label, pos), op.encode(ll, 7, 5), false,
+              has_src1, true, {0xbf, u8(pos), u8(pos >> 8)}, pos);
+          if (pos + width > 65536) ts.back().vector = 13;
+        }
+      }
+    }
 
     packed_shift_forms(avx, avx && (ebx7 & bit_AVX2), avx512,
                        ebx7 & bit_AVX512VL, ebx7 & bit_AVX512BW,
