@@ -290,14 +290,16 @@ void add_system_tests(std::vector<TestCase> &tests) {
       tests.back().compat_mode = compat;
 
       // Preserve the guest's page table base and restore CR3 before
-      // comparing the three bits ignored during address translation.
+      // comparing bits 11:5 and 2:0, ignored by address translation.
       add_paged(mode + "mov cr3 low bits readback",
                 {0x0F,0x20,0xDA,             // mov rdx,cr3
-                 0x89,0xD0, 0x83,0xC8,7,     // mov eax,edx; or eax,7
+                 0x89,0xD0,                  // mov eax,edx
+                 0x0D,0xE7,0x0F,0,0,         // or eax,0xfe7
                  0x0F,0x22,0xD8,             // mov cr3,rax
                  0x0F,0x20,0xD8,             // mov rax,cr3
                  0x0F,0x22,0xDA,             // mov cr3,rdx
-                 0x31,0xD2, 0x83,0xE0,7},    // xor edx,edx; and eax,7
+                 0x31,0xD2,                  // xor edx,edx
+                 0x25,0xFF,0x0F,0,0},        // and eax,0xfff
                 {}, FL_NO_AF);
       tests.back().compat_mode = compat;
     }
@@ -372,7 +374,11 @@ void add_system_tests(std::vector<TestCase> &tests) {
       add_fault(std::format("mov cr3 bit {} without PCIDE (#GP)", bit),
                 {0x0F,0x22,0xD8}, {.rax = 1ULL << bit}, 13);
     add_fault("mov cr4,rax with bit 63 set (#GP: reserved)", mov_cr4_rax, {.rax = CR4_GUEST | (1ULL << 63)}, 13);
-    add_fault("mov cr4,rax with bit 15 set (#GP: reserved)", mov_cr4_rax, {.rax = CR4_GUEST | 0x8000}, 13);
+    for (bool compat : {false, true}) {
+      add_fault(compat ? "mov cr4,eax with bit 15 set (#GP)" : "mov cr4,rax with bit 15 set (#GP)",
+                mov_cr4_rax, {.rax = CR4_GUEST | 0x8000}, 13);
+      tests.back().compat_mode = compat;
+    }
     add_fault("mov cr4,rax clearing PAE in IA-32e mode (#GP)", mov_cr4_rax, {.rax = CR4_GUEST & ~0x20ULL}, 13);
     add_fault("mov cr8,rax with bit 4 set (#GP: reserved)", mov_cr8_rax, {.rax = 0x10}, 13);
     // #UD: CR1, CR5, and REX.R naming a register other than CR8.
