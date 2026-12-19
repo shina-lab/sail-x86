@@ -166,7 +166,8 @@ static void add_register_read_tests(std::vector<TestCase> &tests) {
         guest_cr4() | (1ULL << 8);
     // Include holes inside the VMX bitmap ranges. C0000104h is
     // AMD's TSC_RATIO MSR and is available in the AMD guest.
-    for (u32 msr : {0xFFFFFFFFu, 0xCAFEBABEu, 0x400000FFu, 0xC0002000u,
+    for (u32 msr : {0x493u, 0x562u, 0x8FFu, 0xD9Fu,
+                    0xFFFFFFFFu, 0xCAFEBABEu, 0x400000FFu, 0xC0002000u,
                     0xDA1u, 0x1FFEu, 0x1FFFu, 0xC000007Fu, 0xC0000085u,
                     0xC00000FFu, 0xC0001FFEu, 0xC0001FFFu}) {
       for (bool wr : {false, true})

@@ -959,23 +959,35 @@ function exec_sysexit(pfx) = {
 
 // RDMSR/WRMSR check the address after VMX interception (SDM Vol. 3C
 // §28.1.1). The bitmap's coverage is independent of which addresses
-// the platform implements. The low register store extends through
-// IA32_XSS and includes opaque state such as the MTRRs. The extended
-// addresses cover EFER through FMASK, FS_BASE through TSC_AUX and
-// the platform's VIRT_SPEC_CTRL stub.
+// the platform implements. SDM Vol. 2B p. 4-545, Vol. 2D p. 6-9:
+// an unimplemented address raises #GP(0), even inside the low range.
 val msr_unavailable : (dword, bool) -> bool
 function msr_unavailable(idx, writing) = {
-  let low_msrs = idx <=_u 0x00000DA0;
+  // SDM Vol. 3A §14.11. The platform advertises eight variable
+  // ranges and fixed ranges in IA32_MTRRCAP (508h). No MCG_CTL
+  // or machine-check banks are advertised in IA32_MCG_CAP.
+  let mtrr = (idx >=_u 0x00000200 & idx <=_u 0x0000020F) |
+             idx == 0x00000250 | idx == 0x00000258 | idx == 0x00000259 |
+             (idx >=_u 0x00000268 & idx <=_u 0x0000026F) | idx == 0x000002FF;
+  let read_only = idx == 0x000000FE | idx == 0x00000179 |
+                  (has_vmx & idx >=_u 0x00000480 & idx <=_u 0x00000492);
+  let platform = idx == 0x00000010 | idx == 0x00000017 | idx == 0x0000001B |
+                 idx == 0x00000034 | idx == 0x00000048 | idx == 0x0000008B |
+                 idx == 0x000000CE | idx == 0x00000140 | idx == 0x0000017A |
+                 idx == 0x000001A0 | idx == 0x000001D9 | idx == 0x00000277 |
+                 (vendor == Vendor_Intel & (idx == 0x00000122 | idx == 0x00000600)) |
+                 idx == 0xC0010117;
+  let features = (has_vmx & idx == 0x0000003A) |
+                 (has_waitpkg & idx == 0x000000E1) |
+                 (has_xfd & (idx == 0x000001C4 | idx == 0x000001C5)) |
+                 (has_enqcmd & idx == 0x00000D93) |
+                 (has_xsaves & idx == 0x00000DA0) |
+                 ((has_rdtscp | has_rdpid) & idx == 0xC0000103);
+  let sysenter_msrs = idx >=_u 0x00000174 & idx <=_u 0x00000176;
   let syscall_msrs = idx >=_u 0xC0000080 & idx <=_u 0xC0000084;
-  let base_msrs = idx >=_u 0xC0000100 & idx <=_u 0xC0000103;
-  ~(low_msrs | syscall_msrs | base_msrs | idx == 0xC0010117) |
-  (idx >=_u 0x00000480 & idx <=_u 0x00000492 & (writing | ~(has_vmx))) |
-  (idx == 0x00000DA0 & ~(has_xsaves)) |
-  (idx == 0x000000E1 & ~(has_waitpkg)) |
-  ((idx == 0x000001C4 | idx == 0x000001C5) & ~(has_xfd)) |
-  (idx == 0x00000D93 & ~(has_enqcmd)) |
-  (idx == 0x00000600 & vendor == Vendor_AMD) |  // IA32_DS_AREA
-  (idx == 0xC0000103 & ~(has_rdtscp | has_rdpid))
+  let base_msrs = idx >=_u 0xC0000100 & idx <=_u 0xC0000102;
+  ~(mtrr | (read_only & ~(writing)) | platform | features |
+    sysenter_msrs | syscall_msrs | base_msrs)
 }
 
 // SDM Vol. 3A §5.1.1, APM Vol. 2 pp. 57–58 and Table 14-5.

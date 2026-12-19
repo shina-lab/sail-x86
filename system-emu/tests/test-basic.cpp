@@ -1882,6 +1882,45 @@ TEST(msr_features) {
     }
 }
 
+// A mapped MSR bitmap slot or a value in the backing store does
+// not imply that the selected register exists on the processor.
+TEST(msr_addresses) {
+  x86::Model m;
+  init_model(m);
+  m.zhas_vmx = false;
+  auto access = [&](u32 index, bool write, bool fault) {
+    const u8 op[] = {0x0F, u8(write ? 0x30 : 0x32)};
+    m.zGPR.data[0] = m.zGPR.data[2] = ~0ULL;
+    m.zGPR.data[1] = index;
+    ASSERT_EQ(run_code(m, 0x100000, op, sizeof(op), 1), fault ? RUN_FAULTED : RUN_OK);
+    if (fault) {
+      ASSERT_EQ(m.zfault_vector, 13);
+      ASSERT_EQ(m.zGPR.data[0], ~0ULL);
+      ASSERT_EQ(m.zGPR.data[2], ~0ULL);
+    }
+  };
+  for (u32 index : {0x3A, 0x17B, 0x210, 0x251, 0x25A, 0x267, 0x270, 0x493,
+                    0x570, 0x6A0, 0x6A8, 0xD90, 0xD9F}) {
+    m.z__wrmsr(index, 0x1234);
+    access(index, false, true);
+    access(index, true, true);
+    ASSERT_EQ(m.z__rdmsr(index), 0x1234);
+  }
+  for (u32 index : {0xFE, 0x179}) {
+    u64 initial = m.z__rdmsr(index);
+    access(index, false, false);
+    ASSERT_EQ(m.zGPR.data[0], initial);
+    access(index, true, true);
+    ASSERT_EQ(m.z__rdmsr(index), initial);
+  }
+  for (u32 index : {0x200, 0x20F, 0x250, 0x258, 0x259, 0x268, 0x26F, 0x2FF}) {
+    m.z__wrmsr(index, 0);
+    access(index, false, false);
+    ASSERT_EQ(m.zGPR.data[0], 0);
+  }
+  m.model_fini();
+}
+
 TEST(wrmsr_controls) {
   for (bool amd : {false, true}) for (bool guest : {false, true}) {
     x86::Model m;
@@ -6263,6 +6302,7 @@ int main() {
   run_test_lgdt_sgdt();
   run_test_lidt_sidt();
   run_test_msr_features();
+  run_test_msr_addresses();
   run_test_wrmsr_controls();
   run_test_wrmsr_rdmsr_star();
   run_test_wrmsr_rdmsr_efer();
