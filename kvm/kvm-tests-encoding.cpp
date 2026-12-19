@@ -405,7 +405,8 @@ static void add_call_tests(std::vector<TestCase> &tests) {
   // Write it with dword MOVs so both callers install the same descriptor.
   for (bool compat : {false, true}) for (bool call : {false, true}) {
     auto gate = [&](std::string name, u16 target, int fault, u8 attr = 0xec,
-                    u64 upper = 0, u16 sel = 0x28, u8 low = 0, bool short_op = false) {
+                    u64 upper = 0, u16 sel = 0x28, u8 low = 0, bool short_op = false,
+                    bool touch_stack = false) {
       u64 dest = CODE_ADDR + 0x40;
       u64 entry = (dest & 0xffff) | (u64(target) << 16) | (u64(low) << 32) |
                   (u64(attr) << 40) | ((dest >> 16) << 48);
@@ -417,6 +418,12 @@ static void add_call_tests(std::vector<TestCase> &tests) {
                                    u8(q >> (i + 16)), u8(q >> (i + 24))});
         }
       }
+      // Dirty both slots before entry to rule out a first access
+      // during the gate transfer. The handler runs on a separate IST.
+      if (touch_stack) {
+        for (u8 disp : {0xf0, 0xf8})
+          code.insert(code.end(), {0xc7, 0x44, 0x24, disp, 0x55, 0x55, 0x55, 0x55});
+      }
       if (short_op) code.push_back(0x66);
       code.insert(code.end(), {0xff, u8(call ? 0x1e : 0x2e)}); // far [rSI]
       code.resize(0x40, 0xcc);
@@ -426,7 +433,8 @@ static void add_call_tests(std::vector<TestCase> &tests) {
       tests.push_back({
           .name = std::format("{} {} gate {}", compat ? 32 : 64, call ? "call" : "jmp", name),
           .category = "IA32e call gates", .code = std::move(code),
-          .initial = {.rsi = DATA_ADDR, .rdi = GDT_ADDR + (sel & ~7u), .rsp = STACK_TOP - 3},
+          .initial = {.rsi = DATA_ADDR, .rdi = GDT_ADDR + (sel & ~7u),
+                      .rsp = STACK_TOP - (touch_stack ? 0x31 : 3)},
           .init_data = std::move(data), .expect_fault = fault >= 0, .expected_vector = fault,
           .compat_mode = compat, .enable_paging = true, .system_mode = true});
     };
@@ -442,6 +450,7 @@ static void add_call_tests(std::vector<TestCase> &tests) {
     gate("upper S", 8, 13, 0xec, 1ULL << 44);
     gate("reserved upper bits", 8, -1, 0xec, 1ULL << 63);
     gate("noncanonical target", 8, 13, 0xec, 0x40000000);
+    gate("noncanonical target on dirty stack", 8, 13, 0xec, 0x40000000, 0x28, 0, false, true);
     gate("null target", 0, 13);
     gate("data target", 0x10, 13);
     gate("compat target", 0x48, 13);
