@@ -1122,7 +1122,123 @@ static void add_getmant_tests(std::vector<TestCase> &tests) {
   forms('s', u32(0x80000000), u32(0x7f800000), u32(0x3f800000), u32(0x00400000));
 }
 
+// VPLZCNT and VPMADD52 use full vector tuples with element broadcasts.
+// The latter also reads the entire old qword destination.
+static void add_lzcnt_ifma_tests(std::vector<TestCase> &tests) {
+  struct Form { const char *name; u8 opcode; int elem; };
+  constexpr Form forms[] = {
+    {"vplzcntd", 0x44, 4}, {"vplzcntq", 0x44, 8},
+    {"vpmadd52huq", 0xb5, 8}, {"vpmadd52luq", 0xb4, 8},
+  };
+  for (auto [name, opcode, elem] : forms) {
+    bool count = opcode == 0x44;
+    for (int ll = 0; ll < 3; ll++) {
+      int bytes = 16 << ll;
+      Evex e{.mm = 2, .pp = 1, .W = elem == 8, .LL = ll, .reg = 1,
+             .vvvv = count ? 0 : 2, .rm = 3, .opcode = opcode};
+      ZmmVal input{};
+      ArchState s;
+      if (count) {
+        // Exercise zero, the top bit and a sole low bit at every VL.
+        for (int i = 0; i < bytes / elem; i++) {
+          u64 bits = i % 3 == 0 ? 0 : i % 3 == 1 ? 1 : 1ULL << (elem * 8 - 1);
+          memcpy(reinterpret_cast<u8 *>(&input) + elem * i, &bits, elem);
+        }
+      } else {
+        // Include a carry out of the accumulator, high input bits
+        // above bit 51, and a product with just bit 52 set.
+        for (int i = 0; i < bytes / 8; i++) {
+          s.xmm[1].q[i] = 0xffffffffffffffffULL - i;
+          s.xmm[2].q[i] = i % 2 ? 0xabc0000004000000ULL : 0xffffffffffffffffULL;
+          input.q[i] = i % 2 ? 0x1230000004000000ULL : 0x800fffffffffffffULL;
+        }
+      }
+      auto add = [&](std::string label, std::vector<u8> code, bool mem = false,
+                     int fault = -1) -> TestCase & {
+        TestCase t;
+        t.name = std::format("{} {} {}", name, bytes * 8, label);
+        t.category = "Leading zeros and IFMA";
+        t.code = std::move(code);
+        t.initial = s;
+        t.enable_paging = true;
+        t.expect_fault = fault >= 0;
+        t.expected_vector = fault;
+        if (mem) {
+          t.initial.rdi = DATA_ADDR;
+          t.init_data.resize(bytes);
+          memcpy(t.init_data.data(), &input, bytes);
+        } else t.initial.xmm[3] = input;
+        return tests.emplace_back(std::move(t));
+      };
+      add("register", e.encode_rr());
+      auto alias = e;
+      alias.reg = 3;
+      add("in place", alias.encode_rr()).compat_mode = true;
+      if (count) {
+        // A single set bit at every position gives counts from zero to width - 1.
+        for (int base = 0; base < elem * 8; base += bytes / elem) {
+          auto &t = add(std::format("bit {}", base), e.encode_rr());
+          for (int i = 0; i < bytes / elem; i++) {
+            u64 x = 1ULL << (base + i);
+            memcpy(reinterpret_cast<u8 *>(&t.initial.xmm[3]) + elem * i, &x, elem);
+          }
+        }
+        auto reserved = e;
+        reserved.vvvv = 1;
+        add("reserved vvvv", reserved.encode_rr(), false, 6);
+      } else {
+        auto bad = e;
+        bad.W = false;
+        add("W=0", bad.encode_rr(), false, 6);
+        if (ll < 2) {
+          // AVX-IFMA is a separate CPUID bit from AVX-512 IFMA.
+          Vex v{.mm = 2, .pp = 1, .W = true, .L = ll == 1, .reg = 1,
+                .vvvv = 2, .rm = 3, .opcode = opcode};
+          int fault = host_has(7, 1, CPUID_EAX, 23) ? -1 : 6;
+          add("VEX register", v.encode_rr(), false, fault);
+          auto &vexmem = add("VEX memory", v.encode_rm_mem(), true, fault);
+          vexmem.compat_mode = true;
+          if (fault == 6) vexmem.initial.rdi = GUEST_MEM_SIZE;
+        }
+      }
+      add("last", e.encode_rm_mem(), true).initial.rdi = GUEST_MEM_SIZE - bytes;
+      add("cross", e.encode_rm_mem(), true, 14).initial.rdi = GUEST_MEM_SIZE - bytes + 1;
+      add("XCR0", e.encode_rm_mem(), true, 6).xcr0_override = 7;
+      e.aaa = 1;
+      add("merge", e.encode_rr()).initial.kregs[1] = 0x55;
+      auto &none = add("off", e.encode_rm_mem(), true);
+      none.initial.kregs[1] = 0;
+      none.initial.rdi = GUEST_MEM_SIZE;
+      auto &one = add("one active", e.encode_rm_mem(), true);
+      one.initial.rdi = GUEST_MEM_SIZE - elem;
+      one.initial.kregs[1] = 1;
+      auto &two = add("second faults", e.encode_rm_mem(), true, 14);
+      two.initial.rdi = GUEST_MEM_SIZE - elem;
+      two.initial.kregs[1] = 2;
+      e.z = true;
+      add("zero", e.encode_rr()).initial.kregs[1] = 0xaa;
+      for (bool broadcast : {false, true}) {
+        e.b = broadcast;
+        auto &t = add(broadcast ? "broadcast disp8" : "disp8", e.encode_rm_mem(), true);
+        t.compat_mode = true;
+        t.code[5] |= 0x40;
+        t.code.push_back(1);
+        t.initial.rdi -= broadcast ? elem : bytes;
+        t.initial.kregs[1] = 3;
+        if (count) t.init_data[0] = 1;
+      }
+      auto &last = add("broadcast last", e.encode_rm_mem(), true);
+      last.initial.rdi = GUEST_MEM_SIZE - elem;
+      last.initial.kregs[1] = 2;
+      auto &off = add("broadcast off", e.encode_rm_mem(), true);
+      off.initial.rdi = GUEST_MEM_SIZE;
+      off.initial.kregs[1] = 0;
+    }
+  }
+}
+
 void add_avx_special_tests(std::vector<TestCase> &tests) {
+  add_lzcnt_ifma_tests(tests);
   add_vector_operand_tests(tests);
   add_fixup_tests(tests);
   add_getmant_tests(tests);
