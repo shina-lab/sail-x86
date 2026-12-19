@@ -521,15 +521,10 @@ function load_null_segment(idx, selector) = {
 // special checks and actions"; Vol.2B POP; Vol.2A LDS/LES/LFS/LGS/LSS):
 //   SS: null selector -> #GP(0); index beyond the table limit, RPL != CPL,
 //       not a writable data segment, or DPL != CPL -> #GP(selector);
-//       not present -> #SS(selector).  In 64-bit mode a null SS loads at
-//       CPL < 3.  The SDM also faults when its RPL is not CPL ("#GP(0) If
-//       an attempt is made to load SS register with NULL segment selector
-//       when CPL < 3 and CPL ≠ RPL", MOV, 64-Bit Mode Exceptions), a fault
-//       of one manual only, which the model does not raise: the APM has no
-//       RPL condition, "A #GP occurs if software attempts to ... load the
-//       SS register with a null selector in non 64-bit mode or at CPL 3"
-//       (Vol.2 §4.5.1, p.79; Vol.3 MOV p.242 and LSS p.217, "in
-//       non-64-bit mode or while CPL = 3").
+//       not present -> #SS(selector). In 64-bit mode a null SS loads
+//       below CPL 3. Intel also requires RPL = CPL (SDM Vol.2B MOV,
+//       p.4-31). AMD accepts any RPL here (APM Vol.2 §4.5.1, Vol.3
+//       MOV p.242). Checked with selectors 0 through 3 at CPL 0.
 //   DS/ES/FS/GS with a non-null selector: index beyond the table limit,
 //       neither a data nor a readable code segment, or a data or
 //       nonconforming code segment with RPL > DPL or CPL > DPL
@@ -545,7 +540,7 @@ function load_data_segment_register(idx, selector) = {
     let null_selector : bool = selector[15..2] == zeros();
     if idx == SS then {
       if null_selector then {
-        if cur_mode == LongMode & cur_cpl < 3 then
+        if cur_mode == LongMode & cur_cpl < 3 & (vendor == Vendor_AMD | rpl == cur_cpl) then
           load_null_segment(idx, selector)
         else
           raise_GP0()

@@ -601,9 +601,22 @@ void add_exception_tests(std::vector<TestCase> &tests) {
     tests.push_back({"mov ds,ax (0x53 DPL 3 code); mov eax,ds", cat, seg_load(0x0053, 0xD8, 0xD8), {}, FL_ALL});
     tests.push_back({"mov es,ax (0x38 read-only data); mov eax,es", cat, seg_load(0x0038, 0xC0, 0xC0), {}, FL_ALL});
     tests.push_back({"mov ds,ax (null); mov eax,ds", cat, seg_load(0x0000, 0xD8, 0xD8), {}, FL_ALL});
-    // A null SS whose RPL differs from CPL has no case: the SDM's #GP(0)
-    // there is a fault of one manual only, which the model does not raise
-    // (load_data_segment_register, mem.sail).
+    // At CPL 0, Intel rejects null SS selectors with a nonzero RPL.
+    // AMD accepts them. Read SS back after a successful load.
+    for (u16 rpl : {1, 2, 3}) {
+      for (bool mem : {false, true}) {
+        auto code = seg_load(rpl, 0xD0, 0xD1);
+        ArchState s;
+        if (mem) {
+          code = {0x8E, 0x17, 0x8C, 0xD1};
+          s.rdi = DATA_ADDR;
+        }
+        auto name = std::format("mov ss,{} null RPL {}", mem ? "[rdi]" : "ax", rpl);
+        tests.push_back({.name = name, .category = cat, .code = code, .initial = s,
+                         .init_data = mem ? std::vector<u8>{u8(rpl), 0} : std::vector<u8>{},
+                         .expect_fault = !amd_host(), .expected_vector = amd_host() ? -1 : 13});
+      }
+    }
     // #GP(selector): SS must be a writable data segment with RPL = DPL = CPL
     add_fault("mov ss,ax (0x38 read-only) → #GP", seg_load(0x0038, 0xD0, 0xD0), {}, 13);
     add_fault("mov ss,ax (0x48 code) → #GP", seg_load(0x0048, 0xD0, 0xD0), {}, 13);
