@@ -2901,6 +2901,41 @@ TEST(x87_numerical_status) {
   model.model_fini();
 }
 
+TEST(fisttp_sse3) {
+  x86::Model model;
+  init_model(model);
+  for (bool sse3 : {true, false}) {
+    if (sse3) model.zenable_features_v2(UNIT);
+    else model.zenable_features_v1(UNIT);
+    model.zGPR.data[0] = 1;
+    const u8 cpuid[] = {0x0F, 0xA2};
+    ASSERT_EQ(run_code(model, 0x5000, cpuid, sizeof(cpuid), 1), RUN_OK);
+    ASSERT_EQ(model.zGPR.data[1] & 1, sse3);
+
+    // FISTTP is an x87 instruction even though SSE3 introduced it.
+    model.zCR4 &= ~(1UL << 9); // OSFXSR
+    for (u8 op : {0xDF, 0xDB, 0xDD}) {
+      // The register encodings are FCMOVNE (DB) and FXCH aliases (DF, DD).
+      const u8 setup[] = {0xDB, 0xE3, 0xD9, 0xE8, op, 0xC8}; // fninit; fld1; op st(0)
+      ASSERT_EQ(run_code(model, 0x5000, setup, sizeof(setup), 3), RUN_OK);
+      const u8 store[] = {op, 0x0F}; // fisttp [rdi]
+      model.zGPR.data[7] = 0x400000; // unmapped
+      ASSERT_EQ(run_code(model, 0x6000, store, sizeof(store), 1), RUN_FAULTED);
+      ASSERT_EQ(model.zfault_vector, sse3 ? 14 : 6);
+      ASSERT_EQ(model.zx87_sw, 0x3800u);
+
+      model.zGPR.data[7] = 0x8000;
+      model.phys_mem.write64(0x8000, 0);
+      ASSERT_EQ(run_code(model, 0x6000, store, sizeof(store), 1),
+                sse3 ? RUN_OK : RUN_FAULTED);
+      if (!sse3) ASSERT_EQ(model.zfault_vector, 6);
+      ASSERT_EQ(model.phys_mem.read64(0x8000), sse3 ? 1u : 0u);
+      ASSERT_EQ(model.zx87_sw, sse3 ? 0u : 0x3800u);
+    }
+  }
+  model.model_fini();
+}
+
 TEST(x87_unmasked_precision_pointers) {
   x86::Model model;
   init_model(model);
@@ -4264,6 +4299,7 @@ int main() {
   run_test_real_mode_iret_no_pop_sp_ss();
   run_test_x87_host_environment();
   run_test_x87_numerical_status();
+  run_test_fisttp_sse3();
   run_test_x87_unmasked_precision_pointers();
   run_test_x87_pending_exception();
   run_test_x87_save_restore_large_memory_operand();

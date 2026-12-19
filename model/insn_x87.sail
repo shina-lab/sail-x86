@@ -913,7 +913,8 @@ function x87_forget_last() = {
 // their encodings.  With a memory operand D9 /1, DB /4 and /6 and DD /5;
 // with a register operand D9 D1-D7, E2, E3, E6, E7 and EF, DA E0-E8 and
 // EA-FF, DB E5-E7 and F8-FF, DD F0-FF, DE D8 and DA-DF, DF E1-E7 and
-// F8-FF.
+// F8-FF. FISTTP additionally requires SSE3 (SDM Vol.2A pp.3-350–351,
+// APM Vol.5 pp.261–262). Only memory forms use /1 for FISTTP.
 val x87_undefined : (byte, byte) -> bool
 function x87_undefined(opcode, modrm) = {
   let reg : range(0, 7) = unsigned(modrm[5..3]);
@@ -921,6 +922,7 @@ function x87_undefined(opcode, modrm) = {
   if modrm[7..6] != 0b11 then
     opcode == 0xD9 & reg == 1 | opcode == 0xDB & (reg == 4 | reg == 6)
     | opcode == 0xDD & reg == 5
+    | ~(has_sse3) & reg == 1 & (opcode == 0xDB | opcode == 0xDD | opcode == 0xDF)
   else match opcode {
     0xD9 => (209 <= m & m <= 215) | m == 226 | m == 227 | m == 230 | m == 231 | m == 239,
     0xDA => reg >= 4 & m != 233,
