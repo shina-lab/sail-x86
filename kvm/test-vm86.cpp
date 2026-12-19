@@ -1473,6 +1473,80 @@ static void add_invalidate_tests(std::vector<Test> &ts, bool model_only) {
   }
 }
 
+// Explicit memory reads use address size. The implicit destination
+// always uses SS.B, including when both operands could fault.
+static void add_push_tests(std::vector<Test> &ts) {
+  for (bool vm86 : {true, false}) for (bool ss32 : {false, true}) {
+    if (vm86 && ss32) continue;
+    for (int slot : {2, 4}) {
+      auto add = [&](std::string op, Bytes code, unsigned vector = 3,
+                     u32 sp = 0xff00) -> Test & {
+        auto name = std::format("{} push{} {}", vm86 ? "vm86" : ss32 ? "ss32" : "ss16",
+                                slot * 8, op);
+        if (slot == 4) code.insert(code.begin(), 0x66);
+        Test t{name, std::move(code)};
+        if (!vm86) {
+          t.flags &= ~VM_FLAG;
+          t.vm86_frame = false;
+          t.user_stack32 = ss32;
+        }
+        t.sp = (ss32 ? 0 : 0x12340000) | sp;
+        t.vector = vector;
+        return ts.emplace_back(std::move(t));
+      };
+      for (int sp = 0; sp <= slot; sp++) {
+        bool over = sp < slot && (ss32 || sp != 0);
+        add(std::format("SP={}", sp), {0x54}, over ? 12 : 3, sp);
+      }
+      add("ModRM SP", {0xff,0xf4});
+      add("imm8", {0x6a,0x80});
+      add("immediate", slot == 2 ? Bytes{0x68,0x04,0x80} : Bytes{0x68,0x04,0x03,0x02,0x80});
+      auto &top = add("[esp]", {0x67,0xff,0x34,0x24});
+      top.sp = 0xff00;
+      top.patches.push_back({VM_STACK + top.sp, {0x21,0x43,0x65,0x87}});
+      if (!ss32) {
+        // A protected-mode IRETD to SS.B=0 installs only SP.
+        auto &far = add("[esp] over limit", {0x67,0xff,0x34,0x24}, 12);
+        far.code.insert(far.code.begin(), {0x66,0xbc,0x00,0xff,0x34,0x12});
+      }
+      add("SS source over limit", {0x36,0xff,0x36,0xff,0xff}, 12);
+      add("CS source before #SS", {0x2e,0xff,0x36,0xff,0xff}, 13, 1);
+      add("LOCK memory", {0xf0,0xff,0x36,0xff,0xff}, 6, 1);
+      add("LOCK flags", {0xf0,0x9c}, 6, 1);
+      add("LOCK all", {0xf0,0x60}, 6, 1);
+      auto &page = add("flags #PF", {0x9c}, 14);
+      page.error = 6;
+      page.patches.push_back({PT + ((VM_STACK >> 12) + 15) * 4, Bytes(4)});
+      for (bool invalid_sp : {false, true}) {
+        auto &t = add(invalid_sp ? "source #PF before #SS" : "source #PF before #PF",
+                      {0x2e,0xff,0x36,0x00,0x10}, 14, invalid_sp ? 1 : 0xff00);
+        t.error = 4;
+        t.patches.push_back({PT + ((VM_CODE >> 12) + 1) * 4, Bytes(4)});
+        t.patches.push_back({PT + ((VM_STACK >> 12) + 15) * 4, Bytes(4)});
+      }
+      if (!vm86) {
+        add("null DS", {0xff,0x36,0,1}, 13);
+        // PVI must not substitute VIF for IF on PUSHF.
+        auto &pvi = add("PVI", {0x9c});
+        pvi.cr4 = 2;
+        pvi.flags = VIF_FLAG | 2;
+        continue;
+      }
+      add("DS source", {0xff,0x36,0,1});
+      // SDM Vol. 2B pp. 4-528–529. Force IF != VIF. A VM86 privilege
+      // fault precedes #SS, while permitted pushes check the stack.
+      for (u32 iopl : {1u, 2u, 3u}) for (bool vme : {false, true})
+      for (bool vif : {false, true}) for (bool over : {false, true}) {
+        bool gp = iopl < 3 && (!vme || slot == 4);
+        auto desc = std::format("flags IOPL={} VME={} VIF={} over={}", iopl, vme, vif, over);
+        auto &t = add(desc, {0x9c}, gp ? 13 : over ? 12 : 3, over ? 1 : 0xff00);
+        t.cr4 = vme;
+        t.flags = VM_FLAG | 2 | (iopl << 12) | (vif ? VIF_FLAG : (1 << 9)) | (1u << 16);
+      }
+    }
+  }
+}
+
 // PUSHA and PUSHAD wrap between stack slots. A fault retains earlier
 // stores and the initial SP. A distinct pattern in each register also
 // checks the order and the full ESP saved with a 16-bit stack.
@@ -1520,6 +1594,7 @@ static std::vector<Test> tests(bool model_only) {
   std::vector<Test> ts;
   add_invalidate_tests(ts, model_only);
   add_arithmetic_tests(ts, model_only);
+  add_push_tests(ts);
   add_pusha_tests(ts);
   add_bound_tests(ts);
   add_far_pointer_wrap_tests(ts);

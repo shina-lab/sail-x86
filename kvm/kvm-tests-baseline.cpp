@@ -256,6 +256,65 @@ static void add_debug_move_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// Distinguish operand width, effective address width and stack width.
+// Save the result in DATA_ADDR so both the value and untouched bytes
+// are compared. A failed store must leave the initial RSP intact.
+static void add_push_width_tests(std::vector<TestCase> &tests) {
+  using Bytes = std::vector<u8>;
+  for (bool compat : {false, true}) {
+    constexpr u64 sp = DATA_ADDR + 128;
+    constexpr u64 nc = 0x0200000000000000;
+    for (bool word : {false, true}) {
+      unsigned slot = word ? 2 : compat ? 4 : 8;
+      auto add = [&](std::string op, Bytes code, int fault = -1, u64 rsp = DATA_ADDR + 128) -> TestCase & {
+        if (word) code.insert(code.begin(), 0x66);
+        auto name = std::format("push {} {} {}", compat ? 32 : 64, word ? "66" : "default", op);
+        TestCase t{.name = name, .category = "Push widths", .code = std::move(code),
+                   .initial = {.rax = 0x8123456789abcdefULL, .rsp = rsp,
+                               .r12 = 0x76543210fe123456ULL},
+                   .init_data = Bytes(160, 0xa5),
+                   .expect_fault = fault >= 0, .expected_vector = fault,
+                   .compat_mode = compat, .enable_paging = true};
+        for (int i = 0; i < 8; i++) t.init_data[128 + i] = 0x90 + i;
+        return tests.emplace_back(std::move(t));
+      };
+      add("accumulator", {0x50});
+      add("stack pointer", {0x54});
+      add("ModRM stack pointer", {0xff,0xf4});
+      add("old stack top", {0xff,0x34,0x24});
+      add("imm8 positive", {0x6a,0x7f});
+      add("imm8 negative", {0x6a,0x80});
+      add("immediate", word ? Bytes{0x68,0x01,0x80} : Bytes{0x68,0x01,0x02,0x03,0x80});
+      add("flags", {0x9c}).initial.rflags |= (1u << 16) | (1u << 21); // RF, ID
+      add("push all", {0x60}, compat ? -1 : 6);
+      add("LOCK memory", {0xf0,0xff,0x30}, 6);
+      add("LOCK flags", {0xf0,0x9c}, 6);
+      add("LOCK push all", {0xf0,0x60}, 6);
+      add("unmapped source", {0xff,0x30}, 14, CODE_ADDR).initial.rax = 0;
+      for (unsigned left = 1; left <= slot; left++)
+        add(std::format("stack left {}", left), {0x50}, left == slot ? -1 : 14,
+            GUEST_MEM_SIZE + slot - left);
+      if (compat) {
+        add("address16 [bx]", {0x67,0xff,0x37}, 14).initial.rbx = sp;
+        continue;
+      }
+      add("r12", {0x41,0x54});
+      add("ModRM r12", {0x41,0xff,0xf4});
+      add("address32 [eax]", {0x67,0xff,0x30}).initial.rax = nc + sp;
+      u32 disp = sp - (CODE_ADDR + word + 6);
+      add("RIP relative", {0xff,0x35,u8(disp),u8(disp >> 8),0,0});
+      add("noncanonical source", {0xff,0x30}, 13, nc + 64).initial.rax = nc;
+      add("noncanonical stack", {0x9c}, 12, nc + 64);
+      add("REX.W register", {0x48,0x50});
+      add("REX.W ModRM", {0x48,0xff,0xf4});
+      add("REX.W imm8", {0x48,0x6a,0x80});
+      add("REX.W imm32", {0x48,0x68,0x12,0x89,0x90,0x90});
+      add("REX.W flags", {0x48,0x9c});
+      add("REX.W FS", {0x48,0x0f,0xa0});
+    }
+  }
+}
+
 // The slot size and the number of bytes accessed by a segment move
 // can differ (SDM Vol. 2B pp. 4-398–402, 4-522). Test an unmapped
 // page after the selector and mark the high bytes of a mapped slot.
@@ -498,6 +557,7 @@ static void add_count_repeat_tests(std::vector<TestCase> &tests) {
 
 void add_baseline_tests(std::vector<TestCase> &tests) {
   add_pop_tests(tests);
+  add_push_width_tests(tests);
   add_segment_stack_tests(tests);
   add_scan_store_tests(tests);
   add_count_repeat_tests(tests);
