@@ -1,9 +1,7 @@
 """Check review keys against the headings and table rules in the pinned PDFs."""
 
 import re
-from collections import Counter
-
-import pymupdf
+from collections import Counter, defaultdict
 
 
 # Volume 2D starts each chapter's printed page numbers at 1.
@@ -54,7 +52,27 @@ def apm_starts(pdf):
     return starts
 
 
-def check_manuals(directory, expected, refs, pages):
+def check_apm_links(rows, outline, starts):
+    # Swapping two pages leaves the set of covered pages unchanged.
+    # Require an overlapping mnemonic when an exact title is available.
+    # Combined titles and instructions with several headings are common.
+    by_name = defaultdict(set)
+    for level, title, page in outline:
+        if level == 3 and page in starts:
+            for name in re.findall(r'[A-Za-z][A-Za-z0-9]+', title):
+                by_name[name.upper()].add(page)
+    for row in rows:
+        if row['APM'] == '-':
+            continue
+        name = row['Instruction'].split()[0].upper()
+        matches = by_name.get(name)
+        if matches and matches.isdisjoint(map(int, row['APM'].split(','))):
+            raise ValueError(f"{name} has APM pages {row['APM']}, expected one of {sorted(matches)}")
+
+
+def check_manuals(directory, expected, refs, pages, rows):
+    import pymupdf
+
     headings = {}
     counts = Counter()
     for volume, chapter, offset, end in CHAPTERS:
@@ -79,6 +97,7 @@ def check_manuals(directory, expected, refs, pages):
 
     with pymupdf.open(directory / 'apm.pdf') as pdf:
         starts = apm_starts(pdf)
+        check_apm_links(rows, pdf.get_toc(), starts)
     if starts != pages:
         raise ValueError(f'APM references differ on PDF pages {sorted(starts ^ pages)}')
     print('Checked SDM table sizes and APM instruction start pages')

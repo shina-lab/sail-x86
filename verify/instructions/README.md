@@ -119,7 +119,9 @@ python3 verify/instructions/check.py --manuals build/inventory
 This compares the SDM outline with the review headings and counts
 opcode rows by the rules in the first column of each table. It also
 checks APM start pages against the printed headings and verifies the
-one known omission in the PDF outline. A change in
+one known omission in the PDF outline. When a linked mnemonic appears
+in that outline, at least one referenced page must name it. This catches
+swapped links even if the set of start pages stays the same. A change in
 layout or edition requires checking page offsets and table extraction.
 These are structural checks. They cannot establish that a row points
 to the right operand variant or that every APM opcode has an SDM match.

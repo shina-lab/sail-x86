@@ -134,7 +134,7 @@ def main():
     indexed, titles, refs, pages = read_index()
     if args.manuals:
         from manuals import check_manuals
-        check_manuals(args.manuals, titles, refs, pages)
+        check_manuals(args.manuals, titles, refs, pages, indexed.values())
     if args.decoder:
         from decoder import check_decoder
         check_decoder(args.decoder, indexed)

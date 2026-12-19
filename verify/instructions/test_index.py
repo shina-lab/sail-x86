@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import check
 from cases import decode, index_cases
+from manuals import check_apm_links
 
 
 class IndexTests(unittest.TestCase):
@@ -22,6 +23,18 @@ class IndexTests(unittest.TestCase):
         for status in ('Partial', 'Reviewed', 'Out of scope'):
             with self.assertRaisesRegex(ValueError, 'Missing evidence link'):
                 check.review_order(text.replace('Pending', status))
+
+    def test_apm_links(self):
+        outline = [(3, 'VPERMI2Q', 3418), (3, 'VPERMI2PD', 3414),
+                   (3, 'VFMADD132PH VFMADD213PH VFMADD231PH', 3109)]
+        rows = [{'Instruction': 'VPERMI2Q xmm1, xmm2, xmm3', 'APM': '3418'},
+                {'Instruction': 'VPERMI2PD xmm1, xmm2, xmm3', 'APM': '3414'},
+                {'Instruction': 'VFMADD213PH xmm1, xmm2, xmm3', 'APM': '3109'}]
+        starts = {3109, 3414, 3418}
+        check_apm_links(rows, outline, starts)
+        rows[0]['APM'], rows[1]['APM'] = rows[1]['APM'], rows[0]['APM']
+        with self.assertRaisesRegex(ValueError, 'VPERMI2Q.*3414.*3418'):
+            check_apm_links(rows, outline, starts)
 
     def test_unbookmarked_aesenc(self):
         rows = [row for row in check.read_index()[0].values() if row['Review'] == '3-45']
