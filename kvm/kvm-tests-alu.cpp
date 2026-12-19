@@ -99,6 +99,75 @@ static std::vector<u8> encode_shift_cl(int digit, int sz, int reg) {
   return code;
 }
 
+// Check every count byte in both encodings. The CL tests below vary
+// the data at selected counts, but don't cover all the aliases of 0
+// and 1. Use different initial CF and OF, and let both fills vary them.
+static void add_rotate_tests(std::vector<TestCase> &tests) {
+  const char *names[] = {"rol", "ror", "rcl", "rcr"};
+  for (int digit = 0; digit < 4; ++digit) {
+    for (int width : {8, 16, 32, 64}) {
+      auto add = [&](u8 opcode, int count, bool mem) {
+        ArchState s;
+        s.rax = 0x8123456789ABCDF3;
+        // Distinguish fetching imm8 (or using 1) from reading CL.
+        s.rcx = 0xFEDCBA9876543200 | (opcode == 0xD2 ? count : count ^ 1);
+        s.rflags = initial_flags() ^ (FL_CF | FL_PF | FL_SF);
+        TestCase tc;
+        tc.category = "Rotate counts";
+        u8 op = opcode + (width != 8);
+        tc.name = std::format("{} {} {} count={} opcode={:02x}", names[digit],
+                              width, mem ? "[rdi]" : "reg", count, op);
+        if (width == 16) tc.code.push_back(0x66);
+        if (width == 64) tc.code.push_back(0x48);
+        tc.code.push_back(op);
+        tc.code.push_back((digit << 3) | (mem ? 7 : 0xC0));
+        if (opcode == 0xC0) tc.code.push_back(count);
+        if (mem) {
+          s.rdi = DATA_ADDR;
+          tc.init_data.resize(8);
+          memcpy(tc.init_data.data(), &s.rax, 8);
+          tc.init_data[0] = 1;
+        }
+        tc.initial = s;
+        tc.flags_mask = shift_flags_mask(digit, width, count);
+        tests.push_back(std::move(tc));
+      };
+      for (int count = 0; count < 256; ++count) {
+        add(0xC0, count, false);  // imm8
+        add(0xD2, count, false);  // CL
+      }
+      for (int count : {0, 1, 2, 8, 9, 16, 17, 32, 33, 64, 65, 255}) {
+        add(0xC0, count, true);
+        add(0xD2, count, true);
+      }
+      add(0xD0, 1, false);  // implicit one
+      add(0xD0, 1, true);
+    }
+
+    // The same r/m field selects AH without REX and SPL with REX.
+    // REX.B selects R12B. REX.R leaves the opcode extension alone.
+    // When CL itself is the destination the original CL is the count.
+    for (int count : {0, 1, 2, 9, 32, 33, 255}) {
+      ArchState s;
+      s.rax = 0x123456789ABC01EF;
+      s.rsp = STACK_TOP - 8;
+      s.r12 = 0xFEDCBA9876543281;
+      s.rcx = 0xFEDCBA9876543200 | count;
+      u64 mask = shift_flags_mask(digit, 8, count);
+      u8 m = 0xC4 | (digit << 3);
+      auto add = [&](const char *reg, std::vector<u8> code) {
+        auto name = std::format("{} {},cl count={}", names[digit], reg, count);
+        tests.push_back({name, "Rotate counts", std::move(code), s, mask});
+      };
+      add("ah", {0xD2, m});
+      add("spl", {0x40, 0xD2, m});
+      add("spl (REX.R)", {0x44, 0xD2, m});
+      add("r12b", {0x41, 0xD2, m});
+      add("cl", encode_shift_cl(digit, 8, 1));
+    }
+  }
+}
+
 // Encode unary: FE/FF /digit (INC/DEC) or F6/F7 /digit (NEG/NOT)
 static std::vector<u8> encode_unary(u8 op8, u8 op, int digit, int sz, int reg) {
   u8 modrm = 0xC0 | (digit << 3) | (reg & 7);
@@ -191,6 +260,7 @@ void add_systematic_tests(std::vector<TestCase> &tests) {
   //    Tests shift/rotate with boundary counts and values.
   //    Check every defined flag, including preserved flags at zero count.
   // ================================================================
+  add_rotate_tests(tests);
   struct ShiftOp { const char *name; int digit; bool needs_cf; };
   ShiftOp shift_ops[] = {
     {"shl", 4, false},
