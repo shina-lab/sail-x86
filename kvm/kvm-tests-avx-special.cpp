@@ -495,6 +495,76 @@ static void add_fpclass_tests(std::vector<TestCase> &tests) {
         tests.push_back({name + "k1{k1}", "VFPCLASS", e.encode_rr_imm(0xff), s});
         e.aaa = 0;
       }
+      for (bool compat : {false, true}) {
+        auto check = [&](std::string desc, std::vector<u8> code, int fault = -1,
+                         u64 addr = GUEST_MEM_SIZE, u64 mask = ~0ULL) -> TestCase & {
+          TestCase t{label + (compat ? "32 " : "64 ") + desc, "VFPCLASS encodings", std::move(code)};
+          t.compat_mode = compat;
+          t.initial.rdi = addr;
+          t.initial.kregs[1] = ~0ULL;
+          t.initial.kregs[2] = mask;
+          t.enable_paging = true;
+          t.expect_fault = fault >= 0;
+          t.expected_vector = fault;
+          return tests.emplace_back(std::move(t));
+        };
+        Evex m = e;
+        m.aaa = 2;
+        auto mem = m.encode_rm_mem_imm(0x06);
+        check("no active lane", mem, -1, GUEST_MEM_SIZE, 1ULL << n);
+        check("last valid element", mem, -1, GUEST_MEM_SIZE - bytes, 1);
+        check("partial element", mem, 14, GUEST_MEM_SIZE - bytes + 1);
+        check("unaligned", mem, -1, DATA_ADDR + 1).init_data.assign(65, 0xff);
+        check("disabled", mem, 6).xcr0_override = 7;
+        if (!compat) {
+          check("noncanonical", mem, 13, 1ULL << 60);
+          check("masked noncanonical", mem, -1, 1ULL << 60, 0);
+        }
+        // A compressed displacement of one must advance a whole tuple.
+        for (bool broadcast : {false, true}) {
+          m.b = broadcast;
+          auto disp = m.encode_rm_mem_imm(0x06);
+          if (scalar && broadcast) {
+            check("scalar EVEX.b", disp, 6);
+            continue;
+          }
+          int scale = broadcast ? bytes : n * bytes;
+          disp[5] |= 0x40;
+          disp.insert(disp.end() - 1, 1);
+          auto &t = check(broadcast ? "broadcast disp8" : "disp8", disp, -1, DATA_ADDR);
+          t.init_data.assign(scale * 2, 0xff);
+          memset(t.init_data.data() + scale, 0, scale);
+          if (broadcast) {
+            check("broadcast", m.encode_rm_mem_imm(2), -1, GUEST_MEM_SIZE - bytes);
+            check("masked broadcast", m.encode_rm_mem_imm(2), -1, GUEST_MEM_SIZE, 0);
+            check("broadcast fault", m.encode_rm_mem_imm(2), 14, GUEST_MEM_SIZE - bytes + 1);
+          }
+        }
+        // Zen 4 accepts EVEX.b on register forms with a broadcast memory form.
+        check("register EVEX.b", m.encode_rr_imm(2), amd_host() && !scalar ? -1 : 6);
+        m.b = false;
+        m.z = true;
+        check("EVEX.z", m.encode_rm_mem_imm(2), 6);
+        m.z = false;
+        m.vvvv = 1;
+        check("reserved vvvv", m.encode_rm_mem_imm(2), 6);
+        if (!compat) {
+          m.vvvv = 16;
+          check("reserved V'", m.encode_rm_mem_imm(2), 6);
+          m.vvvv = 0;
+          for (int r : {9, 17}) {
+            m.reg = r;
+            check(r == 9 ? "reserved R" : "reserved R'", m.encode_rm_mem_imm(2), 6);
+          }
+        }
+        m = e;
+        m.LL = 3;
+        check("reserved LL", m.encode_rm_mem_imm(2), 6);
+        if (scalar) for (int len : {1, 2}) {
+          m.LL = len;
+          check(std::format("LLIG {}", len), m.encode_rr_imm(0xff));
+        }
+      }
     }
   }
 }

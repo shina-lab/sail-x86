@@ -1441,8 +1441,8 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
   // @@END
 
   // @@BLOCK fpclass
-  // VFPCLASSPH k1, xmm1, imm (66): 0x81 = QNaN or +0; 0x66 = +/-inf, +/-zero,
-  // denormal.
+  // VFPCLASSPH k1, xmm1, imm (66). 0x81 selects QNaN or SNaN.
+  // 0x66 selects either zero, a denormal or a finite negative value.
   {
     ArchState s = map3_state();
     for (u8 imm : {u8(0x81), u8(0x66)}) {
