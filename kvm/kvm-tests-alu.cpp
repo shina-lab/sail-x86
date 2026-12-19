@@ -255,6 +255,7 @@ static void add_rotate_tests(std::vector<TestCase> &tests) {
         if (compat && bits == 64) continue;
         auto encode = [&](u8 op, bool reg, u8 count) {
           std::vector<u8> code;
+          code.reserve(4);
           if (bits == 16) code.push_back(0x66);
           if (bits == 64) code.push_back(0x48);
           code.push_back(op + (bits != 8));
