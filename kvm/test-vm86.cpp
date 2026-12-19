@@ -528,6 +528,26 @@ static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
         if (memory) ts.back().patches.push_back({VM_STACK + 0x400, {0xef,0xcd,0xab,0x89}});
       }
     }
+
+    // Only ZF is defined by both manuals on a successful bit scan.
+    // A word read at FFFEh fits in SS. A dword must fault before
+    // changing any flags or destination bits.
+    for (u8 op : {0xBC, 0xBD}) {
+      add(op == 0xBC ? "bsf ax,cx zero" : "bsr ax,cx zero",
+          {0xb9,0,0, 0x0f,op,0xc1}, ARITH & ~0x40);
+      add(op == 0xBC ? "bsf eax,ecx" : "bsr eax,ecx",
+          {0x66,0xb9,0,0,0x04,0x40, 0x66,0x0f,op,0xc1}, ARITH & ~0x40);
+      add(op == 0xBC ? "bsf ax,ss:[fffe]" : "bsr ax,ss:[fffe]",
+          {0x36,0x0f,op,0x06,0xfe,0xff}, ARITH & ~0x40);
+      ts.back().patches.push_back({VM_STACK + 0xfffe, {0x04,0x40}});
+      add(op == 0xBC ? "bsf eax,ss:[fffe] #SS" : "bsr eax,ss:[fffe] #SS",
+          {0x66,0x36,0x0f,op,0x06,0xfe,0xff});
+      ts.back().vector = 12;
+    }
+    add("bswap eax", {0x66,0xb8,0x78,0x56,0x34,0x12, 0x66,0x0f,0xc8});
+    // Clear the undefined low word and compare the rest, including flags.
+    add("bswap ax", {0x66,0xb8,0x78,0x56,0x34,0x12, 0x0f,0xc8, 0xb8,0,0});
+
     // Mandatory 66 and F3 both select a 32-bit operation even with CS.D=0.
     for (u8 prefix : {0x66, 0xf3})
       add(prefix == 0x66 ? "adcx eax,ecx" : "adox eax,ecx",
