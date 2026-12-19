@@ -77,8 +77,9 @@ either OF value for those nonzero counts.
   checks the comparison mask for all 4,096 operation/width/count
   combinations. No comparison rule changed.
 * [Dispatch](../model/insn_dispatch.sail) rejects LOCK with #UD.
-  [Memory operands](../model/operands.sail) use a read with write
-  intent even at zero. These are source checks. The proof excludes
+  [KVM tests](../kvm/kvm-tests-exception.cpp) check LOCK on all
+  six Group 2 opcodes. Source review shows that [memory operands](../model/operands.sail)
+  use a read with write intent even at zero. The proof excludes
   instruction decoding, other registers, memory, exceptions and
   other modes. KVM samples these encodings on valid operands. The
   model does not implement alignment checking (#AC).

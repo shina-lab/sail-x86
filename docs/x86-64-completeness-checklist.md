@@ -64,20 +64,21 @@ validity matches SDM (some are invalid in 64-bit mode).
 - [x] TEST (AND without storing) — verified correct
 
 #### 1.1.6 Shift and Rotate
-- [x] SHL/SAL (shift left, same opcode) — verified correct
-- [x] SHR (logical shift right) — verified correct
-- [x] SAR (arithmetic shift right) — verified correct, OF=0 for count=1
+- [x] SHL/SAL (shift left, same opcode) — zero fill, CF undefined at or past the width
+- [x] SHR (logical shift right) — zero fill, CF undefined at or past the width
+- [x] SAR (arithmetic shift right) — sign fill, CF defined even past the width
 - [x] ROL (rotate left) — CF takes the low result bit for nonzero masked counts
 - [x] ROR (rotate right) — CF takes the high result bit for nonzero masked counts
 - [x] RCL (rotate through carry left) — 9/17-bit rotation for byte/word operands
 - [x] RCR (rotate through carry right) — for one bit, OF is the original MSB XOR CF
-- [x] SHLD (double-precision shift left) — verified correct
-- [x] SHRD (double-precision shift right) — verified correct
+- [x] SHLD (double-precision shift left) — source MSB first, defined through the width
+- [x] SHRD (double-precision shift right) — source LSB first, defined through the width
 - [x] Shift/rotate count masking (count & 0x1F for 8/16/32-bit, count & 0x3F for 64-bit)
 - [x] OF is preserved for masked count zero, computed for one and undefined above one
 
-See [scalar rotate verification](rotate-verification.md) for the SDM
-interpretation, register proof, KVM coverage and remaining limits.
+See [scalar shift verification](shift-verification.md) and
+[scalar rotate verification](rotate-verification.md) for the SDM
+interpretation, register proofs, KVM coverage and remaining limits.
 
 #### 1.1.7 Bit and Byte Operations
 - [x] BT (bit test → CF) — verified correct
