@@ -36,7 +36,7 @@ class IndexTests(unittest.TestCase):
         aliases = [row for row in indexed.values()
                    if row['Review'] == 'Vendor encodings'
                    and row['Instruction'].endswith(' EVEX.b=1')]
-        self.assertEqual(len(aliases), 10 * 3 * 2)
+        self.assertEqual(len(aliases), 20 * 3 * 2)
         for row in aliases:
             data = bytearray.fromhex(row['Opcode'])
             bits = int(row['Modes'])
@@ -47,6 +47,20 @@ class IndexTests(unittest.TestCase):
             (key, form), = decode(bits, bytes(data), True)
             self.assertEqual(form, 'R')
             self.assertEqual(row['Instruction'].split()[0], key.split('_')[1])
+
+    def test_amd_vucomi_prefixes(self):
+        indexed = check.read_index()[0]
+        for bits in (32, 64):
+            for p1 in ('7C', 'FD'):
+                for p2 in (('00', '88') if bits == 32 else ('88',)):
+                    encoding = f'62F1{p1}{p2}2ECA'
+                    self.assertFalse(decode(bits, bytes.fromhex(encoding), True))
+                    row = indexed[f'RAW{bits}_{encoding}']
+                    self.assertEqual(row['Review'], 'Vendor encodings')
+                    canonical = bytes.fromhex(f'62F1{p1}082ECA')
+                    (key, kind), = decode(bits, canonical, True)
+                    self.assertEqual(kind, 'R')
+                    self.assertEqual(row['Instruction'].split()[0], key.split('_')[1])
 
     def test_count_only_f2_forms(self):
         indexed = check.read_index()[0]
