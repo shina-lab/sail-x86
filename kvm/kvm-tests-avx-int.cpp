@@ -73,11 +73,15 @@ static void add_packed_arithmetic_tests(std::vector<TestCase> &tests) {
                             [&](PackedArithmetic op, std::string tag, std::vector<u8> prefix, int bytes) {
       bool full = op.pack() || op.unpack();
       bool unpack_or_xor = op.unpack() || op.pxor();
+      auto category = [&](bool control) {
+        if (op.fp_unpack()) return "FP unpack";
+        if (unpack_or_xor) return control ? "Unpack and XOR controls" : "Packed unpack and XOR";
+        return control ? "Packed controls" : "Packed arithmetic";
+      };
       bool mmx = bytes == 8;
       bool legacy = prefix[0] == 0x66 || prefix[0] == 0x0f;
       auto add = [&](std::string name, u64 addr, int fault = -1, u8 evex_bits = 0, u64 k = 0) {
-        TestCase t{std::format("{} {} {}", compat ? 32 : 64, tag, name),
-                   unpack_or_xor ? "Packed unpack and XOR" : "Packed arithmetic", prefix};
+        TestCase t{std::format("{} {} {}", compat ? 32 : 64, tag, name), category(false), prefix};
         t.compat_mode = compat;
         t.enable_paging = true;
         t.expect_fault = fault >= 0;
@@ -125,8 +129,7 @@ static void add_packed_arithmetic_tests(std::vector<TestCase> &tests) {
       // arithmetic flags after MOV CR0.
       if (bytes <= 16) {
         auto control = [&](std::string name, int vector, u32 cr0 = 0) -> TestCase & {
-          TestCase t{std::format("{} {} {}", compat ? 32 : 64, tag, name),
-                     unpack_or_xor ? "Unpack and XOR controls" : "Packed controls", prefix};
+          TestCase t{std::format("{} {} {}", compat ? 32 : 64, tag, name), category(true), prefix};
           t.code.push_back(7);
           t.initial.rdi = GUEST_MEM_SIZE;
           t.expect_fault = true;
@@ -158,6 +161,24 @@ static void add_packed_arithmetic_tests(std::vector<TestCase> &tests) {
 
       add("reg", 0);
       add("mem", DATA_ADDR + (mmx ? 8 : 0));
+      if (op.fp_unpack()) {
+        // Interleave the raw payloads, including SNaNs. The first
+        // source aliases the destination for SSE, the second for
+        // VEX and EVEX. MXCSR has every exception unmasked.
+        add("alias with SNaNs", 0);
+        auto &t = tests.back();
+        if (!legacy) t.code.back() = 0xd2;
+        for (int i = 0; i < bytes / op.element; ++i) {
+          auto &first = t.initial.xmm[legacy ? 0 : 1];
+          if (op.element == 4) {
+            first.set<u32>(i, 0x7f800001 + i);
+            t.initial.xmm[2].set<u32>(i, 0xff800011 + i);
+          } else {
+            first.set<u64>(i, 0x7ff0000000000001ULL + i);
+            t.initial.xmm[2].set<u64>(i, 0xfff0000000000011ULL + i);
+          }
+        }
+      }
       if (std::string_view(op.name).starts_with("PSUB")) {
         // Alternate MIN - MAX and MAX - MIN in every pair. Use
         // destination = second source where three operands exist.
@@ -208,6 +229,23 @@ static void add_packed_arithmetic_tests(std::vector<TestCase> &tests) {
       if (prefix[0] == 0xc4) {
         add("cross page", GUEST_MEM_SIZE - bytes + 1, 14);
         return;
+      }
+      if (op.fp_unpack()) {
+        // Zen 4 ignores b on a register when memory would support
+        // broadcast. Intel rejects it. Compare the entire result.
+        add("register b", 0, amd_host() ? -1 : 6, 0x10);
+        add("zero without mask", 0, 6, 0x80);
+        add("wrong W", GUEST_MEM_SIZE, 6);
+        tests.back().code[2] ^= 0x80;
+        for (bool bcst : {false, true}) {
+          // Full tuple. The effective address should equal DATA_ADDR
+          // in both cases. A 32-bit broadcast repeats every 32 bits.
+          int scale = bcst ? op.element : bytes;
+          add(bcst ? "broadcast disp8" : "full disp8", DATA_ADDR - scale, -1, bcst ? 0x10 : 0);
+          auto &t = tests.back();
+          t.code.back() |= 0x40;
+          t.code.push_back(1);
+        }
       }
       if (op.opcode == 0x2b && bytes == 64) {
         // Distinguish all 32 output words in the EVEX.512 VPACKUSDW

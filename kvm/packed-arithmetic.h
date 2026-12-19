@@ -1,4 +1,5 @@
-// SDM Vol. 2B pp. 4-165–170, 4-177–215, 4-479–497, 4-502–521 and 4-530–532.
+// SDM Vol. 2B pp. 4-165–170, 4-177–215, 4-479–497, 4-502–521,
+// 4-530–532 and 4-744–759.
 // Keep the 16-bit and 32/64-bit tests on the same opcodes. Sizes in bytes.
 #pragma once
 #include <format>
@@ -11,8 +12,9 @@ struct PackedArithmetic {
   int element; // source width, twice the result width for packs
 
   bool logical() const { return opcode == 0x56; }
+  bool fp_unpack() const { return opcode == 0x14 || opcode == 0x15; }
   bool unpack() const {
-    return (opcode >= 0x60 && opcode <= 0x62) || (opcode >= 0x68 && opcode <= 0x6a) ||
+    return fp_unpack() || (opcode >= 0x60 && opcode <= 0x62) || (opcode >= 0x68 && opcode <= 0x6a) ||
            opcode == 0x6c || opcode == 0x6d;
   }
   bool pxor() const { return opcode == 0xef; }
@@ -39,11 +41,14 @@ void packed_arithmetic_forms(bool ssse3, bool sse41, bool avx, bool avx2,
     {"PUNPCKLBW", 0x60, 1}, {"PUNPCKLWD", 0x61, 2},
     {"PUNPCKLDQ", 0x62, 4}, {"PUNPCKLQDQ", 0x6c, 8},
     {"PXOR", 0xef, 4}, {"PXOR", 0xef, 8},
+    {"UNPCKHPD", 0x15, 8}, {"UNPCKHPS", 0x15, 4},
+    {"UNPCKLPD", 0x14, 8}, {"UNPCKLPS", 0x14, 4},
   };
   for (auto op : ops) {
     bool usd = op.opcode == 0x2b;
     u8 map = op.absolute() || usd ? 2 : 1;
-    u8 pp = op.logical() && op.element == 4 ? 0 : 1;
+    bool fp = op.logical() || op.fp_unpack();
+    u8 pp = fp && op.element == 4 ? 0 : 1;
     auto form = [&](std::string tag, std::vector<u8> code, int bytes) {
       code.push_back(op.opcode);
       tag += " ";
@@ -57,13 +62,13 @@ void packed_arithmetic_forms(bool ssse3, bool sse41, bool avx, bool avx2,
       if ((!op.absolute() || ssse3) && (!usd || sse41)) {
         std::vector<u8> legacy{0x0f};
         if (map == 2) legacy.push_back(0x38);
-        if (!op.logical() && !usd && !(op.unpack() && op.element == 8)) form("MMX", legacy, 8);
+        if (!fp && !usd && !(op.unpack() && op.element == 8)) form("MMX", legacy, 8);
         if (pp) legacy.insert(legacy.begin(), 0x66);
         form("XMM", legacy, 16);
       }
       if (avx) {
         form("VEX.128", {0xc4, u8(0xe0 | map), p}, 16);
-        if (op.logical() || avx2)
+        if (fp || avx2)
           form("VEX.256", {0xc4, u8(0xe0 | map), u8(p | 0x84)}, 32); // WIG
       }
     }
