@@ -36,12 +36,12 @@ class IndexTests(unittest.TestCase):
         aliases = [row for row in indexed.values()
                    if row['Review'] == 'Vendor encodings'
                    and row['Instruction'].endswith(' EVEX.b=1')]
-        self.assertEqual(len(aliases), 8 * 3 * 2)
+        self.assertEqual(len(aliases), 10 * 3 * 2)
         for row in aliases:
             data = bytearray.fromhex(row['Opcode'])
             bits = int(row['Modes'])
             self.assertFalse(decode(bits, bytes(data), True))
-            self.assertEqual(data[-1] >> 6, 3)
+            self.assertEqual(data[5] >> 6, 3)
             self.assertTrue(data[3] & 0x10)
             data[3] &= ~0x10
             (key, form), = decode(bits, bytes(data), True)
@@ -59,6 +59,15 @@ class IndexTests(unittest.TestCase):
             self.assertEqual(f2['Opcode'], f3['Opcode'].replace('F3 ', 'F2 '))
             self.assertEqual(f2['Modes'], f3['Modes'])
             self.assertEqual(f2['Rows'], '-')
+
+    def test_stac_and_clac_prefixes(self):
+        indexed = check.read_index()[0]
+        for bits in (32, 64):
+            for encoding in ('660F01CA', '660F01CB', 'F20F01CB', 'F30F01CB'):
+                self.assertFalse(decode(bits, bytes.fromhex(encoding), True))
+                row = indexed[f'RAW{bits}_{encoding}']
+                self.assertEqual(row['Review'], 'Vendor encodings')
+                self.assertEqual(row['APM'], '1707' if encoding.endswith('CA') else '1806')
 
     def test_clac_aliases(self):
         indexed = check.read_index()[0]

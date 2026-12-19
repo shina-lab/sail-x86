@@ -4698,6 +4698,26 @@ Vendor encodings	-	-	62F2F55828C2	VPMULDQ zmm0,zmm1,zmm2 EVEX.b=1	64	RAW64_62F2F
 Vendor encodings	-	-	62F2F55829CA	VPCMPEQQ k1,zmm1,zmm2 EVEX.b=1	64	RAW64_62F2F55829CA	-	-
 Vendor encodings	-	-	62F2F55837CA	VPCMPGTQ k1,zmm1,zmm2 EVEX.b=1	64	RAW64_62F2F55837CA	-	-
 Vendor encodings	-	-	62F2F55840C2	VPMULLQ zmm0,zmm1,zmm2 EVEX.b=1	64	RAW64_62F2F55840C2	-	-
+Vendor encodings	-	-	62F17499C6C296	VSHUFPS xmm0{k1}{z},xmm1,xmm2,96h EVEX.b=1	32	RAW32_62F17499C6C296	-	-
+Vendor encodings	-	-	62F174B9C6C296	VSHUFPS ymm0{k1}{z},ymm1,ymm2,96h EVEX.b=1	32	RAW32_62F174B9C6C296	-	-
+Vendor encodings	-	-	62F174D9C6C296	VSHUFPS zmm0{k1}{z},zmm1,zmm2,96h EVEX.b=1	32	RAW32_62F174D9C6C296	-	-
+Vendor encodings	-	-	62F1F599C6C296	VSHUFPD xmm0{k1}{z},xmm1,xmm2,96h EVEX.b=1	32	RAW32_62F1F599C6C296	-	-
+Vendor encodings	-	-	62F1F5B9C6C296	VSHUFPD ymm0{k1}{z},ymm1,ymm2,96h EVEX.b=1	32	RAW32_62F1F5B9C6C296	-	-
+Vendor encodings	-	-	62F1F5D9C6C296	VSHUFPD zmm0{k1}{z},zmm1,zmm2,96h EVEX.b=1	32	RAW32_62F1F5D9C6C296	-	-
+Vendor encodings	-	1707	660F01CA	CLAC with 66 prefix	32	RAW32_660F01CA	-	-
+Vendor encodings	-	1806	660F01CB	STAC with 66 prefix	32	RAW32_660F01CB	-	-
+Vendor encodings	-	1806	F20F01CB	STAC with F2 prefix	32	RAW32_F20F01CB	-	-
+Vendor encodings	-	1806	F30F01CB	STAC with F3 prefix	32	RAW32_F30F01CB	-	-
+Vendor encodings	-	-	62F17499C6C296	VSHUFPS xmm0{k1}{z},xmm1,xmm2,96h EVEX.b=1	64	RAW64_62F17499C6C296	-	-
+Vendor encodings	-	-	62F174B9C6C296	VSHUFPS ymm0{k1}{z},ymm1,ymm2,96h EVEX.b=1	64	RAW64_62F174B9C6C296	-	-
+Vendor encodings	-	-	62F174D9C6C296	VSHUFPS zmm0{k1}{z},zmm1,zmm2,96h EVEX.b=1	64	RAW64_62F174D9C6C296	-	-
+Vendor encodings	-	-	62F1F599C6C296	VSHUFPD xmm0{k1}{z},xmm1,xmm2,96h EVEX.b=1	64	RAW64_62F1F599C6C296	-	-
+Vendor encodings	-	-	62F1F5B9C6C296	VSHUFPD ymm0{k1}{z},ymm1,ymm2,96h EVEX.b=1	64	RAW64_62F1F5B9C6C296	-	-
+Vendor encodings	-	-	62F1F5D9C6C296	VSHUFPD zmm0{k1}{z},zmm1,zmm2,96h EVEX.b=1	64	RAW64_62F1F5D9C6C296	-	-
+Vendor encodings	-	1707	660F01CA	CLAC with 66 prefix	64	RAW64_660F01CA	-	-
+Vendor encodings	-	1806	660F01CB	STAC with 66 prefix	64	RAW64_660F01CB	-	-
+Vendor encodings	-	1806	F20F01CB	STAC with F2 prefix	64	RAW64_F20F01CB	-	-
+Vendor encodings	-	1806	F30F01CB	STAC with F3 prefix	64	RAW64_F30F01CB	-	-
 Mode switches	-	-	48BC001001000000000048CF40	iret 64->compat: INC EAX via 0x40	64	RAW64_48BC001001000000000048CF40	64X	64X
 Mode switches	-	-	48BC001001000000000048CF48	iret 64->compat: DEC EAX via 0x48	64	RAW64_48BC001001000000000048CF48	64X	64X
 Historical	-	-	o16 0F	POP CS	16,32	POPW_CS	-	-
