@@ -89,6 +89,7 @@ struct Test {
   u8 xmm0_bytes = 16;
   int blend_mask = -1;
   bool x87 = false;
+  bool has_avx512pf = true;
   bool has_avx512_fp16 = true;
   bool has_avx512_vp2intersect = true;
   bool has_avx_vnni = true;
@@ -241,6 +242,7 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill, bool kvm_gues
   m.model_init();
   m.zinitializze_registers(UNIT);
   x86::enable_all_features(m);
+  m.zhas_avx512pf = t.has_avx512pf;
   m.zhas_avx512_fp16 = t.has_avx512_fp16;
   m.zhas_avx512_vp2intersect = t.has_avx512_vp2intersect;
   m.zhas_avx_vnni = t.has_avx_vnni;
@@ -3712,6 +3714,18 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
           if (size == 2 && !fp16) t.vector = 6;
         }
       }
+    }
+
+    // AVX512PF hints use VSIB without suppressing the #UD for a
+    // missing feature. The model-only profile enables AVX512PF.
+    if (avx512) for (u8 op : {0xc6, 0xc7}) for (u8 hint : {5, 6}) for (bool w : {false, true}) {
+      auto name = std::format("scatterpf{} {:02x} W{}", hint - 5, op, int(w));
+      Bytes code{0x67, 0x62, 0xf2, u8(w ? 0xfd : 0x7d), 0x49, op,
+                 u8((hint << 3) | 4), 0x17};
+      add(name, code, false, false, true, {0x66,0xbf,0,0,1,0}); // EDI beyond DS limit
+      auto &t = ts.back();
+      t.has_avx512pf = ebx7 & bit_AVX512PF;
+      if (!t.has_avx512pf) t.vector = 6;
     }
 
     // Prefetch hints consume a 16-bit displacement or a 32-bit

@@ -714,6 +714,38 @@ TEST(scatter_restart) {
   m.model_fini();
 }
 
+// The AVX512PF prefetch hints need a VSIB address and a nonzero
+// opmask selector. They can skip every prefetch and leave k1 intact.
+TEST(scatter_prefetch) {
+  x86::Model m;
+  init_model(m);
+  m.zCR4 |= (1ULL << 18) | (1ULL << 10);
+  m.zXCR0 = 0xe7;
+  const u8 indices[64] = {};
+  x86::bytes_to_bits(&m.zZMM.data[2], indices, 64, 512);
+  for (u8 op : {0xc6, 0xc7}) for (u8 reg : {5, 6}) for (bool w : {false, true}) {
+    m.zKREG.data[1] = 0xf0a5;
+    m.zGPR.data[7] = 0x400000; // unmapped
+    m.zCR2 = 0x1234;
+    auto run = [&](u8 p2, u8 rm) {
+      const u8 code[] = {0x62,0xf2,u8(w ? 0xfd : 0x7d),p2,op,u8((reg << 3) | rm),0x17};
+      return run_code(m, 0x100000, code, sizeof(code), 1) == RUN_FAULTED
+             ? int(m.zfault_vector) : -1;
+    };
+    m.zhas_avx512pf = false;
+    ASSERT_EQ(run(0x49, 4), 6);
+    m.zhas_avx512pf = true;
+    ASSERT_EQ(run(0x49, 4), -1);
+    ASSERT_EQ(m.zRIP, 0x100007);
+    ASSERT_EQ(m.zKREG.data[1], 0xf0a5);
+    ASSERT_EQ(m.zCR2, 0x1234);
+    ASSERT_EQ(run(0x48, 4), 6); // k0
+    ASSERT_EQ(run(0x49, 7), 6); // no SIB
+    ASSERT_EQ(run(0x29, 4), 6); // VL=256
+  }
+  m.model_fini();
+}
+
 // The AMD test machine has no FP16. Check its modeled arithmetic
 // against explicit results, including the register form of EVEX.b.
 TEST(fp16_add_compare) {
@@ -5598,6 +5630,7 @@ int main() {
   run_test_simd_unmasked_exceptions();
   run_test_fp16_conversion_status();
   run_test_scatter_restart();
+  run_test_scatter_prefetch();
   run_test_fp16_add_compare();
   run_test_fp16_div_complex();
   run_test_fpclass_controls();
