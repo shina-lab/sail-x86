@@ -1,4 +1,5 @@
 #include "kvm-avx-encoder.h"
+#include "packed-conversions.h"
 
 // SDM Vol. 2A pp. 3-208 to 3-256, excluding the MMX conversions.
 // VL describes the wider operand. A conversion can read half as many
@@ -162,9 +163,168 @@ static void add_conversion_forms(std::vector<TestCase> &tests) {
   }
 }
 
+// VL names the wider operand. Check the effective source width and
+// the inactive high destination bits independently at every length.
+static void add_packed_conversions(std::vector<TestCase> &tests) {
+  if (!host_has_avx512()) return;
+  for (auto op : packed_conversions) {
+    if (op.needs_dq() && !host_has(feature::AVX512DQ)) continue;
+    for (int ll = host_has(feature::AVX512VL) ? 0 : 2; ll <= 2; ll++) {
+      Evex e{.pp = op.pp, .W = op.src == 8, .LL = ll, .rm = 2, .opcode = op.opcode};
+      int n = op.lanes(ll);
+      u64 last = 1ULL << (n - 1);
+      int bytes = n * op.src;
+      // 1.5 and the first integer beyond the exact range exercise
+      // ties. Lane one is exact, including with PE unmasked.
+      u64 tie = (1ULL << (op.dst == 8 ? 53 : 24)) + 1;
+      ZmmVal input{};
+      for (int i = 0; i < n; ++i) {
+        if (op.from_integer())
+          input.q[i] = i == 0 ? tie : i == 1 ? -2ULL : -tie - 2 * i;
+        else if (op.src == 8)
+          input.set<double>(i, i == 1 ? 2.0 : 1.5 + i);
+        else
+          input.set<float>(i, i == 1 ? 2.0f : 1.5f + i);
+      }
+      for (bool compat : {false, true}) {
+        auto add = [&](std::string label, std::vector<u8> code, int vector = -1) -> TestCase & {
+          TestCase t{std::format("{} {}.{} {}", compat ? 32 : 64, op.name, 128 << ll, label),
+                     "Packed conversions", std::move(code)};
+          t.compat_mode = compat;
+          t.enable_paging = true;
+          t.expect_fault = vector >= 0;
+          t.expected_vector = vector;
+          t.initial.xmm[2] = input;
+          return tests.emplace_back(std::move(t));
+        };
+        add("reg", e.encode_rr());
+        auto alias = e;
+        alias.reg = 2;
+        alias.aaa = 1;
+        add("alias merge", alias.encode_rr()).initial.kregs[1] = 0x5555;
+        alias.z = true;
+        add("alias zero", alias.encode_rr()).initial.kregs[1] = 0xaaaa;
+        auto bad = e;
+        bad.vvvv = 1;
+        add("reserved vvvv", bad.encode_rm_mem(), 6).initial.rdi = GUEST_MEM_SIZE;
+
+        for (bool broadcast : {false, true}) {
+          auto m = e;
+          m.b = broadcast;
+          int size = broadcast ? op.src : bytes;
+          std::string tag = broadcast ? "broadcast " : "memory ";
+          auto mem = [&](std::string label, u64 addr, int vector = -1) -> TestCase & {
+            auto &t = add(tag + label, m.encode_rm_mem(), vector);
+            t.initial.rdi = addr;
+            return t;
+          };
+          // disp8 scales by tuple size. The data are unaligned, and
+          // all but the first source element differ from lane zero.
+          auto &disp = mem("disp8", DATA_ADDR + 1 - size);
+          disp.code.back() |= 0x40;
+          disp.code.push_back(1);
+          disp.init_data.resize(size + 1);
+          memcpy(disp.init_data.data() + 1, input.q, size);
+          mem("at page end", GUEST_MEM_SIZE - size);
+          u64 cross = GUEST_MEM_SIZE - size + 1;
+          m.aaa = 1;
+          mem("last active", cross, 14).initial.kregs[1] = last;
+          mem("last inactive", cross).initial.kregs[1] = broadcast ? last << 1 : last - 1;
+          m.z = true;
+          mem("empty", GUEST_MEM_SIZE).initial.kregs[1] = 0;
+          auto &ex = mem("precision", DATA_ADDR, 19);
+          ex.initial.mxcsr = 0x0f84;
+          ex.initial.kregs[1] = broadcast ? last : 1;
+          ex.init_data.resize(size);
+          memcpy(ex.init_data.data(), input.q, size);
+        }
+        auto masked = e;
+        masked.aaa = 1;
+        for (bool active : {false, true}) {
+          auto &t = add(active ? "precision" : "masked precision", masked.encode_rr(), active ? 19 : -1);
+          t.initial.mxcsr = 0x0fa4; // PE and ZE already set
+          t.initial.kregs[1] = active ? 1 : 2;
+        }
+        if (ll != 2) continue;
+        auto &ud = add("OSXMMEXCPT clear", e.encode_rr(), 6);
+        ud.initial.mxcsr = 0x0f84;
+        ud.cr4_override = guest_cr4() & ~(1ULL << 10);
+        // All four L'L values with register b select 512 bits. CVTT
+        // suppresses exceptions but still truncates toward zero.
+        for (int rc = 0; rc < 4; ++rc) {
+          auto er = e;
+          er.b = true;
+          er.LL = rc;
+          add(std::format("SAE {}", rc), er.encode_rr()).initial.mxcsr = 4 | ((rc ^ 3) << 13);
+          auto &t = add(std::format("RC {}", rc), e.encode_rr());
+          t.initial.mxcsr = 0x1f84 | (rc << 13);
+          if (op.from_integer()) {
+            t.initial.xmm[2].q[2] = 0x7fffffffffffffffULL;
+            t.initial.xmm[2].q[3] = 0x8000000000000000ULL;
+            t.initial.xmm[2].q[4] = 0x8000000000000001ULL;
+          } else {
+            // -0.5 fits an unsigned result only when rounded to zero.
+            // 2^32 - 0.5 can round either side of the dword boundary.
+            if (op.src == 8) {
+              t.initial.xmm[2].set<double>(0, -0.5);
+              t.initial.xmm[2].set<double>(1, 4294967295.5);
+            } else {
+              t.initial.xmm[2].set<float>(0, -0.5f);
+              t.initial.xmm[2].set<float>(1, -1.5f);
+            }
+          }
+        }
+        if (op.from_integer()) continue;
+        // Adjacent FP values around each positive limit, the negative
+        // endpoint, both NaN kinds, infinity, and 2^32 for UQQ.
+        u64 top = op.dst == 4 ? 32 : op.signed_result() ? 63 : 64;
+        int fraction = op.src == 8 ? 52 : 23;
+        u64 sign = 1ULL << (op.src * 8 - 1);
+        u64 limit = (top + (op.src == 8 ? 1023 : 127)) << fraction;
+        u64 inf = op.src == 8 ? 0x7ff0000000000000ULL : 0x7f800000;
+        u64 values[] = {limit - 1, limit, limit | sign, (limit + 1) | sign,
+                        inf, inf + 1, inf | (1ULL << (fraction - 1)),
+                        op.src == 8 ? 0x41f0000000000000ULL : 0x4f800000};
+        ZmmVal limits{};
+        for (int i = 0; i < 8; i++) {
+          if (op.src == 4) limits.set<u32>(i, values[i]);
+          else limits.q[i] = values[i];
+        }
+        add("limits", e.encode_rr()).initial.xmm[2] = limits;
+        auto &invalid = add("invalid", masked.encode_rr(), 19);
+        invalid.initial.xmm[2] = limits;
+        invalid.initial.mxcsr = 0x1f04;
+        invalid.initial.kregs[1] = 2;
+        // The double just below 2^32 still rounds to 2^32 under
+        // nearest-even and round-up. Select it alone, then check
+        // -0.5 against the lower bound with the same RC.
+        for (int rc = 0; rc < 4; ++rc) {
+          bool high = op.src == 8 && op.dst == 4 && !op.truncate() && (rc == 0 || rc == 2);
+          auto &t = add(std::format("below limit RC={}", rc), masked.encode_rr(), high ? 19 : -1);
+          t.initial.xmm[2] = limits;
+          t.initial.mxcsr = 0x1f04 | (rc << 13);
+          t.initial.kregs[1] = 1;
+          bool low = !op.signed_result() && !op.truncate() && rc == 1;
+          auto &neg = add(std::format("negative half RC={}", rc), masked.encode_rr(), low ? 19 : -1);
+          if (op.src == 8) neg.initial.xmm[2].set<double>(0, -0.5);
+          else neg.initial.xmm[2].set<float>(0, -0.5f);
+          neg.initial.mxcsr = 0x1f04 | (rc << 13);
+          neg.initial.kregs[1] = 1;
+        }
+        for (bool daz : {true, false}) {
+          auto &t = add(daz ? "DAZ" : "tiny", e.encode_rr());
+          t.initial.xmm[2] = xmm_from_u64(1, 0);
+          t.initial.mxcsr = 0x5e80 | (daz ? 0x40 : 0); // round up, DM clear
+        }
+      }
+    }
+  }
+}
+
 void add_avx_conv_tests(std::vector<TestCase> &tests) {
   std::string cat = "AVX conv";
   add_conversion_forms(tests);
+  add_packed_conversions(tests);
 
   // 2^31 - 0.5 is an exact binary64 halfway case. The rounded result
   // can be outside the signed range even when truncation fits. A masked
