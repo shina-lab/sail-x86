@@ -99,6 +99,29 @@ static std::vector<u8> encode_shift_cl(int digit, int sz, int reg) {
   return code;
 }
 
+// Reuse unextended Group 2 and double-shift encodings in 32-bit
+// code. Even a masked count of zero needs a writable destination.
+// A page fault must leave the input flags intact.
+static void add_shift_modes(std::vector<TestCase> &tests, TestCase tc,
+                            int width, bool mem, int count) {
+  tc.category = "Shift modes";
+  if (width != 64) {
+    tc.compat_mode = true;
+    tests.push_back(tc);
+  }
+  if (!mem || (count != 1 && count != (width == 64 ? 64 : 32))) return;
+  tc.enable_paging = true;
+  tc.initial.rdi = GUEST_MEM_SIZE - width / 8 + 1;
+  tc.flags_mask = FL_ALL;
+  tc.expect_fault = true;
+  tc.expected_vector = 14;
+  tc.name += " #PF";
+  if (tc.compat_mode) tests.push_back(tc);
+  tc.compat_mode = false;
+  tc.name = "long " + tc.name;
+  tests.push_back(std::move(tc));
+}
+
 // Check every count byte in both encodings. The CL tests below vary
 // the data at selected counts, but don't cover all the aliases of 0
 // and 1. Use different initial CF and OF, and let both fills vary them.
@@ -132,6 +155,8 @@ static void add_group2_count_tests(std::vector<TestCase> &tests) {
         }
         tc.initial = s;
         tc.flags_mask = shift_flags_mask(digit, width, count);
+        if (digit >= 4 && (mem || count == 1 || count == 16 || count == 32 || count == 33))
+          add_shift_modes(tests, tc, width, mem, count);
         tests.push_back(std::move(tc));
       };
       for (int count = 0; count < 256; ++count) {
@@ -200,6 +225,9 @@ static void add_double_shift_tests(std::vector<TestCase> &tests) {
           tc.init_data = {0x01, 0x80, 0x34, 0x92, 0x55, 0x66, 0x77, 0x88};
         }
         tc.flags_mask = double_shift_flags_mask(width, count);
+        if (mem || (dst == 0 && src == 3 &&
+                    (count == 1 || count == 16 || count == 32 || count == 33)))
+          add_shift_modes(tests, tc, width, mem, count);
         tests.push_back(std::move(tc));
       };
 
@@ -405,6 +433,51 @@ static void add_bmi_tests(std::vector<TestCase> &tests) {
         add(std::format("{} crosses page", op), v.encode_rm_mem(), m, flags, 14);
         v.L = true;
         add(std::format("{} L=1", op), v.encode_rm_mem(), {.rdi = GUEST_MEM_SIZE}, flags, 6);
+      }
+      // SDM Vol. 2B p. 4-609. VEX.vvvv holds the count, r/m the
+      // data. Exercise every effective count with its unused bits
+      // set, both signs, all three destination choices and both W
+      // values. Type 13 needs no enabled AVX state.
+      if (host_has(feature::BMI2)) {
+        for (int pp : {1, 2, 3}) {
+          const std::string op = pp == 1 ? "shlx" : pp == 2 ? "sarx" : "shrx";
+          Vex v{.mm = 2, .pp = pp, .W = w, .vvvv = 1, .rm = 2, .opcode = 0xF7};
+          constexpr u64 data = 0x8123456789ABCDF3;
+          for (u64 value : {data, ~data}) {
+            ArchState s = {.rdx = value, .rflags = initial_flags() | FL_DF};
+            for (int count = 0; count < bits; count++) {
+              s.rcx = ~u64(bits - 1) | count;
+              add(std::format("{} data={:#x} count={}", op, value, count),
+                  v.encode_rr(), s, FL_ALL);
+            }
+          }
+          // Even a small first source uses the masked count.
+          add(op + " data=1", v.encode_rr(), {.rcx = u64(bits + 1), .rdx = 1}, FL_ALL);
+          for (int dst : {1, 2}) {
+            auto alias = v;
+            alias.reg = dst;
+            add(std::format("{} dst=r{}", op, dst), alias.encode_rr(),
+                {.rcx = 33, .rdx = data}, FL_ALL);
+            tests.back().cr4_override = guest_cr4() & ~CR4_OSXSAVE;
+            tests.back().xcr0_override = 3;
+          }
+          if (!compat) {
+            auto ext = v;
+            ext.reg = 8;
+            ext.vvvv = 9;
+            ext.rm = 10;
+            add(op + " extended", ext.encode_rr(), {.r9 = 41, .r10 = data}, FL_ALL);
+          }
+          add(op + " unaligned", v.encode_rm_mem(),
+              {.rcx = 33, .rdi = DATA_ADDR + 1}, FL_ALL);
+          tests.back().init_data.resize(1 + sizeof(data));
+          memcpy(tests.back().init_data.data() + 1, &data, sizeof(data));
+          u64 end = GUEST_MEM_SIZE - bits / 8;
+          add(op + " at page end", v.encode_rm_mem(), {.rcx = 1, .rdi = end}, FL_ALL);
+          add(op + " across page", v.encode_rm_mem(), {.rcx = 0, .rdi = end + 1}, FL_ALL, 14);
+          v.L = true;
+          add(op + " L=1", v.encode_rm_mem(), {.rdi = GUEST_MEM_SIZE}, FL_ALL, 6);
+        }
       }
       // SDM Vol. 2B pp. 4-282–285. PDEP and PEXT take data in vvvv
       // and the mask in r/m. No mask bit or input flag is undefined.
