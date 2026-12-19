@@ -1665,6 +1665,15 @@ static std::vector<Test> tests(bool model_only) {
       add(equal ? "cmpxchg8b equal" : "cmpxchg8b unequal",
           {0x66,0xb8,0xef,0xcd,0xab,0x89, 0x66,0xba,1,2,3,u8(equal ? 4 : 5),
            0x66,0xbb,1,2,3,4, 0x66,0xb9,5,6,7,8, 0x0f,0xc7,0x0e,0,1});
+    // The permission check precedes the count check. The word at
+    // offset FFFFh would fault if a zero count accessed memory.
+    for (bool input : {false, true}) for (bool allow : {false, true}) {
+      add(std::string(input ? "rep insw" : "rep outsw") + " zero " + (allow ? "allowed" : "denied"),
+          {0xba,0xe0,0, u8(input ? 0xbf : 0xbe),0xff,0xff, 0x31,0xc9, 0xf3,u8(input ? 0x6d : 0x6f)},
+          allow ? 3 : 13);
+      ts.back().flags &= ~0x3000;
+      ts.back().allow_io = allow;
+    }
     // E7h is permitted and E8h denied. A word spans both map bytes.
     for (bool str : {false, true}) {
       add(str ? "insw bitmap crossing" : "in ax bitmap crossing",

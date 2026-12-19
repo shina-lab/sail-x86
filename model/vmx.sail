@@ -893,18 +893,18 @@ function vmx_check_io_bitmap(port, size) = {
 enum IOForm = { IO_dx, IO_imm, IO_string, IO_rep_string }
 
 // If bit 25 is set, the bitmaps take precedence over bit 24.
-val vmx_exit_if_io : (word, operand_size, bool, IOForm) -> unit
-function vmx_exit_if_io(port, size, is_in, form) = {
+val check_io_access : (word, operand_size, bool, IOForm) -> unit
+function check_io_access(port, size, is_in, form) = {
+  // Check the TSS before an I/O exit (SDM Vol. 3C §28.1.1) and
+  // before testing the REP count. Both vendors raise #GP for a
+  // denied REP INS or REP OUTS even with a zero count.
+  check_io_permission(port, if size == 64 then 4 else size / 8);
   let should_exit : bool =
     if in_vmx_non_root & vmcs.primary_proc_controls[25] == 0b1 then
       vmx_check_io_bitmap(port, size)
     else
       vmcs.primary_proc_controls[24] == 0b1;
   if in_vmx_non_root & should_exit then {
-    // The TSS permission check precedes an I/O exit. Accesses to the
-    // string operand follow it (SDM Vol. 3C §28.1.1). On the ordinary
-    // path exec_in, exec_out, exec_ins and exec_outs check permission.
-    check_io_permission(port, if size == 64 then 4 else size / 8);
     // SDM Vol. 3C Table 30-5. Bits 6:4 are immediate, REP and string.
     let form_bits : qword = match form {
       IO_dx         => 0x0000000000000000,

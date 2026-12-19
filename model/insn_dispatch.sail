@@ -14,7 +14,6 @@ function exec_xchg_reg_reg(a, b, os) = {
 // IN — Input from Port
 val exec_in : (word, operand_size) -> unit
 function exec_in(port, os) = {
-  check_io_permission(port, if os == 64 then 4 else os / 8);
   note_io_access(port, if os == 64 then 4 else os / 8);
   match os {
     8  => v(RAX) = __port_in8(port),
@@ -27,7 +26,6 @@ function exec_in(port, os) = {
 // OUT — Output to Port
 val exec_out : (word, operand_size) -> unit
 function exec_out(port, os) = {
-  check_io_permission(port, if os == 64 then 4 else os / 8);
   note_io_access(port, if os == 64 then 4 else os / 8);
   match os {
     8  => __port_out8(port, v(RAX)),
@@ -139,7 +137,6 @@ function exec_ins(os_in, asz) = {
   // SDM: INS only supports 8/16/32-bit I/O; REX.W is ignored.
   let os : {8, 16, 32} = if os_in == 64 then 32 else os_in;
   let port : word = v(RDX);
-  check_io_permission(port, os / 8);
   let off : qword = zero_extend(v(asz, RDI));
   // INS destination is always ES:DI (not overridable).
   let dst : MemRef = struct { seg = ES, addr = off };
@@ -160,7 +157,6 @@ function exec_outs(os_in, asz, pfx) = {
   // SDM: OUTS only supports 8/16/32-bit I/O; REX.W is ignored.
   let os : {8, 16, 32} = if os_in == 64 then 32 else os_in;
   let port : word = v(RDX);
-  check_io_permission(port, os / 8);
   let off : qword = zero_extend(v(asz, RSI));
   let src_seg : segreg_idx = match pfx.seg_override {
     Some(s) => s,
@@ -283,7 +279,12 @@ function exec_rep(prefix, op, os, asz, pfx) = {
     if op == STR_movs then v(RSI) = v(32, RSI);
     if op == STR_movs | op == STR_stos then v(RDI) = v(32, RDI)
   };
+  // check_io_access covers the first transfer. Keep checking the
+  // bitmap on subsequent transfers (SDM Vol. 1 §20.5.2).
+  var first : bool = true;
   while v(asz, RCX) != zeros() do {
+    if port_io & ~(first) then check_io_permission(v(RDX), if os == 64 then 4 else os / 8);
+    first = false;
     match op {
       STR_movs => exec_movs(os, asz, pfx),
       STR_stos => exec_stos(os, asz),
@@ -1454,7 +1455,7 @@ function decode_execute() = {
       // 6C: INSB — Input byte from port DX to ES:[RDI]
       108 => {
         let rep = pfx.has_rep | pfx.has_repne;
-        vmx_exit_if_io(v(RDX), 8, true, if rep then IO_rep_string else IO_string);
+        check_io_access(v(RDX), 8, true, if rep then IO_rep_string else IO_string);
         let asz = get_address_size(pfx);
         if rep then exec_rep(REP_rep, STR_ins, 8, asz, pfx)
         else exec_ins(8, asz)
@@ -1463,7 +1464,7 @@ function decode_execute() = {
       109 => {
         let os = opsize(pfx);
         let rep = pfx.has_rep | pfx.has_repne;
-        vmx_exit_if_io(v(RDX), os, true, if rep then IO_rep_string else IO_string);
+        check_io_access(v(RDX), os, true, if rep then IO_rep_string else IO_string);
         let asz = get_address_size(pfx);
         if rep then exec_rep(REP_rep, STR_ins, os, asz, pfx)
         else exec_ins(os, asz)
@@ -1471,7 +1472,7 @@ function decode_execute() = {
       // 6E: OUTSB — Output byte from DS:[RSI] to port DX
       110 => {
         let rep = pfx.has_rep | pfx.has_repne;
-        vmx_exit_if_io(v(RDX), 8, false, if rep then IO_rep_string else IO_string);
+        check_io_access(v(RDX), 8, false, if rep then IO_rep_string else IO_string);
         let asz = get_address_size(pfx);
         if rep then exec_rep(REP_rep, STR_outs, 8, asz, pfx)
         else exec_outs(8, asz, pfx)
@@ -1480,7 +1481,7 @@ function decode_execute() = {
       111 => {
         let os = opsize(pfx);
         let rep = pfx.has_rep | pfx.has_repne;
-        vmx_exit_if_io(v(RDX), os, false, if rep then IO_rep_string else IO_string);
+        check_io_access(v(RDX), os, false, if rep then IO_rep_string else IO_string);
         let asz = get_address_size(pfx);
         if rep then exec_rep(REP_rep, STR_outs, os, asz, pfx)
         else exec_outs(os, asz, pfx)
@@ -2237,7 +2238,7 @@ function decode_execute() = {
       // E4: IN AL, imm8
       228 => {
         let port : word = zero_extend(fetch(1));
-        vmx_exit_if_io(port, 8, true, IO_imm);
+        check_io_access(port, 8, true, IO_imm);
         exec_in(port, 8)
       },
 
@@ -2245,14 +2246,14 @@ function decode_execute() = {
       229 => {
         let port : word = zero_extend(fetch(1));
         let os = opsize(pfx);
-        vmx_exit_if_io(port, os, true, IO_imm);
+        check_io_access(port, os, true, IO_imm);
         exec_in(port, os)
       },
 
       // E6: OUT imm8, AL
       230 => {
         let port : word = zero_extend(fetch(1));
-        vmx_exit_if_io(port, 8, false, IO_imm);
+        check_io_access(port, 8, false, IO_imm);
         exec_out(port, 8)
       },
 
@@ -2260,7 +2261,7 @@ function decode_execute() = {
       231 => {
         let port : word = zero_extend(fetch(1));
         let os = opsize(pfx);
-        vmx_exit_if_io(port, os, false, IO_imm);
+        check_io_access(port, os, false, IO_imm);
         exec_out(port, os)
       },
 
@@ -2300,7 +2301,7 @@ function decode_execute() = {
       // EC: IN AL, DX
       236 => {
         let port : word = v(RDX);
-        vmx_exit_if_io(port, 8, true, IO_dx);
+        check_io_access(port, 8, true, IO_dx);
         exec_in(port, 8)
       },
 
@@ -2308,14 +2309,14 @@ function decode_execute() = {
       237 => {
         let port : word = v(RDX);
         let os = opsize(pfx);
-        vmx_exit_if_io(port, os, true, IO_dx);
+        check_io_access(port, os, true, IO_dx);
         exec_in(port, os)
       },
 
       // EE: OUT DX, AL
       238 => {
         let port : word = v(RDX);
-        vmx_exit_if_io(port, 8, false, IO_dx);
+        check_io_access(port, 8, false, IO_dx);
         exec_out(port, 8)
       },
 
@@ -2323,7 +2324,7 @@ function decode_execute() = {
       239 => {
         let port : word = v(RDX);
         let os = opsize(pfx);
-        vmx_exit_if_io(port, os, false, IO_dx);
+        check_io_access(port, os, false, IO_dx);
         exec_out(port, os)
       },
 
