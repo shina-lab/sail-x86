@@ -1662,6 +1662,21 @@ TEST(vmcs_operand_size) {
     ASSERT_EQ(offset, 0x7654321012345678);
     ASSERT_EQ(run_one(m, {0x0f,0x78,rm}), RUN_OK);
     ASSERT_EQ(m.phys_mem.read64(DATA_ADDR), 0xaabbccdd76543210);
+
+    // The pointer is always m64, and INVEPT uses the entire 32-bit
+    // type register even when a 16-bit code segment selects [di].
+    ASSERT_EQ(run_one(m, {0x0f,0xc7,u8(0x38 | rm)}), RUN_OK); // VMPTRST
+    ASSERT_EQ(m.phys_mem.read64(DATA_ADDR), VMCS_REGION);
+    m.phys_mem.write64(DATA_ADDR, 0x18);
+    m.phys_mem.write64(DATA_ADDR + 8, 0);
+    m.zGPR.data[0] = 1;
+    ASSERT_EQ(run_one(m, {0x66,0x0f,0x38,0x80,rm}), RUN_OK);
+    ASSERT_TRUE(!m.zCF && !m.zZF);
+    m.zGPR.data[0] = 0x10001;
+    ASSERT_EQ(run_one(m, {0x66,0x0f,0x38,0x80,rm}), RUN_OK);
+    ASSERT_EQ(m.zvmcs.zvm_instruction_error, 28);
+    ASSERT_EQ(run_one(m, {0x66,0x0f,0x38,0x81,rm}), RUN_FAULTED); // INVVPID
+    ASSERT_EQ(m.zfault_vector, 6);
     m.model_fini();
   }
 }
