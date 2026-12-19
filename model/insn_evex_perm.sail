@@ -365,7 +365,10 @@ function dispatch_evex_perm(op, pfx) = {
     let dst_k : range(0, 7) = evex_kreg_dest(modrm);
     let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
     let vl = evex_vl(pfx);
-    write_kreg(dst_k, avx_vpshufbitqmb(evex_src(vl, src), read_simd(vl, pfx.evex_vvvvv)) & evex_kmask64(pfx))
+    // Each mask bit controls the read of one index byte (SDM Vol. 2C
+    // p. 5-634, APM Vol. 4 p. 1621).
+    let ctrl = evex_masked_src(vl, src, pfx, 8);
+    write_kreg(dst_k, avx_vpshufbitqmb(ctrl, read_simd(vl, pfx.evex_vvvvv)) & evex_kmask64(pfx))
   },
 
   // 0F38 8A: VCOMPRESSPS (66,W0) / VCOMPRESSPD (66,W1) [F]

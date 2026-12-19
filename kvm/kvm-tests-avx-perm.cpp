@@ -585,6 +585,31 @@ void add_avx_perm_tests(std::vector<TestCase> &tests) {
         tc.initial = with_vector_inputs(s, 0x2); tc.initial.rdi = DATA_ADDR;
         tc.init_data = mem;
         tests.push_back(std::move(tc));
+
+        // k1 aliases the writemask. Select adjacent index bytes on
+        // opposite sides of the page boundary, including the top bit.
+        e.aaa = 1;
+        for (bool compat : {false, true}) {
+          auto check_page = [&](int mapped, u64 mask, bool fault) {
+            TestCase page{std::format("{} VPSHUFBITQMB {} k1{{k1}} mapped={} mask={:#x}",
+                                      compat ? 32 : 64, vl_name[ll], mapped, mask),
+                          "VPSHUFBITQMB pages", e.encode_rm_mem()};
+            page.compat_mode = compat;
+            page.enable_paging = true;
+            page.initial.xmm[1] = s.xmm[1];
+            page.initial.kregs[1] = mask;
+            page.initial.rdi = GUEST_MEM_SIZE - mapped;
+            page.expect_fault = fault;
+            if (fault) page.expected_vector = 14;
+            tests.push_back(std::move(page));
+          };
+          check_page(0, 0, false);
+          check_page(1, 1, false);
+          check_page(1, 2, true);
+          int bytes = 16 << ll;
+          check_page(bytes - 1, 1ULL << (bytes - 2), false);
+          check_page(bytes - 1, 1ULL << (bytes - 1), true);
+        }
       }
     }
 
