@@ -2685,6 +2685,13 @@ static std::vector<Test> tests(bool model_only) {
       t.vector = vector;
       ts.push_back(std::move(t));
     };
+    // The displacement ends at byte 16. This precedes #UD in
+    // virtual-8086 mode and the CPL check on LLDT at CPL 3.
+    for (u8 op : {0, 2, 3}) {
+      Bytes code(11, 0x36);
+      code.insert(code.end(), {0x0f,op,0x16,0,1});
+      add(std::format("descriptor length 0f {:02x}", op), code, 13);
+    }
     for (u8 op : {2, 3}) {
       std::string name = op == 2 ? "lar" : "lsl";
       if (vm) {

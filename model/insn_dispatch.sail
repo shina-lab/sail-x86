@@ -346,6 +346,9 @@ function exec_rep(prefix, op, os, asz, pfx) = {
 // fetching ModR/M, SIB or displacement takes priority.
 val defer_lock_2byte : range(0, 255) -> bool
 function defer_lock_2byte(op) = match op {
+  0  => true,  // 0F 00: Group 6
+  2  => true,  // 0F 02: LAR
+  3  => true,  // 0F 03: LSL
   32 => altmovcr8_enabled(), // F0 0F 20: MOV from CR8
   34 => altmovcr8_enabled(), // F0 0F 22: MOV to CR8
   171 => true,  // 0F AB: BTS

@@ -1136,6 +1136,35 @@ void add_system_tests(std::vector<TestCase> &tests) {
     }
   }
 
+  // Group 6, LAR and LSL must fetch the entire address before a
+  // bad mode, opcode digit or LOCK can raise #UD. Keep the operand
+  // unmapped to distinguish an instruction fault from a data fault.
+  for (bool compat : {false, true}) {
+    auto check = [&](u8 op, u8 digit, u8 rm, int length, bool lock) {
+      bool sib = rm == 4;
+      std::vector<u8> code(length - 3 - lock - sib, 0x36);
+      if (lock) code.push_back(0xF0);
+      code.insert(code.end(), {0x0F,op,u8((digit << 3) | rm)});
+      if (sib) code.push_back(0x24);
+      tests.push_back({.name = std::format("{} {}0f {:02x} /{} rm={:x} length={}", compat ? 32 : 64,
+                                          lock ? "lock " : "", op, digit, rm, length),
+                       .category = "Descriptor instruction length", .code = std::move(code),
+                       .initial = {.rsp = GUEST_MEM_SIZE}, .expect_fault = true,
+                       .expected_vector = length > 15 ? 13 : 6, .compat_mode = compat,
+                       .enable_paging = true});
+    };
+    for (u8 digit = 0; digit < 8; digit++) {
+      check(0, digit, 0xC0, 15, true);
+      check(0, digit, 4, 16, true);
+      if (digit >= 6) check(0, digit, 4, 16, false);
+    }
+    for (u8 op : {0, 2, 3}) {
+      check(op, 4, 4, 15, true);
+      check(op, 4, 0xC0, 16, true);
+      if (op != 0) check(op, 4, 4, 16, true);
+    }
+  }
+
   // Verify permissions without loading the segment. Changing P
   // alone must not change ZF (APM Vol. 3 VERR and VERW).
   for (bool compat : {false, true}) for (bool write : {false, true}) {

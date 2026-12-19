@@ -1030,24 +1030,21 @@ function finish_bit_scan(os, reg, result, zf) = {
 
 val dispatch_2byte_gpr : (range(0, 255), Prefixes) -> unit
 function dispatch_2byte_gpr(op, pfx) = {
-  // Group 6, LAR and LSL all require protected or IA-32e mode.
-  // Reject these encodings before accessing a selector or descriptor.
-  if (cur_mode == RealMode | cur_mode == Virtual8086Mode)
-      & (op == 0 | op == 2 | op == 3) then raise_UD();
   match op {
-    // 0F 00: Group 6 (SLDT, STR, LLDT, LTR, VERR, VERW)
+    // 0F 00: Group 6 (SLDT, STR, LLDT, LTR, VERR, VERW).
+    // Both CPUs fetch the address bytes before rejecting LOCK, the
+    // mode or the selector instruction. Only the operand access waits.
     0 => {
-      let modrm = fetch(1);
-      let reg_field : range(0, 7) = unsigned(modrm[5..3]);
+      let (reg_field, rm) = fetch_modrm_raw(pfx);
+      if pfx.has_lock | cur_mode == RealMode | cur_mode == Virtual8086Mode then raise_UD();
       match reg_field {
         // 0F 00 /0 and /1: SLDT and STR. Only memory is always
         // 16 bits (SDM Vol. 2B pp. 4-657, 4-680, APM Vol. 3
         // pp. 477, 484). UMIP precedes a destination fault.
         r if r <= 1 => {
-          let dest = modrm_rm(modrm, pfx);
           if CR4[11] == bitone & cur_cpl != 0 then raise_GP0();
           let sel = if r == 0 then LDTR else TR;
-          match dest {
+          match rm {
             RM_reg(reg) => {
               let os = opsize(pfx);
               v(reg) = zero_extend(os, sel)
@@ -1059,16 +1056,14 @@ function dispatch_2byte_gpr(op, pfx) = {
         // 0F 00 /2, /3: LLDT, LTR. The selector is always a word.
         r if r == 2 | r == 3 => {
           if cur_cpl != 0 then raise_GP0();
-          let src = modrm_rm(modrm, pfx);
-          load_system_descriptor(v(src), reg_field == 3)
+          load_system_descriptor(v(rm), reg_field == 3)
         },
 
         // 0F 00 /4 and /5: VERR and VERW check type and privilege.
         // Presence only matters when loading the segment (APM Vol. 3
         // pp. 500, 502, SDM Vol. 2C VERR/VERW).
         r if r == 4 | r == 5 => {
-          let src = modrm_rm(modrm, pfx);
-          let sel : word = v(src);
+          let sel : word = v(rm);
           ZF = bitzero;
           if sel[15..2] != zeros() & descriptor_in_bounds(sel) then {
             let hi = read_descriptor_entry(descriptor_address(sel))[63..32];
@@ -1338,6 +1333,7 @@ function dispatch_2byte_gpr(op, pfx) = {
     op if op == 2 | op == 3 => {
       let os = opsize(pfx);
       let (reg, src) = fetch_modrm(pfx);
+      if pfx.has_lock | cur_mode == RealMode | cur_mode == Virtual8086Mode then raise_UD();
       let sel : word = v(src);
       ZF = bitzero;
       if (sel & 0xFFFC) != zeros() & descriptor_in_bounds(sel) then {
