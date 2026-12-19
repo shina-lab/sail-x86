@@ -1612,6 +1612,7 @@ static const Template TEMPLATES[] = {
   {"kvm-tests-exception.cpp", add_exception_tests},
   {"kvm-tests-mmx.cpp", add_mmx_tests},
   {"kvm-tests-features.cpp", add_feature_tests},
+  {"kvm-tests-and.cpp", add_and_tests},
   {"kvm-tests-compat.cpp", add_compat_tests},
   {"kvm-tests-compat-avx.cpp", add_compat_avx_tests},
   {"kvm-tests-xsave.cpp", add_xsave_tests},

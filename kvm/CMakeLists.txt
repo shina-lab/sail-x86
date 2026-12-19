@@ -12,6 +12,7 @@ add_executable(kvm_harness
   kvm-tests-exception.cpp
   kvm-tests-mmx.cpp
   kvm-tests-features.cpp
+  kvm-tests-and.cpp
   kvm-tests-compat.cpp
   kvm-tests-compat-avx.cpp
   kvm-tests-xsave.cpp

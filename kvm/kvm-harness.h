@@ -814,6 +814,7 @@ void add_encoding_tests(std::vector<TestCase> &tests);
 void add_exception_tests(std::vector<TestCase> &tests);
 void add_mmx_tests(std::vector<TestCase> &tests);
 void add_feature_tests(std::vector<TestCase> &tests);
+void add_and_tests(std::vector<TestCase> &tests);
 void add_compat_tests(std::vector<TestCase> &tests);
 void add_compat_avx_tests(std::vector<TestCase> &tests);
 void add_xsave_tests(std::vector<TestCase> &tests);
