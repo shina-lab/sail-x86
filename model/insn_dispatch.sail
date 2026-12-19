@@ -2165,7 +2165,7 @@ function decode_execute() = {
         CF = undefined
       },
 
-      // D6: SALC — Set AL to Carry Flag (undocumented, invalid in 64-bit mode)
+      // D6: SALC outside 64-bit mode, UDB in 64-bit mode (SDM Vol. 2B p. 4-608)
       // AL := 0 - CF (0xFF if CF=1, 0x00 if CF=0). No flags affected.
       214 => {
         if cur_mode == LongMode then raise_UD();

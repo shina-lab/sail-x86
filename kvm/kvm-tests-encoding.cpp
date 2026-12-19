@@ -1532,6 +1532,51 @@ void add_encoding_tests(std::vector<TestCase> &tests) {
     };
     constexpr u64 bad = 0x0200000000000000; // noncanonical even with LA57
 
+    // The model's extended CPUID profile includes LAHF/SAHF. Vary
+    // reserved AH bits as well as all five inputs. OF follows the fill.
+    cat = "SAHF and SALC";
+    if (compat || host_has(0x80000001, 0, CPUID_ECX, 0)) {
+      for (u64 ah = 0; ah < 256; ++ah)
+        add(std::format("sahf ah={:02x}", ah), {0x9e},
+            {.rax = 0x12345678876500a5 | (ah << 8)});
+      if (!compat) add("sahf with REX", {0x4f, 0x9e}, {.rax = 0x9137});
+    }
+    add("lock sahf", {0xf0, 0x9e}, {}, 6);
+    // The two fills set CF to 0 and 1 and vary all preserved flags.
+    add("salc or udb", {0xd6}, {.rax = 0x1234567887654321}, compat ? -1 : 6);
+    add("lock salc", {0xf0, 0xd6}, {}, 6);
+
+    // SETcc ignores ModR/M.reg. Cover the five input flags, varying
+    // AF separately with the register fill. Memory writes change the
+    // middle byte of a three-byte pattern even when the result is zero.
+    cat = "SETcc flags";
+    constexpr u64 inputs = FL_ARITH & ~FL_AF;
+    for (u8 op = 0x90; op <= 0x9f; ++op) {
+      for (u64 f = inputs;; f = (f - 1) & inputs) {
+        std::string name = std::format("{:02x} flags={:#x}", op, f);
+        u8 digit = ((f & FL_CF) | ((f & FL_PF) >> 1) | ((f & FL_ZF) >> 4)) << 3;
+        u64 flags = initial_flags(inputs, f);
+        add(name + " high byte", {0x0f, op, u8(0xc4 | digit | (op & 3))},
+            {.rax = 0x5a00, .rbx = 0x6900, .rcx = 0x9600, .rdx = 0xa500, .rflags = flags});
+        add(name + " m8", {0x0f, op, u8(digit | 7)},
+            {.rdi = DATA_ADDR + 1, .rflags = flags}).init_data = {0x71, 0xa5, 0x8e};
+        if (!f) break;
+      }
+      if (!compat) {
+        add(std::format("{:02x} low byte with REX", op), {0x40, 0x0f, op, u8(0xc4 | (op & 3))},
+            {.rsi = 0x91, .rdi = 0x92, .rbp = 0x93, .rsp = STACK_TOP - 128});
+        add(std::format("{:02x} r15b", op), {0x4f, 0x0f, op, 0xff}, {.r15 = 0x87654321});
+      }
+      add(std::format("{:02x} unmapped", op), {0x0f, op, 7}, {.rdi = GUEST_MEM_SIZE}, 14);
+      add(std::format("{:02x} lock", op), {0xf0, 0x0f, op, 7}, {.rdi = GUEST_MEM_SIZE}, 6);
+    }
+    if (compat) {
+      add("setc through read-only CS", {0x2e, 0x0f, 0x92, 7}, {.rdi = DATA_ADDR}, 13);
+    } else {
+      add("setc noncanonical DS", {0x0f, 0x92, 7}, {.rdi = bad}, 13);
+      add("setc noncanonical SS", {0x0f, 0x92, 0x45, 0}, {.rbp = bad}, 12);
+    }
+
     cat = "LAHF bits";
     // All 32 assignments to SF, ZF, AF, PF and CF. The two fills vary OF.
     constexpr u64 mask = FL_ARITH & ~FL_OF;
