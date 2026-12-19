@@ -3,7 +3,10 @@
 Use the [instruction review list](instruction-review.md) to work through
 the SDM in order. Collect potential manual errors and open questions in
 [Intel SDM findings](intel-sdm-issues.md). The counts and check marks
-below describe the earlier ISA inventory.
+below describe the earlier ISA inventory. For current behavior, see the
+[CPUID profiles](review-cpuid.md), [interrupt and return checks](review-control.md),
+[legacy call gates](review-call.md#gates-and-outstanding-work) and
+[TLB invalidation](review-invalidate.md).
 
 Each item is testable: verify the Sail spec implements it, or explicitly
 documents it as out-of-scope. Refer to the SDM for exact semantics.
@@ -102,7 +105,7 @@ interpretation, register proofs, KVM coverage and remaining limits.
 - [x] CALL (near relative, near indirect, far direct, far indirect) — verified, f64 operand-size fix applied
 - [x] RET (near, near+imm16, far, far+imm16) — verified, f64 operand-size fix; RETF verified correct
 - [x] LOOP, LOOPcc (LOOPE/LOOPZ, LOOPNE/LOOPNZ; uses RCX/ECX/CX per addr size) — verified + KVM tests
-- [x] INT n, INT3 (software interrupts) — verified correct; fixed: no error code push for software ints, gate DPL check added. INT1/ICEBP not implemented (raises #UD)
+- [x] INT n, INT3 (software interrupts) — verified correct; fixed: no error code push for software ints, gate DPL check added. [INT1/ICEBP](review-control.md) raises #DB
 - [x] INTO (invalid in 64-bit mode — must #UD) — verified correct
 - [x] IRET, IRETD, IRETQ (interrupt return) — verified, AC/ID flag fix applied
 - [x] BOUND (invalid in 64-bit mode — must #UD) — verified correct
@@ -655,7 +658,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [x] SGDT, SIDT (store GDT/IDT register) — verified: memory-only, no privilege check
 - [x] LLDT, SLDT (load/store LDT register) — verified: 0F 00 /0 (SLDT), /2 (LLDT)
 - [x] LTR, STR (load/store task register) — verified: 0F 00 /1 (STR), /3 (LTR) with GDT descriptor parsing
-- [x] ARPL (adjust RPL, invalid in 64-bit mode) — verified: opcode 63h is MOVSXD in 64-bit mode; ARPL only exists in 32-bit mode
+- [x] ARPL (adjust RPL, invalid in 64-bit mode) — verified: opcode 63h is MOVSXD in 64-bit mode; [ARPL](review-arpl.md#arpl) runs in protected and compatibility modes
 - [N/A] LAR (load access rights) — segment descriptor queries; full descriptor model not implemented
 - [N/A] LSL (load segment limit) — segment descriptor queries; full descriptor model not implemented
 - [N/A] VERR, VERW (verify segment for read/write) — segment descriptor queries; full descriptor model not implemented
@@ -671,7 +674,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 
 #### 1.25.4 Cache/Memory Management
 - [x] INVLPG (invalidate TLB entry) — verified: 0F 01 /7 memory-only, CPL=0
-- [N/A] INVPCID (invalidate process-context identifier) — TLB is not modeled (no caching)
+- [N/A] INVPCID (invalidate process-context identifier) — [modeled in the all-features profile](review-invalidate.md#invpcid) since this inventory
 - [x] WBINVD (write-back and invalidate cache) — verified: NOP with CPL=0 check; WBNOINVD not implemented (hint variant)
 - [x] CLFLUSH, CLFLUSHOPT, CLWB (cache-line flush/writeback) — NOP in sequential model (0F AE /7 mem)
 - [N/A] CLDEMOTE (cache-line demote) — cache hint, NOP in sequential model
@@ -1000,7 +1003,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 ### 6.2 Protected Mode (Legacy 32-bit)
 - [N/A] Full GDT/LDT/IDT operation — GDT/IDT base/limit loaded via LGDT/LIDT; full descriptor parsing only for TSS (LTR) and IDT gates
 - [x] Privilege levels (CPL, RPL, DPL) — CPL tracked via cur_cpl register; used for privilege checks (LGDT, RDMSR, etc.) and stack switching on interrupts
-- [x] Gate descriptors (interrupt gates, trap gates) — IDT gate parsing in deliver_exception_inner(); call gates and task gates not modeled
+- [x] Gate descriptors (interrupt gates, trap gates) — IDT gate parsing in deliver_exception_inner(); [legacy call gates](review-call.md#gates-and-outstanding-work) supported, task gates and 64-bit call gates unsupported
 
 ### 6.3 Real Mode
 - [x] Real mode (segment:offset, IVT, no privilege checking) — implemented; SeaBIOS executes from the reset vector and FreeDOS runs to an interactive prompt

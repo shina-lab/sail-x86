@@ -233,21 +233,21 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 3-380 | `FSIN` | Reviewed | [Angles and remainders](review-x87-b.md#angles-and-remainders) |
 | 3-382 | `FSINCOS` | Reviewed | [Angles and remainders](review-x87-b.md#angles-and-remainders) |
 | 3-384 | `FSQRT` | Reviewed | [Loads and arithmetic](review-x87-b.md#loads-integer-conversions-and-arithmetic) |
-| 3-386 | `FST/FSTP` | Pending |  |
-| 3-388 | `FSTCW/FNSTCW` | Pending |  |
-| 3-390 | `FSTENV/FNSTENV` | Pending |  |
-| 3-392 | `FSTSW/FNSTSW` | Pending |  |
-| 3-394 | `FSUB/FSUBP/FISUB` | Pending |  |
-| 3-397 | `FSUBR/FSUBRP/FISUBR` | Pending |  |
-| 3-400 | `FTST` | Pending |  |
-| 3-402 | `FUCOM/FUCOMP/FUCOMPP` | Partial | [SDM-02](intel-sdm-issues.md#sdm-02) |
-| 3-405 | `FXAM` | Pending |  |
-| 3-407 | `FXCH` | Pending |  |
-| 3-409 | `FXRSTOR` | Pending |  |
-| 3-412 | `FXSAVE` | Pending |  |
-| 3-420 | `FXTRACT` | Pending |  |
-| 3-422 | `FYL2X` | Pending |  |
-| 3-424 | `FYL2XP1` | Pending |  |
+| 3-386 | `FST/FSTP` | Reviewed | [x87 stores](review-x87-c.md#stores) |
+| 3-388 | `FSTCW/FNSTCW` | Reviewed | [x87 stores](review-x87-c.md#stores) |
+| 3-390 | `FSTENV/FNSTENV` | Reviewed | [x87 stores](review-x87-c.md#stores) |
+| 3-392 | `FSTSW/FNSTSW` | Reviewed | [x87 stores](review-x87-c.md#stores) |
+| 3-394 | `FSUB/FSUBP/FISUB` | Reviewed | [x87 arithmetic and comparisons](review-x87-c.md#arithmetic-and-comparisons) |
+| 3-397 | `FSUBR/FSUBRP/FISUBR` | Reviewed | [x87 arithmetic and comparisons](review-x87-c.md#arithmetic-and-comparisons) |
+| 3-400 | `FTST` | Reviewed | [x87 arithmetic and comparisons](review-x87-c.md#arithmetic-and-comparisons) |
+| 3-402 | `FUCOM/FUCOMP/FUCOMPP` | Reviewed | [x87 arithmetic and comparisons](review-x87-c.md#arithmetic-and-comparisons) |
+| 3-405 | `FXAM` | Reviewed | [x87 arithmetic and comparisons](review-x87-c.md#arithmetic-and-comparisons) |
+| 3-407 | `FXCH` | Reviewed | [x87 arithmetic and comparisons](review-x87-c.md#arithmetic-and-comparisons) |
+| 3-409 | `FXRSTOR` | Reviewed | [FX state images](review-x87-c.md#fx-state-images) |
+| 3-412 | `FXSAVE` | Reviewed | [FX state images](review-x87-c.md#fx-state-images) |
+| 3-420 | `FXTRACT` | Reviewed | [Extraction and logarithms](review-x87-c.md#extraction-and-logarithms) |
+| 3-422 | `FYL2X` | Reviewed | [Extraction and logarithms](review-x87-c.md#extraction-and-logarithms) |
+| 3-424 | `FYL2XP1` | Reviewed | [Extraction and logarithms](review-x87-c.md#extraction-and-logarithms) |
 | 3-426 | `GF2P8AFFINEINVQB` | Reviewed | [GFNI](review-horizontal.md#gfni) |
 | 3-429 | `GF2P8AFFINEQB` | Reviewed | [GFNI](review-horizontal.md#gfni) |
 | 3-431 | `GF2P8MULB` | Reviewed | [GFNI](review-horizontal.md#gfni) |
@@ -264,13 +264,13 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 3-459 | `INCSSPD/INCSSPQ` | Out of scope | [HRESET and CET disabled](review-integer.md#hlt-and-disabled-extensions) |
 | 3-461 | `INSERTPS` | Reviewed | [INSERTPS](review-mask.md#insertps) |
 | 3-464 | `INS/INSB/INSW/INSD` | Partial | [REP INS discrepancy](review-io.md#open-kvm-difference) |
-| 3-467 | `INT n/INTO/INT3/INT1` | Pending |  |
+| 3-467 | `INT n/INTO/INT3/INT1` | Partial | [Interrupts and returns](review-control.md) |
 | 3-483 | `INVD` | Reviewed | [INVD](review-invalidate.md#invd) |
 | 3-485 | `INVLPG` | Reviewed | [INVLPG](review-invalidate.md#invlpg) |
 | 3-487 | `INVPCID` | Reviewed | [INVPCID](review-invalidate.md#invpcid) |
-| 3-490 | `IRET/IRETD/IRETQ` | Pending |  |
-| 3-499 | `Jcc` | Pending |  |
-| 3-504 | `JMP` | Pending |  |
+| 3-490 | `IRET/IRETD/IRETQ` | Partial | [Interrupts and returns](review-control.md) |
+| 3-499 | `Jcc` | Reviewed | [Conditional jumps](review-control.md#jcc-jcxz-jecxz-and-jrcxz) |
+| 3-504 | `JMP` | Partial | [Jumps and gates](review-control.md#jmp) |
 | 3-513 | `KADDW/KADDB/KADDQ/KADDD` | Reviewed | [Opmask registers](review-mask.md#opmask-registers) |
 | 3-515 | `KANDNW/KANDNB/KANDNQ/KANDND` | Reviewed | [Opmask registers](review-mask.md#opmask-registers) |
 | 3-516 | `KANDW/KANDB/KANDQ/KANDD` | Reviewed | [Opmask registers](review-mask.md#opmask-registers) |
@@ -309,17 +309,17 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 
 | Page | Instruction | Review | Evidence or remaining work |
 | --- | --- | --- | --- |
-| 4-1 | `MASKMOVDQU` | Pending |  |
-| 4-3 | `MASKMOVQ` | Pending |  |
-| 4-5 | `MAXPD` | Pending |  |
-| 4-8 | `MAXPS` | Pending |  |
-| 4-11 | `MAXSD` | Pending |  |
-| 4-13 | `MAXSS` | Pending |  |
+| 4-1 | `MASKMOVDQU` | Reviewed | [MASKMOV, MIN and MAX](review-minmax.md) |
+| 4-3 | `MASKMOVQ` | Reviewed | [MASKMOV, MIN and MAX](review-minmax.md) |
+| 4-5 | `MAXPD` | Reviewed | [MASKMOV, MIN and MAX](review-minmax.md) |
+| 4-8 | `MAXPS` | Reviewed | [MASKMOV, MIN and MAX](review-minmax.md) |
+| 4-11 | `MAXSD` | Reviewed | [MASKMOV, MIN and MAX](review-minmax.md) |
+| 4-13 | `MAXSS` | Reviewed | [MASKMOV, MIN and MAX](review-minmax.md) |
 | 4-15 | `MFENCE` | Reviewed | [Fences](review-load.md#lfence-mfence-and-fence-aliases) |
-| 4-16 | `MINPD` | Pending |  |
-| 4-19 | `MINPS` | Pending |  |
-| 4-22 | `MINSD` | Pending |  |
-| 4-24 | `MINSS` | Pending |  |
+| 4-16 | `MINPD` | Reviewed | [MASKMOV, MIN and MAX](review-minmax.md) |
+| 4-19 | `MINPS` | Reviewed | [MASKMOV, MIN and MAX](review-minmax.md) |
+| 4-22 | `MINSD` | Reviewed | [MASKMOV, MIN and MAX](review-minmax.md) |
+| 4-24 | `MINSS` | Reviewed | [MASKMOV, MIN and MAX](review-minmax.md) |
 | 4-26 | `MONITOR` | Out of scope | [Disabled feature and KVM differences](review-load.md#monitor) |
 | 4-28 | `MOV (data transfer)` | Pending |  |
 | 4-32 | `MOV (control registers)` | Pending |  |
@@ -361,10 +361,10 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-130 | `MOVZX` | Pending |  |
 | 4-132 | `MPSADBW` | Pending |  |
 | 4-140 | `MUL` | Pending |  |
-| 4-142 | `MULPD` | Pending |  |
-| 4-145 | `MULPS` | Pending |  |
-| 4-148 | `MULSD` | Pending |  |
-| 4-150 | `MULSS` | Pending |  |
+| 4-142 | `MULPD` | Reviewed | [SIMD multiplication](review-simd-mul.md) |
+| 4-145 | `MULPS` | Reviewed | [SIMD multiplication](review-simd-mul.md) |
+| 4-148 | `MULSD` | Reviewed | [SIMD multiplication](review-simd-mul.md) |
+| 4-150 | `MULSS` | Reviewed | [SIMD multiplication](review-simd-mul.md) |
 | 4-152 | `MULX` | Pending |  |
 | 4-154 | `MWAIT` | Pending |  |
 | 4-158 | `NEG` | Pending |  |
