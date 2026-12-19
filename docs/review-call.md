@@ -110,6 +110,33 @@ The [KVM programs](../kvm/kvm-tests-encoding.cpp) also enter from
 CPL 3 via IRETQ. A return to compatibility code clears the prior
 ring-0 DS. The valid pointer uses SS, with a separate null-DS case.
 
+## Copying parameters
+
+For a legacy gate with count n, the [frame writer](../model/mem.sail)
+pushes old SS and SP, then reads and pushes each slot in turn from
+n−1 down to zero before saving CS and IP. APM Vol. 3 p. 143 shows
+indices n through 1. Distinct source bytes and a sentinel beyond
+the last argument rule out that indexing on both hosts. The gate
+selects the slot size. SS.B on the old stack determines whether
+each slot address wraps at 16 or 32 bits. A slot crossing the
+segment limit raises #SS.
+
+SDM Vol. 2A pp. 3-131–132 assigns the new CPL after copying.
+On the Xeon a missing source page faults with error 4 and a
+supervisor-only page with error 5. APM Vol. 3 p. 143 changes CPL
+first. On Zen 4 a missing source page gives error 0 and a
+supervisor-only page succeeds. Both CPUs use supervisor writes on
+the destination. If the first push faults, it takes precedence
+over the source fault. If SS and SP fit, the first argument read
+precedes its push. The caller's CPL survives a failed transfer.
+
+The [monitor](../kvm/test-vm86.cpp) crosses 16- and 32-bit gates
+and old stacks with counts 3 and 31, nine page or limit layouts
+and two initial fills. Reading all arguments before the first
+push caused 128 of 144 trials to differ per host. With interleaved
+accesses all 144 agree on each host, including the page fault
+address and the part of the frame already written.
+
 ## Gate fault order
 
 [SDM-807](intel-sdm-issues.md#sdm-807) describes a discrepancy with
