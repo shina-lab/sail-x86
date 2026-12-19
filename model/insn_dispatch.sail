@@ -160,11 +160,16 @@ function exec_ins(os_in, asz) = {
   // INS destination is always ES:DI (not overridable).
   let dst : MemRef = struct { seg = ES, addr = off };
   note_io_access(port, os / 8);
-  match os {
-    8  => v(dst) = __port_in8(port),
-    16 => v(dst) = __port_in16(port),
-    32 => v(dst) = __port_in32(port),
+  // A port read can precede a fault on the store (SDM Vol. 2A
+  // pp. 3-465–466). Check alignment on the linear memory address.
+  let data : dword = match os {
+    8  => zero_extend(__port_in8(port)),
+    16 => zero_extend(__port_in16(port)),
+    32 => __port_in32(port),
   };
+  let addr = seg_linear_write(dst, os / 8);
+  check_operand_ac(addr, to_bits(4, os / 8 - 1));
+  write_mem_linear(addr, data[os - 1 .. 0]);
   let step = (1 - 2 * unsigned(DF)) * (os / 8);
   v(RDI) = (off + step)[asz - 1 .. 0]
 }
@@ -183,10 +188,13 @@ function exec_outs(os_in, asz, pfx) = {
   };
   let src : MemRef = struct { seg = src_seg, addr = off };
   note_io_access(port, os / 8);
+  // OUTS checks the source before writing the port (APM Vol. 3 p. 279).
+  let addr = seg_linear(src, os / 8);
+  check_operand_ac(addr, to_bits(4, os / 8 - 1));
   match os {
-    8  => __port_out8(port,  v(src)),
-    16 => __port_out16(port, v(src)),
-    32 => __port_out32(port, v(src)),
+    8  => __port_out8(port,  read_mem_data(addr)),
+    16 => __port_out16(port, read_mem_data(addr)),
+    32 => __port_out32(port, read_mem_data(addr)),
   };
   let step = (1 - 2 * unsigned(DF)) * (os / 8);
   v(RSI) = (off + step)[asz - 1 .. 0]

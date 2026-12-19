@@ -3050,6 +3050,71 @@ TEST(rep_insb) {
   ASSERT_EQ(model.phys_mem.read32(0x200000), 0xFFFFFFFFUL);
 }
 
+// SDM Vol. 2A pp. 3-465–466 and APM Vol. 3 pp. 193, 279.
+// KVM emulates intercepted string I/O, so check #AC directly.
+TEST(string_io_alignment) {
+  x86::Model m;
+  init_model(m);
+  m.phys_mem.write64(0x1000, 0x2007); // user pages
+  m.phys_mem.write64(0x2000, 0x3007);
+  m.phys_mem.write64(0x3000, 0x87);
+  m.phys_mem.write64(0x3008, 0x200087);
+  constexpr u64 am = 1ULL << 18;
+  for (bool input : {false, true}) for (bool rep : {false, true}) {
+    unsigned reg = input ? 7 : 6;
+    m.zGPR.data[2] = input ? 0xe000 : 0xcf8; // empty bus or PCI address
+    m.zcur_cpl = m.zIOPL = 3;
+    m.zCR0 |= am;
+    m.zAC_flag = 1;
+    m.zCR2 = 0x1234;
+    auto run = [&](unsigned bytes, u64 addr, unsigned count = 1) {
+      std::vector<u8> code;
+      if (rep) code.push_back(0xf3);
+      if (bytes == 2) code.push_back(0x66);
+      code.push_back((input ? 0x6c : 0x6e) + (bytes != 1));
+      m.zGPR.data[1] = count;
+      m.zGPR.data[reg] = addr;
+      return run_code(m, 0x100000, code.data(), code.size(), 1) == RUN_FAULTED
+             ? int(m.zfault_vector) : -1;
+    };
+    m.phys_mem.write32(0x200001, 0x80000080);
+    m.pci.write_addr(0);
+    for (unsigned bytes : {2, 4}) {
+      ASSERT_EQ(run(bytes, 0x200001), 17);
+      ASSERT_EQ(m.zfault_error_code, 0);
+      ASSERT_EQ(m.zRIP, 0x100000);
+      ASSERT_EQ(m.zGPR.data[reg], 0x200001);
+      ASSERT_EQ(m.zGPR.data[1], 1);
+      ASSERT_EQ(m.phys_mem.read32(0x200001), 0x80000080);
+      ASSERT_EQ(m.pci.read_addr(), 0);
+    }
+    ASSERT_EQ(run(4, 0x200002), 17);
+    ASSERT_EQ(run(2, 0x3fffff), 17); // split with an unmapped page
+    ASSERT_EQ(run(2, 0x400001), 17);
+    ASSERT_EQ(run(2, 0x0100000000000001), 13);
+    m.zIOPL = 0;
+    m.zTR_limit = 0;
+    ASSERT_EQ(run(2, 0x200001), 13); // permission before #AC
+    m.zIOPL = 3;
+    ASSERT_EQ(m.zCR2, 0x1234);
+    if (rep) ASSERT_EQ(run(2, 0x400001, 0), -1);
+    ASSERT_EQ(run(1, 0x200001), -1);
+    ASSERT_EQ(run(2, 0x200002), -1);
+    ASSERT_EQ(run(4, 0x200004), -1);
+    m.zAC_flag = 0;
+    ASSERT_EQ(run(4, 0x400001), 14);
+    ASSERT_EQ(m.zCR2, 0x400001);
+    ASSERT_EQ(run(2, 0x200001), -1);
+    m.zAC_flag = 1;
+    m.zCR0 &= ~am;
+    ASSERT_EQ(run(2, 0x200001), -1);
+    m.zCR0 |= am;
+    m.zcur_cpl = 0;
+    ASSERT_EQ(run(2, 0x200001), -1);
+  }
+  m.model_fini();
+}
+
 // SDM Vol. 2B p. 4-564. After a fault, RCX and RDI describe only
 // unfinished transfers. KVM can instead restart a whole batch of reads
 // (docs/review-io.md). Check the architectural rule independently.
@@ -6642,6 +6707,7 @@ int main() {
   run_test_outs_segment_order();
   run_test_outs_reads_only_operand_width();
   run_test_rep_insb();
+  run_test_string_io_alignment();
   run_test_rep_ins_restart();
   run_test_rep_outsb();
   run_test_rep_insd();
