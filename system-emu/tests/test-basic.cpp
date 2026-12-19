@@ -2214,7 +2214,12 @@ TEST(segment_descriptor_accessed_bits) {
     m.zcur_mode = x86::zCompatibilityMode;
     m.zSegCache.data[x86::SEG_CS].zseg_l = 0;
     m.zSegCache.data[x86::SEG_CS].zseg_db = 1;
-    m.zSegCache.data[x86::SEG_SS].zseg_db = 1;
+    // The IRET frame is read using the current compatibility-mode SS.
+    auto &ss = m.zSegCache.data[x86::SEG_SS];
+    ss.zseg_db = 1;
+    ss.zseg_limit = 0xffffffff;
+    ss.zseg_s = ss.zseg_present = 1;
+    ss.zseg_type = 3;
     write_gdt_code_desc(m, 0x200000, 1, 0, 0xfffff, 3, true, true);
     write_gdt_data_desc(m, 0x200000, 2, 0, 0xfffff, 3, true, true);
     m.phys_mem.write8(0x200015, 0xf2);
