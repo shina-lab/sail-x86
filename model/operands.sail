@@ -240,9 +240,14 @@ function opsize_rel(pfx) = if opsize_forced64(pfx) == 16 then 16 else 32
 
 // Only taken branches check the target. step() commits next_rip only
 // if the instruction succeeds.
+val valid_near_target : qword -> bool
+function valid_near_target(target) =
+  if cur_mode == LongMode then is_canonical_linear(target)
+  else unsigned(target) <= unsigned(SegCache[CS].seg_limit)
+
 val branch_near : qword -> unit
 function branch_near(target) = {
-  check_branch_target(target);
+  if ~(valid_near_target(target)) then raise_GP0();
   next_rip = Some(target)
 }
 
@@ -250,14 +255,16 @@ val relative_target : ({16, 32, 64}, qword) -> qword
 function relative_target(os, disp) =
   zero_extend((decode_pos + disp)[os - 1 .. 0])
 
-// A stack fault takes priority over a non-canonical target (APM Vol.3
+// A stack fault takes priority over an invalid near target (APM Vol.3
 // CALL (Near)). On a target fault both CPUs keep the original RSP, but
 // only the Xeon left the return address in memory. On Zen 4 check the
 // stack write without storing in that case. step() restores RSP.
 val call_near : ({16, 32, 64}, qword) -> unit
 function call_near(os, target) = {
-  if vendor == Vendor_AMD & os == 64 & ~(is_canonical_linear(target)) then {
-    check_crossing_pages(stack_linear(v(64, RSP) - 8, 8), 8, PT_Write);
+  if vendor == Vendor_AMD & ~(valid_near_target(target)) then {
+    let sas = stack_addr_size();
+    let sp : qword = zero_extend(v(sas, RSP) - os / 8);
+    check_crossing_pages(stack_linear(sp, os / 8), os / 8, PT_Write);
     raise_GP0()
   };
   let return_addr = decode_pos;

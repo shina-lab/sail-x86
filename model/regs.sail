@@ -131,7 +131,7 @@ let R15 : gpr_idx = 15
 // an m16:64 or an m16:32 pointer (far_pointer_offset_size,
 // insn_groups.sail). It also selects the observed priority of address
 // faults across masked SIMD elements (insn_simd.sail) and the stack
-// write left by CALL to a non-canonical target (operands.sail).
+// write left by a near CALL to an invalid target (operands.sail).
 // It does not change the CPUID vendor string.  The KVM
 // differential harness sets it from the host; the emulators keep the Intel
 // default.
