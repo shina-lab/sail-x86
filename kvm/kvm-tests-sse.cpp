@@ -2505,6 +2505,37 @@ void add_sse_tests(std::vector<TestCase> &tests) {
   // of the destination are undefined" (INSERTQ p.195), so each case leaves
   // them out; its fields end by bit 63, the results the APM defines.  MOVNTSS and MOVNTSD store the low element (p.326-329).
   // =====================================================================
+  // Check all six encodings in compatibility mode. Without SSE4A
+  // they raise #UD in this guest, which runs outside VMX operation.
+  {
+    const bool enabled = host_has(feature::SSE4A);
+    auto check = [&](const char *name, std::vector<u8> code, int fault = -1,
+                     u64 addr = DATA_ADDR + 3) {
+      TestCase t{std::string("32 ") + name, "SSE4A", std::move(code)};
+      t.compat_mode = true;
+      t.enable_paging = true;
+      t.initial.rdi = addr;
+      t.initial.xmm[1] = xmm_from_u64(0x0123456789abcdef, 0xfedcba9876543210);
+      // EXTRQ length 40 at 24 and INSERTQ length 1 at 63, both ending at bit 63.
+      t.initial.xmm[2] = xmm_from_u64(0xfedcba987654d8e8, 0xffffffffffffffc1);
+      t.expected_vector = enabled ? fault : 6;
+      t.expect_fault = t.expected_vector >= 0;
+      if (!t.expect_fault && t.code[2] != 0x2b) t.undefined.zmm[1][1] = ~0ULL;
+      tests.push_back(std::move(t));
+    };
+    check("extrq imm high bits", {0x66,0x0f,0x78,0xc1,0xd0,0xf0});
+    check("extrq register", {0x66,0x0f,0x79,0xca});
+    check("insertq imm high bits", {0xf2,0x0f,0x78,0xca,0xe0,0xe0});
+    check("insertq register", {0xf2,0x0f,0x79,0xca});
+    check("movntss", {0xf3,0x0f,0x2b,0x0f});
+    check("movntsd", {0xf2,0x0f,0x2b,0x0f});
+    check("movntss split", {0xf3,0x0f,0x2b,0x0f}, 14, GUEST_MEM_SIZE - 3);
+    check("movntsd split", {0xf2,0x0f,0x2b,0x0f}, 14, GUEST_MEM_SIZE - 7);
+    check("extrq /1", {0x66,0x0f,0x78,0xc9,0x08,0x00}, 6);
+    check("insertq memory", {0xf2,0x0f,0x79,0x0f}, 6, GUEST_MEM_SIZE);
+    check("movntss register", {0xf3,0x0f,0x2b,0xca}, 6);
+    check("movntsd register", {0xf2,0x0f,0x2b,0xca}, 6);
+  }
   if (host_has(feature::SSE4A)) {
     cat = "SSE4A";
     ArchState s;

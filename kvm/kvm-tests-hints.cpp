@@ -1,5 +1,5 @@
-// Hint instructions with no architectural effect: PREFETCHW (0F 0D /1) and
-// the reserved-NOP forms of its opcode, CLDEMOTE (0F 1C /0), PTWRITE (F3
+// Hint instructions with no architectural effect: PREFETCH and PREFETCHW
+// (0F 0D), reserved NOPs, CLDEMOTE (0F 1C /0), PTWRITE (F3
 // 0F AE /4) without processor trace, and SERIALIZE (0F 01 E8).  Each is
 // checked to leave every register, flag and the data page unchanged; the
 // LOCK prefix is #UD on all of them.
@@ -150,7 +150,8 @@ void add_hint_tests(std::vector<TestCase> &tests) {
   // no fault.
   add("prefetchw [r9] (unmapped)", {0x41, 0x0F, 0x0D, 0x09});
   add("prefetchw [rax] (non-canonical)", {0x0F, 0x0D, 0x08});
-  // The other reg fields: reserved NOPs on both vendors.
+  // Intel reserves /0 as a NOP. AMD defines it as PREFETCH and aliases
+  // the reserved hint values to it (APM Vol. 3 p. 293).
   add("0F 0D /0 [rdi] (PREFETCH, reserved NOP)", {0x0F, 0x0D, 0x07});
   add("0F 0D /2 [rdi] (PREFETCHWT1 slot, reserved NOP)", {0x0F, 0x0D, 0x17});
   add("0F 0D /3 [rdi] (reserved NOP)", {0x0F, 0x0D, 0x1F});
