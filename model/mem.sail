@@ -163,10 +163,14 @@ val check_seg_limit : (segreg_idx, qword, int) -> unit
 val check_canonical_range : (segreg_idx, qword, int) -> unit
 val stack_linear : (qword, int) -> qword
 function stack_linear(offset, size) = {
-  if cur_mode == Virtual8086Mode then check_seg_limit(SS, offset, size);
   let linear = get_seg_base(SS) + offset;
-  if cur_mode == LongMode then check_canonical_range(SS, linear, size);
-  linear
+  if cur_mode == LongMode then {
+    check_canonical_range(SS, linear, size);
+    linear
+  } else {
+    check_seg_limit(SS, offset, size);
+    zero_extend(linear[31..0])
+  }
 }
 
 // Stack push helper: decrement SP by the value's byte width, write
