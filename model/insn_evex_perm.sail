@@ -3,49 +3,6 @@
 // VBROADCAST, VPERM, VPSHUF, VCOMPRESS, VEXPAND.
 // Called from dispatch_evex_0f38 in insn_evex_dispatch.sail.
 
-// VPERMILPS (register control): per-element select within 128-bit lane
-val avx_vpermilps_128 : (xmmword, xmmword) -> xmmword
-function avx_vpermilps_128(src, ctrl) = {
-  var r : xmmword = zeros();
-  foreach (i from 0 to 3) {
-    let lo = i * 32;
-    r[(lo + 31)..lo] = velem(32, src, velem(32, ctrl, i)[1..0]);
-  };
-  r
-}
-
-val avx_vpermilps : forall 'vl, 'vl in {128, 256, 512}. (implicit('vl), bits('vl), bits('vl)) -> bits('vl)
-function avx_vpermilps(vl, src, ctrl) = {
-  var r : bits('vl) = zeros();
-  foreach (i from 0 to ('vl / 128 - 1)) {
-    let lo = i * 128;
-    r[(lo + 127)..lo] = avx_vpermilps_128(velem(128, src, i), velem(128, ctrl, i))
-  };
-  r
-}
-
-// VPERMILPD (register control): per-element select within 128-bit lane
-// Each qword in ctrl: bit 1 selects low(0) or high(1) qword from lane
-val avx_vpermilpd_128 : (xmmword, xmmword) -> xmmword
-function avx_vpermilpd_128(src, ctrl) = {
-  let lo : bits(64) = blend(src[63..0], src[127..64], ctrl[1]);
-  let hi : bits(64) = blend(src[63..0], src[127..64], ctrl[65]);
-  hi @ lo
-}
-
-val avx_vpermilpd : forall 'vl, 'vl in {128, 256, 512}. (implicit('vl), bits('vl), bits('vl)) -> bits('vl)
-function avx_vpermilpd(vl, src, ctrl) = {
-  var r : bits('vl) = zeros();
-  foreach (i from 0 to ('vl / 128 - 1)) {
-    let lo = i * 128;
-    r[(lo + 127)..lo] = avx_vpermilpd_128(velem(128, src, i), velem(128, ctrl, i))
-  };
-  r
-}
-
-/* ---- VPERMQ/VPERMPD (imm8): qword permute per 256-bit lane ---- */
-
-
 // Per-qword-lane: each byte in ctrl selects a bit from the corresponding qword in src.
 val avx_vpshufbitqmb : forall 'vl, 'vl in {128, 256, 512}. (bits('vl), bits('vl)) -> qword
 function avx_vpshufbitqmb(ctrl, src) = {

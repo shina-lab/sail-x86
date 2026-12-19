@@ -539,42 +539,18 @@ function dispatch_vex_0f38_arith(op, pfx) = {
   // 0F38 93: VGATHERQPS (66,W0) / VGATHERQPD (66,W1) — qword indices
   147 => { if mp != MP_66 then raise_UD(); vex_exec_gather(64, pfx) },
 
-  // 0F38 0C: VPERMILPS xmm/ymm, xmm/ymm, xmm/ymm/m (66, register-controlled)
-  12 => {
+  // VPERMILPS/PD: vvvv supplies data, r/m supplies one control per
+  // element. The VEX.128 forms read only m128 (SDM Vol. 2C pp. 5-511,
+  // 5-517 and APM Vol. 4 pp. 1363, 1366).
+  op if op == 12 | op == 13 => {
     if mp != MP_66 then raise_UD();
     let modrm = fetch(1);
     let dst = modrm_xreg(modrm, pfx);
     let src2 = modrm_xrm(modrm, pfx);
     let vl = vex_vl(pfx);
-    let src : ymmword = read_simd(256, pfx.vex_vvvv);
-    let ctrl : ymmword = decode_vex_src(256, src2);
-    // Per 128-bit lane, ctrl[i*32+1:i*32] selects one of 4 dwords within that lane
-    var result : ymmword = zeros();
-    foreach (i from 0 to (vl / 32 - 1)) {
-      let lane_base = (i / 4) * 128;
-      let sel : range(0, 3) = unsigned(ctrl[(i * 32 + 1) .. (i * 32)]);
-      result[(i * 32 + 31) .. (i * 32)] = src[(lane_base + sel * 32 + 31) .. (lane_base + sel * 32)]
-    };
-    write_simd(vl, dst, result[(vl - 1)..0])
-  },
-
-  // 0F38 0D: VPERMILPD xmm/ymm, xmm/ymm, xmm/ymm/m (66, register-controlled)
-  13 => {
-    if mp != MP_66 then raise_UD();
-    let modrm = fetch(1);
-    let dst = modrm_xreg(modrm, pfx);
-    let src2 = modrm_xrm(modrm, pfx);
-    let vl = vex_vl(pfx);
-    let src : ymmword = read_simd(256, pfx.vex_vvvv);
-    let ctrl : ymmword = decode_vex_src(256, src2);
-    // Per 128-bit lane, ctrl[i*64+1] selects one of 2 qwords within that lane
-    var result : ymmword = zeros();
-    foreach (i from 0 to (vl / 64 - 1)) {
-      let lane_base = (i / 2) * 128;
-      let sel : range(0, 1) = unsigned(ctrl[i * 64 + 1]);
-      result[(i * 64 + 63) .. (i * 64)] = src[(lane_base + sel * 64 + 63) .. (lane_base + sel * 64)]
-    };
-    write_simd(vl, dst, result[(vl - 1)..0])
+    let src = read_simd(vl, pfx.vex_vvvv);
+    let ctrl = decode_vex_src(vl, src2);
+    write_simd(vl, dst, if op == 12 then avx_vpermilps(src, ctrl) else avx_vpermilpd(src, ctrl))
   },
 
   // 0F38 17: VPTEST xmm/ymm, xmm/ymm/m (66 prefix, vvvv must be 1111b)

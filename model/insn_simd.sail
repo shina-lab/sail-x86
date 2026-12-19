@@ -573,8 +573,64 @@ function avx_aes_round(op, state, key) = {
 }
 
 // =========================================================================
-// Cross-lane permute (1-source and 2-source)
+// In-lane and cross-lane permutations
 // =========================================================================
+
+// VPERMILPS (variable control): per-element select within 128-bit lane
+val avx_vpermilps_128 : (xmmword, xmmword) -> xmmword
+function avx_vpermilps_128(src, ctrl) = {
+  var r : xmmword = zeros();
+  foreach (i from 0 to 3) {
+    let lo = i * 32;
+    r[(lo + 31)..lo] = velem(32, src, velem(32, ctrl, i)[1..0]);
+  };
+  r
+}
+
+val avx_vpermilps : forall 'vl, 'vl in {128, 256, 512}. (implicit('vl), bits('vl), bits('vl)) -> bits('vl)
+function avx_vpermilps(vl, src, ctrl) = {
+  var r : bits('vl) = zeros();
+  foreach (i from 0 to ('vl / 128 - 1)) {
+    let lo = i * 128;
+    r[(lo + 127)..lo] = avx_vpermilps_128(velem(128, src, i), velem(128, ctrl, i))
+  };
+  r
+}
+
+// VPERMILPD (variable control): per-element select within 128-bit lane
+// Each qword in ctrl: bit 1 selects low(0) or high(1) qword from lane
+val avx_vpermilpd_128 : (xmmword, xmmword) -> xmmword
+function avx_vpermilpd_128(src, ctrl) = {
+  let lo : bits(64) = blend(src[63..0], src[127..64], ctrl[1]);
+  let hi : bits(64) = blend(src[63..0], src[127..64], ctrl[65]);
+  hi @ lo
+}
+
+val avx_vpermilpd : forall 'vl, 'vl in {128, 256, 512}. (implicit('vl), bits('vl), bits('vl)) -> bits('vl)
+function avx_vpermilpd(vl, src, ctrl) = {
+  var r : bits('vl) = zeros();
+  foreach (i from 0 to ('vl / 128 - 1)) {
+    let lo = i * 128;
+    r[(lo + 127)..lo] = avx_vpermilpd_128(velem(128, src, i), velem(128, ctrl, i))
+  };
+  r
+}
+
+// Immediate VPERMILPD uses a different bit for each qword in VL.
+val avx_vpermilpd_imm_128 : (xmmword, byte) -> xmmword
+function avx_vpermilpd_imm_128(src, imm) =
+  velem(64, src, imm[1]) @ velem(64, src, imm[0])
+
+val avx_vpermilpd_imm : forall 'vl, 'vl in {128, 256, 512}.
+  (bits('vl), byte) -> bits('vl)
+function avx_vpermilpd_imm(src, imm) = {
+  var r : bits('vl) = zeros();
+  foreach (lane from 0 to ('vl / 128 - 1)) {
+    let lo = lane * 128;
+    r[(lo + 127)..lo] = avx_vpermilpd_imm_128(velem(128, src, lane), imm >> (lane * 2));
+  };
+  r
+}
 
 // 1-source permute: for each element i, result[i] = src[idx[i] % n_elems].
 val packed_permute : forall 'vl 'eb, 'vl in {128, 256, 512} & 'eb in {8, 16, 32, 64}.

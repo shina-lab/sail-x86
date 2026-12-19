@@ -101,46 +101,6 @@ function avx_valign(eb, src1, src2, imm) = {
   ((src1 @ src2) >> (shift * 'eb))[('vl - 1)..0]
 }
 
-/* ---- VPERMILPS (imm8): in-lane dword permute ---- */
-
-val avx_vpermilps_imm_128 : (xmmword, byte) -> xmmword
-function avx_vpermilps_imm_128(src, imm) = {
-  var r : xmmword = zeros();
-  foreach (i from 0 to 3) {
-    let lo = i * 32;
-    r[(lo + 31)..lo] = velem(32, src, imm[(i * 2 + 1)..(i * 2)]);
-  };
-  r
-}
-
-val avx_vpermilps_imm : forall 'vl, 'vl in {128, 256, 512}.
-  (bits('vl), byte) -> bits('vl)
-function avx_vpermilps_imm(src, imm) = {
-  var r : bits('vl) = zeros();
-  foreach (lane from 0 to ('vl / 128 - 1)) {
-    let lo = lane * 128;
-    r[(lo + 127)..lo] = avx_vpermilps_imm_128(velem(128, src, lane), imm);
-  };
-  r
-}
-
-/* ---- VPERMILPD (imm8): in-lane qword permute ---- */
-
-val avx_vpermilpd_imm_128 : (xmmword, byte) -> xmmword
-function avx_vpermilpd_imm_128(src, imm) =
-  velem(64, src, imm[1]) @ velem(64, src, imm[0])
-
-val avx_vpermilpd_imm : forall 'vl, 'vl in {128, 256, 512}.
-  (bits('vl), byte) -> bits('vl)
-function avx_vpermilpd_imm(src, imm) = {
-  var r : bits('vl) = zeros();
-  foreach (lane from 0 to ('vl / 128 - 1)) {
-    let lo = lane * 128;
-    r[(lo + 127)..lo] = avx_vpermilpd_imm_128(velem(128, src, lane), imm >> (lane * 2));
-  };
-  r
-}
-
 /* ---- VPALIGNR: byte-align concatenation per 128-bit lane ---- */
 
 val avx_palignr : forall 'vl, 'vl in {128, 256, 512}.
@@ -404,7 +364,7 @@ function dispatch_evex_imm(op, pfx) = {
 
     let imm = fetch(1);
     let vl = evex_vl(pfx);
-    evex_write(dst, evex_wmask(pfx, vl / 32), avx_vpermilps_imm(evex_bcast_src(vl, src, pfx, 32), imm))
+    evex_write(dst, evex_wmask(pfx, vl / 32), packed_lane_imm_op(PLI_Pshufd, evex_bcast_src(vl, src, pfx, 32), imm))
   },
 
   // 0F3A 05: VPERMILPD (66, W=1) — imm8-controlled in-lane qword permute

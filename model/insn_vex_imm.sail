@@ -174,27 +174,14 @@ function dispatch_vex_0f3a(opcode, pfx) = {
   // 0F3A 0D: VBLENDPD — qword blend
   13 => vex_exec_blend(64, pfx),
 
-  // 0F3A 04: VPERMILPS — per-lane dword shuffle (vvvv=1111b)
-  4 => {
+  // Immediate VPERMILPS/PD: r/m supplies the data, again at VL.
+  op if op == 4 | op == 5 => {
     if pfx.vex_vvvv != 0 then raise_UD();
     let (dst, src, imm) = vex_fetch_xrm_imm(pfx);
     let vl = vex_vl(pfx);
-    write_simd(vl, dst, packed_lane_imm_op(PLI_Pshufd, decode_vex_src(vl, src), imm))
-  },
-
-  // 0F3A 05: VPERMILPD — per-lane qword select (vvvv=1111b)
-  5 => {
-    if pfx.vex_vvvv != 0 then raise_UD();
-    let (dst, src2, imm) = vex_fetch_xrm_imm(pfx);
-    let vl = vex_vl(pfx);
-    let src : ymmword = decode_vex_src(256, src2);
-    var result : ymmword = zeros();
-    foreach (i from 0 to (vl / 64 - 1)) {
-      let lane_base = (i / 2) * 128;
-      let sel : range(0, 1) = unsigned(imm[i]);
-      result[(i * 64 + 63)..(i * 64)] = src[(lane_base + sel * 64 + 63)..(lane_base + sel * 64)]
-    };
-    write_simd(vl, dst, result[(vl - 1)..0])
+    let data = decode_vex_src(vl, src);
+    write_simd(vl, dst, if op == 4 then packed_lane_imm_op(PLI_Pshufd, data, imm)
+                       else avx_vpermilpd_imm(data, imm))
   },
 
   // 0F3A 06/46: VPERM2F128 / VPERM2I128 — ymm, ymm, ymm/m256, imm8 (VEX.256)

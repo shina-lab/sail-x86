@@ -619,6 +619,28 @@ void add_avx_perm_tests(std::vector<TestCase> &tests) {
   add_align_blend_compress(tests);
   add_masked_store_faults(tests);
   std::string cat = "AVX perm";
+  // VPERMIL reads one vector whether r/m supplies controls or data.
+  // A fixed YMM read for the XMM forms used to cross this page.
+  for (bool compat : {false, true}) for (bool pd : {false, true})
+    for (bool imm : {false, true}) for (bool ymm : {false, true}) {
+      Vex v{.mm = imm ? 3 : 2, .pp = 1, .L = ymm, .vvvv = imm ? 0 : 1,
+            .opcode = u8((imm ? 4 : 12) + pd)};
+      auto code = v.encode_rm_mem();
+      if (imm) code.push_back(0x39);
+      for (bool over : {false, true}) {
+        TestCase t{std::format("{} VPERMILP{} VEX.{} {} page end{}", compat ? 32 : 64,
+                               pd ? 'D' : 'S', ymm ? 256 : 128, imm ? "data" : "controls",
+                               over ? " + 1" : ""), "VPERMIL width", code};
+        t.compat_mode = compat;
+        t.enable_paging = true;
+        t.initial.rdi = GUEST_MEM_SIZE - (ymm ? 32 : 16) + over;
+        t.initial.xmm[1] = xmm_from_u64(1, 2);
+        t.expect_fault = over;
+        if (over) t.expected_vector = 14;
+        tests.push_back(std::move(t));
+      }
+    }
+
   add_insertps_forms(tests);
   add_packed_immediates(tests);
 
