@@ -54,8 +54,13 @@ function dispatch_mmx(op, pfx) = {
     op if 96 <= op & op <= 98 => {
       let modrm = fetch(1);
       let dst = unsigned(modrm[5..3]);
-      let s : qword = mmx_read_rm(modrm, modrm_rm(modrm, pfx));
-      let d : qword = x87_ST[dst][63..0];
+      // The MMX low forms read only m32 (SDM Vol. 2B p. 4-512,
+      // APM Vol. 5 pp. 209, 211, 213). Do not probe the next dword.
+      let s : dword = match modrm_rm(modrm, pfx) {
+        RM_reg(_) => x87_ST[unsigned(modrm[2..0])][31..0],
+        RM_mem(m) => v(m),
+      };
+      let d : dword = x87_ST[dst][31..0];
       let eb : {8, 16, 32} = match op { 96 => 8, 97 => 16, _ => 32 };
       let n = 32 / eb;
       var r : qword = zeros();
