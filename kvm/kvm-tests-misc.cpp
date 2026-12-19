@@ -1439,6 +1439,34 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
   // =====================================================================
   cat = "FSGSBASE";
   if (host_has(feature::FSGSBASE)) {
+    // These instructions require both 64-bit code and CR4.FSGSBASE.
+    // The ModR/M memory forms are invalid even at an unmapped address.
+    for (u8 op = 0; op < 4; op++) {
+      u8 reg = 0xC3 | (op << 3); // rbx
+      auto fault = [&](std::string why, std::vector<u8> code, int vector, u64 value = 0) {
+        tests.push_back({.name = std::format("fsgsbase /{} {}", op, why), .category = cat,
+                         .code = std::move(code), .initial = {.rbx = value, .rdi = GUEST_MEM_SIZE},
+                         .expect_fault = true, .expected_vector = vector, .enable_paging = true});
+      };
+      fault("compat", {0xF3,0x0F,0xAE,reg}, 6);
+      tests.back().compat_mode = true;
+      fault("disabled", {0xF3,0x48,0x0F,0xAE,reg}, 6, 1ULL << 56);
+      tests.back().cr4_override = guest_cr4() & ~CR4_FSGSBASE;
+      fault("lock", {0xF0,0xF3,0x0F,0xAE,reg}, 6);
+      fault("memory", {0xF3,0x0F,0xAE,u8(7 | (op << 3))}, 6);
+      if (op < 2) continue;
+
+      // WRFSBASE and WRGSBASE use the active paging width, even on
+      // CPUs supporting LA57 (SDM Vol. 3A §4.5.3).
+      for (int bit : {47, 56})
+        fault(std::format("noncanonical bit {}", bit), {0xF3,0x48,0x0F,0xAE,reg}, 13, 1ULL << bit);
+      const u8 read = reg - 0x10;
+      add(std::format("fsgsbase /{} write dword read qword", op),
+          {0xF3,0x0F,0xAE,reg, 0xF3,0x48,0x0F,0xAE,read}, {.rbx = 0x01000000DEADBEEF}, FL_ALL);
+      add(std::format("fsgsbase /{} write qword read dword", op),
+          {0xF3,0x48,0x0F,0xAE,reg, 0xF3,0x0F,0xAE,read}, {.rbx = 0xFFFF8000DEADBEEF}, FL_ALL);
+    }
+
     // WRFSBASE RBX; RDFSBASE RAX — 64-bit round-trip
     // F3 REX.W 0F AE /2 = WRFSBASE r64 (F3 48 0F AE D3: mod=11, reg=010, rm=011=RBX)
     // F3 REX.W 0F AE /0 = RDFSBASE r64 (F3 48 0F AE C0: mod=11, reg=000, rm=000=RAX)

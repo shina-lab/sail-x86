@@ -1129,6 +1129,36 @@ TEST(cpuid_syscall_mode) {
   }
 }
 
+// The CPUID bit describes the hardware even while CR4 disables it.
+// Test the feature gate independently of the software enable and check
+// that a failed write leaves the old segment base intact.
+TEST(cpuid_fsgsbase) {
+  x86::Model model;
+  init_model(model);
+  const u8 cpuid[] = {0x0F, 0xA2};
+  for (bool hw : {false, true}) for (bool os : {false, true}) {
+    model.zhas_fsgsbase = hw;
+    model.zCR4 = (model.zCR4 & ~(1ULL << 16)) | (u64(os) << 16);
+    model.zGPR.data[0] = 7;
+    model.zGPR.data[1] = 0;
+    ASSERT_EQ(run_code(model, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+    ASSERT_EQ(model.zGPR.data[3] & 1, hw);
+    for (int op = 0; op < 4; op++) {
+      const u8 code[] = {0xF3, 0x48, 0x0F, 0xAE, u8(0xC0 | (op << 3))};
+      auto &base = model.zSegCache.data[op & 1 ? x86::SEG_GS : x86::SEG_FS].zseg_base;
+      base = 0x123456789ABC;
+      model.zGPR.data[0] = 0x800000000000; // 57-bit canonical, outside 48 bits
+      ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code), 1),
+                hw && os && op < 2 ? RUN_OK : RUN_FAULTED);
+      if (!hw || !os) ASSERT_EQ(model.zfault_vector, 6);
+      else if (op >= 2) ASSERT_EQ(model.zfault_vector, 13);
+      else ASSERT_EQ(model.zGPR.data[0], base);
+      ASSERT_EQ(base, 0x123456789ABCUL);
+    }
+  }
+  model.model_fini();
+}
+
 TEST(cpuid_profile_reset) {
   x86::Model model;
   init_model(model);
@@ -4338,6 +4368,7 @@ int main() {
   run_test_cli_sti();
   run_test_cpuid_avx_state();
   run_test_cpuid_syscall_mode();
+  run_test_cpuid_fsgsbase();
   run_test_cpuid_profile_reset();
   run_test_crc32_sse42();
   run_test_wbinvd();

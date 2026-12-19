@@ -188,6 +188,13 @@ void _main(void) {
     // ---------------------------------------------------------------
     cpuid_leaf(7, 0, &eax, &ebx, &ecx, &edx);
 
+    // All Linux user profiles allow these instructions at CPL 3.
+    check(HAS(ebx, 0), "leaf7 EBX: FSGSBASE");
+    unsigned long old_gs, new_gs;
+    __asm__ volatile("rdgsbase %0; wrgsbase %2; rdgsbase %1; wrgsbase %0"
+                     : "=&r"(old_gs), "=&r"(new_gs) : "r"(0x123456789ABCUL));
+    check(new_gs == 0x123456789ABCUL, "WRGSBASE and RDGSBASE at CPL 3");
+
     check(HAS(ebx, L7_BMI1) == v3, "leaf7 EBX: BMI1");
     check(HAS(ebx, L7_AVX2) == v3, "leaf7 EBX: AVX2");
     check(HAS(ebx, L7_BMI2) == v3, "leaf7 EBX: BMI2");

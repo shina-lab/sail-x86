@@ -164,6 +164,7 @@ function cpuid(leaf, subleaf) = {
         if has_clwb       then ebx = ebx | 0x01000000;  // bit 24 (CLWB)
         if has_ptwrite    then ebx = ebx | 0x02000000;  // bit 25 (Intel PT: leaf 14H)
         if has_sha        then ebx = ebx | 0x20000000;  // bit 29
+        ebx[0] = bool_to_bit(has_fsgsbase);
         // The x87 pointer rules (regs.sail): FDP_EXCPTN_ONLY (bit 6) and
         // FCS_FDS_DEPRECATION (bit 13), reserved in the APM.
         if has_fdp_excptn_only     then ebx = ebx | 0x00000040;
@@ -1868,25 +1869,24 @@ function dispatch_2byte_gpr(op, pfx) = {
         let _ = if pfx.rex_w then zero_extend(64, v(64, dest)) else zero_extend(64, v(32, dest));
         return ()
       };
-      // F3 prefix with mod=11 and reg_field 0-3: FSGSBASE instructions
-      // SDM: #UD if CR4.FSGSBASE (bit 16) = 0
+      // F3 0F AE /0-/3: RDFSBASE, RDGSBASE, WRFSBASE, WRGSBASE.
+      // Only 64-bit mode permits these instructions, including the
+      // dword forms (SDM Vol. 2B p. 4-543 and Vol. 2D p. 6-7).
       if pfx.has_rep & reg_field <= 3 then {
-        if CR4[16] != 0b1 then raise_UD();
+        if ~(has_fsgsbase) | cur_mode != LongMode | CR4[16] != 0b1 then raise_UD();
+        let seg : segreg_idx = if reg_field == 0 | reg_field == 2 then FS else GS;
         match dest {
-          RM_reg(r) => match (reg_field, pfx.rex_w) {
-            // F3 0F AE /0 mod=11: RDFSBASE r32/r64
-            (0, true)  => v(r) = SegCache[FS].seg_base,
-            (0, false) => v(r) = SegCache[FS].seg_base[31..0],
-            // F3 0F AE /1 mod=11: RDGSBASE r32/r64
-            (1, true)  => v(r) = SegCache[GS].seg_base,
-            (1, false) => v(r) = SegCache[GS].seg_base[31..0],
-            // F3 0F AE /2 mod=11: WRFSBASE r32/r64
-            (2, true)  => SegCache[FS].seg_base = v(64, r),
-            (2, false) => SegCache[FS].seg_base = zero_extend(v(32, r)),
-            // F3 0F AE /3 mod=11: WRGSBASE r32/r64
-            (3, true)  => SegCache[GS].seg_base = v(64, r),
-            (3, false) => SegCache[GS].seg_base = zero_extend(v(32, r)),
-            _ => raise_UD(),
+          RM_reg(r) => {
+            if reg_field <= 1 then {
+              if pfx.rex_w then v(r) = SegCache[seg].seg_base
+              else v(r) = SegCache[seg].seg_base[31..0]
+            } else {
+              let base : qword = if pfx.rex_w then v(64, r) else zero_extend(v(32, r));
+              // The current paging width applies, even on an LA57
+              // processor using 4-level paging (SDM Vol. 3A §4.5.3).
+              check_canonical_range(seg, base, 1);
+              SegCache[seg].seg_base = base
+            }
           },
           RM_mem(_) => raise_UD(),
         }

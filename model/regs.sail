@@ -815,6 +815,7 @@ register has_adx       : bool
 register has_sha       : bool
 register has_rdrand    : bool
 register has_rdseed    : bool
+register has_fsgsbase  : bool  // CPUID.07H.00H:EBX[0]
 register has_rdpid     : bool  // CPUID.07H:ECX[22] — RDPID (F3 0F C7 /7)
 register has_movdiri   : bool
 register has_movdir64b : bool
@@ -1014,7 +1015,7 @@ function avx512_enabled() =
 // Convenience functions: configure features by processor level
 // =========================================================================
 
-// x86-64-v1: Baseline 64-bit (SSE2 only, no extensions)
+// x86-64-v1: baseline 64-bit with SSE2
 val enable_features_v1 : unit -> unit
 function enable_features_v1() = {
   // CR0: clear EM, set MP
@@ -1024,7 +1025,9 @@ function enable_features_v1() = {
   CR4 = (CR4 & 0xFFFFFFFFFFFBFFFF) | 0x0000000000000600;
   XCR0_SUPPORTED = 0x0000000000000003;  // x87 + SSE
   XCR0 = 0x0000000000000003;
-  // All CPUID features off
+  // Keep the instructions available at every CPU level. The user-mode
+  // emulator also sets CR4.FSGSBASE to let CPL 3 use FS and GS bases.
+  has_fsgsbase = true;
   has_sse3 = false;
   has_ssse3 = false;
   has_sse4_1 = false;
