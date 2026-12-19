@@ -231,7 +231,8 @@ function dispatch_group5(reg_field, dest, pfx) = {
         RM_reg(_) => raise_UD(),
         RM_mem(m) => {
           let os = opsize(pfx);
-          let (far_offset, far_selector) = read_far_pointer(far_pointer_offset_size(os), m);
+          let (far_offset, far_selector) =
+            read_far_pointer(far_pointer_offset_size(os), get_address_size(pfx), m);
           exec_far_call(far_selector, far_offset, os)
         },
       }
@@ -249,7 +250,8 @@ function dispatch_group5(reg_field, dest, pfx) = {
         RM_reg(_) => raise_UD(),
         RM_mem(m) => {
           let os = opsize(pfx);
-          let (far_offset, far_selector) = read_far_pointer(far_pointer_offset_size(os), m);
+          let (far_offset, far_selector) =
+            read_far_pointer(far_pointer_offset_size(os), get_address_size(pfx), m);
           exec_far_jmp(far_selector, far_offset, os)
         },
       }

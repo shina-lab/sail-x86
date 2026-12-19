@@ -2121,7 +2121,7 @@ function dispatch_2byte_gpr(op, pfx) = {
       let (reg, src) = fetch_modrm(pfx);
       match src {
         RM_mem(m) => {
-          let (far_offset, selector) = read_far_pointer(os, m);
+          let (far_offset, selector) = read_far_pointer(os, get_address_size(pfx), m);
           let seg : segreg_idx = match op {
             178 => SS,
             180 => FS,

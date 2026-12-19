@@ -631,10 +631,56 @@ static void add_bound_tests(std::vector<Test> &ts) {
   }
 }
 
+// The selector of m16:16 and m16:32 can wrap independently of the
+// offset, like the upper limit of BOUND. 67h gives the same address
+// for the offset but puts the selector beyond the 64 KiB SS limit.
+static void add_far_pointer_wrap_tests(std::vector<Test> &ts) {
+  struct Form {
+    const char *name;
+    Bytes opcode;
+    u8 group;
+  };
+  const Form forms[] = {
+    {"les", {0xc4}, 0}, {"lds", {0xc5}, 0}, {"lss", {0x0f,0xb2}, 0},
+    {"lfs", {0x0f,0xb4}, 0}, {"lgs", {0x0f,0xb5}, 0},
+    {"call", {0xff}, 3}, {"jmp", {0xff}, 5},
+  };
+  for (bool vm : {true, false}) {
+    for (bool wide : {false, true}) {
+      for (bool addr32 : {false, true}) {
+        for (const Form &f : forms) {
+          int bytes = wide ? 4 : 2;
+          Bytes code = {0x36};  // SS override
+          if (wide) code.push_back(0x66);
+          if (addr32) code.push_back(0x67);
+          code.insert(code.end(), f.opcode.begin(), f.opcode.end());
+          code.insert(code.end(), {u8((f.group << 3) | (addr32 ? 5 : 6)), u8(-bytes), 0xff});
+          if (addr32) code.insert(code.end(), {0,0});
+          Test t{std::string(vm ? "vm86 " : "protected16 ") + (wide ? "32 " : "16 ") +
+                 (addr32 ? "A32 " : "A16 ") + f.name + " pointer", std::move(code)};
+          if (!vm) {
+            t.flags &= ~VM_FLAG;
+            t.vm86_frame = false;
+          }
+          t.vector = addr32 ? 12 : 3;
+          // CALL/JMP target INT3 at CS:0400. LxS reloads the SS selector
+          // into the specified segment register and falls through to INT3.
+          u16 selector = f.group ? (vm ? VM_CODE >> 4 : 0x23) : (vm ? VM_STACK >> 4 : 0x2b);
+          t.patches.push_back({VM_STACK + 65536 - bytes, wide ? Bytes{0,4,0,0} : Bytes{0,4}});
+          t.patches.push_back({VM_STACK, {u8(selector), u8(selector >> 8)}});
+          t.patches.push_back({VM_CODE + 0x400, {0xcc}});
+          ts.push_back(std::move(t));
+        }
+      }
+    }
+  }
+}
+
 static std::vector<Test> tests(bool model_only) {
   std::vector<Test> ts;
   add_arithmetic_tests(ts, model_only);
   add_bound_tests(ts);
+  add_far_pointer_wrap_tests(ts);
   ts.push_back({"nop", {0x90}});
   // Distinguish the interrupted ESP from the TSS's ESP0. Both AMD and
   // Intel preserve ESP[31:16] when the monitor stack has SS.B clear.

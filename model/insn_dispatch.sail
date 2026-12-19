@@ -1210,9 +1210,7 @@ function decode_execute() = {
                 let index = v(os, reg);
                 // Each bound has its own effective address. In 16-bit
                 // addressing, SS:FFFE and SS:0000 can form a word pair.
-                let asz = get_address_size(pfx);
-                let next : qword = m.addr + (os / 8);
-                let upper = {m with addr = zero_extend(next[asz - 1 .. 0])};
+                let upper = next_mem_field(m, get_address_size(pfx), os / 8);
                 let lower = v(os, m);
                 // The bounds are inclusive (SDM Vol.2A p.3-105 Operation,
                 // APM Vol.3 p.121). On Emerald Rapids a failing lower
@@ -1813,7 +1811,7 @@ function decode_execute() = {
             let src = modrm_rm(byte2, pfx);
             match src {
               RM_mem(m) => {
-                let (far_offset, selector) = read_far_pointer(os, m);
+                let (far_offset, selector) = read_far_pointer(os, get_address_size(pfx), m);
                 load_data_segment_register(ES, selector);
                 // SDM LDS/LES/LFS/LGS/LSS: commit only the operand-sized
                 // offset after validating the selector (r16 preserves high bits).
@@ -1842,7 +1840,7 @@ function decode_execute() = {
             let src = modrm_rm(byte2, pfx);
             match src {
               RM_mem(m) => {
-                let (far_offset, selector) = read_far_pointer(os, m);
+                let (far_offset, selector) = read_far_pointer(os, get_address_size(pfx), m);
                 load_data_segment_register(DS, selector);
                 v(reg) = far_offset[os - 1 .. 0]
               },
