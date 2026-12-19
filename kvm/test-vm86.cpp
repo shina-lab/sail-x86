@@ -1816,6 +1816,67 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       load("vlddqu ymm", {0xc5, 0xff, 0xf0, 5}, false, 32);
     }
 
+    // SDM Vol. 2B pp. 4-72–98 and 4-108–119. Use DS:[DI] for
+    // loads and SS:[DI] for stores (DS aliases the code segment).
+    auto move = [&](std::string name, u8 pp, u8 op, u8 modrm, bool merge = false,
+                    bool packed = false, bool w = false) {
+      bool mem = (modrm & 0xc0) == 0;
+      bool store = mem && modrm == 0x15;
+      u8 map = op == 0x2a ? 2 : 1;
+      auto emit = [&](std::string tag, Bytes code, bool legacy = false) {
+        if (store) code.insert(code.begin(), 0x36);
+        code.insert(code.end(), {op, modrm});
+        add(tag + name + (store ? " store" : mem ? " load" : " reg"), code, legacy, merge, mem);
+        if (store && (legacy || !vm86)) ts.back().simd_reads = 4;
+      };
+      if (map != 2 || (ecx1 & bit_SSE4_1)) {
+        Bytes code;
+        constexpr u8 prefix[] = {0, 0x66, 0xf3, 0xf2};
+        if (pp) code.push_back(prefix[pp]);
+        code.push_back(0x0f);
+        if (map == 2) code.push_back(0x38);
+        emit("legacy ", code, true);
+      }
+      u8 p = (merge ? 0x70 : 0x78) | pp;
+      if (avx) {
+        emit("VEX.128 ", {0xc4, u8(0xe0 | map), p});
+        if (packed && (map != 2 || (ebx7 & bit_AVX2)))
+          emit("VEX.256 ", {0xc4, u8(0xe0 | map), u8(p | 4)});
+      }
+      if (avx512 && op != 0x50) {
+        for (int ll = 0; ll <= (packed ? 2 : 0); ll++) {
+          if (packed && ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
+          emit("EVEX." + std::to_string(128 << ll) + " ",
+               {0x62, u8(0xf0 | map), u8(p | 4 | (w ? 128 : 0)), u8(8 | ll << 5)});
+        }
+      }
+    };
+    move("movhlps", 0, 0x12, 0xc2, true);
+    move("movlhps", 0, 0x16, 0xc2, true);
+    for (bool d : {false, true}) {
+      for (bool high : {false, true}) {
+        std::string name = high ? (d ? "movhpd" : "movhps") : (d ? "movlpd" : "movlps");
+        move(name, d, high ? 0x16 : 0x12, 5, true, false, d);
+        move(name, d, high ? 0x17 : 0x13, 0x15, false, false, d);
+      }
+      move(d ? "movmskpd" : "movmskps", d, 0x50, 0xc2, false, true);
+      move(d ? "movntpd" : "movntps", d, 0x2b, 0x15, false, true, d);
+      for (bool reverse : {false, true}) {
+        std::string name = d ? "movsd" : "movss";
+        move(name + (reverse ? " 11" : " 10"), 2 + d, 0x10 + reverse,
+             reverse ? 0xd0 : 0xc2, true, false, d);
+        move(name, 2 + d, 0x10 + reverse, reverse ? 0x15 : 5, false, false, d);
+      }
+    }
+    if (ecx1 & bit_SSE3) for (u8 rm : {0xc2, 5}) {
+      move("movshdup", 2, 0x16, rm, false, true);
+      move("movsldup", 2, 0x12, rm, false, true);
+    }
+    move("movntdqa", 1, 0x2a, 5, false, true);
+    move("movntdq", 1, 0xe7, 0x15, false, true);
+    add("movntq store", {0x66, 0xb8, 0x12, 0x34, 0x56, 0x78, 0x0f, 0x6e, 0xd0,
+                         0x36, 0x0f, 0xe7, 0x15}, true, false, true);
+
     // All three fences ignore ModRM.r/m, including in 16-bit code.
     for (int modrm = 0xe8; modrm <= 0xff; modrm++) {
       add("fence modrm=" + std::to_string(modrm), {0x0f, 0xae, u8(modrm)}, true, false, false);
