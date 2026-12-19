@@ -1180,6 +1180,104 @@ and APM Vol. 4 pp. 170–171. Both hosts execute `C4 E3 79 17 C8 FC`
 and raise #UD for `C4 E3 7D 17 0F 00` with the destination unmapped,
 before a store can raise #PF.
 
+<a name="sdm-68"></a>
+
+## Pending x87 exceptions are missing from several instruction entries
+
+The mode exception lists for [F2XM1](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=425),
+[FABS](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=427),
+[FCHS](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=436)
+and [FCMOVcc](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=441)
+omit #MF. For FADD, FBLD, FBSTP, FCOM, FDIV, FDIVR and FICOM, only
+the 64-bit lists on pp. 3-313, 315, 317, 326, 335, 338 and 341
+mention #MF. The compatibility lists inherit the omission from
+protected mode. Compare the entry for [FCOS](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=449)
+and the pending-exception rows in APM Vol. 5 pp. 218–251.
+
+With CR0.NE set, restore an unmasked invalid exception with FRSTOR.
+In 64-bit and compatibility mode on both hosts, F2XM1, FABS, FCHS
+and FCMOVB all fault with #MF, even with CF clear for FCMOVB.
+FADD, FBLD, FBSTP, FCOM, FIDIV, FIDIVR and FICOM also give #MF
+when their memory operand is unmapped. FNCLEX clears the exception
+and the WAIT in FCLEX takes #MF. See the [pending cases](../kvm/kvm-tests-x87-cc.cpp).
+
+**Question for Intel.** Should the entries list the pending-exception
+condition for all modes where #MF delivery is enabled?
+
+<a name="sdm-69"></a>
+
+## FBSTP describes a segment-register load in a store exception
+
+The first protected-mode #GP(0) condition for [FBSTP](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=435)
+on p. 3-317 concerns loading a selector into a segment register.
+FBSTP stores a packed BCD value to memory. APM Vol. 5 p. 228
+identifies the relevant condition as a destination in a nonwritable
+segment.
+
+With a readable, nonwritable 16-bit code segment at CPL 3 and
+DI = 0400h, both hosts allow FBLD CS:[DI] (`2E DF 25`) and raise
+#GP(0) for FBSTP CS:[DI] (`2E DF 35`) with ST(0) = +1.
+
+**Question for Intel.** Should the entry refer to the segment used
+for the destination?
+
+<a name="sdm-70"></a>
+
+## FCMOVcc links the feature check to COMISS
+
+The CPUID paragraph on [Vol. 2A, p. 3-322](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=440)
+points to COMISS. The features named in the same paragraph are CMOV
+and FPU, reported in CPUID.01H:EDX bits 15 and 0. The first paragraph
+also has “mnemonic os” in place of “mnemonic is”.
+
+**Suggested correction.** Link to the CPUID feature table and correct
+the typo.
+
+<a name="sdm-71"></a>
+
+## FUCOMI pseudocode sends ordered values to the invalid case
+
+In the Operation on [Vol. 2A, p. 3-328](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=446)
+the FUCOMI/FUCOMIP block tests for a quiet NaN with no signaling
+NaN or unsupported operand. The unconditional ELSE then raises #IA.
+Ordinary finite operands also reach that ELSE. The comment on the
+ELSE, the Description on p. 3-327 and APM Vol. 5 pp. 319–320 limit
+invalid operands to signaling NaNs and unsupported encodings.
+
+After FNINIT, load +3 then −7. On both hosts, FUCOMI ST(0), ST(1)
+(`DB E9`) sets CF, clears the other five arithmetic flags and leaves
+FSW at 3000h with IE clear.
+
+**Suggested correction.** Guard the invalid case explicitly with a
+test for a signaling NaN or unsupported operand.
+
+<a name="sdm-72"></a>
+
+## FDIV and FDIVR need a numerator condition for zero divide
+
+The Operation on [p. 3-334](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=452)
+and [p. 3-337](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=455)
+raises #Z whenever the divisor is zero. Tables 3-26 and 3-27 on
+the same pages require a finite, nonzero numerator. The #Z entries
+on pp. 3-335 and 3-338 exclude a zero numerator but still admit infinity.
+
+Start with FNINIT and divide each numerator by +0. Load the numerator
+then +0 for `DE F9` (FDIVP), or +0 then the numerator for `DE F1`
+(FDIVRP). Read FSW with FNSTSW before any waiting instruction.
+Both instructions on both hosts give these results.
+
+| Numerator | FCW = 037Fh | FCW = 037Ah |
+| --- | --- | --- |
+| +0 or signaling NaN | 3801h | B081h |
+| +1 | 3804h | B084h |
+| +∞ or quiet NaN | 3800h | 3800h |
+
+With invalid and zero divide unmasked, TOP stays at 6 on either
+exception. In the other cases TOP advances to 7.
+
+**Suggested correction.** Apply the numerator restrictions from the
+tables and make the pop conditional on completion.
+
 <a name="sdm-73"></a>
 
 ## FISTTP has inconsistent exception lists across modes
@@ -1269,6 +1367,384 @@ for ST(0) = +∞, ST(1) = −∞. Bit 0 records the invalid operation.
 
 **Question for Intel.** Should the #IA row include both combinations
 and the table identify the NaN as the masked response?
+
+<a name="sdm-78"></a>
+
+## The x87 store exception lists do not distinguish waits and modes
+
+Only the 64-bit lists on [Vol. 2A, pp. 3-387–393](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=505)
+mention #MF for a pending exception. The same omission affects FSUB
+and FSUBR on [pp. 3-396 and 3-399](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=514).
+FST, FSTP and the subtraction instructions wait for pending exceptions
+in all modes. FSTCW, FSTENV and FSTSW instead have a separate WAIT
+instruction. The no-wait forms of the latter three do not check for
+pending exceptions.
+
+**Question for Intel.** Could the tables list #MF consistently across
+modes and attribute it to WAIT where appropriate? See also
+[SDM-73](#sdm-73) and the [control-store tests](../kvm/kvm-tests-x87-cc.cpp).
+
+<a name="sdm-79"></a>
+
+## FNSTENV also changes the live control word
+
+The opcode table and description on [Vol. 2A, p. 3-390](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=508)
+mask all x87 exceptions after FSTENV and FNSTENV. The Operation ends
+after copying the opcode to the image. A translation of just those
+assignments leaves the live exception masks unchanged.
+
+Both hosts saved FCW = 037Bh and FSW = B884h in VM86 after an unmasked
+divide by zero. Immediately after FNSTENV the live FCW was 037Fh and
+FSW was 3804h. The saved words retain the original masks and summary.
+
+**Question for Intel.** Should the Operation set FCW bits 5:0 and
+update the live summary and busy bits after a successful store?
+
+<a name="sdm-80"></a>
+
+## FUCOMPP needs two pops and a separate unordered case
+
+The Operation on [Vol. 2A, p. 3-403](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=521)
+has one pop for FUCOMP and one for FUCOMPP. The opcode table and
+description on p. 3-402 give FUCOMPP two pops, as does AMD APM
+Vol. 5 p. 317. Also, the test for a quiet NaN follows the ordered
+comparison unconditionally. Ordinary finite inputs would reach the
+invalid-operation branch.
+
+After FNINIT, FLDPI, FLD1 and FUCOMPP, both hosts finish with TOP
+back at zero, all registers empty and IE clear. This is separate from
+the unmasked comparison question in [SDM-02](#sdm-02).
+
+**Question for Intel.** Could the NaN and unsupported-format logic
+be scoped to the unordered case and the second pop added for FUCOMPP?
+
+<a name="sdm-81"></a>
+
+## FXRSTOR lists a nonexistent MXCSR bit
+
+[Vol. 2A, p. 3-409](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=527)
+numbers the reserved upper bits of MXCSR through bit 32. The field has
+32 bits numbered 0 through 31, as shown in Table 3-45 on p. 3-412.
+The 64-bit arm of the Operation also omits the assignment before the
+load.
+
+**Question for Intel.** Should the upper bound be 31 and the load use
+the same assignment as the non-64-bit arm?
+
+<a name="sdm-82"></a>
+
+## FYL2X and FYL2XP1 exception lists omit invalid products
+
+Tables 3-50 and 3-51 on [Vol. 2A, pp. 3-422–425](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=540)
+distinguish invalid operation from division by zero more precisely than
+the exception lists. Start with FNINIT, load Y then X, execute the
+instruction and read FNSTSW AX. Both hosts gave the following results.
+
+| Instruction | X | Y | Result | FSW |
+|---|---|---|---|---|
+| FYL2X | −∞ | 1 | indefinite | 3801h |
+| FYL2X | ±0 | 0 | indefinite | 3801h |
+| FYL2X | ±0 | 1 | −∞ | 3804h |
+| FYL2X | ±0 | +∞ | −∞ | 3800h |
+| FYL2X | 1 | +∞ | indefinite | 3801h |
+| FYL2X | +∞ | 0 | indefinite | 3801h |
+| FYL2XP1 | ±0 | +∞ | indefinite | 3801h |
+
+**Question for Intel.** Could the #IA lists include the invalid
+products and negative infinity for FYL2X? Could the #Z entry for
+FYL2X restrict Y to finite nonzero values?
+
+<a name="sdm-83"></a>
+
+## GFNI affine source numbering changes with the encoding
+
+The descriptions on [p. 3-426](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=544)
+and [p. 3-429](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=547)
+put the data bytes in operand 1 and the matrices in operand 2.
+These are the legacy operand numbers. For VEX and EVEX, operand 1
+is the destination, operand 2 supplies the bytes through vvvv and
+operand 3 supplies the matrices through ModR/M.r/m. Both CPUs agree
+with the encoding tables for distinct operands and for a destination
+that overwrites the matrices.
+
+<a name="sdm-84"></a>
+
+## The EVEX inverse affine byte loop belongs inside the qword loop
+
+On [p. 3-427](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=545)
+the loop over bytes has the same indentation as the loop over qwords,
+and the assignment calls the byte helper eight times with the same
+arguments. The corresponding operation on p. 3-430 shows the intended
+nesting. Each selected byte uses the matrix from its own qword, or
+the one broadcast matrix. The helper already computes all eight bits.
+See [the GFNI tests](review-horizontal.md) with differing qwords.
+
+<a name="sdm-85"></a>
+
+## The first source of VHADD and VHSUB is always a register
+
+The VEX.128 prose on [p. 3-434](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=552),
+[p. 3-437](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=555),
+[p. 3-443](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=561)
+and [p. 3-446](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=564)
+allows a memory operand as the first source. The RVM encoding
+tables assign the first source to VEX.vvvv and the second source
+to ModR/M.r/m. Only the latter can be memory. Both 128-bit and
+256-bit forms place the first source's results in the low half of
+each 128-bit lane, as in APM Vol. 4 pp. 181–190.
+
+<a name="sdm-86"></a>
+
+## Horizontal arithmetic alignment depends on the encoding
+
+The exceptions on [p. 3-434](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=552),
+[p. 3-438](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=556),
+[p. 3-443](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=561)
+and [p. 3-447](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=565)
+require 16-byte alignment without distinguishing legacy SSE and VEX.
+Table 2-19 on p. 2-27 limits this #GP to legacy SSE. With the
+default MXCSR on both hosts, unaligned HADDPD, HADDPS, HSUBPD and
+HSUBPS faulted. The same addresses worked in all eight VEX forms.
+The VEX.256 pseudocode also omits clearing the destination above
+bit 255, which both hosts do.
+
+<a name="sdm-87"></a>
+
+## HADD operand order can affect the selected NaN
+
+The operations on [p. 3-434](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=552)
+and [p. 3-438](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=556)
+add the high element of each pair first. Figures 3-12 through 3-15
+show the low element first. Addition is commutative for the numeric
+results here, but the order can select a different NaN. With low
+element 7FC00001h and high element FFC00002h, HADDPS produced
+7FC00001h on both hosts. HADDPD likewise chose 7FF8000000000001h
+over FFF8000000000002h. This observation does not establish a
+portable guarantee about NaN payload selection.
+
+<a name="sdm-88"></a>
+
+## LOCK HLT in real mode
+
+The real-address exception list on [Vol. 2A, p. 3-439](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=557)
+says “None”. HLT is absent from the list of instructions that accept
+LOCK. In separate real-mode KVM guests on both hosts, F4h and
+66h F4h halted at the following IP. F0h F4h reached the handler
+for vector 6 (#UD).
+
+<a name="sdm-89"></a>
+
+## HRESET operands and virtual-8086 exceptions
+
+The encoding table on [Vol. 2A, p. 3-440](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=558)
+lists a ModR/M.r/m source and omits the explicit imm8. The opcode
+fixes ModR/M to C0h. The description identifies an implicit EAX
+input and an ignored, encoded imm8.
+
+The virtual-8086 entry lists #GP(0) unconditionally. Neither host
+advertises HRESET. In virtual-8086 mode both took #UD for
+`F3 0F 3A F0 C0 00`, consistent with the missing-feature check
+in the protected-mode entry. This leaves the virtual-8086 behavior
+on a processor with HRESET untested.
+
+<a name="sdm-90"></a>
+
+## IDIV quotient limits and remainder
+
+The lower bounds in [Operation on Vol. 2A, p. 3-449](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=567)
+are written as 80h, 8000h and so on. They mean the negative limits
+`−2^(n−1)` from Table 3-53. Compare the full signed quotient before
+truncation. For instance −128 divided by 1 fits in AL, while
+−128 divided by −1 raises #DE.
+
+As in [DIV](#sdm-57), the quotient assignment changes the dividend
+used on the next line. Both hosts give AL = FDh and AH = FFh for
+AX = FFF6h and CL = 3 with `F6 F9` (−10 divided by 3). Using the
+updated AX = FFFDh would yield zero remainder. Use both original
+operands until the quotient and remainder have been computed.
+
+<a name="sdm-91"></a>
+
+## IMUL operand access
+
+The table on [Vol. 2A, p. 3-451](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=569)
+marks the single explicit operand of F6 /5 and F7 /5 as read/write.
+It supplies the multiplier. Only the implicit accumulator or register
+pair receives the product. The page fault on `F7 2F` has W/R = 0
+on both hosts.
+
+The same table marks the destination of 69h and 6Bh as read/write.
+These forms multiply r/m by the immediate and overwrite ModR/M.reg.
+The old destination contributes only when it also supplies an input,
+as in the two-operand assembly shorthand with an immediate.
+
+<a name="sdm-92"></a>
+
+## REX bits on IDIV, IMUL and INC
+
+The descriptions of [IDIV](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=566),
+[IMUL](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=570)
+and [INC](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=575)
+on Vol. 2A pp. 3-448, 3-452 and 3-457 cite REX.R for access to
+extended registers. In F6/F7 /7, F6/F7 /5 and FE/FF /0 the reg
+field extends the opcode. Both hosts select ECX with prefix 44h
+and R9D with 41h on `F7 F9`, `F7 E9` and `FF C1`. REX.R selects
+an extended destination on 0F AF, 69h and 6Bh.
+
+As with [DEC](#sdm-56), the 64-bit mode restriction on INC r16
+and INC r32 concerns the short opcodes 40h–47h. FF /0 can still
+increment a word or dword register.
+
+<a name="sdm-100"></a>
+
+## VINSERTPS requires VEX.L = 0
+
+[Vol. 2A, p. 3-463](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=581)
+lists VEX.L = 0 as the additional #UD condition. The opcode table
+and last paragraph on
+[p. 3-461](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=579)
+require L = 0 and give #UD for L = 1. APM Vol. 4 p. 193 also specifies
+L = 0. Both hosts execute `c4 e3 71 21 07 00` with a mapped dword
+at RDI and raise #UD for `c4 e3 75 21 07 00` even with an unmapped
+address. Change the exception condition to L = 1.
+
+On p. 3-462 the first test of the VEX/EVEX operation should refer to
+`SRC2` for the register or memory choice. The intrinsic list on
+p. 3-463 also spells INSERTPS as INSETRTPS.
+See [the insertion tests](../kvm/kvm-tests-avx-perm.cpp).
+
+<a name="sdm-101"></a>
+
+## KANDNB reads its second and third operands
+
+The KANDNB opcode description on
+[Vol. 2A, p. 3-515](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=633)
+calls k1 and k2 the inputs of `KANDNB k1,k2,k3`. Use k2 and k3 as
+in the other widths. The RVR table, operation and APM Vol. 4 p. 203
+agree. Both hosts execute `c5 f5 42 c2` (KANDNB k0,k1,k2) with low
+bytes 89h, E3h and B5h respectively and leave k0 = 14h. That is
+`(~E3h) & B5h` in the low byte, with the remaining 56 bits cleared.
+
+<a name="sdm-102"></a>
+
+## The KSHIFTL and KSHIFTR opcode columns omit ib
+
+All eight rows on
+[Vol. 2A, p. 3-523](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=641)
+and [p. 3-525](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=643)
+end the opcode with `/r`. Append `ib` to match operand 3 of RRI and
+the count in the operation. APM Vol. 4 pp. 225–232 gives `/r ib`
+for all eight. The [opmask cases](../kvm/kvm-tests-misc.cpp) execute
+each with an immediate byte, including counts at and above the width.
+
+<a name="sdm-103"></a>
+
+## KTEST examines all operand bits and clears four more flags
+
+[Vol. 2A, p. 3-527](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=645)
+refers to the sign bit in all four KTEST rows. The operation tests
+the complete selected width. ZF indicates that `a & b` is zero, and
+CF that `(~a) & b` is zero. The entry omits the effect on OF, SF, AF
+and PF. APM Vol. 4 pp. 233–236 specifies that these four flags clear.
+
+For example, with k1 = 1 and k2 = 3 in the low word and all six status
+flags initially set, `c5 f8 99 ca` (KTESTW k1,k2) clears all six on
+both hosts. Neither source has bit 15 set. Changing the second low
+word to 1 sets CF, leaving ZF clear. See
+[the opmask tests](../kvm/kvm-tests-misc.cpp).
+
+<a name="sdm-105"></a>
+
+## IN AL,DX uses the entire port number
+
+[Vol. 2A, p. 3-455](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=573)
+correctly gives the port range of DX as 0–65535. The next paragraph
+can be read as limiting an 8-bit transfer to ports below 256. It says
+the upper eight address bits are zero immediately after discussing
+the shorter encoding for an 8-bit port.
+
+With DX = FF80h, opcode EC produced a one-byte read from FF80h in
+both KVM guests. Opcode E4 with immediate FFh reads port 00FFh.
+The [port input tests](../kvm/kvm-tests-misc.cpp) compare the full
+port number as well as the value returned.
+
+**Suggested correction.** Tie zero-extension of the port address to
+the immediate encoding, independently of the data width.
+
+<a name="sdm-106"></a>
+
+## INSW in 64-bit mode can advance RDI
+
+[Vol. 2A, p. 3-465](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=583)
+uses (E)DI for the word transfer in the 64-bit branch, although the
+byte and dword branches use (E|R)DI. The address-size rule above the
+operation and the [table footnote](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=582)
+select RDI or EDI for all three widths. The REP paragraph names only
+ECX. Compare the count-register rule in
+[Vol. 2B, p. 4-563](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=571).
+
+**Suggested correction.** Use (E|R)DI in both branches for words
+and describe the count as CX, ECX or RCX according to address size.
+Restore the missing comparison in the CPL ≤ IOPL comment and separate
+the extra FI from the 64-bit heading.
+
+<a name="sdm-107"></a>
+
+## Which INS data access could raise #SS?
+
+[Vol. 2A, p. 3-466](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=584)
+includes a noncanonical SS access for 64-bit INS and a stack-segment
+limit violation for real mode. The destination is fixed to ES and
+no other explicit or implicit data operand uses SS. With RDI set
+to 0100000000000000h, even the SS-prefixed byte encoding 36 6C
+raised #GP(0) in both KVM guests.
+
+**Question for Intel.** Should these #SS entries be removed and the
+real-mode segment-limit condition refer only to ES?
+
+<a name="sdm-118"></a>
+
+## LDMXCSR and subsequent ZMM exceptions
+
+[Vol. 2A p. 3-539](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=657)
+requires an XMM or YMM operand on a subsequent instruction that
+reports an exception whose status bit was set and mask bit cleared
+by (V)LDMXCSR. The list omits ZMM registers. Loading MXCSR=1D84h
+sets ZE and clears ZM. The load and an exact ADDSS can both complete.
+A fresh divide by zero in element 15 of
+`62 F1 74 48 5E C2` (VDIVPS ZMM0, ZMM1, ZMM2) raises #XM. The
+[SIMD loads tests](../kvm/kvm-tests-misc.cpp) reproduce this on a
+Xeon Platinum 8562Y+ and Threadripper 7980X with both forms of
+LDMXCSR in compatibility and 64-bit modes.
+
+<a name="sdm-119"></a>
+
+## LDTILECFG reserved bytes with palette zero
+
+[Table 3-56 on p. 3-544](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=662)
+requires zeros in bytes 2–15, 32–47 and 56–63. The
+[operation on p. 3-545](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=663)
+places those checks inside the nonzero palette case. The distinction
+matters for palette zero. On the Xeon Platinum 8562Y+, loading 00h
+followed by 63 bytes of FFh succeeds and leaves TILECFG and TILEDATA
+in INIT. An invalid reserved byte with palette one raises #GP(0).
+The [AMX config and AMX faults tests](../kvm/kvm-tests-amx.cpp)
+cover both. The table could qualify the requirement by palette.
+
+<a name="sdm-120"></a>
+
+## MONITOR address size and exception operands
+
+The description on [Vol. 2B p. 4-26](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=34)
+selects AX, EAX or RAX by address size and names ECX as the extension
+input. The operation omits AX and assumes RAX in 64-bit mode even
+when 67h selects EAX. The [exception list on p. 4-27](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=35)
+uses EAX for a noncanonical SS address. A zero-extended 32-bit value
+is always canonical. The condition should refer to the linear address,
+as in the #GP entry. The same list tests RCX for a nonzero extension,
+whereas the description and APM Vol. 3 p. 424 specify ECX. The
+treatment of RCX[63:32] on Intel remains unverified. The KVM guests
+do not expose MONITOR.
 
 ## Reviewed and set aside
 
