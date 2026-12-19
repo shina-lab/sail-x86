@@ -2625,6 +2625,34 @@ static void add_pusha_tests(std::vector<Test> &ts) {
   }
 }
 
+static void add_vme_redirect_tests(std::vector<Test> &ts) {
+  // APM Vol.3 INT_N_VIRTUAL. Deliver CD 21 through the IVT to an
+  // INT3, leaving the three original word pushes in guest memory.
+  auto redirect = [&](std::string name, u16 sp, unsigned vector = 3) -> Test & {
+    Test t{"VME INT " + name, {0xcd,0x21}};
+    t.cr4 = 1;
+    t.flags = VM_FLAG | VIF_FLAG | 2;
+    t.sp = 0x12340000 | sp;
+    t.vector = vector;
+    t.patches.push_back({TSS + IO_MAP - 32 + 4, {0xfd}});
+    t.patches.push_back({0x21 * 4, {0,4,0,0x20}});
+    t.patches.push_back({VM_CODE + 0x400, {0xcc}});
+    return ts.emplace_back(std::move(t));
+  };
+  // Wrap between slots is allowed. A word at FFFFh faults without
+  // undoing any earlier stores or committing SP.
+  for (u16 sp : {2, 3, 4, 5})
+    redirect("SP=" + std::to_string(sp), sp, sp & 1 ? 12 : 3);
+  auto &pf = redirect("CS push #PF", 0x1002, 14);
+  pf.error = 6;
+  pf.patches.push_back({PT + (VM_STACK >> 12) * 4, {0,0,0,0}});
+  // Vector 21h selects the byte at I/O-map base - 32 + 4.
+  for (u8 base : {27, 28}) {
+    auto &t = redirect("I/O map=" + std::to_string(base), 0xff00, base == 28 ? 3 : 13);
+    t.patches.push_back({TSS + 102, {base,0}});
+  }
+}
+
 static std::vector<Test> tests(bool model_only) {
   std::vector<Test> ts;
   add_invalidate_tests(ts, model_only);
@@ -3239,6 +3267,7 @@ static std::vector<Test> tests(bool model_only) {
   Test entry{"IRETD entry truncates EIP", {}};
   entry.ip = 0x10000; entry.vector = 3;
   entry.patches.push_back({VM_CODE, {0xcc}}); ts.push_back(entry);
+  add_vme_redirect_tests(ts);
   Test trap{"INT3 ignores IOPL", {0xcc}};
   trap.flags = VM_FLAG | 2; ts.push_back(trap);
   Test dpl{"INT3 gate DPL", {0xcc}};

@@ -106,17 +106,19 @@ function redirect_vm86_interrupt(vec, return_ip) = {
     if unsigned(TR_limit) < 103 then raise_GP0();
     let map_base : word = read_mem_implicit(TR_base + 102);
     let base : range(0, 65535) = unsigned(map_base);
-    if base < 32 then raise_GP0();
+    // READ_BIT_ARRAY checks the addressed byte. Even if bit 0 would
+    // lie before the TSS, a later vector can select a valid byte.
     let vec_bits : byte = to_bits(8, vec);
     let offset = base - 32 + unsigned(vec_bits[7..3]);
-    if offset > unsigned(TR_limit) then raise_GP0();
+    if offset < 0 | offset > unsigned(TR_limit) then raise_GP0();
     let entry : byte = read_mem_implicit(TR_base + offset);
     if entry[unsigned(vec_bits[2..0])] == bitzero then {
       // The virtual IVT is at linear address zero, not IDTR.base, and
       // its implicit reads use supervisor privilege (Vol.3A §4.6).
       let target : dword = read_mem_implicit(to_bits(64, vec * 4));
-      let bottom : word = v(16, RSP) - 6;
-      check_seg_limit(SS, zero_extend(bottom), 6);
+      // APM Vol.3 INT_N_VIRTUAL uses three word pushes. SP can wrap
+      // between slots. On a later #SS or #PF, step restores RSP but
+      // the earlier stores remain visible.
       var flags : word = read_rflags()[15..0];
       if IOPL != 0b11 then { flags[9] = VIF; flags[13..12] = 0b11 };
       push(flags);
