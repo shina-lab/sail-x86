@@ -89,6 +89,7 @@ let VMXERR_VMRW_UNSUPPORTED_FIELD      : dword = 0x0000000C
 let VMXERR_VMWRITE_READONLY            : dword = 0x0000000D
 let VMXERR_VMXON_IN_ROOT               : dword = 0x0000000F
 let VMXERR_VMENTRY_MOV_SS              : dword = 0x0000001A
+let VMXERR_INVALID_INVEPT              : dword = 0x0000001C
 
 // =========================================================================
 // VMCS revision identifier

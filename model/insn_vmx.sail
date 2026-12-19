@@ -28,6 +28,16 @@ function vmx_check_preconditions(reason) = {
   if cur_cpl != 0 then raise_GP0()
 }
 
+// Decode the operand for a non-root exit before any operand access.
+// This model does not advertise VMCS shadowing.
+val vmx_intercept_operand : (dword, byte, Prefixes) -> unit
+function vmx_intercept_operand(reason, modrm, pfx) = {
+  if in_vmx_non_root then {
+    vmx_check_mode(reason);
+    vmx_exit_descriptor(reason, modrm, pfx)
+  }
+}
+
 // IA32_VMX_BASIC[48] is clear. Use the CPUID physical address width.
 val vmx_valid_region : qword -> bool
 function vmx_valid_region(pa) =
@@ -340,4 +350,30 @@ function exec_vmcall() = {
   vmx_check_mode(VMEXIT_VMCALL);
   if cur_cpl != 0 then raise_GP0();
   vmx_fail(VMXERR_VMCALL_IN_ROOT)
+}
+
+// INVEPT (Vol.3C pp.33-3–5). The register is 32 bits in either
+// protected-mode code size. An unsupported type skips the memory read.
+val exec_invept : Prefixes -> unit
+function exec_invept(pfx) = {
+  let modrm = fetch(1);
+  if modrm[7..6] == 0b11 then raise_UD();
+  vmx_intercept_operand(VMEXIT_INVEPT, modrm, pfx);
+  let reg = modrm_reg(modrm, pfx);
+  let src = modrm_rm(modrm, pfx);
+  vmx_check_preconditions(VMEXIT_INVEPT);
+  let kind : qword = if cur_mode == LongMode then v(64, reg)
+                     else zero_extend(v(32, reg));
+  if kind != 0x0000000000000001 & kind != 0x0000000000000002 then {
+    vmx_fail(VMXERR_INVALID_INVEPT);
+    return ()
+  };
+  let desc : xmmword = rm_mem(src);
+  if kind == 0x0000000000000001 & ~(vmx_valid_eptp(desc[63..0])) then {
+    vmx_fail(VMXERR_INVALID_INVEPT);
+    return ()
+  };
+  // The SDM permits invalidating additional mappings for type 1.
+  __tlb_flush();
+  vmx_succeed()
 }

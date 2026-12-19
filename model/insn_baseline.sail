@@ -2338,13 +2338,24 @@ function dispatch_2byte_gpr(op, pfx) = {
 
     // 0F C7: Group 9
     199 => {
-      let (reg_field, dest) = fetch_modrm_raw(pfx);
+      let modrm = fetch(1);
+      let reg_field = unsigned(modrm[5..3]);
       // The forms the SDM Vol.2 opcode tables define, by mandatory prefix;
       // any other is #UD.  NFx (RDRAND, RDSEED) excludes F2 and F3 (SDM
       // Vol.2A §3.1.1.1); F3 /6 reg is SENDUIPI (UINTR, not implemented).
       // Of Group 9 only CMPXCHG8B/16B takes LOCK (SDM Vol.2B LOCK).
       let mp = get_mandatory_prefix(pfx);
-      let is_reg : bool = match dest { RM_reg(_) => true, RM_mem(_) => false };
+      let is_reg = modrm[7..6] == 0b11;
+      if in_vmx_non_root & ~(is_reg) & ~(pfx.has_lock) then {
+        if reg_field == 6 & mp != MP_F2 then {
+          let reason = if mp == MP_F3 then VMEXIT_VMXON
+                       else if mp == MP_66 then VMEXIT_VMCLEAR
+                       else VMEXIT_VMPTRLD;
+          vmx_intercept_operand(reason, modrm, pfx)
+        } else if reg_field == 7 & mp == MP_NONE then
+          vmx_intercept_operand(VMEXIT_VMPTRST, modrm, pfx)
+      };
+      let dest = modrm_rm(modrm, pfx);
       let defined : bool = match (reg_field, is_reg) {
         // CMPXCHG8B m64, CMPXCHG16B m128
         (1, false) => true,
@@ -2507,8 +2518,12 @@ function dispatch_2byte_gpr(op, pfx) = {
 
     // VMREAD and VMWRITE (Vol.3C pp.33-21, 33-24) are NP.
     op if op == 120 | op == 121 => {
-      let (reg, operand) = fetch_modrm(pfx);
+      let modrm = fetch(1);
       if get_mandatory_prefix(pfx) != MP_NONE then raise_UD();
+      let reason = if op == 120 then VMEXIT_VMREAD else VMEXIT_VMWRITE;
+      vmx_intercept_operand(reason, modrm, pfx);
+      let reg = modrm_reg(modrm, pfx);
+      let operand = modrm_rm(modrm, pfx);
       if op == 120 then exec_vmread(operand, reg.gpr_idx)
       else exec_vmwrite(operand, reg.gpr_idx)
     },

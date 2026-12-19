@@ -49,6 +49,13 @@ function vmx_fail(error_number) = match vmcs_ptr {
 // Returns true if checks pass, false otherwise.
 // =========================================================================
 
+// Vol.3C §29.2.1.1. IA32_VMX_EPT_VPID_CAP advertises four levels,
+// UC or WB, and no accessed/dirty flags. Bits 11:7 are reserved.
+val vmx_valid_eptp : qword -> bool
+function vmx_valid_eptp(eptp) =
+  (eptp[11..0] == 0x018 | eptp[11..0] == 0x01E) &
+  eptp[63..sizeof(MAXPHYADDR)] == zeros()
+
 // Check VM-execution control fields, VM-exit controls, VM-entry controls.
 // SDM §27.2.1: Checks on VMX Controls.
 val check_vmentry_controls : unit -> bool
@@ -63,6 +70,8 @@ function check_vmentry_controls() = {
 
   // If "activate secondary controls" (bit 31) is 0, secondary controls
   // must be treated as 0 (SDM §24.6.2).
+  if proc1[31] == bitone & vmcs.secondary_proc_controls[1] == bitone &
+     ~(vmx_valid_eptp(vmcs.ept_pointer)) then return false;
 
   // VM-exit controls: "host address-space size" (bit 9) must be consistent
   // with IA-32e mode. If host EFER.LMA will be set, bit 9 must be 1.
@@ -734,21 +743,32 @@ function vmx_exit_if_invlpg(linear_addr) = {
   }
 }
 
-// For intercepted INVPCID the VMCS describes the addressing expression.
+// For intercepted VMX instructions and INVPCID the VMCS describes the operands.
 // Decode only, without reading the descriptor. The exit qualification
 // holds the displacement (plus next RIP for RIP-relative addressing).
-// SDM Vol.3C §§28.1.1, 28.1.3, 30.2.1 and Table 30-9.
+// SDM Vol.3C §§28.1, 30.2.1 and Tables 30-9, 30-14, 30-15.
 val vmx_exit_descriptor : (dword, byte, Prefixes) -> unit
 function vmx_exit_descriptor(reason, modrm, pfx) = {
   let md = modrm[7..6];
   let rm = modrm[2..0];
   let asz = get_address_size(pfx);
-  var info : dword = zeros();
-  info[31..28] = pfx.rex_r @ modrm[5..3];
+  var info : dword = undefined;
+  if reason == VMEXIT_INVEPT | reason == VMEXIT_INVPCID |
+     reason == VMEXIT_VMREAD | reason == VMEXIT_VMWRITE then
+    info[31..28] = pfx.rex_r @ modrm[5..3];
+  info[10] = bool_to_bit(md == 0b11);
+  if md == 0b11 then {
+    // VMREAD and VMWRITE register forms have no displacement.
+    info[6..3] = pfx.rex_b @ rm;
+    vmcs.exit_instr_info = info;
+    vmx_exit_vmx_insn(reason)
+  };
+  info[27] = bitzero;
   info[22] = bitone; // no index unless decoded below
   var seg : segreg_idx = DS;
   var disp : qword = zeros();
   if asz == 16 then {
+    info[9..7] = 0b000;
     // SDM Vol.2A Table 2-1. Pairs use BX or BP as the base
     // and SI or DI as the index. There is no SIB byte.
     let bp = rm == 0b010 | rm == 0b011 | (rm == 0b110 & md != 0b00);
@@ -758,6 +778,7 @@ function vmx_exit_descriptor(reason, modrm, pfx) = {
       _ => if bp then 0x5 else 0x3,
     };
     if rm[2] == bitzero then {
+      info[1..0] = 0b00;
       info[22] = bitzero;
       info[21..18] = 0b011 @ rm[0]
     };
@@ -781,7 +802,15 @@ function vmx_exit_descriptor(reason, modrm, pfx) = {
     else if md == 0b10 | info[27] == bitone then disp = sign_extend(fetch(4));
     if cur_mode == LongMode & md == 0b00 & rm == 0b101 then disp = disp + decode_pos
   };
-  if cur_cpl != 0 then raise_GP0();
+  // Only INVPCID checks privilege before the VM exit.
+  if reason == VMEXIT_INVPCID & cur_cpl != 0 then raise_GP0();
+  if info[22] == bitone then {
+    info[1..0] = undefined;
+    info[21..18] = undefined
+  };
+  if info[27] == bitone then info[26..23] = undefined;
+  if asz == 16 then disp[63..16] = undefined;
+  if asz == 32 then disp[63..32] = undefined;
   info[17..15] = to_bits(3, resolve_seg(pfx, seg));
   vmcs.exit_instr_info = info;
   vmcs.exit_instr_length = (decode_pos - insn_start)[31..0];

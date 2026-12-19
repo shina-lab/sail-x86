@@ -668,17 +668,11 @@ function dispatch_opcode_2byte(opcode, pfx) = {
         if mp == MP_66 then CF = sum[os] else OF = sum[os];
         v(reg) = sum[os - 1 .. 0]
       } else if op3 == 128 & get_mandatory_prefix(pfx) == MP_66 then {
-        // 66 0F 38 80: INVEPT r64, m128 — Invalidate EPT TLB
-        if cur_cpl != 0 then raise_GP0();
-        if ~(in_vmx_root) & ~(in_vmx_non_root) then raise_UD();
-        if in_vmx_non_root then {
-          vmcs.exit_instr_length = (decode_pos - insn_start)[31..0];
-          throw VMExit(VMEXIT_INVEPT, 0x0000000000000000)
-        };
-        let (reg, src) = fetch_modrm(pfx);
-        let _ : xmmword = rm_mem(src); // consume operand
-        __tlb_flush();
-        vmx_succeed()
+        exec_invept(pfx)
+      } else if op3 == 129 & get_mandatory_prefix(pfx) == MP_66 then {
+        // IA32_VMX_EPT_VPID_CAP[32] is clear. INVVPID is unavailable.
+        let _ = fetch_modrm_raw(pfx);
+        raise_UD()
       } else if op3 == 130 & get_mandatory_prefix(pfx) == MP_66 then {
         // 66 0F 38 82: INVPCID r32/r64, m128 (SDM Vol.2A
         // pp.3-487–489, APM Vol.3 pp.401–402). Both decode checks

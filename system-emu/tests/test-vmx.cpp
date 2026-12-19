@@ -1193,7 +1193,9 @@ TEST(invalidation_exits) {
       ASSERT_EQ(vmcs.zexit_reason, reason);
       ASSERT_EQ(vmcs.zguest_rip, GUEST_CODE + (variant == 2 ? 5 : 0));
       ASSERT_EQ(vmcs.zexit_instr_length, length);
-      if (reason == 58 || reason == 14) ASSERT_EQ(vmcs.zexit_qualification, qual);
+      // SDM §30.2.1 leaves bits above the address size undefined.
+      if (variant == 5) ASSERT_EQ(u16(vmcs.zexit_qualification), qual);
+      else if (reason == 58 || reason == 14) ASSERT_EQ(vmcs.zexit_qualification, qual);
       if (reason == 58) {
         // Ignore only Table 30-9's undefined fields.
         u32 defined = 0xFFFF8783;
@@ -1678,6 +1680,110 @@ TEST(vmcs_np_prefix) {
   }
 }
 
+// SDM Vol.3C §§28.1, 30.2.1, Tables 30-9, 30-14, 30-15.
+// Interception precedes a privilege fault and the [rdi-8] access.
+// Compare only defined bits, including the register numbers on 0F 78/79.
+TEST(vmx_guest_intercepts) {
+  constexpr u32 mem = (7U << 23) | (1U << 22) | (3U << 15) | (2U << 7);
+  constexpr u32 reg = (8U << 28) | (1U << 10) | (9U << 3);
+  struct Case {
+    std::initializer_list<u8> bytes;
+    u32 reason, mask = 0, info = 0;
+    u64 disp = 0;
+  };
+  const Case cases[] = {
+    {{0x0f,0x01,0xc1}, 18}, // VMCALL
+    {{0x0f,0x01,0xc2}, 20}, // VMLAUNCH
+    {{0x0f,0x01,0xc3}, 24}, // VMRESUME
+    {{0x0f,0x01,0xc4}, 26}, // VMXOFF
+    {{0x66,0x0f,0xc7,0x77,0xf8}, 19, 0x0fc38780, mem, u64(-8)}, // VMCLEAR
+    {{0x0f,0xc7,0x77,0xf8}, 21, 0x0fc38780, mem, u64(-8)},      // VMPTRLD
+    {{0x0f,0xc7,0x7f,0xf8}, 22, 0x0fc38780, mem, u64(-8)},      // VMPTRST
+    {{0xf3,0x0f,0xc7,0x77,0xf8}, 27, 0x0fc38780, mem, u64(-8)}, // VMXON
+    {{0x45,0x0f,0x78,0xc1}, 23, 0xf0000478, reg}, // VMREAD r9,r8
+    {{0x45,0x0f,0x79,0xc1}, 25, 0xf0000478, reg}, // VMWRITE r8,r9
+    {{0x0f,0x78,0x4f,0xf8}, 23, 0xffc38780, mem | (1U << 28), u64(-8)},
+    {{0x0f,0x79,0x4f,0xf8}, 25, 0xffc38780, mem | (1U << 28), u64(-8)},
+    {{0x66,0x0f,0x38,0x80,0x4f,0xf8}, 50, 0xffc38780, mem | (1U << 28), u64(-8)},
+  };
+  for (const auto &t : cases) {
+    x86::Model m;
+    init_vmx_model(m);
+    setup_guest_vmcs(m, t.bytes.begin(), t.bytes.size());
+    auto &v = m.zvmcs;
+    v.zguest_cs_selector |= 3;
+    v.zguest_ss_selector |= 3;
+    v.zguest_cs_access |= 0x60;
+    v.zguest_ss_access |= 0x60;
+    for (int p : {0x1000,0x2000,0x3008})
+      m.phys_mem.write64(p, m.phys_mem.read64(p) | 4);
+    m.zGPR.data[7] = 1UL << 60;
+    const u8 launch[] = {0x0f,0x01,0xc2,0xf4};
+    ASSERT_EQ(run_code(m, CODE_ADDR, launch, sizeof(launch), 3), RUN_HALTED);
+    ASSERT_EQ(v.zexit_reason, t.reason);
+    ASSERT_EQ(v.zguest_rip, GUEST_CODE);
+    ASSERT_EQ(v.zexit_instr_length, t.bytes.size());
+    ASSERT_EQ(v.zexit_qualification, t.disp);
+    ASSERT_EQ(v.zexit_instr_info & t.mask, t.info);
+    m.model_fini();
+  }
+}
+
+// INVEPT checks type before memory and validates EPTP only for type 1.
+TEST(invept_operands) {
+  x86::Model m;
+  init_vmx_model(m);
+  const u8 cpuid[] = {0x0f,0xa2};
+  setup_guest_vmcs(m, cpuid, sizeof(cpuid));
+  auto invept = [&] { return run_one(m, {0x66,0x0f,0x38,0x80,0x07}); };
+  m.zGPR.data[0] = (1UL << 32) | 2;
+  m.zGPR.data[7] = 1UL << 60;
+  ASSERT_EQ(invept(), RUN_OK);
+  ASSERT_TRUE(m.zZF && !m.zCF);
+  ASSERT_EQ(m.zvmcs.zvm_instruction_error, 28);
+  m.zGPR.data[7] = DATA_ADDR;
+  m.phys_mem.write64(DATA_ADDR + 8, 0);
+  for (u64 eptp : {0x18UL, 0x401eUL, 0x19UL, 0x26UL, 0x5eUL, 0x9eUL, (1UL << 39) | 0x1e}) {
+    m.phys_mem.write64(DATA_ADDR, eptp);
+    m.zGPR.data[0] = 1;
+    ASSERT_EQ(invept(), RUN_OK);
+    ASSERT_EQ(m.zCF, 0);
+    ASSERT_EQ(m.zZF, eptp != 0x18 && eptp != 0x401e);
+    m.zGPR.data[0] = 2;
+    ASSERT_EQ(invept(), RUN_OK);
+    ASSERT_TRUE(!m.zCF && !m.zZF);
+  }
+  m.zvmcs.zprimary_proc_controls = 1U << 31;
+  m.zvmcs.zsecondary_proc_controls = 2;
+  m.zvmcs.zept_pointer = 0x5e;
+  ASSERT_EQ(run_one(m, {0x0f,0x01,0xc2}), RUN_OK);
+  ASSERT_EQ(m.zvmcs.zvm_instruction_error, 7);
+  m.zGPR.data[7] = 1UL << 60;
+  ASSERT_EQ(invept(), RUN_FAULTED); // type 2 still reads m128
+  ASSERT_EQ(m.zfault_vector, 13);
+  m.model_fini();
+}
+
+TEST(vmx_unsupported_forms) {
+  for (int i = 0; i < 4; i++) {
+    x86::Model m;
+    init_vmx_model(m);
+    m.zin_vmx_root = true;
+    if (i == 0) m.zin_vmx_root = false;
+    m.zcur_cpl = i == 0 ? 3 : 0;
+    for (int p : {0x1000,0x2000,0x3000})
+      m.phys_mem.write64(p, m.phys_mem.read64(p) | 4);
+    m.zGPR.data[7] = 1UL << 60;
+    int result = i == 0 ? run_one(m, {0x66,0x0f,0x38,0x80,0x07}) : // outside VMX
+                 i == 1 ? run_one(m, {0x66,0x0f,0x38,0x80,0xc0}) : // register
+                 i == 2 ? run_one(m, {0x66,0x0f,0x38,0x81,0x07}) : // INVVPID
+                          run_one(m, {0x0f,0x01,0xd4});            // VMFUNC
+    ASSERT_EQ(result, RUN_FAULTED);
+    ASSERT_EQ(m.zfault_vector, 6);
+    m.model_fini();
+  }
+}
+
 int main() {
   printf("VMX tests:\n");
   run_test_vmxon_basic();
@@ -1693,6 +1799,9 @@ int main() {
   run_test_vmcs_field_access();
   run_test_vmcs_operand_size();
   run_test_vmcs_np_prefix();
+  run_test_vmx_guest_intercepts();
+  run_test_invept_operands();
+  run_test_vmx_unsupported_forms();
   run_test_msr_vmx_basic();
   run_test_vmxon_feature_control_locked();
   run_test_vmxon_cr0_fixed_bits();
