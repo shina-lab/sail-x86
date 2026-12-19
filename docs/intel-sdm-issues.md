@@ -3195,6 +3195,209 @@ also prints the first EVEX.128 opcode as `EVEX.128.66.0F38 30.WIG`.
 Use `EVEX.128.66.0F38.WIG 30 /r`, matching the longer forms and
 the [indexed encoding](instruction-forms.tsv).
 
+<a name="sdm-210"></a>
+
+## The VPMULDQ zeroing intrinsics need a z suffix
+
+[Vol. 2B, p. 4-374](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=382)
+gives both the three- and four-argument 128-bit forms the name
+`_mm_mask_mul_epi32`. The same duplication occurs for 256 bits.
+The three-argument forms have no merge source and should be
+`_mm_maskz_mul_epi32` and `_mm256_maskz_mul_epi32`, as in GCC's
+`avx512vlintrin.h`. The 512-bit pair on the same page already makes
+this distinction. The [operation on p. 4-373](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=381)
+supports merging and zeroing at all three lengths.
+
+<a name="sdm-211"></a>
+
+## Qualify the 128-bit alignment rule for PMULHRSW
+
+[Vol. 2B, p. 4-375](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=383)
+requires 16-byte alignment for a 128-bit memory source. That rule
+applies to the legacy XMM encoding. The VEX and EVEX cases follow
+the respective Type 4 and E4.nb rules referenced on
+[p. 4-378](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=386).
+
+With RDI pointing one byte past a 16-byte boundary in a mapped page,
+both KVM hosts give #GP(0) for `66 0F 38 0B 07`. They complete
+`C4 E2 71 0B 07` and `62 F2 75 08 0B 07` at the same address. The
+[tests](../kvm/kvm-tests-avx-int.cpp) also check EDI in compatibility
+mode.
+
+<a name="sdm-212"></a>
+
+## Three packed high multiplies refer to an undefined temporary
+
+The EVEX loops for
+[VPMULHRSW, p. 4-378](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=386),
+[VPMULHUW, p. 4-382](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=390)
+and [VPMULHW, p. 4-386](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=394)
+assign `temp` and read `tmp`. Use the same name for each pair.
+The rounded product contributes bits 16 through 1 of the adjusted
+intermediate. The other two instructions take bits 31 through 16
+of the unsigned or signed product.
+
+[VPMULHRSW on pp. 4-376–377](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=384)
+also misses the closing square bracket on the last source in several
+expressions for temp7 and temp15. The VEX.256 expression for temp10
+selects `SRC1[75:160]`. Both inputs need bits 175 through 160.
+With both input words at index 10 set to 8000h, native
+`C4 E2 75 0B C2` produces 8000h there on both CPUs.
+
+<a name="sdm-213"></a>
+
+## VPMULHUW, VPMULHW and VPMULLW accept VEX.L set with AVX2
+
+The VEX.128 descriptions on
+[Vol. 2B, p. 4-380](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=388),
+[p. 4-384](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=392)
+and [p. 4-392](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=400)
+state that VEX.L = 1 causes #UD. Each following paragraph and the
+corresponding opcode table describe the 256-bit form. On an AVX2
+processor, VEX.L selects the vector length. Both KVM guests execute
+`C5 F5 E4 C2`, `C5 F5 E5 C2` and `C5 F5 D5 C2` as YMM operations.
+Qualify the exception to cover a processor lacking AVX2.
+
+<a name="sdm-214"></a>
+
+## VPMULLW computes low words and legacy PMULLW preserves the upper vector
+
+The VEX.128 row on
+[Vol. 2B, p. 4-391](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=399)
+specifies dword inputs and low 32-bit products.
+[The operation on p. 4-393](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=401)
+selects the low 16 bits of each word product. With low input dwords
+00018000h and 40008000h, both CPUs produce 40000000h in the low
+dword of `C5 F1 D5 C2`. A dword multiply would give C0000000h.
+
+[Page 4-392](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=400)
+clears bits MAXVL−1 through 256 after the legacy XMM operation.
+The VEX.256 operation is missing. Move this clearing step into the
+VEX.256 operation after writing its sixteen products. In native tests
+on both CPUs, word 31 in ZMM0 retained its initial 0020h after
+`66 0F D5 C2` and became zero after `C5 F5 D5 C2`. APM Vol. 4
+pp. 614–616 also distinguishes the legacy and extended forms.
+
+<a name="sdm-215"></a>
+
+## An unsigned dword product fits in a qword
+
+[Vol. 2B, p. 4-396](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=404)
+discusses discarding a carry when the PMULUDQ result exceeds 64 bits.
+The largest possible unsigned product is
+`FFFFFFFFh × FFFFFFFFh = FFFFFFFE00000001h`. There is no carry beyond
+bit 63. The MMX instruction reads an entire qword from memory and
+multiplies its low dword by the destination's low dword. The same
+page also leaves off the closing square bracket on `SRC2[95:64]` in
+the VEX.256 operation.
+
+<a name="sdm-222"></a>
+
+## POR source operands and the missing VPORQ operation
+
+The VEX descriptions on [Vol. 2B p. 4-411](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=419)
+assign the memory alternative to operand 2. The syntax and encoding
+table put it in operand 3. The operations on
+[p. 4-412](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=420)
+end after VPORD. VPORQ needs the same loop with 64-bit elements,
+2, 4 or 8 mask bits and an optional m64 broadcast. The
+[Packed shuffles tests](../kvm/kvm-tests-avx-int.cpp) exercise this
+at all three lengths, including the boundary where only the first
+element is mapped. See also APM Vol. 4 pp. 1545–1546.
+
+On [p. 4-413](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=421),
+the second input of `_mm256_or_epi64` should have type `__m256i`.
+`_mm256_mask_or_epi32` also has an extra comma before the closing
+parenthesis.
+
+<a name="sdm-223"></a>
+
+## PREFETCHIT0 and PREFETCHIT1 outside 64-bit mode
+
+The table on [Vol. 2B p. 4-414](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=422)
+marks these rows V/I. The [description on p. 4-415](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=423)
+specifies NOP behavior outside 64-bit RIP-relative addressing or
+without PREFETCHI. Clarifying the 32-bit column would help readers
+distinguish an unavailable hint from a faulting encoding. The
+[Prefetch hints tests](../kvm/kvm-tests-hints.cpp) and
+[16-bit tests](../kvm/test-vm86.cpp) complete 0F 18 /6 and /7
+without a data fault in compatibility, protected and virtual-8086
+modes on the Xeon Platinum 8562Y+ and Threadripper 7980X. Neither
+CPU advertises the instruction prefetch feature.
+
+<a name="sdm-224"></a>
+
+## VPSADBW sums in the upper half of ZMM
+
+The EVEX.512 operation on [Vol. 2B p. 4-420](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=428)
+computes TEMP32 through TEMP63 but reuses TEMP0 through TEMP31
+for the upper four sums. They should use groups 32–39, 40–47,
+48–55 and 56–63 respectively. Both 256-bit paths on the same
+page should clear bits 255:208 after writing the fourth sum.
+The shorter operations on [p. 4-421](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=429)
+also omit byte 1 from the repetition ranges.
+
+Use `62 F1 75 48 F6 C2` with ZMM1 clear and each group of eight
+bytes in ZMM2 filled with FFh, FEh, FDh, FCh, FBh, FAh, F9h and
+F8h in increasing address order. Both CPUs produce the quadwords
+2040, 2032, 2024, 2016, 2008, 2000, 1992 and 1984 in that order.
+See [the regression](../kvm/kvm-tests-avx-int.cpp) and the
+[description on p. 4-419](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=427).
+
+<a name="sdm-225"></a>
+
+## VPSHUFD upper lane
+
+The VEX.256 description on [Vol. 2B p. 4-427](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=435)
+gives the upper destination range as 255-1:128. The fourth
+doubleword in that lane includes bit 255, as shown in the
+[operation on p. 4-428](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=436).
+The range should read 255:128.
+
+<a name="sdm-226"></a>
+
+## VPSHUFHW selectors and VPSHUFHW/LW mask sizes
+
+[Vol. 2B p. 4-430](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=438)
+lists five possible indices for a two-bit selector. Each selector
+chooses one of the four words in the high quadword. The statement
+about #UD for VEX.L=1 should account for the AVX2 row.
+`C4 E1 7E 70 C2 1B` reverses those words in both 128-bit lanes
+on both CPUs. In the [VEX.256 operation on p. 4-431](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=439),
+the range 207192 should read 207:192.
+
+The 256- and 512-bit masked intrinsics on
+[pp. 4-432](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=440)
+and [4-435](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=443)
+use masks half the required width. Each output word has its own
+mask bit, including words copied from the unshuffled half.
+The respective mask types should be `__mmask16` and `__mmask32`.
+
+<a name="sdm-227"></a>
+
+## PSHUFW with REX.R
+
+[Vol. 2B p. 4-436](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=444)
+says REX.R selects XMM8–15 for PSHUFW. The NP form operates only
+on MMX registers or memory. On both CPUs `44 0F 70 07 1B` still
+writes MM0, as checked by the following MOVQ2DQ in the
+[Packed shuffles tests](../kvm/kvm-tests-avx-int.cpp).
+
+<a name="sdm-228"></a>
+
+## VPSIGN source operands and VEX.L
+
+The opening paragraph on [Vol. 2B p. 4-438](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=446)
+describes the destructive legacy forms. With VEX, operand 2
+supplies the data and operand 3 the sign control. The old value of
+operand 1 plays no role. The #UD entry on
+[p. 4-440](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=448)
+rejects VEX.L=1 unconditionally, in conflict with the AVX2 rows
+on [p. 4-437](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=445).
+The [Packed shuffles tests](../kvm/kvm-tests-avx-int.cpp) execute
+`C4 E2 75 08 C2` and the corresponding 09h and 0Ah forms on
+both hosts, matching the 256-bit operations on p. 4-439.
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the
