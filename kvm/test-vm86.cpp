@@ -363,7 +363,7 @@ static std::vector<Test> tests() {
   ts.push_back({"REP MOVS", {0xbe,0,1, 0xbf,0,2, 0xb9,2,0, 0xfc, 0xf3,0xa5}});
   for (u8 op : {0xa4, 0xa5, 0xac, 0xad})
   for (bool wide : {false, true}) for (bool memory : {false, true})
-  for (u8 count : {0, 5}) {
+  for (u8 count : {0, 1, 5, 16, 32, 33}) {
     Test t{"double shift opcode=" + std::to_string(op) +
            " wide=" + std::to_string(wide) + " memory=" + std::to_string(memory) +
            " count=" + std::to_string(count),
@@ -372,8 +372,16 @@ static std::vector<Test> tests() {
     if (wide) t.code.push_back(0x66);
     t.code.insert(t.code.end(), {0x0f, op, u8(memory ? 0x15 : 0xd0)});
     if (!(op & 1)) t.code.push_back(count);
-    // Normalize undefined shift flags; compare GPRs and every memory byte.
-    t.code.insert(t.code.end(), {0x39,0xdb}); // CMP BX,BX
+    // INT3 captures FLAGS on the monitor stack as well as in the live
+    // state. Clear only undefined AF and (above one bit) OF in both
+    // copies. At masked zero compare the original flags directly.
+    if (unsigned n = count % 32) {
+      u16 keep = n == 1 ? 0xffef : 0xf7ef;
+      t.code.insert(t.code.end(), {
+          0x55, 0x9c, 0x89, 0xe5,                  // push bp; pushf; mov bp,sp
+          0x81, 0x66, 0, u8(keep), u8(keep >> 8),  // and word [bp],keep
+          0x9d, 0x5d});                            // popf; pop bp
+    }
     t.patches.push_back({0x50200, {1,0x80,0x34,0x12,0x55,0x66,0x77,0x88}});
     ts.push_back(t);
   }
