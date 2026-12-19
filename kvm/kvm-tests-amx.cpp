@@ -197,6 +197,42 @@ void add_amx_tests(std::vector<TestCase> &tests) {
   // LDTILECFG, STTILECFG, TILERELEASE, TILEZERO
   // =====================================================================
   category = "AMX config";
+  // LDTILECFG reads all 64 bytes before checking the palette. A bad
+  // replacement must leave the existing configuration and data intact.
+  {
+    TestCase tc{"ldtilecfg at page end", category, ldtilecfg_rdi()};
+    tc.xcr0_override = amx_xcr0();
+    tc.initial.rdi = GUEST_MEM_SIZE - 64;
+    tc.enable_paging = true;
+    tests.push_back(tc);
+    tc.initial.rdi++;
+    tc.name = "ldtilecfg crosses page";
+    tc.expect_fault = true;
+    tc.expected_vector = 14;
+    tests.push_back(tc);
+
+    auto cfg = cfg_full();
+    cfg[1] = 0xFF;
+    Page p;
+    p.cfg(cfg, 63);
+    ArchState r = {.rdi = DATA_ADDR + 63};
+    add("ldtilecfg split line, start_row=255", ldtilecfg_rdi(), p, 0, &r);
+
+    cfg.assign(64, 0xFF);
+    cfg[0] = 0;
+    p.cfg(cfg);
+    r.rdi = DATA_ADDR;
+    add("ldtilecfg palette zero with reserved bytes set", ldtilecfg_rdi(), p, 0, &r);
+
+    p.cfg(cfg_full());
+    fill_bytes(p.data, A_OFF, 16, 64, [](int i, int j) { return u8(i + 3 * j + 1); });
+    cfg = cfg_full();
+    cfg[55] = 0; // tile 7 has columns but no rows
+    p.cfg(cfg, CFG2_OFF);
+    r = {.rax = DATA_ADDR + CFG2_OFF, .rcx = 64, .rsi = DATA_ADDR + A_OFF, .rdi = DATA_ADDR};
+    add_fault("ldtilecfg preserves tiles after bad replacement",
+              cat({ldtilecfg_rdi(), tileloadd(0, RSI, RCX), ldtilecfg_rax()}), p, 13, amx_xcr0(), &r);
+  }
   {
     Page p; p.cfg(cfg_full());
     add("ldtilecfg full; sttilecfg", cat({ldtilecfg_rdi(), sttilecfg_rax()}), p, 0x80);
