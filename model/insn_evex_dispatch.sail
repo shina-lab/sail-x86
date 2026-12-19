@@ -128,7 +128,8 @@ function dispatch_evex_0f3a(opcode, pfx) = {
 // (dispatch_vex_with_byte2).
 val dispatch_evex_with_p0 : (byte, Prefixes) -> unit
 function dispatch_evex_with_p0(p0, lpfx) = {
-  if cur_mode == Virtual8086Mode then raise_UD();
+  // SDM Vol.2A Tables 2-40 and 2-51. Distinguish BOUND first.
+  if cur_mode == RealMode | cur_mode == Virtual8086Mode then raise_UD();
   let (pfx, mmm) = decode_evex_with_p0(p0);
   let pfx = { pfx with seg_override = lpfx.seg_override, has_adsize = lpfx.has_adsize };
   let opcode = fetch(1);

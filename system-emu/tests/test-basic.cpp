@@ -1668,6 +1668,31 @@ TEST(f2_string_repetition) {
   }
 }
 
+// SDM Vol.2A Tables 2-21, 2-29 and 2-51. Even with all the state
+// enabled, neither VEX nor EVEX is valid in real mode. The same bytes
+// with CS.D still clear become valid when protected mode is enabled.
+TEST(real_mode_vector_prefixes) {
+  x86::Model model;
+  init_model_16(model);
+  model.zCR4 = (1 << 9) | (1 << 18); // OSFXSR, OSXSAVE
+  model.zXCR0 = 0xE7;
+  const std::initializer_list<u8> cases[] = {
+    {0xC4, 0xE2, 0x70, 0xF2, 0xC2},       // ANDN eax,ecx,edx
+    {0xC5, 0xF0, 0x55, 0xC2},             // VANDNPS xmm0,xmm1,xmm2
+    {0x62, 0xF1, 0x74, 0x48, 0x54, 0xC2}, // VANDPS zmm0,zmm1,zmm2
+  };
+  for (auto code : cases) {
+    ASSERT_EQ(run_code(model, 0x5000, code.begin(), code.size(), 1), RUN_FAULTED);
+    ASSERT_EQ(model.zfault_vector, 6);
+    ASSERT_EQ(model.zRIP, 0x5000);
+  }
+  model.zcur_mode = x86::zProtectedMode;
+  model.zCR0 |= 1;
+  for (auto code : cases)
+    ASSERT_EQ(run_code(model, 0x5000, code.begin(), code.size(), 1), RUN_OK);
+  model.model_fini();
+}
+
 TEST(real_mode_mov_ax_hlt) {
   // Basic 16-bit real mode: mov ax, 0x1234; hlt
   x86::Model model;
@@ -3965,6 +3990,7 @@ int main() {
 
   printf("\nReal mode tests:\n");
   run_test_f2_string_repetition();
+  run_test_real_mode_vector_prefixes();
   run_test_real_mode_mov_ax_hlt();
   run_test_legacy_opcode82_group1();
   run_test_double_shift_operand_width();

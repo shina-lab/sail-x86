@@ -750,7 +750,9 @@ function vex_check_form(map, opcode, pfx) = {
 // operand as in any other instruction.
 val dispatch_vex_with_byte2 : (byte, byte, Prefixes) -> unit
 function dispatch_vex_with_byte2(first_byte, b1, lpfx) = {
-  if cur_mode == Virtual8086Mode then raise_UD();
+  // SDM Vol.2A Tables 2-21 and 2-29. The mode restriction also applies
+  // to BMI1/BMI2, which need no AVX state.
+  if cur_mode == RealMode | cur_mode == Virtual8086Mode then raise_UD();
   let (pfx, map) : (Prefixes, range(0, 31)) =
     if first_byte == 0xC5 then {
       decode_vex2(b1)
