@@ -963,20 +963,20 @@ Keep unimplemented families visible until their scope is recorded.
 | AMD | `MONITORX` | Pending | Check address sizes |
 | AMD | `MWAITX` | Pending | Include timeout control |
 | AMD | `RDPRU` | Pending | Check processor register selection |
-| AMD | `INVLPGB` | Pending | Check address sizes |
-| AMD | `TLBSYNC` | Pending | Check with INVLPGB |
-| AMD | `SVM` | Pending | Include SKINIT and the VM instructions |
-| AMD | `SEV` | Pending | Include VMGEXIT and the SNP instructions |
-| AMD | `VBITREV` | Pending | APM Vol. 4 |
-| AMD | `VBMACOR16X16X16` | Pending | APM Vol. 4 |
-| AMD | `VBMACXOR16X16X16` | Pending | APM Vol. 4 |
+| AMD | `INVLPGB` | Out of scope | [AMD system instructions](review-extra-profiles.md#amd-system-instructions) |
+| AMD | `TLBSYNC` | Out of scope | [AMD system instructions](review-extra-profiles.md#amd-system-instructions) |
+| AMD | `SVM` | Out of scope | [AMD system instructions](review-extra-profiles.md#amd-system-instructions) |
+| AMD | `SEV` | Out of scope | [AMD system instructions](review-extra-profiles.md#amd-system-instructions) |
+| AMD | `VBITREV` | Out of scope | [AMD bit operations](review-extra-profiles.md#amd-bit-operations) |
+| AMD | `VBMACOR16X16X16` | Out of scope | [AMD bit operations](review-extra-profiles.md#amd-bit-operations) |
+| AMD | `VBMACXOR16X16X16` | Out of scope | [AMD bit operations](review-extra-profiles.md#amd-bit-operations) |
 | AMD | `VCVTNEBF162PS` | Out of scope | [APM alias and disabled AVX-NE-CONVERT](review-vcvtne.md) |
-| Intel | `GETSEC` | Pending | Shared encoding and EAX selection for the eight leaves in chapter 7 |
-| Intel | `TDX` | Pending | SEAMCALL, SEAMOPS, SEAMRET and TDCALL |
-| Intel | `RAO-INT` | Pending | AADD, AAND, AOR and AXOR |
+| Intel | `GETSEC` | Out of scope | [Intel extensions](review-extra-profiles.md#intel-extensions) |
+| Intel | `TDX` | Partial | [TDX and KVM internal errors](review-extra-profiles.md#intel-extensions) |
+| Intel | `RAO-INT` | Out of scope | [Intel extensions](review-extra-profiles.md#intel-extensions) |
 | KVM | `Vendor encodings` | Reviewed | [Vendor-specific keys](review-encodings.md#vendor-encodings) |
 | KVM | `Mode switches` | Reviewed | [IRET into compatibility mode](review-encodings.md#mode-switches) |
-| Other | `Historical` | Pending | Early CPU revisions, test registers and withdrawn encodings |
-| Other | `Knights Corner` | Pending | Keep MVEX separate from EVEX |
-| Other | `Cyrix` | Pending | Reconcile overlapping vendor encodings |
-| Other | `Centaur/VIA` | Pending | Include the PadLock extensions |
+| Other | `Historical` | Out of scope | [Historical and vendor encodings](review-extra-profiles.md#historical-and-vendor-encodings) |
+| Other | `Knights Corner` | Out of scope | [Historical and vendor encodings](review-extra-profiles.md#historical-and-vendor-encodings) |
+| Other | `Cyrix` | Out of scope | [Historical and vendor encodings](review-extra-profiles.md#historical-and-vendor-encodings) |
+| Other | `Centaur/VIA` | Out of scope | [Historical and vendor encodings](review-extra-profiles.md#historical-and-vendor-encodings) |
