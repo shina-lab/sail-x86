@@ -749,8 +749,8 @@ function dispatch_opcode_2byte(opcode, pfx) = {
         }
       } else if op3 == 249 & get_mandatory_prefix(pfx) == MP_NONE then {
         // MOVDIRI m32/m64, r32/r64 (NP 0F 38 F9)
-        if ~(has_movdiri) then raise_UD();
         let (reg, dest) = fetch_modrm(pfx);
+        if ~(has_movdiri) then raise_UD();
         let os = if pfx.rex_w then 64 else 32;
         rm_mem(dest) = v(os, reg)
       } else if op3 == 248 & get_mandatory_prefix(pfx) == MP_66 then {

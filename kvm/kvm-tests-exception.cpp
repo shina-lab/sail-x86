@@ -230,6 +230,19 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   fetch_boundary("WRUSS no ModRM", {0x66,0x0f,0x38,0xf5}, true);
   fetch_boundary("WRUSS disp32", {0x66,0x0f,0x38,0xf5,0x87}, true);
 
+  cat = "Direct store fetch";
+  // Both hosts fetch the entire address even if the feature is absent.
+  // End at the opcode, then midway through a SIB + disp32 form.
+  auto direct = [&](std::string name, std::vector<u8> code) {
+    fetch_boundary(name + " before ModRM", code, true);
+    code.insert(code.end(), {0x04,0x25,0,0});
+    fetch_boundary(name + " partial disp32", code, true);
+  };
+  direct("ENQCMD", {0xf2,0x0f,0x38,0xf8});
+  direct("ENQCMDS", {0xf3,0x0f,0x38,0xf8});
+  direct("MOVDIR64B", {0x66,0x0f,0x38,0xf8});
+  direct("MOVDIRI", {0x0f,0x38,0xf9});
+
   cat = "UD fetch";
   // Zen 4 stops after the opcode. Emerald Rapids also fetches
   // ModR/M, SIB and displacement, without reading the data operand.

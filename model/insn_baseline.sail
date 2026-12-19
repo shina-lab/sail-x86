@@ -676,8 +676,10 @@ function es_dest64_paddr(pfx, reg) = {
 // store, after the source is read and before the translation.
 val exec_movdir64b : Prefixes -> unit
 function exec_movdir64b(pfx) = {
-  if ~(has_movdir64b) then raise_UD();
+  // Like ENQCMD and MOVDIRI, Zen 4 fetches the entire addressing
+  // form before #UD for the missing feature, without reading data.
   let (reg, src) = fetch_modrm(pfx);
+  if ~(has_movdir64b) then raise_UD();
   let data : zmmword = rm_mem(src);
   phys_write(es_dest64_paddr(pfx, reg), data)
 }
@@ -719,8 +721,9 @@ function exec_movdir64b(pfx) = {
 // #UD.)
 val exec_enqcmd : (Prefixes, bool) -> unit
 function exec_enqcmd(pfx, supervisor) = {
-  if ~(has_enqcmd) then raise_UD();
+  // Fetch faults and the 15-byte limit precede the feature check.
   let (reg, src) = fetch_modrm(pfx);
+  if ~(has_enqcmd) then raise_UD();
   let m : MemRef = match src { RM_mem(m) => m, RM_reg(_) => raise_UD() };
   if supervisor then {
     if cur_cpl != 0 then raise_GP0()
