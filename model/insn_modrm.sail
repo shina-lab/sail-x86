@@ -245,8 +245,13 @@ function rip_relative_rm(pfx, disp) = {
 }
 
 // Decode ModR/M with EVEX compressed disp8. disp_n is the scale factor.
+val modrm_rm_16 : (byte, Prefixes, range(1, 64)) -> RM
 val modrm_rm_evex : (byte, Prefixes, range(1, 64)) -> RM
 function modrm_rm_evex(modrm, pfx, disp_n) = {
+  if get_address_size(pfx) == 16 then {
+    return modrm_rm_16(modrm, pfx, disp_n)
+  };
+
   let modbits : range(0, 3) = unsigned(modrm[7..6]);
   let rm_raw : bits(3) = modrm[2..0];
 
@@ -296,8 +301,7 @@ function modrm_rm_evex(modrm, pfx, disp_n) = {
 //   rm=0: [BX+SI], 1: [BX+DI], 2: [BP+SI], 3: [BP+DI],
 //   4: [SI], 5: [DI], 6: [disp16] (mod=00) or [BP], 7: [BX]
 // Default segment: BP-based → SS, others → DS.
-val modrm_rm_16 : (byte, Prefixes) -> RM
-function modrm_rm_16(modrm, pfx) = {
+function modrm_rm_16(modrm, pfx, disp_n) = {
   let modbits : range(0, 3) = unsigned(modrm[7..6]);
   let rm_raw : range(0, 7) = unsigned(modrm[2..0]);
 
@@ -322,8 +326,10 @@ function modrm_rm_16(modrm, pfx) = {
     } else if modbits == 0 then {
       base
     } else if modbits == 1 then {
-      // + sign-extended disp8
-      base + sign_extend(fetch(1))
+      // EVEX scales only the signed disp8, even with a 16-bit address
+      // (SDM Vol. 2A §2.7.5, APM Vol. 3 §1.5). Other encodings use N=1.
+      let d8 : byte = fetch(1);
+      base + get_slice_int(16, signed(d8) * disp_n, 0)
     } else {
       // modbits == 2: + disp16
       base + fetch(2)
@@ -344,7 +350,7 @@ val modrm_rm : (byte, Prefixes) -> RM
 function modrm_rm(modrm, pfx) = {
   // 16-bit addressing uses a completely different table (SDM Table 2-1)
   if get_address_size(pfx) == 16 then {
-    return modrm_rm_16(modrm, pfx)
+    return modrm_rm_16(modrm, pfx, 1)
   };
 
   let modbits : range(0, 3) = unsigned(modrm[7..6]);
