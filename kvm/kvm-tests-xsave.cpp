@@ -3,6 +3,77 @@
 #include <algorithm>
 #include <cpuid.h>
 
+static void add_xstate_checks(std::vector<TestCase> &tests) {
+  using namespace feature;
+  const std::string cat = "XSAVE checks";
+
+  // Both XCR encodings are NP. An invalid prefix must fault before
+  // checking the XCR index or the value XSETBV would write.
+  for (u8 op : {0xD0, 0xD1}) {
+    for (u8 pre : {0x66, 0xF2, 0xF3}) {
+      tests.push_back({.name = std::format("{:02x} 0f 01 {:02x} #UD", pre, op),
+                       .category = cat, .code = {pre, 0x0F, 0x01, op},
+                       .initial = {.rax = 0, .rcx = 0, .rdx = 0},
+                       .expect_fault = true, .expected_vector = 6});
+    }
+  }
+
+  // Start with XCR0 = 3. A successful write must change the value
+  // read back by XGETBV. Exercise x87, AVX, AVX-512 and reserved bits.
+  for (u64 value : {0ULL, 1ULL, 5ULL, 0x27ULL, (1ULL << 63) | 3}) {
+    bool valid = value == 1;
+    tests.push_back({.name = std::format("xsetbv XCR0={:#x}", value),
+                     .category = cat, .code = {0x0F, 0x01, 0xD1, 0x0F, 0x01, 0xD0},
+                     .initial = {.rax = u32(value), .rcx = 0, .rdx = value >> 32},
+                     .expect_fault = !valid, .expected_vector = valid ? -1 : 13,
+                     .xcr0_override = 3});
+  }
+
+  tests.push_back({.name = "xsetbv ECX=1 #GP", .category = cat,
+                   .code = {0x0F, 0x01, 0xD1},
+                   .initial = {.rax = 3, .rcx = 1, .rdx = 0},
+                   .expect_fault = true, .expected_vector = 13});
+
+  // A zero request bitmap still requires a 64-byte aligned linear
+  // address. Give XRSTORS a valid compacted header.
+  auto misaligned = [&](const char *name, u8 opcode, u8 modrm) {
+    TestCase tc{std::format("{}64 misaligned by 32 #GP", name), cat, {0x48, 0x0F, opcode, modrm},
+                {.rax = 0, .rdx = 0, .rdi = DATA_ADDR + 32}};
+    if (modrm == 0x1F) {
+      tc.init_data.resize(32 + 576);
+      tc.init_data[32 + 527] = 0x80;
+    }
+    tc.expect_fault = true;
+    tc.expected_vector = 13;
+    tests.push_back(std::move(tc));
+  };
+  misaligned("xsave", 0xAE, 0x27);
+  misaligned("xrstor", 0xAE, 0x2F);
+  if (host_has(XSAVEOPT)) misaligned("xsaveopt", 0xAE, 0x37);
+  if (host_has(XSAVEC)) misaligned("xsavec", 0xC7, 0x27);
+  if (host_has(XSAVES)) {
+    misaligned("xsaves", 0xC7, 0x2F);
+    misaligned("xrstors", 0xC7, 0x1F);
+  }
+
+  // SDM Vol.2D XRSTOR p.6-52 checks bytes 23:8 in standard form
+  // and 63:16 in compacted form. Exercise both sides of the boundary.
+  for (bool compact : {false, true}) {
+    if (compact && !host_has(XSAVEC)) continue;
+    for (int byte : {23, 24}) {
+      TestCase tc{std::format("xrstor compact={} header[{}]=1", compact, byte),
+                  cat, {0x0F, 0xAE, 0x2F}, {.rax = 0, .rdx = 0, .rdi = DATA_ADDR}};
+      tc.init_data.resize(576);
+      if (compact) tc.init_data[527] = 0x80;
+      tc.init_data[512 + byte] = 1;
+      tc.expect_fault = compact || byte == 23;
+      tc.expected_vector = tc.expect_fault ? 13 : -1;
+      tc.compat_mode = true;
+      tests.push_back(std::move(tc));
+    }
+  }
+}
+
 void add_xsave_tests(std::vector<TestCase> &tests) {
   using namespace feature;
   std::string cat;
@@ -11,6 +82,7 @@ void add_xsave_tests(std::vector<TestCase> &tests) {
   // XSAVE extensions are enumerated in CPUID leaf 0DH, which a processor
   // has with XSAVE (SDM Vol.1 §13.2 p.13-3).
   const bool xsave = host_has(XSAVE);
+  if (xsave) add_xstate_checks(tests);
 
   // =====================================================================
   // XSAVEC round-trip — save compacted, restore via XRSTOR

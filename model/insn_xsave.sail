@@ -37,8 +37,12 @@ function check_xsave_enabled(ext) =
 // check only the base here.  A fault on an earlier component can come
 // before an access to the header.
 val xsave_area_base : (MemRef, SegAccess) -> qword
-function xsave_area_base(m, access) =
-  seg_linear_at(m, 0, if cur_mode == LongMode then 1 else 576, access)
+function xsave_area_base(m, access) = {
+  let base = seg_linear_at(m, 0, if cur_mode == LongMode then 1 else 576, access);
+  // All six instructions require 64-byte linear alignment even for RFBM = 0.
+  if base[5..0] != 0b000000 then raise_GP0();
+  base
+}
 
 val xsave_std_offset : range(0, 18) -> int
 function xsave_std_offset(component) = unsigned(xsave_comp_offset[component])
@@ -864,7 +868,8 @@ function exec_xrstor(base, mask, w) = {
   } else {
     // Standard form (Section 13.8.1)
     if (xstate_bv & ~(XCR0)) != zeros() then raise_GP0();
-    if xcomp_bv != zeros() then raise_GP0();
+    // SDM Vol.2D XRSTOR p.6-52 checks header bytes 23:8 in standard form.
+    if (xcomp_bv | read_mem(64, base + 528)) != zeros() then raise_GP0();
     // The standard form loads MXCSR for RFBM[1] or RFBM[2] (xrstor_standard).
     if rfbm[1] == bitone | rfbm[2] == bitone then check_image_mxcsr(LegacyLinear(base));
     xrstor_check_xfd(rfbm, xstate_bv);

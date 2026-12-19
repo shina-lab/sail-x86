@@ -1106,6 +1106,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         // the XSAVE feature set ("invalid-opcode exceptions" "have priority
         // over VM exits", Vol.3C §28.1.1 p.28-1).
         209 => {
+          if get_mandatory_prefix(pfx) != MP_NONE then raise_UD();
           check_xsave_enabled(true);
           vmx_exit_xsetbv();
           if cur_cpl != 0 then raise_GP0();
@@ -1136,6 +1137,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         // ECX is #GP(0), which "includes ECX = 1 if
         // CPUID.0DH.01H:EAX.XGETBV1[2] = 0".
         208 => {
+          if get_mandatory_prefix(pfx) != MP_NONE then raise_UD();
           check_xsave_enabled(true);
           let ecx_val : dword = v(RCX);
           if ecx_val == 0x00000000 | (ecx_val == 0x00000001 & has_xgetbv1) then {
