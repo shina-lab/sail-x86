@@ -5380,6 +5380,80 @@ TEST(ia32e_iretq_to_compat_loads_ss_descriptor) {
   model.model_fini();
 }
 
+// APM Vol. 2 §6.1.2 and SDM Vol. 2B pp. 4-703–705. Keep the AMD
+// long-mode check independent of KVM's emulation failure at CPL 0.
+TEST(sysenter_cpl0) {
+  const u8 code[] = {0x0f, 0x34};
+  for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
+    x86::Model m;
+    init_model(m);
+    m.zvendor = vendor;
+    m.z__wrmsr(0x175, 0x1ff00);
+    m.z__wrmsr(0x176, 0x10008);
+    for (unsigned cs : {0, 1, 2, 3, 8, 9, 10, 11}) {
+      m.z__wrmsr(0x174, cs);
+      m.zGPR.data[4] = 0x20000;
+      m.zIF_flag = m.zDF = 1;
+      int result = run_code(m, 0x10000, code, sizeof(code), 1);
+      if (vendor == x86::zVendor_AMD || cs < 4) {
+        ASSERT_EQ(result, RUN_FAULTED);
+        ASSERT_EQ(m.zfault_vector, vendor == x86::zVendor_AMD ? 6 : 13);
+        ASSERT_EQ(m.zRIP, 0x10000);
+        ASSERT_EQ(m.zGPR.data[4], 0x20000);
+        ASSERT_EQ(m.zIF_flag, 1);
+      } else {
+        ASSERT_EQ(result, RUN_OK);
+        ASSERT_EQ(m.zRIP, 0x10008);
+        ASSERT_EQ(m.zGPR.data[4], 0x1ff00);
+        ASSERT_EQ(m.zIF_flag, 0);
+        ASSERT_EQ(m.zSegReg.data[x86::SEG_CS], 8);
+        ASSERT_EQ(m.zSegReg.data[x86::SEG_SS], 16);
+      }
+      ASSERT_EQ(m.zDF, 1);
+    }
+    m.model_fini();
+
+    x86::Model real;
+    init_model_16(real);
+    real.zvendor = vendor;
+    real.z__wrmsr(0x174, 8);
+    ASSERT_EQ(run_code(real, 0x1000, code, sizeof(code), 1), RUN_FAULTED);
+    ASSERT_EQ(real.zfault_vector, 13);
+    ASSERT_EQ(real.zfault_error_code, 0);
+    ASSERT_EQ(real.zRIP, 0x1000);
+    ASSERT_EQ(real.zGPR.data[4], 0xfffe);
+    real.model_fini();
+  }
+}
+
+// An MSR value that is canonical for a 57-bit processor is usable as
+// the entry address only when the active paging width admits it.
+TEST(sysenter_paging_width) {
+  for (bool la57 : {false, true}) {
+    x86::Model m;
+    init_model(m);
+    m.zvendor = x86::zVendor_Intel;
+    m.zhas_la57 = true;
+    if (la57) {
+      m.phys_mem.write64(0x4000, 0x1003); // PML5[0] points to PML4
+      m.zCR3 = 0x4000;
+      m.zCR4 |= 1UL << 12;
+    }
+    const u64 target = 1UL << 47;
+    m.z__wrmsr(0x174, 8);
+    m.z__wrmsr(0x175, 0x1ff00);
+    m.z__wrmsr(0x176, target);
+    m.zIF_flag = 1;
+    const u8 code[] = {0x0f, 0x34};
+    ASSERT_EQ(run_code(m, 0x10000, code, sizeof(code), 1), la57 ? RUN_OK : RUN_FAULTED);
+    if (!la57) ASSERT_EQ(m.zfault_vector, 13);
+    ASSERT_EQ(m.zRIP, la57 ? target : 0x10000);
+    ASSERT_EQ(m.zGPR.data[4], la57 ? 0x1ff00 : 0x80000);
+    ASSERT_EQ(m.zIF_flag, !la57);
+    m.model_fini();
+  }
+}
+
 TEST(ia32e_sysenter_switches_to_long_mode) {
   // Regression: SYSENTER from compat-mode user into an IA-32e kernel must
   // switch to 64-bit mode — it loads fixed CS/SS descriptor-cache values
@@ -6416,6 +6490,8 @@ int main() {
   run_test_protected_mode_iret_same_privilege();
   run_test_iret_respects_original_privilege_for_flags();
   run_test_ia32e_iretq_to_compat_loads_ss_descriptor();
+  run_test_sysenter_cpl0();
+  run_test_sysenter_paging_width();
   run_test_ia32e_sysenter_switches_to_long_mode();
   run_test_mov_gs_at_cpl3_uses_implicit_access();
   run_test_expand_down_segment_limits();
