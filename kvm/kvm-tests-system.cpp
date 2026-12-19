@@ -354,15 +354,13 @@ static void add_register_write_tests(std::vector<TestCase> &tests) {
     // Immediate WRMSRNS and RDMSR on hosts without MSR_IMM. Put
     // the next byte past the page or the 15-byte instruction limit.
     if (!host_has(7, 1, CPUID_ECX, 5)) {
-      for (u8 pp : {0x7a, 0x7b}) for (u8 prefix : {0, 0xf0, 0x48}) {
-        if (compat && prefix == 0x48) continue;
-        unsigned need = !amd_host() ? 6 : prefix == 0x48 ? 2 : 5;
+      auto check_map7 = [&](u8 map, u8 pp, u8 prefix, unsigned need) {
         for (unsigned n = 1; n <= 6; ++n) {
           if (n < 4 && !prefix) continue;
-          std::vector<u8> op{0xc4,0xe7,pp,0xf6,0xc3,0xff,0xff,0xff,0xff};
+          std::vector<u8> op{0xc4,map,pp,0xf6,0xc3,0xff,0xff,0xff,0xff};
           if (prefix) op.insert(op.begin(), prefix);
-          auto name = std::format("{} prefix={:02x} bytes={}", pp == 0x7a ? "wrmsrns" : "rdmsr",
-                                  prefix, n);
+          auto name = std::format("{} C4 {:02x} prefix={:02x} bytes={}",
+                                  pp == 0x7a ? "wrmsrns" : "rdmsr", map, prefix, n);
           unsigned count = n + (prefix != 0);
           // Write the fragment to the last eight bytes and jump to it.
           u64 word = 0;
@@ -373,7 +371,23 @@ static void add_register_write_tests(std::vector<TestCase> &tests) {
           op.insert(op.begin(), 15 - count, 0x2e);
           add(name + " length", op, {}, n < need ? 13 : 6);
         }
+      };
+      for (u8 pp : {0x7a, 0x7b}) {
+        check_map7(0xe7, pp, 0, amd_host() ? 5 : 6);
+        check_map7(0xe7, pp, 0xf0, amd_host() ? 5 : 6);
+        if (!compat) {
+          // REX + C4 on Zen 4 consumes the addressing bytes of LES.
+          // ModR/M E7, 47 and 87 take zero, one and four more bytes.
+          check_map7(0xe7, pp, 0x48, amd_host() ? 2 : 6);
+          check_map7(0x47, pp, 0x48, amd_host() ? 3 : 6);
+          check_map7(0x87, pp, 0x48, 6);
+        }
       }
+      // A reserved memory form. The SIB and disp32 end at byte 15,
+      // so Intel faults fetching the next byte before #UD.
+      add("wrmsrns memory encoding",
+          {0x2e,0x2e,0x2e,0x2e,0x2e,0xc4,0xe7,0x7a,0xf6,0x04,0x25,0xff,0xff,0xff,0xff},
+          {}, amd_host() ? 6 : 13);
     }
     if (compat || !host_has(7, 1, CPUID_EAX, 27)) {
       add("wrmsrlist empty", {0xF3,0x0F,0x01,0xC6}, {.rcx = 0}, 6);

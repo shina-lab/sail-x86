@@ -774,14 +774,18 @@ function vex_check_form(map, opcode, pfx) = {
 // operand as in any other instruction.
 val dispatch_vex_with_byte2 : (byte, byte, Prefixes) -> unit
 function dispatch_vex_with_byte2(first_byte, b1, lpfx) = {
+  // On Zen 4 a REX immediately before C4 gives the invalid LES
+  // encoding its legacy length. The map byte acts as a ModR/M and
+  // any SIB and displacement are fetched before #UD.
+  if vendor == Vendor_AMD & first_byte == 0xC4 & lpfx.has_rex then {
+    let _ = modrm_rm(b1, lpfx);
+    raise_UD()
+  };
   // The immediate MSR forms use MAP7 (SDM Vol.2D pp.6-12, 6-14).
   // Both hosts fetch the addressing bytes before #UD, even in VM86
-  // or after an invalid prefix. Zen 4 stops after C4 and its map byte
-  // if a REX prefix immediately precedes C4.
+  // or after an invalid legacy prefix.
   let map7 = first_byte == 0xC4 & b1[4..0] == 0b00111;
-  if map7 then {
-    if vendor == Vendor_AMD & lpfx.has_rex then raise_UD()
-  } else if vex_after_legacy_prefix(lpfx) | cur_mode == RealMode | cur_mode == Virtual8086Mode then
+  if ~(map7) & (vex_after_legacy_prefix(lpfx) | cur_mode == RealMode | cur_mode == Virtual8086Mode) then
     raise_UD();
   let (pfx, map) : (Prefixes, range(0, 31)) =
     if first_byte == 0xC5 then {
