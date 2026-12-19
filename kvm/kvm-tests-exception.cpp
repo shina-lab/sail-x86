@@ -151,6 +151,59 @@ void add_exception_tests(std::vector<TestCase> &tests) {
     check("LOCK XSUSLDTRK", {0xf0,0xf2,0x0f,1,0xe8});
     check("LOCK XRESLDTRK", {0xf0,0xf2,0x0f,1,0xe9});
   }
+  // SDM Vol. 2D p. 6-23. Without HLE, hints retain the underlying
+  // memory operation. Only bit-test modifiers and logical operations
+  // have undefined arithmetic flags among the successful cases.
+  if (!tsx.advertised) for (bool compat : {false, true}) {
+    cat = "HLE hints";
+    for (u8 hint : {0xf2, 0xf3}) {
+      auto hint_op = [&](std::string name, std::vector<u8> op, u64 flags = FL_ALL, bool lock = true) {
+        std::vector<u8> code{hint};
+        if (lock) code.push_back(0xf0);
+        code.insert(code.end(), op.begin(), op.end());
+        for (bool bad : {false, true}) {
+          auto label = std::format("{} {} {}{}{}", compat ? 32 : 64,
+                                   hint == 0xf2 ? "XACQUIRE" : "XRELEASE",
+                                   lock ? "LOCK " : "", name, bad ? " unmapped" : "");
+          TestCase t{label, cat, code, {.rax=3, .rbx=5, .rcx=9, .rdx=0,
+                                     .rdi=bad ? GUEST_MEM_SIZE : DATA_ADDR}};
+          t.compat_mode = compat;
+          t.enable_paging = true;
+          t.flags_mask = bad ? FL_ALL : flags;
+          t.init_data = {3,0,0,0,0,0,0,0};
+          t.expect_fault = bad;
+          t.expected_vector = bad ? 14 : -1;
+          tests.push_back(std::move(t));
+        }
+      };
+      hint_op("ADD", {0x01,7});
+      hint_op("ADC", {0x11,7});
+      hint_op("AND", {0x21,7}, FL_NO_AF);
+      hint_op("BTC", {0x0f,0xbb,7}, FL_CF_ZF | FL_DF);
+      hint_op("BTR", {0x0f,0xb3,7}, FL_CF_ZF | FL_DF);
+      hint_op("BTS", {0x0f,0xab,7}, FL_CF_ZF | FL_DF);
+      hint_op("CMPXCHG", {0x0f,0xb1,0x0f});
+      hint_op("CMPXCHG8B", {0x0f,0xc7,0x0f});
+      hint_op("DEC", {0xff,0x0f});
+      hint_op("INC", {0xff,7});
+      hint_op("NEG", {0xf7,0x1f});
+      hint_op("NOT", {0xf7,0x17});
+      hint_op("OR", {0x09,7}, FL_NO_AF);
+      hint_op("SBB", {0x19,7});
+      hint_op("SUB", {0x29,7});
+      hint_op("XOR", {0x31,7}, FL_NO_AF);
+      hint_op("XADD", {0x0f,0xc1,7});
+      hint_op("XCHG", {0x87,0x0f});
+      hint_op("XCHG", {0x87,0x0f}, FL_ALL, false);
+      if (hint == 0xf3) {
+        hint_op("MOV byte", {0x88,0x0f}, FL_ALL, false);
+        hint_op("MOV dword", {0x89,0x0f}, FL_ALL, false);
+        hint_op("MOV imm8", {0xc6,7,0x55}, FL_ALL, false);
+        hint_op("MOV imm32", {0xc7,7,0x55,0x88,0x11,0xaa}, FL_ALL, false);
+      }
+    }
+  }
+
   cat = "TSX fetch";
   fetch_boundary("LOCK XABORT", {0xf0,0xc6,0xf8}, true);
   fetch_boundary("LOCK XBEGIN", {0xf0,0xc7,0xf8}, true);
