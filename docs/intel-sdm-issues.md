@@ -5386,6 +5386,128 @@ operations on pp. 5-133 and 5-140 use `unsigned`.
 
 **Suggested correction.** Use `Convert_unsigned_integer16_to_fp16`.
 
+<a name="sdm-435"></a>
+
+## VDBPSADBW loop bounds and immediate declarations
+
+The selection and SAD loops on
+[Vol. 2C p. 5-155](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=161)
+end at VL with steps of 128 and 64 bits. An inclusive reading,
+as in the later mask loop ending at KL−1, processes an extra block
+starting at VL. Use I < VL for both. All nine intrinsic declarations
+on [p. 5-156](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=162)
+also need a comma before `int imm8`.
+
+<a name="sdm-436"></a>
+
+## VDPBF16PS reads the accumulator
+
+The operand table on
+[Vol. 2C p. 5-160](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=166)
+marks ModRM.reg as write-only. The [operation](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=167)
+accumulates the high pair product into the old FP32 destination
+before accumulating the low pair product. A nonzero accumulator
+changes the result even with no writemask. Mark operand 1 as
+read/write. The last comment in Table 5-4 should also condition
+propagation of a NaN accumulator on both source pairs being
+NaN-free. The table assigns all four BF16 inputs higher priority.
+
+<a name="sdm-437"></a>
+
+## VEXPANDPS lists eight short intrinsics as VEXPANDPD
+
+[Vol. 2C p. 5-167](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=173)
+labels the 128- and 256-bit single-precision intrinsics VEXPANDPD.
+Their names end in `_ps`, their types are `__m128` or `__m256` and the
+encoding has W0. Label all eight VEXPANDPS.
+
+<a name="sdm-438"></a>
+
+## The extract descriptions group different element widths together
+
+[Vol. 2C p. 5-168](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=174)
+describes VEXTRACTF64X2 as extracting single-precision elements
+and VEXTRACTF32X8 as extracting double-precision elements.
+[Page 5-174](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=180)
+similarly describes VEXTRACTI64X2 as a dword operation and
+VEXTRACTI32X8 as a qword operation. The opcode rows and masking
+loops give the correct widths. X2 selects two 64-bit elements,
+X8 selects eight 32-bit elements. The [sparse store tests](review-vexpand.md)
+distinguish the widths in both families.
+
+<a name="sdm-439"></a>
+
+## VEXTRACT immediate width depends on both operand sizes
+
+The descriptions on
+[Vol. 2C p. 5-168](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=174)
+and [p. 5-174](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=180)
+repeat the 256-bit extraction selector and mention a 256-bit
+input there. The opcode rows allow only a 512-bit source for
+a 256-bit result. Page 5-168 says six high bits are ignored, and
+[p. 5-175](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=181)
+gives that count for all EVEX.512 forms. Only a 512-to-128
+extraction uses imm8[1:0]. All other forms use only imm8[0].
+
+<a name="sdm-443"></a>
+
+## The FP16 complex opcode descriptions reverse the conjugate forms
+
+The F2 and F3 rows for [packed accumulation](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=186),
+[scalar accumulation](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=189),
+[packed multiplication](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=191)
+and [scalar multiplication](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=195)
+assign the conjugation to F3. The mnemonics and operations
+assign it to F2. APM Vol. 4 pp. 1016–1023, 1033–1036 and
+1100–1103 agree with the operations.
+
+With inputs 1 + 2i and 3 + 4i, the [Xeon tests](review-vcomplex.md#complex-arithmetic)
+gave 11 + 2i for F2 and −5 + 10i for F3. The accumulating forms
+added the corresponding product to the old destination.
+Please describe F2 as conjugating source 2 and F3 as using
+source 2 unchanged in all sixteen opcode rows.
+
+<a name="sdm-444"></a>
+
+## Scalar complex FP16 masking covers both components
+
+The [scalar accumulate](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=189)
+and [scalar multiply](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=195)
+descriptions specify masking in dwords and later describe the
+update as applying to the low FP16 element. The operation sections
+update both halves together. On the Xeon, mask bit 0 controlled
+both the real and imaginary halves with merge and zero masking.
+Please refer to the low pair in bits 31:0.
+
+<a name="sdm-445"></a>
+
+## EVEX first sources in FP16 division and complex arithmetic
+
+The operand tables for [VDIVPH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=163),
+[VDIVSH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=165)
+and the [four complex entries](#sdm-443) identify operand 2 as
+`VEX.vvvv`. As in [SDM-372](#sdm-372), these instructions use
+EVEX.vvvv with V′ in 64-bit mode. Selecting register 17 instead
+of register 1 changed the input in the Xeon tests. Mention V′
+also for the complex register overlap check.
+
+<a name="sdm-446"></a>
+
+## The EVEX encoding notation omits MAP5 and MAP6
+
+[Vol. 2A, PDF p. 104](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=104)
+lists only 0F, 0F 38 and 0F 3A in the EVEX opcode template
+and says only three EVEX.mmm encodings are valid.
+[Table 2-32](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=68)
+also includes maps 5 and 6. The [opcode-independent #UD table](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=73)
+reserves maps 0, 4 and 7.
+
+[VDIVPH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=163)
+uses MAP5 and [VFCMULCPH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=191)
+uses MAP6. The Xeon executed both. Please add these maps to
+the template and limit the legacy escape-byte explanation to
+the first three maps.
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the
