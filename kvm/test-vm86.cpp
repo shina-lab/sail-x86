@@ -858,7 +858,15 @@ static void add_x87_tests(std::vector<Test> &ts) {
                  {0xd9,0xeb, 0xd9,0xe8, op,modrm});
     };
     for (u8 modrm : {0xe0,0xe1,0xf0,0xf6,0xff}) operands(0xd9, modrm);
-    for (u8 modrm : {0xc1,0xf1,0xf9})
+    // FLD ST(1), FNOP, the seven constant loads, and D9 F2..FE
+    // operations with both source registers nonempty.
+    for (u8 modrm : {0xc1,0xd0,0xe8,0xe9,0xea,0xeb,0xec,0xed,0xee,
+                     0xf2,0xf3,0xf5,0xf7,0xf8,0xfa,0xfb,0xfc,0xfd,0xfe})
+      operands(0xd9, modrm);
+    add("finit", {0xd9,0xe8, 0x9b,0xdb,0xe3});
+    add("fninit", {0xd9,0xe8, 0xdb,0xe3});
+
+    for (u8 modrm : {0xc1,0xc9,0xf1,0xf9})
       for (u8 op : {0xd8,0xdc,0xde}) operands(op, modrm);
     for (u8 modrm : {0xd1,0xd9}) operands(0xd8, modrm);
     operands(0xde, 0xd9);
@@ -871,11 +879,28 @@ static void add_x87_tests(std::vector<Test> &ts) {
     // [DI] with the default address size. Use -1.5 for m32fp/m64fp,
     // -65535 for m32int and +1 for m16int.
     for (u8 op : {0xd8,0xdc,0xda,0xde}) {
-      for (u8 reg : {0,2,3,6,7}) {
+      for (u8 reg : {0,1,2,3,6,7}) {
         auto &t = operands(op, u8(reg * 8 + 5));
         Bytes src = op == 0xd8 ? Bytes{0,0,0xc0,0xbf} :
                     op == 0xdc ? Bytes{0,0,0,0,0,0,0xf8,0xbf} : Bytes{1,0,0xff,0xff};
         t.patches.push_back({VM_STACK + 0x400, src});
+      }
+    }
+    // FILD m16/m32/m64 and FLD m32/m64/m80. All use [DI].
+    for (u8 op : {0xdf,0xdb})
+      operands(op, 0x05).patches.push_back({VM_STACK + 0x400, {0xff,0xff,0xff,0x7f}});
+    operands(0xdf, 0x2d).patches.push_back({VM_STACK + 0x400, {1,0,0,0,0,0,0,0x80}});
+    operands(0xd9, 0x05).patches.push_back({VM_STACK + 0x400, {0,0,0xc0,0xbf}});
+    operands(0xdd, 0x05).patches.push_back({VM_STACK + 0x400, {0,0,0,0,0,0,0xf8,0xbf}});
+    operands(0xdb, 0x2d).patches.push_back({VM_STACK + 0x400, {0,0,0,0,0,0,0,0xc0,0xff,0xbf}});
+    operands(0xd9, 0x2d).patches.push_back({VM_STACK + 0x400, {0x7f,0x0f}}); // FLDCW
+    // FLDPI followed by FIST, FISTP or FISTTP at [DI+1].
+    // CR4.OSFXSR is clear for all three instructions.
+    for (u8 op : {0xdf,0xdb,0xdd}) {
+      for (u8 modrm : {0x4d,0x55,0x5d,0x7d}) {
+        if ((op == 0xdd && modrm != 0x4d) || (modrm == 0x7d && op != 0xdf)) continue;
+        add(std::format("integer store {:02x} {:02x}", op, modrm),
+            {0xd9,0xeb, op,modrm,1});
       }
     }
     operands(0xdf, 0x25).patches.push_back({VM_STACK + 0x400,
