@@ -271,6 +271,128 @@ the surrounding page numbers in Vol. 2B agree with the contents.
 The [instruction review list](instruction-review.md) uses the numbers
 from the contents. This is an editorial issue with no model impact.
 
+<a name="sdm-12"></a>
+
+## AAS names the wrong adjustment instruction
+
+[Vol. 2A, p. 3-7](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=125)
+names AAA in the description of the adjustment after subtraction.
+The opcode 3Fh and the operation both specify AAS. With AX = 0100h
+and AF set, AAS gives FF0Ah. AAA would give 0206h. See the
+[adjustment tests](../kvm/kvm-tests-compat.cpp).
+
+<a name="sdm-13"></a>
+
+## ADC intrinsic has an invalid parameter type
+
+[Vol. 2A, p. 3-10](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=128)
+gives the third parameter of `_addcarry_u32` as `unsigned char int`.
+GCC rejects this declaration. Its `adxintrin.h` declares that operand
+as `unsigned int`, matching the width of the second input.
+
+<a name="sdm-14"></a>
+
+## ADCX requires ADX in every mode
+
+[Vol. 2A, p. 3-13](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=131)
+labels CPUID.07H.00H:EBX[19] as AVX in the real-address, virtual-8086
+and 64-bit exception lists. The bit is ADX. The protected-mode list,
+the table on p. 3-12 and the corresponding ADOX lists on p. 3-32
+all identify it correctly. ADCX and ADOX both run with XCR0 = 3.
+
+<a name="sdm-15"></a>
+
+## ADDPS merge source type
+
+[Vol. 2A, p. 3-21](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=139)
+declares the merge input of `_mm_mask_add_ps` as `__m128d`. It supplies
+single-precision elements and should have the return type `__m128`.
+G++ 13.3 and 14.2 with `-mavx512vl` reject the former input type.
+
+<a name="sdm-16"></a>
+
+## ADDSS reads and writes single precision
+
+[Vol. 2A, p. 3-24](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=142)
+describes a double-precision result and a 64-bit memory source.
+The row, the operation on p. 3-25 and APM Vol. 4 pp. 36–37 specify
+single precision and m32. With a page boundary at 200000h,
+`F3 0F 58 07`, `C5 F2 58 07` and `62 F1 76 08 58 07` all complete
+at 1FFFFCh and fault at 1FFFFDh on both hosts. The corresponding
+ADDSD forms require eight bytes. See the [page tests](../kvm/kvm-tests-avx-fp.cpp).
+
+<a name="sdm-17"></a>
+
+## ADDSUBPD and ADDSUBPS put memory in the second source
+
+[Vol. 2A, p. 3-26](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=144)
+and [p. 3-28](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=146)
+allow memory as the first source of the VEX.128 form in the prose.
+VEX.vvvv always selects a register. Only the second source, encoded
+by ModR/M.r/m, can be memory. The RVM operand tables agree.
+
+<a name="sdm-18"></a>
+
+## ADDSUB alignment depends on the encoding
+
+[Vol. 2A, p. 3-27](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=145)
+and [p. 3-29](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=147)
+state a 16-byte alignment requirement without qualifying the encoding.
+Table 2-19 on p. 2-27 restricts that #GP to legacy SSE. With default
+MXCSR and an operand at 11001h, `66 0F D0 07` and `F2 0F D0 07`
+fault on both hosts. The VEX versions with prefixes C5 F1, C5 F3,
+C5 F5 and C5 F7 complete. The VEX.256 operations also omit the
+clearing of the destination above bit 255 seen with the ones fill.
+
+<a name="sdm-19"></a>
+
+## Wide Key Locker descriptions misnumber the handle operand
+
+Vol. 2A [p. 3-41](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=159),
+[p. 3-43](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=161),
+[p. 3-53](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=171)
+and [p. 3-55](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=173)
+refer to a handle in operand 2. Each encoding table lists the memory
+handle first and the implicit XMM0–7 operands as operands 2–9.
+
+<a name="sdm-20"></a>
+
+## AESDECWIDE128KL has an empty feature column
+
+The [row on p. 3-41](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=159)
+omits AES_WIDE. The other three wide forms list it. The #UD rules
+on p. 3-42 explicitly require CPUID.19H:EBX[2]. This and the
+preceding observation are cross-checks of the tables only.
+
+<a name="sdm-21"></a>
+
+## AESENC misspells the final round mnemonic
+
+[Vol. 2A, p. 3-45](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=163)
+splits the name into AESENC- and CLAST across two lines. Removing
+the extra C gives AESENCLAST, the mnemonic on p. 3-51.
+
+<a name="sdm-22"></a>
+
+## EVEX VANDNPS inverts its first source
+
+[Vol. 2A, p. 3-66](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=184),
+rows 4–6, describe ordinary AND. The operation on p. 3-67 and APM
+Vol. 4 p. 64 specify AND NOT. With `62 F1 74 08 55 C2` and low
+dwords 7F800001h and DEADBEEFh, the result is 802DBEEEh. Ordinary
+AND gives 5E800001h.
+
+<a name="sdm-23"></a>
+
+## VANDPS broadcast writes one dword per mask bit
+
+[Vol. 2A, p. 3-73](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=191)
+writes `DEST[i+63:i]` in the broadcast branch. The range should be
+`DEST[i+31:i]` as in the other branch and APM Vol. 4 p. 70.
+For `62 F1 74 19 54 07` with k1 = 5555h and the same low inputs
+as above, lane 0 becomes 5E800001h and lane 1 retains A53C0FF0h.
+See the [merge tests](../kvm/kvm-tests-and.cpp).
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the
