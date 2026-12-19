@@ -691,10 +691,10 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 5-353 | `VFPCLASSSD` | Reviewed | [Floating-point classification](review-fpclass.md) |
 | 5-355 | `VFPCLASSSH` | Reviewed | [Floating-point classification](review-fpclass.md) |
 | 5-356 | `VFPCLASSSS` | Reviewed | [Floating-point classification](review-fpclass.md) |
-| 5-358 | `VGATHERDPD/VGATHERQPD` | Pending |  |
-| 5-362 | `VGATHERDPS/VGATHERDPD` | Pending |  |
-| 5-365 | `VGATHERDPS/VGATHERQPS` | Pending |  |
-| 5-369 | `VGATHERQPS/VGATHERQPD` | Pending |  |
+| 5-358 | `VGATHERDPD/VGATHERQPD` | Partial | [Gather results and VEX mask differences](review-gather.md#fault-results-and-remaining-differences) |
+| 5-362 | `VGATHERDPS/VGATHERDPD` | Partial | [Gather results and VEX mask differences](review-gather.md#fault-results-and-remaining-differences) |
+| 5-365 | `VGATHERDPS/VGATHERQPS` | Partial | [Gather results and VEX mask differences](review-gather.md#fault-results-and-remaining-differences) |
+| 5-369 | `VGATHERQPS/VGATHERQPD` | Partial | [Gather results and VEX mask differences](review-gather.md#fault-results-and-remaining-differences) |
 | 5-372 | `VGETEXPPD` | Reviewed | [Exponent extraction](review-getexp.md) |
 | 5-376 | `VGETEXPPH` | Reviewed | [Exponent extraction](review-getexp.md) |
 | 5-379 | `VGETEXPPS` | Reviewed | [Exponent extraction](review-getexp.md) |
@@ -739,47 +739,47 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 5-487 | `VPDPWSSD` | Reviewed | [Integer dot products](review-vpdp.md#implemented-arithmetic) |
 | 5-489 | `VPDPWSSDS` | Reviewed | [Integer dot products](review-vpdp.md#implemented-arithmetic) |
 | 5-491 | `VPDPW[SU,US,UU]D[,S]` | Out of scope | [Disabled VNNI extensions](review-vpdp.md#encoding-and-feature-selection) |
-| 5-494 | `VPERM2F128` | Pending |  |
-| 5-496 | `VPERM2I128` | Pending |  |
-| 5-498 | `VPERMB` | Pending |  |
-| 5-500 | `VPERMD/VPERMW` | Pending |  |
+| 5-494 | `VPERM2F128` | Reviewed | [Permutation controls and source widths](review-vperm.md) |
+| 5-496 | `VPERM2I128` | Reviewed | [Permutation controls and source widths](review-vperm.md) |
+| 5-498 | `VPERMB` | Reviewed | [Permutation controls and source widths](review-vperm.md) |
+| 5-500 | `VPERMD/VPERMW` | Reviewed | [Permutation controls and source widths](review-vperm.md) |
 | 5-503 | `VPERMI2B` | Reviewed | [Two-table permutations](review-vpermi2.md#two-table-permutations) |
 | 5-505 | `VPERMI2W/D/Q/PS/PD` | Reviewed | [Two-table permutations](review-vpermi2.md#two-table-permutations) |
-| 5-511 | `VPERMILPD` | Pending |  |
-| 5-517 | `VPERMILPS` | Pending |  |
-| 5-522 | `VPERMPD` | Pending |  |
-| 5-526 | `VPERMPS` | Pending |  |
-| 5-529 | `VPERMQ` | Pending |  |
+| 5-511 | `VPERMILPD` | Reviewed | [Permutation controls and source widths](review-vperm.md) |
+| 5-517 | `VPERMILPS` | Reviewed | [Permutation controls and source widths](review-vperm.md) |
+| 5-522 | `VPERMPD` | Reviewed | [Permutation controls and source widths](review-vperm.md) |
+| 5-526 | `VPERMPS` | Reviewed | [Permutation controls and source widths](review-vperm.md) |
+| 5-529 | `VPERMQ` | Reviewed | [Permutation controls and source widths](review-vperm.md) |
 | 5-533 | `VPERMT2B` | Reviewed | [Two-table permutations](review-vpermi2.md#two-table-permutations) |
 | 5-535 | `VPERMT2W/D/Q/PS/PD` | Reviewed | [Two-table permutations](review-vpermi2.md#two-table-permutations) |
 | 5-541 | `VPEXPANDB/VPEXPANDW` | Reviewed | [Integer expansion](review-vpermi2.md#integer-expansion) |
 | 5-544 | `VPEXPANDD` | Reviewed | [Integer expansion](review-vpermi2.md#integer-expansion) |
 | 5-546 | `VPEXPANDQ` | Reviewed | [Integer expansion](review-vpermi2.md#integer-expansion) |
-| 5-548 | `VPGATHERDD/VPGATHERDQ` | Pending |  |
-| 5-551 | `VPGATHERDD/VPGATHERQD` | Pending |  |
-| 5-555 | `VPGATHERDQ/VPGATHERQQ` | Pending |  |
-| 5-559 | `VPGATHERQD/VPGATHERQQ` | Pending |  |
-| 5-562 | `VPLZCNTD/Q` | Pending |  |
-| 5-565 | `VPMADD52HUQ` | Pending |  |
-| 5-568 | `VPMADD52LUQ` | Pending |  |
-| 5-571 | `VPMASKMOV` | Pending |  |
-| 5-574 | `VPMOVB2M/VPMOVW2M/VPMOVD2M/VPMOVQ2M` | Pending |  |
-| 5-577 | `VPMOVDB/VPMOVSDB/VPMOVUSDB` | Pending |  |
-| 5-581 | `VPMOVDW/VPMOVSDW/VPMOVUSDW` | Pending |  |
-| 5-585 | `VPMOVM2B/VPMOVM2W/VPMOVM2D/VPMOVM2Q` | Pending |  |
-| 5-588 | `VPMOVQB/VPMOVSQB/VPMOVUSQB` | Pending |  |
-| 5-592 | `VPMOVQD/VPMOVSQD/VPMOVUSQD` | Pending |  |
-| 5-596 | `VPMOVQW/VPMOVSQW/VPMOVUSQW` | Pending |  |
-| 5-600 | `VPMOVWB/VPMOVSWB/VPMOVUSWB` | Pending |  |
-| 5-604 | `VPMULTISHIFTQB` | Pending |  |
-| 5-606 | `VPOPCNT` | Pending |  |
-| 5-610 | `VPROLD/VPROLVD/VPROLQ/VPROLVQ` | Pending |  |
-| 5-614 | `VPRORD/VPRORVD/VPRORQ/VPRORVQ` | Pending |  |
+| 5-548 | `VPGATHERDD/VPGATHERDQ` | Partial | [Gather results and VEX mask differences](review-gather.md#fault-results-and-remaining-differences) |
+| 5-551 | `VPGATHERDD/VPGATHERQD` | Partial | [Gather results and VEX mask differences](review-gather.md#fault-results-and-remaining-differences) |
+| 5-555 | `VPGATHERDQ/VPGATHERQQ` | Partial | [Gather results and VEX mask differences](review-gather.md#fault-results-and-remaining-differences) |
+| 5-559 | `VPGATHERQD/VPGATHERQQ` | Partial | [Gather results and VEX mask differences](review-gather.md#fault-results-and-remaining-differences) |
+| 5-562 | `VPLZCNTD/Q` | Reviewed | [Leading zeros, IFMA and masked transfers](review-vplzcnt.md) |
+| 5-565 | `VPMADD52HUQ` | Reviewed | [Leading zeros, IFMA and masked transfers](review-vplzcnt.md) |
+| 5-568 | `VPMADD52LUQ` | Reviewed | [Leading zeros, IFMA and masked transfers](review-vplzcnt.md) |
+| 5-571 | `VPMASKMOV` | Reviewed | [Leading zeros, IFMA and masked transfers](review-vplzcnt.md) |
+| 5-574 | `VPMOVB2M/VPMOVW2M/VPMOVD2M/VPMOVQ2M` | Reviewed | [Vector and mask transfers](review-vpmov.md#mask-transfers) |
+| 5-577 | `VPMOVDB/VPMOVSDB/VPMOVUSDB` | Reviewed | [Narrowing writes](review-vpmov.md#narrowing) |
+| 5-581 | `VPMOVDW/VPMOVSDW/VPMOVUSDW` | Reviewed | [Narrowing writes](review-vpmov.md#narrowing) |
+| 5-585 | `VPMOVM2B/VPMOVM2W/VPMOVM2D/VPMOVM2Q` | Reviewed | [Vector and mask transfers](review-vpmov.md#mask-transfers) |
+| 5-588 | `VPMOVQB/VPMOVSQB/VPMOVUSQB` | Reviewed | [Narrowing writes](review-vpmov.md#narrowing) |
+| 5-592 | `VPMOVQD/VPMOVSQD/VPMOVUSQD` | Reviewed | [Narrowing writes](review-vpmov.md#narrowing) |
+| 5-596 | `VPMOVQW/VPMOVSQW/VPMOVUSQW` | Reviewed | [Narrowing writes](review-vpmov.md#narrowing) |
+| 5-600 | `VPMOVWB/VPMOVSWB/VPMOVUSWB` | Reviewed | [Narrowing writes](review-vpmov.md#narrowing) |
+| 5-604 | `VPMULTISHIFTQB` | Reviewed | [Bit counts, rotations and double shifts](review-vprol.md) |
+| 5-606 | `VPOPCNT` | Reviewed | [Bit counts, rotations and double shifts](review-vprol.md) |
+| 5-610 | `VPROLD/VPROLVD/VPROLQ/VPROLVQ` | Reviewed | [Bit counts, rotations and double shifts](review-vprol.md) |
+| 5-614 | `VPRORD/VPRORVD/VPRORQ/VPRORVQ` | Reviewed | [Bit counts, rotations and double shifts](review-vprol.md) |
 | 5-618 | `VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ` | Pending |  |
-| 5-622 | `VPSHLD` | Pending |  |
-| 5-625 | `VPSHLDV` | Pending |  |
-| 5-628 | `VPSHRD` | Pending |  |
-| 5-631 | `VPSHRDV` | Pending |  |
+| 5-622 | `VPSHLD` | Reviewed | [Bit counts, rotations and double shifts](review-vprol.md) |
+| 5-625 | `VPSHLDV` | Reviewed | [Bit counts, rotations and double shifts](review-vprol.md) |
+| 5-628 | `VPSHRD` | Reviewed | [Bit counts, rotations and double shifts](review-vprol.md) |
+| 5-631 | `VPSHRDV` | Reviewed | [Bit counts, rotations and double shifts](review-vprol.md) |
 | 5-634 | `VPSHUFBITQMB` | Pending |  |
 | 5-636 | `VPSLLVW/VPSLLVD/VPSLLVQ` | Pending |  |
 | 5-641 | `VPSRAVW/VPSRAVD/VPSRAVQ` | Pending |  |
