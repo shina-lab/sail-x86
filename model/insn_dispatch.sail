@@ -623,22 +623,27 @@ function dispatch_opcode_2byte(opcode, pfx) = {
         __tlb_flush();
         vmx_succeed()
       } else if op3 == 130 & get_mandatory_prefix(pfx) == MP_66 then {
-        // 66 0F 38 82: INVPCID r64, m128 — Invalidate TLB by PCID.  The
-        // register form is undefined, a decode-time #UD ahead of the
-        // privilege check (SDM Vol.3A §7.9).
+        // 66 0F 38 82: INVPCID r32/r64, m128 (SDM Vol.2A
+        // pp.3-487–489, APM Vol.3 pp.401–402). Both decode checks
+        // precede the privilege check.
+        if ~(has_invpcid) then raise_UD();
         let (reg, src) = fetch_modrm(pfx);
         let m : MemRef = match src { RM_mem(m) => m, RM_reg(_) => raise_UD() };
         if cur_cpl != 0 then raise_GP0();
-        let desc : xmmword = read_mem(m);
-        let inv_type : qword = v(reg);
+        // The type is 32 bits outside 64-bit mode even with CS.D=0.
+        // Both hosts reject an invalid type before fetching the descriptor.
+        let inv_type : qword = if cur_mode == LongMode then v(64, reg)
+                               else zero_extend(v(32, reg));
         if unsigned(inv_type) > 3 then raise_GP0();
+        let desc : xmmword = read_mem(m);
         let reserved : bits(52) = desc[63..12];
         let pcid : bits(12) = desc[11..0];
-        // The bits of the linear address that are all equal when it is
-        // canonical: 63:47, or 63:56 with 5-level paging (CR4.LA57), as in
-        // seg_linear.
+        // The address stored in the descriptor must be CPU canonical
+        // for type 0 (SDM Vol.3A §4.5.4). Five-level paging support
+        // suffices for 57 bits even while CR4.LA57 is clear. The load
+        // of the descriptor itself uses ordinary paging canonicality.
         let top17 : bits(17) =
-          if CR4[12] == 0b1 then sign_extend(desc[127..120]) else desc[127..111];
+          if has_la57 then sign_extend(desc[127..120]) else desc[127..111];
         // SDM INVPCID, 64-bit mode #GP(0): bits 63:12 of the descriptor
         // are not all zero (any type); CR4.PCIDE = 0, type 0 or 1, and a
         // nonzero PCID; type 0 and a non-canonical linear address.

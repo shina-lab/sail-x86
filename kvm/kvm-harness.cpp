@@ -1267,6 +1267,7 @@ static void set_model_profile(x86::Model &m) {
   m.zhas_ptwrite = host_has(PT) && host_has(PTWRITE);
   m.zhas_sse4a = host_has(SSE4A);
   m.zhas_misalignsse = host_has(MISALIGNSSE);
+  m.zhas_invpcid = host_has(INVPCID);
   m.zhas_smap = host_has(SMAP);
   set_avx512_features(m);
   // The x87 pointer rules (model/regs.sail); the fields of an x87 image

@@ -146,6 +146,7 @@ function cpuid(leaf, subleaf) = {
         if has_bmi1       then ebx = ebx | 0x00000008;  // bit 3
         ebx[5] = XCR0_SUPPORTED[2];                    // AVX2
         if has_bmi2       then ebx = ebx | 0x00000100;  // bit 8
+        if has_invpcid    then ebx = ebx | 0x00000400;  // bit 10
         // AVX-512 (SDM Vol.1 Tables 21-19 to 21-22): each extension its
         // own bit, from its own feature register (regs.sail).
         if has_avx512f    then ebx = ebx | 0x00010000;  // bit 16 (AVX512F)

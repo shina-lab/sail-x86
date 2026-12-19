@@ -868,6 +868,7 @@ register has_clwb      : bool  // CPUID.07H:EBX[24] — CLWB (66 0F AE /6)
 register has_cldemote  : bool  // CPUID.07H:ECX[25] — CLDEMOTE (0F 1C /0; a NOP either way)
 register has_serialize : bool  // CPUID.07H:EDX[14] — SERIALIZE (0F 01 E8)
 register has_waitpkg   : bool  // CPUID.07H:ECX[5] — TPAUSE, UMONITOR, UMWAIT and IA32_UMWAIT_CONTROL
+register has_invpcid   : bool  // CPUID.07H:EBX[10] — INVPCID
 // SMAP (CPUID.07H:EBX[20]): CLAC and STAC are #UD without it (SDM Vol.2A
 // CLAC, Vol.2B STAC; APM Vol.3 CLAC, STAC).  The model has the
 // instructions but not CR4.SMAP's access checks, so no profile sets it;
@@ -1082,6 +1083,7 @@ function enable_features_v1() = {
   has_clwb = false;
   has_cldemote = false;
   has_serialize = false;
+  has_invpcid = false;
   has_smap = false;
   has_ptwrite = false;
   has_sse4a = false;
@@ -1182,6 +1184,7 @@ function enable_features_all() = {
   enable_features_v4();
   XCR0_SUPPORTED = XCR0_SUPPORTED | 0x0000000000060000;  // + TILECFG + TILEDATA
   XCR0 = XCR0 | 0x0000000000060000;
+  has_invpcid = true;
   has_avx512er = true;
   has_avx512pf = true;
   // After the PKRU component (9, 2688, 8 bytes), each 64-byte aligned in

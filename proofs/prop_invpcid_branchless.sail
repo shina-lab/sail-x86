@@ -8,7 +8,7 @@ $include "../model/prelude.sail"
 // inv_type is 0..3 (the >3 case is handled before this code).
 // We use bits(2) to represent the type.
 // reserved = desc[63..12], pcid = desc[11..0], top17 = lin_addr[63..47],
-// or lin_addr[63..56] sign-extended with CR4.LA57, where lin_addr =
+// or lin_addr[63..56] sign-extended with LA57 support, where lin_addr =
 // desc[127..64]; pcide = CR4.PCIDE.
 
 $property
@@ -43,8 +43,8 @@ function prop_invpcid_fault(inv_type : bits(2), reserved : bits(52), pcid : bits
 }
 
 // top17 as insn_dispatch.sail extracts it is all zeros or all ones exactly
-// when lin_addr is canonical: bits 63:N repeat bit N-1, with N = 48, or 57
-// under 5-level paging (SDM Vol.1 §3.3.7.1, Vol.3A §4.5).
+// when lin_addr is CPU canonical. Bits 63:N repeat bit N-1, with N = 48, or 57
+// on a CPU supporting five-level paging (SDM Vol.3A §4.5.4).
 $property
 function prop_invpcid_top17_canonical(lin_addr : bits(64), la57 : bit) -> bool = {
   let top17 : bits(17) =
