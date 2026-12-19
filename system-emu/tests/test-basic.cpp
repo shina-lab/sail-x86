@@ -1236,6 +1236,58 @@ TEST(serialize_feature_and_prefixes) {
   model.model_fini();
 }
 
+// VEX.128 VPCLMULQDQ checks a different CPUID bit from VEX.256
+// and EVEX. The 128- and 256-bit EVEX forms also require AVX512VL.
+TEST(packed_integer_extensions) {
+  x86::Model m;
+  init_model(m);
+  m.zCR4 |= 1U << 18;
+  m.zXCR0 = 0xe7;
+  const u8 cpuid[] = {0x0f,0xa2};
+  struct Form {
+    bool &flag;
+    u32 leaf, reg, bit;
+    std::initializer_list<u8> code;
+  };
+  const Form forms[] = {
+    {m.zhas_ssse3, 1,1,9, {0x0f,0x3a,0x0f,0xc2,8}},
+    {m.zhas_ssse3, 1,1,9, {0x66,0x0f,0x3a,0x0f,0xc2,16}},
+    {m.zhas_sse4_1, 1,1,19, {0x66,0x0f,0x38,0x10,0xca}},
+    {m.zhas_sse4_1, 1,1,19, {0x66,0x0f,0x3a,0x0e,0xc2,0x81}},
+    {m.zhas_pclmulqdq, 1,1,1, {0x66,0x0f,0x3a,0x44,0xc2,0}},
+    {m.zhas_pclmulqdq, 1,1,1, {0xc4,0xe3,0x71,0x44,0xc2,0}},
+    {m.zhas_vpclmulqdq, 7,1,10, {0xc4,0xe3,0x75,0x44,0xc2,0}},
+    {m.zhas_vpclmulqdq, 7,1,10, {0x62,0xf3,0x75,0x48,0x44,0xc2,0}},
+    {m.zhas_avx512f, 7,3,16, {0x62,0xf1,0x75,0x48,0xdb,0xc2}},
+    {m.zhas_avx512f, 7,3,16, {0x62,0xf3,0x75,0x48,0x44,0xc2,0}},
+    {m.zhas_avx512bw, 7,3,30, {0x62,0xf1,0x75,0x48,0xe3,0xc2}},
+    {m.zhas_avx512bw, 7,3,30, {0x62,0xf3,0x75,0x48,0x0f,0xc2,16}},
+    {m.zhas_avx512vl, 7,3,31, {0x62,0xf1,0xf5,0x08,0xdf,0xc2}},
+    {m.zhas_avx512vl, 7,3,31, {0x62,0xf3,0x75,0x28,0x44,0xc2,0}},
+  };
+  for (const auto &f : forms) {
+    for (bool on : {false, true}) {
+      f.flag = on;
+      m.zGPR.data[0] = f.leaf;
+      m.zGPR.data[1] = 0;
+      ASSERT_EQ(run_code(m, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+      ASSERT_EQ((m.zGPR.data[f.reg] >> f.bit) & 1, on);
+      ASSERT_EQ(run_code(m, 0x100000, f.code.begin(), f.code.size(), 1),
+                on ? RUN_OK : RUN_FAULTED);
+      if (!on) ASSERT_EQ(m.zfault_vector, 6);
+    }
+  }
+  // All profiles leave PBNDKB unavailable including at CPL 0.
+  m.zGPR.data[0] = 7;
+  m.zGPR.data[1] = 1;
+  ASSERT_EQ(run_code(m, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+  ASSERT_EQ(m.zGPR.data[3] & 2, 0UL);
+  const u8 pbndkb[] = {0x0f,0x01,0xc7};
+  ASSERT_EQ(run_code(m, 0x100000, pbndkb, sizeof(pbndkb), 1), RUN_FAULTED);
+  ASSERT_EQ(m.zfault_vector, 6);
+  m.model_fini();
+}
+
 // AVX and AVX2 enumerate CPU capabilities. Changing the OS state
 // affects OSXSAVE and the XSAVE area size, even when AVX cannot run.
 TEST(cpuid_avx_state) {
@@ -4688,6 +4740,7 @@ int main() {
   run_test_wrmsr_rdmsr_efer();
   run_test_swapgs();
   run_test_cli_sti();
+  run_test_packed_integer_extensions();
   run_test_cpuid_avx_state();
   run_test_cpuid_syscall_mode();
   run_test_cpuid_fsgsbase();
