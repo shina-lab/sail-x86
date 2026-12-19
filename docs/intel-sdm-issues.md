@@ -8712,6 +8712,22 @@ The F6 forms require MSR_IMM and the F8 forms require USER_MSR.
 Their #UD results do not distinguish a reserved map from a disabled
 instruction.
 
+<a name="sdm-833"></a>
+
+## Clarify which side of VEX carries an invalid REX prefix
+
+[Vol. 2A §2.3.4](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=43)
+uses “proceeding VEX” for REX. Please use “preceding VEX” to
+match the ordering in §§2.3.2–3,
+[Table 2-29](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=65)
+and [Table 2-31](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=66).
+Bytes following VEX are part of the opcode or operands.
+
+[Both guests](review-wrmsr.md#wrmsrns) executed the BMI2
+instruction `C4 E2 71 F7 C2` in 64-bit mode. Placing 48h
+immediately before C4 caused #UD. Inserting 67h between 48h
+and C4 allowed the instruction to execute again.
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the
