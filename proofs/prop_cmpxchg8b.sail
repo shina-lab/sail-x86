@@ -1,53 +1,71 @@
-// Equivalence proof: CMPXCHG8B/16B partial branchless conversion
-//
-// The memory write must stay conditional (side effect).
-// But ZF computation and register writes can be branchless:
-//
-// Old: if RAX==mem_lo & RDX==mem_hi then { ZF=1; write_mem } else { ZF=0; RAX=mem_lo; RDX=mem_hi }
-// New: let eq = is_eq(RAX,mem_lo) & is_eq(RDX,mem_hi);
-//      ZF = eq;
-//      if eq == 0b1 then write_mem;  // memory write stays conditional
-//      RAX = blend(mem_lo, old_RAX, eq);
-//      RDX = blend(mem_hi, old_RDX, eq);
+// CMPXCHG8B and CMPXCHG16B always write the memory operand
+// (SDM Vol. 2A pp. 3-196–197). Check the value written, ZF, and both
+// full accumulator registers. KVM checks the faulting access itself.
+// Run with sail --smt --smt-auto --smt-auto-solver z3.
 
 $include "../model/prelude.sail"
 
-val or_reduce : forall 'n, 0 < 'n & 'n <= 64. bits('n) -> bits(1)
-function or_reduce(v) = {
-  let x1 : bits(64) = zero_extend(v);
-  let x2 = x1 | (x1 >> 1);
-  let x3 = x2 | (x2 >> 2);
-  let x4 = x3 | (x3 >> 4);
-  let x5 = x4 | (x4 >> 8);
-  let x6 = x5 | (x5 >> 16);
-  let x7 = x6 | (x6 >> 32);
-  x7[0]
+// Mirror is_eq's XOR and or_reduce from model/branchless.sail.
+val is_eq : (bits(64), bits(64)) -> bit
+function is_eq(a, b) = {
+  let diff : bits(64) = a ^ b;
+  let x : bits(512) = zero_extend(diff);
+  let x = x | (x >> 1);
+  let x = x | (x >> 2);
+  let x = x | (x >> 4);
+  let x = x | (x >> 8);
+  let x = x | (x >> 16);
+  let x = x | (x >> 32);
+  let x = x | (x >> 64);
+  let x = x | (x >> 128);
+  let x = x | (x >> 256);
+  ~(x[0])
 }
 
-val is_zero : forall 'n, 0 < 'n & 'n <= 64. bits('n) -> bit
-function is_zero(v) = (~(or_reduce(v)))[0]
-
-val is_eq : forall 'n, 0 < 'n & 'n <= 64. (bits('n), bits('n)) -> bit
-function is_eq(a, b) = is_zero(a ^ b)
-
-val blend : forall 'n, 0 < 'n. (bits('n), bits('n), bit) -> bits('n)
+val blend : (bits(64), bits(64), bit) -> bits(64)
 function blend(a, b, sel) = {
-  let m : bits('n) = sign_extend(sel);
+  let m : bits(64) = sign_extend(sel);
   (a & ~(m)) | (b & m)
 }
 
-// Prove: is_eq(a,b) & is_eq(c,d) matches a==b & c==d
-$property
-function prop_eq_and(a : bits(32), b : bits(32), c : bits(32), d : bits(32)) -> bool = {
-  let orig : bool = a == b & c == d;
-  let branchless : bit = is_eq(a, b) & is_eq(c, d);
-  bool_to_bit(orig) == branchless
+val blend128 : (bits(128), bits(128), bit) -> bits(128)
+function blend128(a, b, sel) = {
+  let m : bits(128) = sign_extend(sel);
+  (a & ~(m)) | (b & m)
 }
 
-// Prove: register blend is correct
+// An arbitrary high dword covers zero-extension in 64-bit mode
+// and the undefined upper half in other modes.
 $property
-function prop_cmpxchg8b_reg(mem_lo : bits(32), old_rax : bits(32), eq : bit) -> bool = {
-  let orig : bits(32) = if eq == 0b1 then old_rax else mem_lo;
-  let branchless : bits(32) = blend(mem_lo, old_rax, eq);
-  orig == branchless
+function prop_cmpxchg8b(mem : bits(64), rax : bits(64), rdx : bits(64),
+                        ebx : bits(32), ecx : bits(32),
+                        rax_hi : bits(32), rdx_hi : bits(32)) -> bool = {
+  let lo = mem[31..0];
+  let hi = mem[63..32];
+  let eq = is_eq(zero_extend(rax[31..0]), zero_extend(lo)) &
+           is_eq(zero_extend(rdx[31..0]), zero_extend(hi));
+  let store = blend(mem, ecx @ ebx, eq);
+  let after_ax = blend(rax_hi @ lo, rax, eq);
+  let after_dx = blend(rdx_hi @ hi, rdx, eq);
+  let expected = if (rdx[31..0] @ rax[31..0]) == mem then
+    0b1 @ ecx @ ebx @ rdx @ rax
+  else
+    0b0 @ mem @ rdx_hi @ hi @ rax_hi @ lo;
+  (eq @ store @ after_dx @ after_ax) == expected
+}
+
+$property
+function prop_cmpxchg16b(mem : bits(128), rax : bits(64), rdx : bits(64),
+                         rbx : bits(64), rcx : bits(64)) -> bool = {
+  let lo = mem[63..0];
+  let hi = mem[127..64];
+  let eq = is_eq(rax, lo) & is_eq(rdx, hi);
+  let store = blend128(mem, rcx @ rbx, eq);
+  let after_ax = blend(lo, rax, eq);
+  let after_dx = blend(hi, rdx, eq);
+  let expected = if (rdx @ rax) == mem then
+    0b1 @ rcx @ rbx @ rdx @ rax
+  else
+    0b0 @ mem @ mem;
+  (eq @ store @ after_dx @ after_ax) == expected
 }
