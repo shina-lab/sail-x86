@@ -1091,10 +1091,10 @@ These are tricky behaviors a formal spec MUST get right.
 - [x] 3-operand: dst = src × imm (truncated, same OF/CF rule) — verified
 
 ### 9.7 BSF/BSR vs TZCNT/LZCNT
-- [x] BSF/BSR: ZF=1 if source is 0, destination UNDEFINED — verified + KVM tests
+- [x] BSF/BSR set ZF and preserve the destination on zero. See the [upper-bit qualification](review-scan.md).
 - [x] TZCNT/LZCNT: CF=1 if source is 0, result = operand bit size — verified + KVM tests
-- [x] On CPUs without BMI, TZCNT executes as BSF (F3 prefix ignored) — N/A (we always have BMI)
-- [x] LZCNT without ABM: executes as BSR — N/A (we always have ABM)
+- [x] TZCNT falls back to BSF without BMI1. The 16-bit system test checks both feature settings.
+- [x] LZCNT falls back to BSR without ABM. The 16-bit system test checks both feature settings.
 
 ### 9.8 CPUID
 - [x] Leaf 0: max basic leaf, vendor string — delegated to __cpuid external
