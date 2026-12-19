@@ -812,6 +812,62 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
       add_md("movdir64b register form → #UD", {0x66, 0x0F, 0x38, 0xF8, 0xC7}, {}, 6);
     }
 
+    // Address size selects both the source address and the register
+    // holding the ES offset. The destination GPR itself is read-only.
+    for (bool compat : {false, true}) {
+      for (u8 prefix : {0xF2, 0xF3}) {
+        const bool supervisor = prefix == 0xF3;
+        const bool present = host_has(feature::ENQCMD);
+        const int retry = supervisor ? -1 : 13;  // IA32_PASID.Valid = 0
+        auto check = [&](const char *label, std::vector<u8> code, ArchState input, int fault) {
+          TestCase tc;
+          tc.name = std::format("{} mode{} {}", supervisor ? "enqcmds" : "enqcmd",
+                                compat ? 32 : 64, label);
+          tc.category = "ENQCMD forms";
+          tc.code = std::move(code);
+          tc.compat_mode = compat;
+          tc.enable_paging = true;
+          tc.expected_vector = present ? fault : 6;
+          tc.expect_fault = tc.expected_vector >= 0;
+          tc.initial = input;
+          tc.initial.rflags |= FL_DF;
+          tc.init_data.resize(256);
+          tc.init_data[63] = 0xCD;
+          tc.init_data[128] = 0xAB;  // sentinel at the destination
+          tests.push_back(std::move(tc));
+        };
+        constexpr u64 dst = DATA_ADDR + 128;
+        const std::vector<u8> enq = {prefix, 0x0F, 0x38, 0xF8, 0x07};
+        check("unaligned source", enq, {.rax = dst, .rdi = DATA_ADDR + 1}, retry);
+        check("last 64 bytes", enq, {.rax = dst, .rdi = GUEST_MEM_SIZE - 64}, retry);
+        check("last byte unmapped", enq, {.rax = dst, .rdi = GUEST_MEM_SIZE - 63},
+              supervisor ? 14 : 13);
+        check("LOCK", {0xF0, prefix, 0x0F, 0x38, 0xF8, 0x07}, {.rdi = GUEST_MEM_SIZE}, 6);
+        if (!compat) {
+          constexpr u64 garbage = 0xFFFF000000000000;
+          check("a32", {0x67, prefix, 0x0F, 0x38, 0xF8, 0x07},
+                {.rax = garbage | dst, .rdi = garbage | DATA_ADDR}, retry);
+          continue;
+        }
+        // The harness leaves 0-FFFFh unmapped. Install a writable segment
+        // for a16, with DS.base = ES.base = DATA_ADDR + 1. ES:007Fh is
+        // aligned even though the offset isn't. Invert that for ES:0080h.
+        constexpr u64 base = DATA_ADDR + 1;
+        ArchState s = {.rax = 0xFFFF007F, .rbx = GDT_ADDR + 0x38,
+                       .rcx = ((base & 0xFFFF) << 16) | 0xFFFF, .rdx = 0x409300 | (base >> 16),
+                       .rdi = 0xFFFF0000, .rbp = 0x38};
+        const std::vector<u8> a16 = {
+            0x89, 0x0B, 0x89, 0x53, 4,  // mov [ebx],ecx; mov [ebx+4],edx
+            0x8E, 0xDD, 0x8E, 0xC5,     // mov ds,bp; mov es,bp
+            0x67, prefix, 0x0F, 0x38, 0xF8, 0x05};
+        check("a16 aligned linear address", a16, s, retry);
+        s.rax++;
+        check("a16 misaligned linear address", a16, s, 13);
+        check("a16 unmapped source", {0x67, prefix, 0x0F, 0x38, 0xF8, 0x05},
+              {.rax = dst, .rdi = DATA_ADDR}, supervisor ? 14 : 13);
+      }
+    }
+
     // ENQCMD (F2 0F 38 F8) and ENQCMDS (F3 0F 38 F8): only where the guest
     // has them (CPUID leaf 7, ECX bit 29).  The cases run at CPL 0, where
     // ENQCMDS completes: its destination is memory, so the enqueue store

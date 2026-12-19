@@ -1753,6 +1753,51 @@ static void init_model_16(x86::Model &model, u64 ram_size = 4 * 1024 * 1024) {
   model.zKERNEL_GS_BASE = 0;
 }
 
+// KVM does not expose a writable IA32_PASID. Test a valid PASID here
+// for each address size and compare the entire destination on retry.
+TEST(enqueue_to_memory) {
+  const struct { int bits, cpl; } modes[] = {{16, 0}, {32, 0}, {32, 3}, {64, 0}};
+  for (auto [bits, cpl] : modes) {
+    for (bool supervisor : {false, true}) {
+      for (u32 low : {0u, 1u, 0x800FFFFFu, 0x00100000u, 0x40000000u}) {
+        x86::Model model;
+        if (bits == 16) init_model_16(model);
+        else if (bits == 32) {
+          init_model_32(model);
+          model.zcur_cpl = cpl;
+          model.phys_mem.write32(model.zCR3, 0x87);  // user-accessible page
+          for (int i = 0; i < 6; i++) {
+            model.zSegCache.data[i].zseg_type = i == x86::SEG_CS ? 0xB : 3;
+            model.zSegCache.data[i].zseg_dpl = cpl;
+          }
+        } else init_model(model);
+        model.zhas_enqcmd = true;
+        model.zIA32_PASID = 0x80012345;
+        model.zGPR.data[0] = bits == 16 ? 0xABCD6080 : 0x6080;
+        model.zGPR.data[7] = bits == 16 ? 0xABCD6001 : 0x6001;
+        model.zwrite_rflags(0xC97);  // DF, all arithmetic flags except ZF
+        model.phys_mem.write32(0x6001, low);
+        for (int i = 0; i < 64; i++)
+          model.phys_mem.write8(0x6080 + i, 0x80 + i);
+        const u8 code[] = {u8(supervisor ? 0xF3 : 0xF2), 0x0F, 0x38, 0xF8,
+                           u8(bits == 16 ? 5 : 7)};
+        bool invalid = supervisor ? cpl != 0 || (low & 0x7FF00000) != 0 : low != 0;
+        ASSERT_EQ(run_code(model, 0x5000, code, sizeof(code), 1),
+                  invalid ? RUN_FAULTED : RUN_OK);
+        if (invalid) ASSERT_EQ(model.zfault_vector, 13);
+        ASSERT_EQ(model.zRIP, invalid ? 0x5000UL : 0x5005UL);
+        // The fault image has RF set. A retry sets ZF and preserves DF.
+        ASSERT_EQ(model.zread_rflags(UNIT), invalid ? 0x10C97UL : 0x442UL);
+        ASSERT_EQ(model.zGPR.data[0], bits == 16 ? 0xABCD6080UL : 0x6080UL);
+        ASSERT_EQ(model.zIA32_PASID, 0x80012345UL);
+        for (int i = 0; i < 64; i++)
+          ASSERT_EQ(model.phys_mem.read8(0x6080 + i), 0x80 + i);
+        model.model_fini();
+      }
+    }
+  }
+}
+
 TEST(f2_string_repetition) {
   // SDM Vol.2A 2.1.1: F2 and F3 repeat string and I/O instructions.
   // Only CMPS/SCAS condition repetition on ZF (Vol.1 7.3.9.2).
@@ -4244,6 +4289,7 @@ int main() {
   run_test_movdiri_64();
   run_test_movdir64b();
   run_test_movdir64b_unaligned_faults();
+  run_test_enqueue_to_memory();
 
   printf("\n32-bit protected mode tests:\n");
   run_test_lgdt_sgdt_32bit();
