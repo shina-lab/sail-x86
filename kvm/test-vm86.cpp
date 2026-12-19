@@ -707,6 +707,54 @@ static void add_legacy_size_tests(std::vector<Test> &ts, bool model_only) {
   }
 }
 
+// With CS.D=0 check all three count encodings, both sides of the
+// five-bit count wrap, and both incoming values of CF (the two fills).
+static void add_rotate_tests(std::vector<Test> &ts, bool model_only) {
+  constexpr const char *ops[] = {"rol", "ror", "rcl", "rcr"};
+  for (bool vm86 : {false, true}) {
+    auto add = [&](std::string name, Bytes code, unsigned vector = 3) {
+      Test t{(vm86 ? "vm86 " : "protected16 ") + name, std::move(code)};
+      if (!vm86) {
+        t.flags &= ~VM_FLAG;
+        t.vm86_frame = false;
+      }
+      t.vector = vector;
+      t.patches.push_back({VM_STACK + 0xfffc, {0x81,0x7f,0x66,0x95}});
+      ts.push_back(std::move(t));
+    };
+    for (u8 digit = 0; digit < 4; digit++) {
+      u8 disp = (digit << 3) | 6;
+      for (int bits : {8, 16, 32}) for (bool mem : {false, true})
+      for (u8 op : {0xd0, 0xd2, 0xc0}) for (u8 count : {32, 33}) {
+        if (op == 0xd0 && count == 32) continue;
+        Bytes code = {0x66,0xb8,0xf3,0x98,0xcc,0x52, 0xb1,u8(op == 0xd2 ? count : count ^ 1)};
+        if (mem) code.push_back(0x36); // SS
+        if (bits == 32) code.push_back(0x66);
+        code.push_back(op + (bits != 8));
+        code.push_back(mem ? disp : 0xc0 | (digit << 3));
+        if (mem) code.insert(code.end(), {0xfc,0xff});
+        if (op == 0xc0) code.push_back(count);
+        add(std::format("{} {} {} op={:x} count={}", ops[digit], bits,
+                        mem ? "mem" : "reg", op, op == 0xd0 ? 1 : count), std::move(code));
+      }
+      // A masked zero still requires a writable destination.
+      std::string name = ops[digit];
+      add(name + " crosses SS", {0x36,0xc1,disp,0xff,0xff,32}, 12);
+      add(name + " LOCK before SS", {0xf0,0x36,0xd1,disp,0xff,0xff}, 6);
+      if (!vm86) add(name + " read-only CS", {0x2e,0xc1,disp,0,4,32}, 13);
+    }
+
+    if (model_only || (leaf(7).ebx & bit_BMI2)) for (u8 p : {0x7b, 0xfb}) {
+      std::string name = std::format("rorx W{}", p >> 7);
+      // VEX.W is ignored outside 64-bit mode. Protected mode reads
+      // exactly four bytes even with CS.D=0. VM86 rejects VEX.
+      add(name + " reg", {0x66,0xb9,1,2,3,4, 0xc4,0xe3,p,0xf0,0xc1,33}, vm86 ? 6 : 3);
+      add(name + " at SS limit", {0x36,0xc4,0xe3,p,0xf0,6,0xfc,0xff,31}, vm86 ? 6 : 3);
+      add(name + " crosses SS", {0x36,0xc4,0xe3,p,0xf0,6,0xfd,0xff,32}, vm86 ? 6 : 12);
+    }
+  }
+}
+
 // Exercise all bit-test forms with CS.D clear. The register index -1
 // wraps a base of zero to the last whole unit of SS. F8h as an immediate
 // stays in the first unit, selecting bit 8 or 24.
@@ -1554,6 +1602,7 @@ static std::vector<Test> tests(bool model_only) {
 
   ts.push_back({"VIF/VIP survive monitor entry", {0x90}});
   ts.back().flags |= VIF_FLAG | VIP_FLAG;
+  add_rotate_tests(ts, model_only);
   add_bit_string_tests(ts);
   ts.push_back({"16-bit arithmetic", {0xb8,0xff,0x7f, 0x05,0x01,0x00}});
   ts.push_back({"32-bit arithmetic", {0x66,0xb8,0xff,0xff,0xff,0x7f, 0x66,0x40}});

@@ -224,6 +224,109 @@ static void add_double_shift_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// Vol. 2B, pp. 4-533–537. The exhaustive CL and imm8 sweep above
+// runs in 64-bit mode. Cover all three count sources in compatibility
+// mode and check memory access even when the masked count is zero.
+static void add_rotate_tests(std::vector<TestCase> &tests) {
+  constexpr const char *ops[] = {"rol", "ror", "rcl", "rcr"};
+  constexpr u64 src = 0x81234567654321F3;
+  constexpr u64 noncanonical = 1ULL << 60;
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState s,
+                   int fault = -1, u64 flags = FL_ALL) {
+      tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name),
+                       .category = "Rotate addressing", .code = std::move(code),
+                       .initial = s, .flags_mask = flags,
+                       .init_data = {0x81,0x7f,0xfe,0xcc,0x38,0x21,0x56,0x87,0xef},
+                       .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    // Relative to the address following the immediate byte.
+    auto relative = [&](std::vector<u8> code) {
+      u32 disp = DATA_ADDR - (CODE_ADDR + code.size() + 5);
+      for (int i = 0; i < 4; i++) code.push_back(disp >> (8 * i));
+      code.push_back(1);
+      return code;
+    };
+    for (u8 digit = 0; digit < 4; ++digit) {
+      std::string name = ops[digit];
+      u8 mem = (digit << 3) | 7;
+      for (int bits : {8, 16, 32, 64}) {
+        if (compat && bits == 64) continue;
+        auto encode = [&](u8 op, bool reg, u8 count) {
+          std::vector<u8> code;
+          if (bits == 16) code.push_back(0x66);
+          if (bits == 64) code.push_back(0x48);
+          code.push_back(op + (bits != 8));
+          code.push_back(reg ? 0xc0 | (digit << 3) : mem);
+          if (op == 0xc0) code.push_back(count);
+          return code;
+        };
+        for (u8 op : {0xd0, 0xd2, 0xc0}) {
+          if (compat) for (bool reg : {false, true})
+          for (u8 count : {1, 8, 9, 16, 17, 32, 33, 255}) {
+            if (op == 0xd0 && count != 1) continue;
+            add(std::format("{} {} {} op={:x} count={}", name, bits,
+                            reg ? "reg" : "mem", op, count),
+                encode(op, reg, count),
+                {.rax = src, .rcx = u64(op == 0xd2 ? count : count ^ 1), .rdi = DATA_ADDR},
+                -1, shift_flags_mask(digit, bits, count));
+          }
+          // A crossing access must report a write #PF and preserve
+          // the flags even for a nonzero encoded count.
+          u8 count = op == 0xd0 ? 1 : bits == 64 ? 64 : 32;
+          add(std::format("{} {} op={:x} page fault", name, bits, op),
+              encode(op, false, count),
+              {.rcx = count, .rdi = GUEST_MEM_SIZE - bits / 8 + 1}, 14);
+        }
+      }
+      for (int ds : {0, 0x38})
+        add(std::format("{} zero count ds={:#x}", name, ds),
+            {0x8e,0xd8, 0xc1,mem,32}, {.rax = u64(ds), .rdi = DATA_ADDR}, compat ? 13 : -1);
+      add(name + " LOCK before PF", {0xf0,0xc1,mem,0}, {.rdi = GUEST_MEM_SIZE}, 6);
+      if (!compat) {
+        add(name + " noncanonical DS", {0xc1,mem,0}, {.rdi = noncanonical}, 13);
+        add(name + " noncanonical SS", {0xc1,u8((digit << 3) | 0x45),0,0},
+            {.rbp = noncanonical}, 12);
+        add(name + " RIP relative", relative({0x48,0xc1,u8((digit << 3) | 5)}), {});
+      }
+    }
+
+    // Vol. 2B, p. 4-582. Both W values select a dword in compatibility
+    // mode. RORX masks the immediate and preserves every flag.
+    if (!host_has(feature::BMI2)) continue;
+    for (u8 p : {0x7b, 0xfb}) {
+      std::string name = std::format("rorx W{} ", p >> 7);
+      int bytes = !compat && p == 0xfb ? 8 : 4;
+      for (int n = 0; n < 256; ++n)
+        add(name + std::to_string(n), {0xc4,0xe3,p,0xf0,0xc1,u8(n)},
+            {.rax = ~src, .rcx = src, .rflags = initial_flags() | FL_DF});
+      add(name + "alias", {0xc4,0xe3,p,0xf0,0xc0,63}, {.rax = src});
+      tests.back().cr4_override = guest_cr4() & ~CR4_OSXSAVE;
+      tests.back().xcr0_override = 3;
+      for (u8 count : {0, 1, 31, 32, 33, 63, 64, 255})
+        add(name + "unaligned " + std::to_string(count), {0xc4,0xe3,p,0xf0,7,count},
+            {.rdi = DATA_ADDR + 1});
+      std::vector<u8> mem = {0xc4,0xe3,p,0xf0,7,0};
+      add(name + "ends at page", mem, {.rdi = GUEST_MEM_SIZE - bytes});
+      add(name + "crosses page", mem, {.rdi = GUEST_MEM_SIZE - bytes + 1}, 14);
+      add(name + "L=1", {0xc4,0xe3,u8(p | 4),0xf0,7,1}, {.rdi = GUEST_MEM_SIZE}, 6);
+      add(name + "vvvv", {0xc4,0xe3,u8(p ^ 8),0xf0,7,1}, {.rdi = GUEST_MEM_SIZE}, 6);
+      add(name + "LOCK", {0xf0,0xc4,0xe3,p,0xf0,7,1}, {.rdi = GUEST_MEM_SIZE}, 6);
+      if (!compat) {
+        add(name + "R8,R9", {0xc4,0x43,p,0xf0,0xc1,1}, {.r9 = src});
+        add(name + "RIP relative", relative({0xc4,0xe3,p,0xf0,5}), {});
+        add(name + "noncanonical DS", mem, {.rdi = noncanonical}, 13);
+        add(name + "noncanonical SS", {0xc4,0xe3,p,0xf0,0x45,0,1}, {.rbp = noncanonical}, 12);
+      } else {
+        add(name + "null DS", {0x8e,0xd8,0xc4,0xe3,p,0xf0,7,1}, {.rax = 0, .rdi = DATA_ADDR}, 13);
+        add(name + "read-only DS", {0x8e,0xd8,0xc4,0xe3,p,0xf0,7,1},
+            {.rax = 0x38, .rdi = DATA_ADDR});
+      }
+    }
+  }
+}
+
 // SDM Vol. 2A, pp. 3-77, 3-87–89 and 3-120. F3 /1–3 puts the
 // destination in VEX.vvvv. F5 and F7 put a control register there.
 // VEX.W is ignored outside 64-bit mode, even at a page boundary.
@@ -897,6 +1000,7 @@ void add_systematic_tests(std::vector<TestCase> &tests) {
     }
   }
 
+  add_rotate_tests(tests);
   add_bmi_tests(tests);
   add_division_tests(tests);
   add_signed_integer_tests(tests);
