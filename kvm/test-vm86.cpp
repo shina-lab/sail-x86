@@ -77,6 +77,7 @@ struct Test {
   bool has_enqcmd = true;
   bool has_ptwrite = false;
   bool has_serialize = true;
+  bool has_waitpkg = true;
 
   u16 gdt_limit() const { return (flags & VM_FLAG) ? 31 : 55; }
 };
@@ -218,6 +219,7 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill) {
   m.zhas_enqcmd = t.has_enqcmd;
   m.zhas_ptwrite = t.has_ptwrite;
   m.zhas_serializze = t.has_serialize;
+  m.zhas_waitpkg = t.has_waitpkg;
   m.zx87_init(UNIT);
   // A fault on a near CALL target leaves a stack write only on Intel.
   m.zvendor = __builtin_cpu_is("amd") ? x86::zVendor_AMD : x86::zVendor_Intel;
@@ -1748,6 +1750,46 @@ static void add_x87_tests(std::vector<Test> &ts) {
   }
 }
 
+static void add_wait_tests(std::vector<Test> &ts, bool model_only) {
+  bool waitpkg = model_only || (leaf(7).ecx & (1u << 5));
+  for (bool vm86 : {true, false}) {
+    auto add = [&](std::string name, Bytes code, unsigned vec) {
+      Test t{(vm86 ? "vm86 " : "protected16 ") + name, std::move(code)};
+      if (!vm86) {
+        t.flags &= ~VM_FLAG;
+        t.vm86_frame = false;
+      }
+      t.has_waitpkg = waitpkg;
+      t.vector = vec;
+      ts.push_back(std::move(t));
+    };
+
+    // Preserve incoming flags while setting EDX:EAX to a past deadline.
+    Bytes deadline{0x66,0xb8,0,0,0,0, 0x66,0xba,0,0,0,0};
+    for (bool pause : {false, true}) for (bool tsd : {false, true})
+    for (u32 ctl : {0U, 1U, 2U, 0x80000000U}) {
+      auto code = deadline;
+      code.insert(code.end(), {0x66,0xbb,u8(ctl),0,0,u8(ctl >> 24),
+                               u8(pause ? 0x66 : 0xf2),0x0f,0xae,0xf3});
+      add(std::format("{} TSD={} ctl={:#x}", pause ? "TPAUSE" : "UMWAIT", tsd, ctl),
+          code, !waitpkg ? 6 : (tsd || ctl > 1) ? 13 : 3);
+      if (tsd) ts.back().cr4 |= 1u << 2;
+    }
+    for (bool a32 : {false, true}) for (bool tsd : {false, true}) {
+      Bytes code{0x66,0xbf,0,4,0,0}; // mov edi,400h
+      if (a32) code.push_back(0x67);
+      code.insert(code.end(), {0x36,0xf3,0x0f,0xae,0xf7});
+      add(std::format("UMONITOR ss:a{} TSD={}", a32 ? 32 : 16, tsd), code, waitpkg ? 3 : 6);
+      if (tsd) ts.back().cr4 |= 1u << 2;
+    }
+    for (bool read : {false, true}) {
+      std::string name = read ? "URDMSR" : "UWRMSR";
+      add(name + " register", {u8(read ? 0xf2 : 0xf3),0x0f,0x38,0xf8,0xca}, 6);
+      add(name + " immediate", {0xc4,0xe7,u8(read ? 0x7b : 0x7a),0xf8,0xc2,1,0x1b,0,0}, 6);
+    }
+  }
+}
+
 // Exercise the disabled CET and UINTR encodings at CPL3 alongside
 // the unprefixed SERIALIZE. RSM is invalid outside SMM.
 static void add_system_store_tests(std::vector<Test> &ts, bool model_only) {
@@ -1943,6 +1985,7 @@ static std::vector<Test> tests(bool model_only) {
   std::vector<Test> ts;
   add_invalidate_tests(ts, model_only);
   add_system_store_tests(ts, model_only);
+  add_wait_tests(ts, model_only);
   add_arithmetic_tests(ts, model_only);
   add_push_tests(ts);
   add_pusha_tests(ts);

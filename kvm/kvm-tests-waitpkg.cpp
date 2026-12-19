@@ -16,11 +16,12 @@
 
 namespace {
 
-// mov ecx, 0xE1; mov eax, lo; xor edx, edx; wrmsr
+// mov ecx, 0xE1; mov eax, lo; mov edx, 0; wrmsr
+// Preserve the wait instruction’s arithmetic flags through cleanup.
 std::vector<u8> wrmsr_umwait_control(u32 lo) {
   return {0xB9, 0xE1, 0x00, 0x00, 0x00,
           0xB8, u8(lo), u8(lo >> 8), u8(lo >> 16), u8(lo >> 24),
-          0x31, 0xD2,
+          0xBA, 0, 0, 0, 0,
           0x0F, 0x30};
 }
 // mov eax, lo; mov edx, hi  (the deadline)
@@ -40,7 +41,54 @@ std::vector<u8> cat(std::initializer_list<std::vector<u8>> parts) {
 
 }  // namespace
 
+// Include the absent-feature paths in both modes. A deadline of zero
+// keeps the control and address checks independent of wake-up timing.
+static void add_wait_encoding_tests(std::vector<TestCase> &tests) {
+  bool enabled = host_has(feature::WAITPKG);
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState in, int vec) {
+      tests.push_back({.name = (compat ? "32 " : "64 ") + name,
+                       .category = "Wait encodings", .code = std::move(code), .initial = in,
+                       .expect_fault = vec != -1, .expected_vector = vec,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    for (bool pause : {false, true}) for (bool rex : {false, true}) {
+      if (compat && rex) continue;
+      std::string name = std::string(pause ? "TPAUSE" : "UMWAIT") + (rex ? " REX.W" : "");
+      std::vector<u8> code{u8(pause ? 0x66 : 0xF2)};
+      if (rex) code.push_back(0x48);
+      code.insert(code.end(), {0x0F, 0xAE, 0xF3});
+      for (u64 ctl : {0ULL, 1ULL, 2ULL, 0x80000000ULL, 1ULL << 32}) {
+        if (compat && ctl >> 32) continue;
+        add(std::format("{} ctl={:#x}", name, ctl), code, {.rax = 0, .rbx = ctl, .rdx = 0},
+            !enabled ? 6 : (ctl & 0xFFFFFFFE) ? 13 : -1);
+      }
+      code.insert(code.begin(), 0xF0);
+      add(name + " LOCK", code, {.rax = 0, .rbx = 2, .rdx = 0}, 6);
+    }
+    for (bool override_size : {false, true}) {
+      int width = compat ? (override_size ? 16 : 32) : (override_size ? 32 : 64);
+      std::vector<u8> code{0xF3,0x0F,0xAE,0xF7};
+      if (override_size) code.insert(code.begin(), 0x67);
+      add(std::format("UMONITOR a{}", width), code, {.rdi = DATA_ADDR}, enabled ? -1 : 6);
+      add(std::format("UMONITOR a{} then UMWAIT", width), cat({code, UMWAIT_EBX}),
+          {.rax = 0, .rbx = 0, .rdx = 0, .rdi = DATA_ADDR}, enabled ? -1 : 6);
+    }
+
+    // USER_MSR is disabled. Mod=11 distinguishes the register
+    // forms from ENQCMD and ENQCMDS. MAP7 selects the immediate.
+    for (bool read : {false, true}) {
+      std::string name = read ? "URDMSR" : "UWRMSR";
+      u8 rep = read ? 0xF2 : 0xF3;
+      add(name + " register", {rep,0x0F,0x38,0xF8,0xCA}, {.rcx = 0x1B01, .rdx = 0}, 6);
+      add(name + " immediate", {0xC4,0xE7,u8(read ? 0x7B : 0x7A),0xF8,0xC2,1,0x1B,0,0},
+          {.rdx = 0}, 6);
+    }
+  }
+}
+
 void add_waitpkg_tests(std::vector<TestCase> &tests) {
+  add_wait_encoding_tests(tests);
   if (!host_has(feature::WAITPKG)) return;
 
   const std::string cat_name = "WAITPKG";
@@ -86,7 +134,7 @@ void add_waitpkg_tests(std::vector<TestCase> &tests) {
   // A deadline that never comes with an OS limit of 0x1000 cycles: the
   // limit ends the wait with CF = 1, unless another event ends it first
   // with CF = 0 (an NMI, an SMI and the others of SDM Vol.2B TPAUSE
-  // p.4-725; "Other implementation-dependent events", UMWAIT p.4-739), so
+  // p.4-729; "Other implementation-dependent events", UMWAIT p.4-743), so
   // CF is not compared.  The MSR is restored afterwards.
   add("wrmsr UMWAIT_CONTROL=0x1000; tpause ebx, deadline -1 (OS limit); wrmsr 0",
       cat({wrmsr_umwait_control(0x1000), deadline(~0u, ~0u), TPAUSE_EBX, wrmsr_umwait_control(0)}));
