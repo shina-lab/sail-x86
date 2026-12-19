@@ -6219,6 +6219,270 @@ The description gives the fixed boundary explicitly. Use
 `DEST[MAXVL-1:128]` like VMAXSH. This also covers embedded
 rounding, where L′L specifies the rounding direction.
 
+<a name="sdm-540"></a>
+
+## VPBLENDD selects between two sources
+
+The first paragraph on
+[Vol. 2C p. 5-435](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=441)
+places the immediate third and leaves the destination unchanged for
+a clear bit. The encoding table and operation have four operands.
+For example, with distinct XMM0, XMM1 and XMM2,
+`C4 E3 71 02 C2 01` copies dword 0 of XMM2 and dwords 1–3 of
+XMM1 into XMM0 on both processors.
+
+**Suggested correction.** Describe imm8 as operand four. Each bit
+selects the corresponding element of operand two when clear or
+operand three when set. Only the low four bits matter at VL=128.
+
+<a name="sdm-541"></a>
+
+## VPBLENDMB and VPBLENDMW can zero unselected elements
+
+[Vol. 2C p. 5-437](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=443)
+says every clear bit selects the first source. The rows allow
+`{z}` and the operation on p. 5-438 supplies zeros in that case.
+Both CPUs produced these zeros for byte and word elements at
+all three vector lengths.
+
+**Suggested correction.** Qualify the first-source rule with EVEX.z=0,
+as on p. 5-439. List the vector memory alternative once.
+
+<a name="sdm-542"></a>
+
+## VPBLENDMQ broadcast writes one quadword per selected element
+
+The broadcast assignment on
+[Vol. 2C p. 5-440](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=446)
+has a malformed destination slice, `DEST[i+63i]`. Use
+`DEST[i+63:i]`, as in the full-vector case. Both processors copy
+the same 64 memory bits to each selected position.
+
+<a name="sdm-543"></a>
+
+## VPBROADCASTQ has a VEX.128 form
+
+The additional #UD condition on
+[Vol. 2C p. 5-450](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=456)
+excludes VEX.L=0. The opcode table and AMD APM Vol. 4 p. 1263
+include it. Both processors executed `C4 E2 79 59 C2` and
+`C4 E2 79 59 07`, duplicating the low quadword of XMM2 or the
+quadword at [RDI] into XMM0. The memory form succeeds with only
+eight bytes left on the page.
+
+**Suggested correction.** Apply the VEX.L=0 restriction only to
+VBROADCASTI128. Include VPBROADCASTQ in the VEX.128 description
+and operation.
+
+<a name="sdm-544"></a>
+
+## Integer tuple broadcasts have distinct destination widths
+
+[Vol. 2C p. 5-444](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=450)
+calls the VBROADCASTI32X4 destination a ZMM register. The opcode
+table and operation also allow YMM. Both processors executed
+`62 F2 7D 29 5A 47 FF` with a 16-byte source, copying the selected
+dwords into both halves of YMM0.
+
+**Suggested correction.** Use the VBROADCASTI mnemonics from the
+table. Describe I32X4 and I64X2 as m128 to YMM or ZMM, I32X8 and
+I64X4 as m256 to ZMM. The latter two also identify the operations
+shown as “VBROADCASTI256” in Figure 5-20 on p. 5-445.
+
+<a name="sdm-545"></a>
+
+## VBROADCASTI64X2 has four or eight mask bits
+
+[Vol. 2C p. 5-448](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=454)
+assigns VBROADCASTI64X2 the same KL values as VBROADCASTI32X4.
+With 64-bit elements that loop runs past VL. It also omits
+upper clearing. On both processors, with a 256-bit destination,
+only k1[4] set and [RDI] unmapped, `62 F2 FD 29 5A 07` completed,
+preserved YMM0 and cleared ZMM0[511:256]. Selecting bit 3 produced
+a page fault.
+
+**Suggested correction.** Set (KL, VL) to (4, 256) or (8, 512)
+and clear bits above VL after the loop.
+
+<a name="sdm-546"></a>
+
+## The integer broadcast exception references cover VEX and EVEX
+
+[Vol. 2C p. 5-450](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=456)
+labels both exception references EVEX. The Type 6 list in Vol. 2A
+includes the VEX integer broadcasts. Type E6 covers the EVEX
+vector and memory source forms and supports fault suppression
+by element.
+
+**Suggested correction.** Label the reference to Table 2-23 VEX.
+Retain EVEX for Table 2-55.
+
+<a name="sdm-547"></a>
+
+## VPBROADCASTMW2D takes a 16-bit mask at every vector length
+
+[Vol. 2C p. 5-455](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=461)
+lists `__mmask8` inputs for `_mm_broadcastmw_epi32` and
+`_mm256_broadcastmw_epi32`. Both processors copied CA97h from
+the source mask into every dword of the XMM and YMM results.
+GCC 13 declares both intrinsics with `__mmask16` in
+`avx512vlintrin.h`.
+
+**Suggested correction.** Use `__mmask16` for all three MW2D
+intrinsics. The MB2Q intrinsics take `__mmask8`.
+
+<a name="sdm-550"></a>
+
+## The byte and word VPCMP forms have an immediate operand
+
+The operand-encoding rows for
+[VPCMPB and VPCMPUB](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=462)
+and [VPCMPW and VPCMPUW](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=471)
+list operand 4 as N/A. The opcode rows include `ib` and all
+forms consume an imm8 after ModR/M and any address bytes.
+Operand 4 should say imm8 as it does for VPCMPD and VPCMPQ.
+
+<a name="sdm-551"></a>
+
+## The not-less-than VPCMP pseudo-op has an extra P
+
+[Table 5-19](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=463)
+spells the mnemonic for predicate 5 `VPPCMPNLT*`. The spelling
+consistent with the other rows is `VPCMPNLT*`. This is the
+greater-than-or-equal comparison in the selected signed or
+unsigned interpretation.
+
+<a name="sdm-552"></a>
+
+## VPCMP dword and qword broadcasts also work at shorter lengths
+
+The descriptions of [VPCMPD and VPCMPUD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=465)
+and [VPCMPQ and VPCMPUQ](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=468)
+describe a 512-bit broadcast result. The opcode rows and operations
+also support broadcast to 128 and 256 bits. With only the highest
+lane enabled and one dword or qword mapped at the end of a page,
+both processors completed the broadcast at all three lengths.
+Describe the broadcast as extending to the selected vector length.
+
+<a name="sdm-553"></a>
+
+## VPCMPW tests a different variable from the comparison result
+
+The [signed word operation](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=472)
+assigns the result to ICMP and then tests CMP. Use CMP in both
+places as the VPCMPUW operation does.
+
+<a name="sdm-554"></a>
+
+## The word compression mnemonic is VPCOMPRESSW
+
+The [heading on p. 5-468](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=474)
+and the page footers through p. 5-470 omit P in `VCOMPRESSW`.
+The word opcode rows, operation and intrinsic list use
+`VPCOMPRESSW`, as does APM Vol. 4 p. 1296.
+
+<a name="sdm-555"></a>
+
+## Only register destinations permit VPCOMPRESS zeroing
+
+[VPCOMPRESSD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=477)
+and [VPCOMPRESSQ](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=479)
+show `{z}` after a combined register or memory destination.
+The descriptions require EVEX.z clear on a store. With an empty
+writemask and an unmapped address both CPUs raised #UD for z = 1
+and completed for z = 0. Separate the destination forms as on
+p. 5-468 to make the restriction visible in the opcode tables.
+
+<a name="sdm-556"></a>
+
+## VPCONFLICT always writes a vector register
+
+The [VPCONFLICTD/Q heading](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=481)
+mentions a dense memory or register destination. All six opcode
+rows write a vector register named by ModR/M.reg. Memory can
+supply the input. Remove the reference to a dense memory
+destination from the heading and footers.
+
+<a name="sdm-578"></a>
+
+## VPERMI2B gets the byte offset from the old destination
+
+The operation on
+[Vol. 2C, p. 5-504](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=510)
+computes the within-table offset from SRC1. Replace it with
+`off := 8 * TMP_DEST[j*8+id:j*8]`. Both the offset and the adjacent
+table selector come from the same index byte. SRC1 holds table one.
+
+In the 128-bit [KVM case](../kvm/kvm-tests-avx-perm.cpp)
+`62 F2 75 08 75 C2`, XMM0 starts with EFh and XMM1 contains
+41h through 50h. Both CPUs select byte 15 of XMM1, giving 50h.
+The printed operation would select byte 1 and give 42h.
+
+<a name="sdm-579"></a>
+
+## VPERMT2D and VPERMT2PS use the old destination for table one
+
+The Dword/PS paragraph on
+[Vol. 2C, p. 5-536](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=542)
+calls table one the first source. The introduction on that page
+uses first source for the index vector in operand 2. Identify table
+one as the original destination, consistent with TMP_DEST on
+[p. 5-537](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=543).
+The [two-table tests](review-vpermi2.md#two-table-permutations)
+check each possible index with distinct values in the two registers.
+
+<a name="sdm-580"></a>
+
+## Separate broadcast selection from memory access in VPERMI2 and VPERMT2
+
+The descriptions on Vol. 2C
+[pp. 5-506](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=512)
+and [5-536](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=542)
+can suggest that the table select bit gates the broadcast read.
+Clarify that EVEX.b with a memory operand selects a single dword
+or qword read. Each index controls whether the output takes that
+value. Under type E4NF both hosts take #PF on an unmapped broadcast
+even when all indices select table one or the writemask is empty.
+
+<a name="sdm-581"></a>
+
+## Describe both source forms and element sizes for VPEXPANDB and VPEXPANDW
+
+The description on
+[Vol. 2C, p. 5-541](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=547)
+limits the source to memory, then discusses byte data alone.
+Both instructions accept either a vector register or memory. They
+consume one byte or one word respectively for each selected output.
+Both CPUs complete the ZMM word form with one active lane and only
+two mapped bytes, and fault with only one mapped byte.
+On [p. 5-543](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=549),
+label the byte intrinsic rows VPEXPANDB instead of VPEXPAND.
+
+<a name="sdm-582"></a>
+
+## VPEXPANDD and VPEXPANDQ also support XMM and YMM operands
+
+The descriptions on Vol. 2C
+[pp. 5-544](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=550)
+and [5-546](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=552)
+restrict register operands to ZMM and refer to fewer than eight
+elements when describing a partial vector. Use the VL-sized
+registers in the opcode rows and compare the number of selected
+elements with KL. For example, the ZMM dword form still has eight
+unselected lanes when k1 is 00FFh. Both hosts accept every listed
+length and read exactly the selected count.
+
+<a name="sdm-583"></a>
+
+## Use const pointers for the VPEXPANDD and VPEXPANDQ load intrinsics
+
+The `expandloadu` signatures on Vol. 2C
+[pp. 5-545](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=551)
+and [5-547](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=553)
+take `void *`. Use `const void *` as for the corresponding byte
+and word loads on p. 5-543. GCC's `avx512fintrin.h` and
+`avx512vlintrin.h` declare the pointed-to data const at all widths.
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the
