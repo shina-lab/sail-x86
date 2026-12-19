@@ -1,6 +1,138 @@
 #include "kvm-avx-encoder.h"
 
+#include "fma3-forms.h"
+
+static void add_fma3_operands(std::vector<TestCase> &tests) {
+  fma3_forms(host_has(feature::FMA), host_has_avx512(), host_has(feature::AVX512VL),
+             [&](Fma3Form f) {
+    Vex v{.mm = 2, .pp = 1, .W = f.w, .L = bool(f.ll), .vvvv = 1, .rm = 2, .opcode = f.opcode};
+    Evex e{.mm = 2, .pp = 1, .W = f.w, .LL = f.ll, .vvvv = 1, .rm = 2, .opcode = f.opcode};
+    auto reg = f.evex ? e.encode_rr() : v.encode_rr();
+    ArchState input;
+    for (int r = 0; r < 3; ++r) for (int i = 0; i < 64 / f.elem(); ++i) {
+      int x = 2 + r * 3 + i;
+      if (f.w) input.xmm[r].set<double>(i, x);
+      else input.xmm[r].set<float>(i, x);
+    }
+    // Put the operands of a*b+c into architectural registers 0, 1, 2.
+    // Adjust the input signs so all four operations evaluate that expression.
+    u64 sign = 1ULL << (8 * f.elem() - 1);
+    auto low = [&](ArchState &s, u64 a, u64 b, u64 c) {
+      if (f.opcode & 4) a ^= sign;
+      if (f.opcode & 2) c ^= sign;
+      int digits = f.order;
+      for (u64 bits : {c, b, a}) {
+        auto &z = s.xmm[digits % 10 - 1];
+        if (f.w) z.set<u64>(0, bits);
+        else z.set<u32>(0, bits);
+        digits /= 10;
+      }
+    };
+    int frac = f.w ? 52 : 23;
+    u64 one = f.w ? 0x3ff0000000000000ULL : 0x3f800000;
+    u64 min = 1ULL << frac;
+    u64 inf = 2 * one + min;
+    u64 half_ulp = one - (frac + 1) * min;
+    for (bool compat : {false, true}) {
+      auto add = [&](std::string label, std::vector<u8> code, int vector = -1) -> ArchState & {
+        TestCase t{std::format("{} {} {}", compat ? 32 : 64, f.name, label),
+                   "FMA3 operands", std::move(code), input};
+        t.compat_mode = compat;
+        t.enable_paging = true;
+        t.expect_fault = vector >= 0;
+        t.expected_vector = vector;
+        return tests.emplace_back(std::move(t)).initial;
+      };
+      // (1 + u)(1 - u) - 1 = -u^2. Rounding the product first gives zero.
+      auto &fused = add("cancellation", reg);
+      low(fused, one + 1, one - 2, sign | one);
+      fused.mxcsr = 0x0f84; // precision unmasked, pre-existing ZE
+      auto alias = reg;
+      alias.back() = 0xc0;
+      add("dst = src3", alias);
+      if (f.evex) {
+        auto m = e;
+        m.aaa = 1;
+        m.vvvv = 0;
+        add("dst = src2 merge", m.encode_rr()).kregs[1] = 0xaaaa;
+        m.z = true;
+        add("dst = src2 zero", m.encode_rr()).kregs[1] = 0xaaaa;
+      }
+      for (bool b : {false, true}) {
+        if (b && (!f.evex || f.scalar)) continue;
+        int size = b ? f.elem() : f.bytes();
+        auto m = e;
+        m.b = b;
+        auto mem = [&](std::string label, u64 addr, int vector = -1) -> ArchState & {
+          auto code = f.evex ? m.encode_rm_mem() : v.encode_rm_mem();
+          auto &s = add((b ? "broadcast " : "memory ") + label, std::move(code), vector);
+          s.rdi = addr;
+          return s;
+        };
+        mem("disp8", DATA_ADDR + 1 - (f.evex ? size : 1));
+        auto &t = tests.back();
+        t.code.back() |= 0x40;
+        t.code.push_back(1);
+        t.init_data.resize(size + 1);
+        memcpy(t.init_data.data() + 1, input.xmm[2].q, size);
+        mem("at page end", GUEST_MEM_SIZE - size);
+        u64 cross = GUEST_MEM_SIZE - size + 1;
+        if (f.evex) {
+          u64 last = 1ULL << (f.bytes() / f.elem() - 1);
+          m.aaa = 1;
+          mem("last active", cross, 14).kregs[1] = last;
+          mem("last disabled", cross).kregs[1] = b || f.scalar ? last << 1 : last - 1;
+        } else {
+          mem("over page end", cross, 14);
+        }
+      }
+      if (f.scalar) {
+        if (f.evex) {
+          auto bad = e;
+          bad.b = true;
+          add("memory b", bad.encode_rm_mem(), 6).rdi = GUEST_MEM_SIZE;
+        } else {
+          v.L = true;
+          add("LIG", v.encode_rr());
+        }
+      }
+      if (!f.scalar && f.ll != (f.evex ? 2 : 1)) continue;
+      auto check = [&](const char *label, u64 a, u64 b, u64 c, u32 csr, int fault = -1) {
+        auto &s = add(label, reg, fault);
+        low(s, a, b, c);
+        s.mxcsr = csr;
+      };
+      // The invalid flag from an SNaN is independent of whose NaN wins.
+      check("QNaN times SNaN", inf + min / 2 + 5, inf + 9, inf + 1, 0x1f84);
+      check("QNaN addend", inf, 0, inf + min / 2 + 1, 0x1f04);
+      check("invalid", 0, inf, one, 0x1f05, 19);
+      check("denormal", 1, one, 0, 0x1e84, 19);
+      check("DAZ", 1, one, 0, 0x1ec4);
+      check("exact subnormal", min, one - min, 0, 0x9784, 19);
+      check("FTZ", min, one - min, 0, 0x9f84);
+      check("overflow", inf - 1, one + min, 0, 0x1b84, 19);
+      check("precision", one, one, half_ulp, 0x0fa4, 19);
+      if (!f.evex) continue;
+      auto m = e;
+      m.aaa = 1;
+      auto &s = add("masked invalid", m.encode_rr());
+      low(s, inf, 0, one);
+      s.kregs[1] = ~1ULL;
+      s.mxcsr = 0x1f04;
+      for (int rc = 0; rc < 4; ++rc) {
+        auto er = e;
+        er.b = true;
+        er.LL = rc;
+        auto &t = add(std::format("ER {}", rc), er.encode_rr());
+        low(t, one, one, half_ulp);
+        t.mxcsr = 4 | ((rc ^ 3) << 13); // conflicting RC and no exception masks
+      }
+    }
+  });
+}
+
 void add_avx_fma_tests(std::vector<TestCase> &tests) {
+  add_fma3_operands(tests);
   std::string cat = "AVX FMA";
 
   // FMA3 instructions: EVEX.66.0F38.W0/W1 opcode /r
@@ -134,12 +266,8 @@ void add_avx_fma_tests(std::vector<TestCase> &tests) {
   }
 
   // Scalar FMA variants: SS (W=0) and SD (W=1)
-  // Same opcodes as packed, but with NP/F3 prefix for SS and 66 for SD
-  // Actually scalar FMA uses the same 66 prefix — scalar vs packed is
-  // determined by the LIG (length-ignored) encoding and only operates
-  // on the lowest element.
-  // Scalar SS: EVEX.LIG.66.0F38.W0 opcode /r
-  // Scalar SD: EVEX.LIG.66.0F38.W1 opcode /r
+  // Scalar SS: EVEX.LLIG.66.0F38.W0 opcode /r
+  // Scalar SD: EVEX.LLIG.66.0F38.W1 opcode /r
   // The opcodes are +1 from packed: e.g. VFMADD132SS = 0x99, VFMADD213SS = 0xA9
 
   ArchState sss;
