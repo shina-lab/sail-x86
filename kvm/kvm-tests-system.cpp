@@ -791,6 +791,21 @@ void add_system_tests(std::vector<TestCase> &tests) {
     }
   }
 
+  // Verify permissions without loading the segment. Changing P
+  // alone must not change ZF (APM Vol. 3 VERR and VERW).
+  for (bool compat : {false, true}) for (bool write : {false, true}) {
+    for (u8 access : {0x02,0x10,0x12,0x16,0x18,0x1A,0x1E}) for (u8 p : {0, 0x80}) {
+      for (u8 rpl : {0, 3}) {
+        tests.push_back({.name = std::format("{} {} access={:x} RPL={}", compat ? 32 : 64,
+                                              write ? "verw" : "verr", access | p, rpl),
+                         .category = "Segment verification",
+                         .code = {0xC6,0x46,5,u8(access | p), 0x0F,0,u8(write ? 0xE8 : 0xE0)},
+                         .initial = {.rax = 0x10ULL | rpl, .rsi = GDT_ADDR + 0x10},
+                         .compat_mode = compat, .enable_paging = true});
+      }
+    }
+  }
+
   // =====================================================================
   // LTR r/m16 (0F 00 /3) and STR (0F 00 /1)
   // =====================================================================

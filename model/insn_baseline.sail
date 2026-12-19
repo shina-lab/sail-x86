@@ -1088,57 +1088,18 @@ function dispatch_2byte_gpr(op, pfx) = {
           load_system_descriptor(v(src), reg_field == 3)
         },
 
-        // 0F 00 /4: VERR r/m16 — Verify segment readable, set ZF
-        4 => {
+        // 0F 00 /4 and /5: VERR and VERW check type and privilege.
+        // Presence only matters when loading the segment (APM Vol. 3
+        // pp. 500, 502, SDM Vol. 2C VERR/VERW).
+        r if r == 4 | r == 5 => {
           let src = modrm_rm(modrm, pfx);
-          let selector : word = v(src);
-          if (selector & 0xFFFC) == zeros() then {
-            ZF = 0b0
-          } else {
-            let desc_addr = descriptor_address(selector);
-            if ~(descriptor_in_bounds(selector)) then {
-              ZF = 0b0
-            } else {
-              let desc_hi = read_descriptor_entry(desc_addr)[63..32];
-              let present : bit = desc_hi[15];
-              let s_bit : bit = desc_hi[12];
-              // Readable: data segments always readable; code readable if R bit set
-              let is_code : bit = desc_hi[11];
-              let readable : bit = desc_hi[9] | ~(is_code);
-              if present == 0b0 | s_bit == 0b0 | readable == 0b0
-                | ~(desc_privilege_ok(desc_hi, selector)) then {
-                ZF = 0b0
-              } else {
-                ZF = 0b1
-              }
-            }
-          }
-        },
-
-        // 0F 00 /5: VERW r/m16 — Verify segment writable, set ZF
-        5 => {
-          let src = modrm_rm(modrm, pfx);
-          let selector : word = v(src);
-          if (selector & 0xFFFC) == zeros() then {
-            ZF = 0b0
-          } else {
-            let desc_addr = descriptor_address(selector);
-            if ~(descriptor_in_bounds(selector)) then {
-              ZF = 0b0
-            } else {
-              let desc_hi = read_descriptor_entry(desc_addr)[63..32];
-              let present : bit = desc_hi[15];
-              let s_bit : bit = desc_hi[12];
-              let is_code : bit = desc_hi[11];
-              // Writable: only data segments with W bit set
-              let writable : bit = desc_hi[9] & ~(is_code);
-              if present == 0b0 | s_bit == 0b0 | writable == 0b0
-                | ~(desc_privilege_ok(desc_hi, selector)) then {
-                ZF = 0b0
-              } else {
-                ZF = 0b1
-              }
-            }
+          let sel : word = v(src);
+          ZF = bitzero;
+          if sel[15..2] != zeros() & descriptor_in_bounds(sel) then {
+            let hi = read_descriptor_entry(descriptor_address(sel))[63..32];
+            let data = ~(hi[11]);
+            let allowed = if reg_field == 4 then data | hi[9] else data & hi[9];
+            ZF = hi[12] & allowed & bool_to_bit(desc_privilege_ok(hi, sel))
           }
         },
         _ => raise_UD(),
