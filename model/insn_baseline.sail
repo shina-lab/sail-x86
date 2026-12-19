@@ -1084,19 +1084,7 @@ val cr_reserved_mask : range(0, 15) -> qword
 function cr_reserved_mask(cr) = match cr {
   0 => 0xFFFFFFFF00000000,
   3 => ~(CR4[17] @ zero_extend(63, ones(sizeof(MAXPHYADDR)))),
-  4 => {
-    // SDM Vol.3A §2.5 and APM Vol.2 §3.1.3. Bits 10:0 are
-    // baseline. Leave every other bit reserved unless the model
-    // enumerates the feature in CPUID. This includes CR4.CET even
-    // with CR0.WP set and CR4.PCIDE even with an aligned CR3.
-    var mask : qword = 0xFFFFFFFFFFFFF800;
-    mask[12] = bool_to_bit(~(has_la57));
-    mask[13] = bool_to_bit(~(has_vmx));
-    mask[16] = bool_to_bit(~(has_fsgsbase));
-    mask[18] = bool_to_bit(~(has_xsave));
-    mask[21] = bool_to_bit(~(has_smap));
-    mask
-  },
+  4 => ~(cr4_supported_mask()),
   8 => 0xFFFFFFFFFFFFFFF0,
   _ => zeros(),
 }

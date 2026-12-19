@@ -1011,6 +1011,20 @@ val avx512_enabled : unit -> bool
 function avx512_enabled() =
   avx_enabled() & XCR0[5] == 0b1 & XCR0[6] == 0b1 & XCR0[7] == 0b1
 
+// SDM Vol.3A §2.5 and APM Vol.2 §3.1.3. Bits 10:0 are baseline.
+// All other bits are reserved unless the profile enumerates their
+// features. This also determines IA32_VMX_CR4_FIXED1 (SDM Vol.3D §A.8).
+val cr4_supported_mask : unit -> qword
+function cr4_supported_mask() = {
+  var mask : qword = 0x00000000000007FF;
+  mask[12] = bool_to_bit(has_la57);
+  mask[13] = bool_to_bit(has_vmx);
+  mask[16] = bool_to_bit(has_fsgsbase);
+  mask[18] = bool_to_bit(has_xsave);
+  mask[21] = bool_to_bit(has_smap);
+  mask
+}
+
 // =========================================================================
 // Convenience functions: configure features by processor level
 // =========================================================================
@@ -1020,9 +1034,6 @@ val enable_features_v1 : unit -> unit
 function enable_features_v1() = {
   // CR0: clear EM, set MP
   CR0 = (CR0 & 0xFFFFFFFFFFFFFFFB) | 0x0000000000000002;
-  // CR4: OSFXSR + OSXMMEXCPT. Drop OSXSAVE if reusing a v3 or
-  // later model. Only those profiles start with it enabled.
-  CR4 = (CR4 & 0xFFFFFFFFFFFBFFFF) | 0x0000000000000600;
   XCR0_SUPPORTED = 0x0000000000000003;  // x87 + SSE
   XCR0 = 0x0000000000000003;
   // Keep the instructions available at every CPU level. The user-mode
@@ -1098,6 +1109,9 @@ function enable_features_v1() = {
   has_sse4a = false;
   has_misalignsse = false;
   has_waitpkg = false;
+  // Drop control bits that became reserved on a profile change.
+  // OSFXSR and OSXMMEXCPT start enabled on every profile.
+  CR4 = (CR4 & cr4_supported_mask()) | 0x0000000000000600;
   MXCSR_MASK = 0x0000FFFF;
   // No extended state component: x87 and SSE are in the legacy region.
   foreach (i from 0 to 18) {
@@ -1108,7 +1122,10 @@ function enable_features_v1() = {
 // x86-64-v2: Nehalem+ (SSE4.2, POPCNT, CMPXCHG16B)
 val enable_features_v2 : unit -> unit
 function enable_features_v2() = {
+  // VMXE is supported from v2 onwards. OSXSAVE starts enabled at v3.
+  let vmxe = CR4[13];
   enable_features_v1();
+  CR4[13] = vmxe;
   has_sse3 = true;
   has_ssse3 = true;
   has_sse4_1 = true;

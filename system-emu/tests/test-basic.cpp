@@ -2805,8 +2805,15 @@ TEST(cpuid_profile_reset) {
   const u8 cpuid[] = {0x0F, 0xA2};
   for (bool v2 : {false, true}) {
     model.zenable_features_all(UNIT);
+    model.zhas_la57 = model.zhas_smap = true;
+    model.zCR4 |= (1UL << 12) | (1UL << 13) | (1UL << 16) | (1UL << 21);
     if (v2) model.zenable_features_v2(UNIT);
     else model.zenable_features_v1(UNIT);
+    // Preserve PAE and FSGSBASE, and VMXE only where still supported.
+    ASSERT_EQ(model.zCR4, 0x10620UL | (u64(v2) << 13));
+    const u8 mov_cr4[] = {0x0f,0x22,0xe0};
+    model.zGPR.data[0] = model.zCR4;
+    ASSERT_EQ(run_code(model, 0x100000, mov_cr4, sizeof(mov_cr4), 1), RUN_OK);
     model.zGPR.data[0] = 1;
     model.zGPR.data[1] = 0;
     ASSERT_EQ(run_code(model, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
