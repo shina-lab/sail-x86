@@ -1,0 +1,94 @@
+# CALL · 3-121 · Partial
+
+Compared the ten opcode rows and the operation, flags and exceptions in
+[SDM 093, Vol. 2A, pp. 3-121–137](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=239)
+with [APM 4.11, Vol. 3, pp. 136–145](https://kib.kiev.ua/x86docs/AMD/AMD64/40332-r4.11.pdf#page=1463)
+and the paths below. The [index](instruction-forms.tsv) splits row 2 by
+the width of the return address.
+
+| Rows | Code | Decode and execution |
+| --- | --- | --- |
+| 1–2 | `CALL_REL16`, `CALL_REL32_32`, `CALL_REL32_64` | E8 adds the signed displacement to the address after the instruction. `relative_target` truncates the sum to the operand width. The 64-bit form has a 32-bit displacement. |
+| 3–5 | `CALL_RM16`, `CALL_RM32`, `CALL_RM64` | FF /2 reads a register or memory at operand width and zero-extends it. This includes computing an SP-based address before the push. |
+| 6–7 | `CALL_PTR1616`, `CALL_PTR1632` | 9A fetches a 16- or 32-bit offset and then a 16-bit selector. It raises #UD in 64-bit mode. |
+| 8–10 | `CALL_M1616`, `CALL_M1632`, `CALL_M1664` | FF /3 takes a memory pointer in offset-then-selector order. A register raises #UD. REX.W selects a 64-bit offset on Intel and a 32-bit offset on AMD. Both use 64-bit return slots. |
+
+[E8 and 9A](../model/insn_dispatch.sail) and [FF](../model/insn_groups.sail)
+reject LOCK. Outside 64-bit mode CS.D and 66h select the operand width.
+For [near calls](../model/operands.sail) in 64-bit mode Intel ignores
+66h. AMD allows 66h to select the 16-bit form unless REX.W overrides
+it. Neither CPU has a 32-bit near return slot in 64-bit mode. Far
+indirect calls there default to 32-bit slots and 66h selects 16 bits.
+CALL preserves flags unless a task switch occurs. No flag is undefined
+on the ordinary paths. No test here masks an arithmetic flag.
+
+## Direct code targets and fault order
+
+The `CALL transfers` [KVM cases](../kvm/kvm-tests-encoding.cpp) include
+both register and memory near operands, a call through the top of the
+stack, unmapped sources and targets, invalid encodings and transfers
+between 64-bit and compatibility code. The 16-bit CS sequence installs
+a nonzero base before executing E8, FF /2 and 9A with and without 66h.
+The harness now restores the entire cached CS between trials. Restoring
+only the mode bits and selector leaked the base and limit into the next
+trial. A static listing decoded at the starting bitness cannot identify
+all the instructions after a mode change.
+
+With the corrected CS setup and the old model, the 138 trials including
+both initial fills had 30 mismatches on the AMD Threadripper 7980X and
+36 on the Intel Xeon Platinum 8562Y+. The 24 additional
+[protected 16-bit and virtual-8086 trials](../kvm/test-vm86.cpp)
+had 18 mismatches on each CPU. These measurements preceded the Sail
+fixes. The monitor compares the saved exception frame, registers and
+application memory, including bytes written before a later fault.
+
+* Near CALL saves the low operand-width bits of the next IP. A target
+  beyond CS.limit raises #GP(0) before transferring. A noncanonical
+  target in 64-bit mode does likewise. A valid unmapped target faults
+  on the next fetch, after the push. Both CPUs give a stack #PF priority
+  over a CS limit fault. On the latter fault only Intel left the saved
+  IP in memory. The AMD path checks the stack write without storing.
+  The target check also covers near JMP, taken conditional and loop
+  branches, and near RET.
+* [Stack accesses](../model/mem.sail) use SS.B outside 64-bit mode.
+  Each push and pop checks the whole interval against SS, including
+  expand-down limits. An out-of-bounds access raises #SS(0). Both
+  machines wrap SS.base + offset at 32 bits outside 64-bit mode. The
+  64-bit path checks the canonicality of the stack access.
+* Protected far calls to code validate the selector before pushing.
+  Null selectors give #GP(0). Bounds, type, privilege and invalid
+  IA-32e L=D=1 descriptors give #GP(selector). Non-present code gives
+  #NP(selector). Nonconforming code requires DPL = CPL and RPL ≤ CPL.
+  Conforming code requires DPL ≤ CPL. The new CS retains the caller's
+  CPL. [Compatibility tests](../kvm/kvm-tests-compat.cpp) also exercise
+  null, data and privilege-invalid selectors and a return with RETF.
+* A single combined write hid which slot faulted. The model now pushes
+  the padded old CS and next IP separately. With both slots unmapped,
+  CR2 names the CS slot. If the second push faults, the first store
+  survives and the faulting instruction retains its old SP. Both CPUs
+  also left both slots written for an offset beyond the new CS limit.
+  See [SDM-40](intel-sdm-issues.md#sdm-40) for the six-byte stack check
+  and near CALL fault order.
+* Far CALL and JMP now check the destination code limit for a non-64-bit
+  target. For an Intel m16:64 pointer into compatibility code, even a
+  noncanonical offset is truncated to 32 bits before this check. A
+  64-bit destination still requires a canonical target.
+
+## Gates and outstanding work
+
+The legacy gate path checks gate and target privilege and presence,
+uses the gate width for the slots, and obtains an inner-level stack
+from the TSS on a privilege change. The APM summary on p. 139 reverses
+the push order shown by its operation on p. 143. The model follows the
+operation and the SDM. It saves SS and SP first, copies parameters,
+then saves CS and the next IP. Existing [system tests](../system-emu/tests/test-basic.cpp)
+cover real-mode 9A, same-privilege gate faults and legacy privilege
+stacks. The monitor also varies the legacy gate and stack widths.
+
+The model rejects 64-bit call gates and legacy task gates or TSS
+transfers. This pass does not cover CET shadow stacks or IBT, FRED,
+CPL 3 alignment checking, or every #TS, #SS and #PF combination on
+a stack switch. Far-pointer reads across address-size boundaries
+need separate testing. The hardware samples above do not exercise
+every real-mode or legacy protected-mode addressing form. There is
+no independent equivalence proof.
