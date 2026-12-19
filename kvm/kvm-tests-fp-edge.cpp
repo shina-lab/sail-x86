@@ -1,6 +1,108 @@
 #include "kvm-avx-encoder.h"
 
+// The high immediate bits control products. Disabling a product
+// suppresses its exceptions, but never the memory access.
+static void add_dot_product_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) for (bool dbl : {false, true}) {
+    auto form = [&](bool legacy, bool wide) {
+      int bytes = wide ? 32 : 16;
+      u8 op = dbl ? 0x41 : 0x40;
+      auto name = std::format("{} {} dpp{}", compat ? 32 : 64,
+                              legacy ? "legacy" : wide ? "VEX.256" : "VEX.128", dbl ? "d" : "s");
+      Vex v{.mm = 3, .pp = 1, .L = wide, .vvvv = 1, .rm = 2, .opcode = op};
+      auto code = legacy ? std::vector<u8>{0x66, 0x0F, 0x3A, op, 0xC2} : v.encode_rr();
+      TestCase tc{name, "Dot product", code};
+      tc.compat_mode = compat;
+      tc.code.push_back(0xFF);
+      ZmmVal a, b;
+      if (dbl) {
+        a = xmm_from_f64(3, 5);
+        b = xmm_from_f64(7, 11);
+      } else {
+        // Pairwise summation of the low four products gives zero.
+        // Summing from left to right gives one. The high half of
+        // VDPPS has its own sum and reuses both immediate masks.
+        a = xmm_from_f32(0x1p25f, 1, -0x1p25f, 1);
+        b = xmm_from_f32(1, 1, 1, 1);
+        for (int i = 4; i < 8; i++) {
+          a.set<float>(i, i);
+          b.set<float>(i, i + 1);
+        }
+      }
+      memcpy(tc.initial.xmm[legacy ? 0 : 1].q, a.q, bytes);
+      TestCase reg = tc;
+      memcpy(reg.initial.xmm[2].q, b.q, bytes);
+      // DPPD ignores bits 7:6 and 3:2. VEX.W is ignored for both ops.
+      for (int imm : {0xFF, 0x96, 0x69, 0xCC}) {
+        reg.name = std::format("{} reg imm={:02X}", name, imm);
+        reg.code.back() = imm;
+        tests.push_back(reg);
+      }
+      if (!legacy) reg.code[2] |= 0x80;
+      reg.initial.xmm[2].lo = dbl ? 0x7FF0000000000001 : 0x3F8000007F800001;
+      reg.name = name + " masked invalid with no outputs";
+      reg.code.back() = 0x10;
+      tests.push_back(reg);
+      reg.initial.mxcsr &= ~0x80; // unmask invalid
+      reg.name = name + " skip SNaN";
+      reg.code.back() = 0xEE;
+      tests.push_back(reg);
+      reg.name = name + " unmasked invalid with no outputs";
+      reg.code.back() = 0x10;
+      reg.expect_fault = true;
+      reg.expected_vector = 19;
+      tests.push_back(reg);
+
+      if (!dbl) {
+        // Both pair sums contribute flags before a trap. With IM
+        // clear, the invalid high pair suppresses low-pair overflow.
+        auto &x = reg.initial;
+        x.xmm[legacy ? 0 : 1] = xmm_from_u32(0x7F7FFFFF, 0x7F7FFFFF, 0x7F800000, 0xFF800000);
+        x.xmm[2] = xmm_from_f32(1, 1, 1, 1);
+        reg.code.back() = 0xFF;
+        for (u32 mxcsr : {0x1B80, 0x1B00}) {
+          reg.name = std::format("{} pair exceptions MXCSR={:04X}", name, mxcsr);
+          x.mxcsr = mxcsr;
+          tests.push_back(reg);
+        }
+      }
+
+      tc.code[4] = 7; // [rdi] or [edi]
+      int offset = legacy ? 0 : 1;
+      tc.name = name + (legacy ? " aligned" : " misaligned");
+      tc.initial.rdi = DATA_ADDR + offset;
+      tc.init_data.resize(bytes + offset);
+      memcpy(tc.init_data.data() + offset, b.q, bytes);
+      tests.push_back(tc);
+
+      tc.code.back() = 0;
+      tc.init_data.clear();
+      tc.enable_paging = true;
+      tc.name = name + " no products at page end";
+      tc.initial.rdi = GUEST_MEM_SIZE - bytes;
+      tests.push_back(tc);
+      tc.name = name + " no products page fault";
+      tc.initial.rdi += legacy ? bytes : 1;
+      tc.expect_fault = true;
+      tc.expected_vector = 14;
+      tests.push_back(tc);
+      if (!legacy && dbl) {
+        tc.name = name + " L=1 before page fault";
+        tc.code[2] |= 4;
+        tc.expected_vector = 6;
+        tests.push_back(tc);
+      }
+    };
+    if (host_has(feature::SSE4_1)) form(true, false);
+    if (host_has(feature::AVX)) {
+      form(false, false);
+      if (!dbl) form(false, true);
+    }
+  }
+}
+
 void add_fp_edge_tests(std::vector<TestCase> &tests) {
+  add_dot_product_tests(tests);
   std::string cat;
 
   auto add_xmm = [&](const std::string &name, std::vector<u8> code, ArchState init,
