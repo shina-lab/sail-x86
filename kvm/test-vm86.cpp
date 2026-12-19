@@ -6,6 +6,7 @@
 
 #include "sail_x86_model.h"
 #include "x86-helpers.h"
+#include "vector-moves.h"
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -1788,6 +1789,74 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     add("loadiwkey KL disabled", {0xf3, 0x0f, 0x38, 0xdc, 0xca}, true, false, false);
     ts.back().simd_reads = 0;
     ts.back().vector = 6;
+
+    // Protected-mode DS aliases readable code. Exercise both its #GP on
+    // stores and successful writes to the data segment via SS.
+    auto check_store = [&] {
+      if (vm86) return;
+      Test writable = ts.back();
+      ts.back().vector = 13;
+      writable.name += " writable";
+      writable.code[0] = 0x16; // push ss in place of push cs
+      writable.patches[0].first = VM_STACK + 0x400;
+      ts.push_back(std::move(writable));
+    };
+    vector_move_forms(avx, avx512, ebx7 & bit_AVX512VL, ebx7 & bit_AVX512BW,
+                      ecx1 & bit_SSE3,
+        [&](VectorMove m, std::string name, Bytes prefix, bool store, int ll, bool w) {
+      bool legacy = prefix.front() != 0xc4 && prefix.front() != 0x62;
+      if (m.gpr() && w && legacy) return; // no REX
+      for (bool mem : {false, true}) {
+        // Loads into register 0. Stores read vector register 1.
+        Bytes code;
+        if (m.gpr() && !store && !mem)
+          code = {0x66, 0xba, 0x78, 0x56, 0x34, 0x12}; // mov edx,0x12345678
+        code.insert(code.end(), prefix.begin(), prefix.end());
+        code.push_back((store ? 8 : 0) | (mem ? 5 : 0xc2));
+        add("vector " + name + (mem ? " [di]" : " register"), code, legacy, false, mem);
+        if (!vm86 || legacy)
+          ts.back().simd_reads = store ? 2 : (mem || m.gpr() ? 0 : 4);
+        if (store && mem) check_store();
+      }
+      if (m.ddup() && !ll && (!vm86 || legacy)) {
+        prefix.push_back(5);
+        // m64 at the segment limit. Reading a whole XMM would #GP.
+        add("vector " + name + " final qword", prefix, legacy, false, true,
+            {0xbf, 0xf8, 0xff}, 0xfff8);
+      }
+    });
+    // FLDPI gives MM7 a nonzero physical value with TOP=7. Read MMX
+    // destinations back into XMM3 after the transfer.
+    for (u8 opcode : {0x6e, 0x6f, 0x7e, 0x7f}) {
+      for (bool mem : {false, true}) {
+        bool store = opcode & 0x10;
+        Bytes code = {0xd9, 0xeb};
+        if (opcode == 0x6e && !mem)
+          code.insert(code.end(), {0x66, 0xba, 0x78, 0x56, 0x34, 0x12});
+        code.insert(code.end(), {0x0f, opcode, u8((store ? 0x38 : 0) |
+            (mem ? 5 : opcode == 0x6f ? 0xc7 : 0xc2))});
+        if (!store || (opcode == 0x7f && !mem))
+          code.insert(code.end(), {0xf3, 0x0f, 0xd6, u8(store ? 0xda : 0xd8)});
+        add(std::format("vector MMX {:02x} {}", opcode, mem ? "[di]" : "register"),
+            code, true, false, mem);
+        ts.back().simd_reads = 0;
+        ts.back().x87 = true;
+        if (store && mem) check_store();
+      }
+    }
+    for (u8 opcode : {0xe7, 0xf7}) {
+      add(opcode == 0xe7 ? "vector movntq" : "vector maskmovq",
+          {0xd9, 0xeb, 0x0f, opcode, u8(opcode == 0xe7 ? 0x3d : 0xff)},
+          true, false, true);
+      ts.back().x87 = true;
+      check_store();
+    }
+    add("vector movdq2q", {0xd9,0xeb, 0xf2,0x0f,0xd6,0xc2, 0xf3,0x0f,0xd6,0xd8},
+        true, false, false);
+    ts.back().x87 = true;
+    add("vector movq2dq", {0xd9,0xeb, 0xf3,0x0f,0xd6,0xc7}, true, false, false);
+    ts.back().simd_reads = 0;
+    ts.back().x87 = true;
 
     // EXTRACTPS always writes a dword. Use the last four bytes of SS
     // and then overrun by one byte. Only legacy SSE runs in VM86.
