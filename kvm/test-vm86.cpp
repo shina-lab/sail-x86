@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <format>
 #include <linux/kvm.h>
 #include <string>
 #include <sys/ioctl.h>
@@ -65,6 +66,7 @@ struct Test {
   u8 simd_reads = 0; // bit i selects a vector input
   u8 xmm0_bytes = 16;
   int blend_mask = -1;
+  bool x87 = false;
 
   u16 gdt_limit() const { return (flags & VM_FLAG) ? 31 : 55; }
 };
@@ -182,6 +184,7 @@ struct Result {
   std::array<u16, 6> seg;
   Bytes mem;
   Simd simd;
+  kvm_fpu fpu{};
 };
 
 static u32 monitor_stack_addr(const Test &t, const Result &r) {
@@ -275,6 +278,15 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill) {
     for (int i = 0; i < 8; i++) {
       r.simd.k[i] = m.zKREG.data[i];
       x86::bits_to_bytes(m.zZMM.data[i], r.simd.zmm[i].data(), 64);
+    }
+  }
+  if (t.x87) {
+    r.fpu.fcw = m.zx87_cw;
+    r.fpu.fsw = m.zx87_sw;
+    for (int i = 0; i < 8; i++) {
+      if (((m.zx87_tw >> (2 * i)) & 3) != 3) r.fpu.ftwx |= 1 << i;
+      int phys = ((r.fpu.fsw >> 11) + i) & 7;
+      x86::bits_to_bytes(m.zx87_ST.data[phys], r.fpu.fpr[i], 10);
     }
   }
   r.mem.resize(MEM_SIZE);
@@ -433,6 +445,7 @@ public:
              u32(regs.rip), u32(regs.rflags), u32(s.cr2),
              {s.es.selector, s.cs.selector, s.ss.selector, s.ds.selector,
               s.fs.selector, s.gs.selector}, Bytes(mem, mem + MEM_SIZE)};
+    if (t.x87) checked(ioctl(cpu, KVM_GET_FPU, &r.fpu), "get FPU");
     if (t.xcr0) {
       auto request = xs.size() > sizeof(kvm_xsave) ? KVM_GET_XSAVE2 : KVM_GET_XSAVE;
       checked(ioctl(cpu, request, xs.data()), "get XSAVE");
@@ -676,11 +689,63 @@ static void add_far_pointer_wrap_tests(std::vector<Test> &ts) {
   }
 }
 
+// Use the same writable data segment in both modes. The register stack is
+// observed after INT3 or fault delivery, before any further x87 instruction.
+static void add_x87_tests(std::vector<Test> &ts) {
+  for (bool vm86 : {true, false}) {
+    auto add = [&](std::string name, Bytes code) -> Test & {
+      Test t{(vm86 ? "vm86 " : "protected16 ") + name,
+             {0x16,0x1f, 0xbf,0,4, 0xdb,0xe3}}; // push ss; pop ds; mov di,400h; fninit
+      t.x87 = true;
+      if (!vm86) {
+        t.flags &= ~VM_FLAG;
+        t.vm86_frame = false;
+      }
+      t.code.insert(t.code.end(), code.begin(), code.end());
+      return ts.emplace_back(std::move(t));
+    };
+
+    // FLDPI; FLD1 gives distinct operands and puts F2XM1 at its upper
+    // endpoint. Both background fills reach each FCMOVcc unchanged.
+    auto operands = [&](u8 op, u8 modrm) -> Test & {
+      return add(std::format("x87 {:02x} {:02x}", op, modrm),
+                 {0xd9,0xeb, 0xd9,0xe8, op,modrm});
+    };
+    for (u8 modrm : {0xe0,0xe1,0xf0,0xf6,0xff}) operands(0xd9, modrm);
+    for (u8 modrm : {0xc1,0xf1,0xf9})
+      for (u8 op : {0xd8,0xdc,0xde}) operands(op, modrm);
+    for (u8 modrm : {0xd1,0xd9}) operands(0xd8, modrm);
+    operands(0xde, 0xd9);
+    operands(0xdd, 0xc1);
+    for (u8 modrm : {0xc1,0xc9,0xd1,0xd9})
+      for (u8 op : {0xda,0xdb}) operands(op, modrm);
+    for (u8 modrm : {0xe9,0xf1})
+      for (u8 op : {0xdb,0xdf}) operands(op, modrm);
+
+    // [DI] with the default address size. Use -1.5 for m32fp/m64fp,
+    // -65535 for m32int and +1 for m16int.
+    for (u8 op : {0xd8,0xdc,0xda,0xde}) {
+      for (u8 reg : {0,2,3,6,7}) {
+        auto &t = operands(op, u8(reg * 8 + 5));
+        Bytes src = op == 0xd8 ? Bytes{0,0,0xc0,0xbf} :
+                    op == 0xdc ? Bytes{0,0,0,0,0,0,0xf8,0xbf} : Bytes{1,0,0xff,0xff};
+        t.patches.push_back({VM_STACK + 0x400, src});
+      }
+    }
+    operands(0xdf, 0x25).patches.push_back({VM_STACK + 0x400,
+                                          {0x21,0x43,0x65,0x87,9,0,0,0,0,0x80}});
+    operands(0xdf, 0x35);
+    add("fnclex", {0xd9,0xee, 0xd8,0xf0, 0xdb,0xe2});
+    add("fclex", {0xd9,0xee, 0xd8,0xf0, 0x9b,0xdb,0xe2});
+  }
+}
+
 static std::vector<Test> tests(bool model_only) {
   std::vector<Test> ts;
   add_arithmetic_tests(ts, model_only);
   add_bound_tests(ts);
   add_far_pointer_wrap_tests(ts);
+  add_x87_tests(ts);
   ts.push_back({"nop", {0x90}});
   // Distinguish the interrupted ESP from the TSS's ESP0. Both AMD and
   // Intel preserve ESP[31:16] when the monitor stack has SS.B clear.
@@ -1293,6 +1358,24 @@ int main(int argc, char **argv) {
               fprintf(stderr, "%s: zmm%d[%d]=%02x/%02x\n", t.name.c_str(), i, j, a[j], b[j]);
               same = false;
               break;
+            }
+          }
+        }
+        if (t.x87) {
+          // As in FXSAVE, the abridged tag bits index physical registers,
+          // whereas each 80-bit value is stored in ST(i) order.
+          const auto &a = m.fpu;
+          const auto &b = hw.fpu;
+          if (a.fcw != b.fcw || a.fsw != b.fsw || a.ftwx != b.ftwx) {
+            fprintf(stderr, "%s: FCW=%04x/%04x FSW=%04x/%04x FTW=%02x/%02x\n",
+                    t.name.c_str(), a.fcw, b.fcw, a.fsw, b.fsw, a.ftwx, b.ftwx);
+            same = false;
+          }
+          for (int i = 0; i < 8; i++) {
+            int phys = ((a.fsw >> 11) + i) & 7;
+            if ((a.ftwx & (1 << phys)) && memcmp(a.fpr[i], b.fpr[i], 10)) {
+              fprintf(stderr, "%s: ST(%d) mismatch\n", t.name.c_str(), i);
+              same = false;
             }
           }
         }
