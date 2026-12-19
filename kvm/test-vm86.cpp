@@ -102,7 +102,8 @@ struct Test {
   u32 env_addr = 0;
   std::array<u8, 28> env_undefined{}; // bits of a saved x87 environment
 
-  u16 gdt_limit() const { return (flags & VM_FLAG) ? 31 : 55; }
+  bool ring1_gate = false;
+  u16 gdt_limit() const { return ring1_gate ? 71 : (flags & VM_FLAG) ? 31 : 55; }
 };
 
 static constexpr u32 MSR_STAR = 0xc0000081;
@@ -593,6 +594,41 @@ static void add_iret_boundary_tests(std::vector<Test> &ts) {
       outer.patches.push_back({top, std::move(image)});
       outer.patches.push_back({PT + 0xb * 4, Bytes(4)});
       ts.push_back(std::move(outer));
+    }
+  }
+}
+
+// Enter ring 1 on a new stack with n bytes above a missing page.
+// The ring-0 #PF handler leaves the partially built ring-1 frame intact.
+static void add_gate_page_tests(std::vector<Test> &ts) {
+  for (bool call : {false, true}) for (unsigned size : {2, 4}) {
+    const unsigned frame = (call ? 4 : 5) * size;
+    for (unsigned n = 0; n <= frame; ++n) {
+      Test t{std::format("protected16 {} gate{} {} mapped bytes", call ? "call" : "int",
+                         8 * size, n),
+             call ? Bytes{0x9a, 0, 0, 0x43, 0} : Bytes{0xcd, 0x80}};
+      t.flags &= ~VM_FLAG;
+      t.vm86_frame = false;
+      t.ring1_gate = true;
+      if (n < frame) {
+        t.vector = 14;
+        t.error = 2;
+      }
+      auto patch = [&](u32 address, auto value) {
+        Bytes bytes(sizeof(value));
+        store(bytes, 0, value);
+        t.patches.push_back({address, std::move(bytes)});
+      };
+      u64 access = (call ? 0xe4 : 0xe6) | (size == 4 ? 8 : 0);
+      patch(call ? GDT + 64 : IDT + 0x80 * 8, 0x00300400ULL | (access << 40));
+      patch(GDT + 48, descriptor(VM_CODE, 0xffff, 0xbb, 0));
+      patch(GDT + 56, descriptor(0x40000, 0xffff, 0xb3, 4));
+      patch(TSS + 12, u32(0x1000 + n));
+      patch(TSS + 16, u16(0x39));
+      patch(VM_CODE + 0x400, u8(0xcc));
+      patch(PT + 0x40 * 4, u32(0));
+      t.patches.push_back({0x41000, Bytes(frame, 0x5a)});
+      ts.push_back(std::move(t));
     }
   }
 }
@@ -2444,6 +2480,7 @@ static std::vector<Test> tests(bool model_only) {
   ts.push_back({"32-bit arithmetic", {0x66,0xb8,0xff,0xff,0xff,0x7f, 0x66,0x40}});
   ts.push_back({"DS memory", {0xa1,0x00,0x01}});
   add_iret_boundary_tests(ts);
+  add_gate_page_tests(ts);
   add_return_tests(ts);
   add_compare_tests(ts);
   add_test_and_ud_tests(ts, model_only);

@@ -772,7 +772,8 @@ function validate_privilege_stack(sel, level) = {
 }
 
 // Write a checked legacy transfer frame without changing segment registers.
-// The complete destination range is validated before the first write.
+// Check the segment as a whole, then access each slot in push order.
+// A #PF records the first failing push and leaves earlier stores visible.
 val write_legacy_frame : (SegDescCache, qword, vector(35, dword), range(1, 35), {16, 32}, cpl_t, dword) -> qword
 function write_legacy_frame(desc, sp, frame, count, width, level, err) = {
   let sas : {16, 32} = if desc.seg_db == 0b1 then 32 else 16;
@@ -790,12 +791,9 @@ function write_legacy_frame(desc, sp, frame, count, width, level, err) = {
   let old_cpl = cur_cpl;
   cur_cpl = level;
   try {
-    foreach (i from 0 to size - 1) {
-      let _ = translate_addr(addr + to_bits(64, i), PT_Write);
-      ()
-    };
     foreach (i from 0 to count - 1) {
-      write_mem_linear(width, addr + to_bits(64, i * (width / 8)), frame[i][width - 1 .. 0])
+      let slot = count - 1 - i;
+      write_mem_linear(width, addr + to_bits(64, slot * (width / 8)), frame[slot][width - 1 .. 0])
     }
   } catch { e => { cur_cpl = old_cpl; throw e } };
   cur_cpl = old_cpl;
