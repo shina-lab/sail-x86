@@ -904,13 +904,16 @@ function clear_outer_data_segments(rpl) = {
       if read_segreg(seg)[15..2] == zeros() |
          (desc.seg_dpl < rpl &
           (desc.seg_type[3] == 0b0 | desc.seg_type[2] == 0b0)) then {
-        // IRET and far RET null the selector. In IA-32e mode
-        // the FS/GS base MSRs survive this implicit invalidation.
-        let keep_base = EFER[10] & bool_to_bit(seg == FS | seg == GS);
+        // APM Vol. 2 §4.5.1. The AMD profile implements NullSelectorClearsBase.
+        // An implicit null load on outer return preserves the base and limit.
+        // IA-32e FS/GS base MSRs survive on Intel as well.
+        let keep_cache = bool_to_bit(vendor == Vendor_AMD);
+        let keep_base = keep_cache | (EFER[10] & bool_to_bit(seg == FS | seg == GS));
+        let limit : dword = desc.seg_limit & sign_extend(keep_cache);
         let base : qword = desc.seg_base & sign_extend(keep_base);
         write_segreg(seg, 0x0000);
         SegCache[seg] = {default_seg_desc_cache() with seg_present = bitzero,
-                         seg_limit = zeros(), seg_base = base}
+                         seg_limit = limit, seg_base = base}
       }
     }
   }

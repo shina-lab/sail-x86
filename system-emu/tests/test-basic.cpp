@@ -5415,6 +5415,54 @@ TEST(protected_mode_iret_same_privilege) {
   model.model_fini();
 }
 
+// APM Vol. 2 §4.5.1. With NullSelectorClearsBase, only an implicit
+// null load on return to an outer privilege preserves both fields.
+TEST(amd_outer_return_segment_caches) {
+  for (bool iret : {false, true}) {
+    x86::Model m;
+    init_model_32(m);
+    m.zvendor = x86::zVendor_AMD;
+    m.zGDTR_base = 0x5000;
+    m.zGDTR_limit = 0x27;
+    m.phys_mem.write64(0x5008, 0x00CF9B000000FFFFULL);
+    m.phys_mem.write64(0x5010, 0x00CF93000000FFFFULL);
+    m.phys_mem.write64(0x5018, 0x00CFFB000000FFFFULL);
+    m.phys_mem.write64(0x5020, 0x00CFF3000000FFFFULL);
+    m.zload_segment_register(x86::SEG_CS, 8);
+    m.zload_segment_register(x86::SEG_SS, 16);
+    const int segments[] = {x86::SEG_DS, x86::SEG_ES, x86::SEG_FS, x86::SEG_GS};
+    for (int seg : segments) {
+      m.zload_data_segment_register(seg, 16);
+      auto &cache = m.zSegCache.data[seg];
+      cache.zseg_base = 0x12000 + seg;
+      cache.zseg_limit = 0x3456 + seg;
+    }
+    m.zRIP = 0x100;
+    m.phys_mem.write8(0x100, iret ? 0xcf : 0xcb);
+    m.zwrite_rflags(2);
+    m.zGPR.data[4] = 0x8000;
+    m.phys_mem.write32(0x8000, 0x200);
+    m.phys_mem.write32(0x8004, 0x1b);
+    if (iret) m.phys_mem.write32(0x8008, 2);
+    m.phys_mem.write32(iret ? 0x800c : 0x8008, 0x7000);
+    m.phys_mem.write32(iret ? 0x8010 : 0x800c, 0x23);
+    m.zstep(UNIT);
+    ASSERT_EQ(m.zfault_pending, false);
+    ASSERT_EQ((u64)m.zcur_cpl, 3UL);
+    for (int seg : segments) {
+      auto &cache = m.zSegCache.data[seg];
+      ASSERT_EQ((u64)m.zSegReg.data[seg], 0UL);
+      ASSERT_EQ((u64)cache.zseg_present, 0UL);
+      ASSERT_EQ((u64)cache.zseg_base, 0x12000UL + seg);
+      ASSERT_EQ((u64)cache.zseg_limit, 0x3456UL + seg);
+      m.zload_data_segment_register(seg, 0);
+      ASSERT_EQ((u64)cache.zseg_base, 0UL);
+      ASSERT_EQ((u64)cache.zseg_limit, 0UL);
+    }
+    m.model_fini();
+  }
+}
+
 TEST(iret_respects_original_privilege_for_flags) {
   // SDM Vol.2A IRET, RETURN-TO-SAME/OUTER-PRIVILEGE-LEVEL:
   // IOPL changes only at the original CPL 0; IF changes only at CPL <=
@@ -6674,6 +6722,7 @@ int main() {
   run_test_real_mode_iretd_limit();
   run_test_real_mode_int_iret_preserves_regs();
   run_test_protected_mode_iret_same_privilege();
+  run_test_amd_outer_return_segment_caches();
   run_test_iret_respects_original_privilege_for_flags();
   run_test_ia32e_iretq_to_compat_loads_ss_descriptor();
   run_test_sysenter_cpl0();
