@@ -2806,6 +2806,53 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       }
     }
 
+    // SDM Vol. 2C pp. 5-4–6, 5-9–19 and 5-26–29. The default
+    // address size selects [DI] for r/m=5, even for EVEX broadcasts.
+    if (avx) {
+      for (u8 op : {0x18, 0x19, 0x1a}) for (int l = op == 0x18 ? 0 : 1; l <= 1; l++) {
+        for (bool mem : {false, true}) {
+          if (!mem && (op == 0x1a || !(ebx7 & bit_AVX2))) continue;
+          auto tag = std::format("vbroadcast VEX.{} {:02x} {}", 128 << l, op, mem ? "[di]" : "reg");
+          add(tag, {0xc4,0xe2,u8(0x79 | (l << 2)),op,u8(mem ? 5 : 0xc2)}, false, false, mem);
+        }
+      }
+    }
+    if (avx512) for (int ll = 0; ll <= 2; ll++) {
+      if (ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
+      u8 p = 8 | (ll << 5);
+      for (bool w : {false, true}) {
+        u8 unary = w ? 0xfd : 0x7d, binary = w ? 0xf5 : 0x75;
+        for (bool mem : {false, true}) {
+          u8 rm = mem ? 5 : 0xc2;
+          auto suffix = std::format(" EVEX.{} W{} {}", 128 << ll, int(w), mem ? "[di]" : "reg");
+          for (u8 op : {0x18, 0x19, 0x1a, 0x1b}) {
+            if ((op == 0x18 && w) || (op != 0x18 && ll == 0)) continue;
+            if ((op == 0x1b && ll != 2) || (!mem && op >= 0x1a)) continue;
+            bool dq = (op == 0x19 && !w) || (op == 0x1a && w) || (op == 0x1b && !w);
+            if (dq && !(ebx7 & bit_AVX512DQ)) continue;
+            add(std::format("vbroadcast {:02x}", op) + suffix,
+                {0x62,0xf2,unary,p,op,rm}, false, false, mem);
+          }
+          for (bool bcast : {false, true}) {
+            if (!mem && bcast) continue;
+            auto tag = suffix + (bcast ? " broadcast" : "");
+            u8 control = p | (bcast ? 0x10 : 0);
+            add("valign" + tag, {0x62,0xf3,binary,control,3,rm,0xff}, false, true, mem);
+            add("vblendm" + tag, {0x62,0xf2,binary,control,0x65,rm}, false, true, mem);
+          }
+          // VCOMPRESS reverses ModR/M. DS aliases the read-only
+          // code segment in protected mode. Use SS for a valid store.
+          Bytes code = {0x62,0xf2,unary,p,0x8a,u8(mem ? 0x15 : 0xd0)};
+          if (mem) {
+            add("vcompress" + suffix + " DS", code, false, false, true);
+            if (!vm86) ts.back().vector = 13;
+            code.insert(code.begin(), 0x36);
+          }
+          add("vcompress" + suffix + (mem ? " SS" : ""), code, false, false, mem);
+          if (!vm86) ts.back().simd_reads = 4;
+        }
+      }
+    }
     // [DI] addresses the last complete operand, then one byte beyond
     // the segment limit. A VEX prefix in VM86 takes #UD first.
     auto load = [&](std::string name, Bytes code, bool legacy, int bytes) {
