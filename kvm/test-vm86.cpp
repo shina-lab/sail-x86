@@ -103,6 +103,7 @@ struct Test {
   std::array<u8, 28> env_undefined{}; // bits of a saved x87 environment
 
   bool ring1_gate = false;
+  bool invalid_ss1 = false;
   u16 gdt_limit() const { return ring1_gate ? 71 : (flags & VM_FLAG) ? 31 : 55; }
 };
 
@@ -602,7 +603,7 @@ static void add_iret_boundary_tests(std::vector<Test> &ts) {
 
 // Enter ring 1 on a new stack with n bytes above a missing page.
 // The ring-0 #PF handler leaves the partially built ring-1 frame intact.
-static void add_gate_page_tests(std::vector<Test> &ts) {
+static void add_gate_tests(std::vector<Test> &ts, bool rf_probe) {
   for (bool call : {false, true}) for (unsigned size : {2, 4}) {
     const unsigned frame = (call ? 4 : 5) * size;
     auto add = [&](unsigned n, u8 code_access, bool bad_offset) {
@@ -636,6 +637,29 @@ static void add_gate_page_tests(std::vector<Test> &ts) {
       t.patches.push_back({0x41000, Bytes(frame, 0x5a)});
       ts.push_back(std::move(t));
     };
+    if (rf_probe) {
+      // Compare the entire ring-0 exception frame. On Zen 4 the RF
+      // image for rejecting SS1 differs from faults on a valid SS1.
+      auto fault = [&](const char *name, u8 sel, u8 access, unsigned vector) {
+        add(frame, 0xbb, false);
+        auto &t = ts.back();
+        t.name += std::string(" SS1 ") + name;
+        t.invalid_ss1 = true;
+        t.patches.push_back({TSS + 16, {sel}});
+        t.patches.push_back({GDT + 56 + 5, {access}});
+        t.vector = vector;
+        t.error = sel & ~3U;
+      };
+      fault("null", 0, 0xb3, 10);
+      fault("outside GDT", 0x51, 0xb3, 10);
+      fault("RPL", 0x38, 0xb3, 10);
+      fault("read only", 0x39, 0xb1, 10);
+      fault("absent", 0x39, 0x33, 12);
+      fault("limit", 0x39, 0xb3, 12);
+      ts.back().invalid_ss1 = false;
+      ts.back().patches.push_back({GDT + 56, {0xff, 0x0f}});
+      continue;
+    }
     for (unsigned n = 0; n <= frame; ++n) add(n, 0xbb, false);
     // #PF on either end of the new frame precedes a target #GP.
     for (unsigned n : {0U, frame - 1, frame}) add(n, 0xbb, true);
@@ -2508,7 +2532,8 @@ static std::vector<Test> tests(bool model_only) {
   ts.push_back({"32-bit arithmetic", {0x66,0xb8,0xff,0xff,0xff,0x7f, 0x66,0x40}});
   ts.push_back({"DS memory", {0xa1,0x00,0x01}});
   add_iret_boundary_tests(ts);
-  add_gate_page_tests(ts);
+  add_gate_tests(ts, false);
+  if (model_only) add_gate_tests(ts, true);
   add_return_tests(ts);
   add_compare_tests(ts);
   add_test_and_ud_tests(ts, model_only);
@@ -5022,27 +5047,54 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
   }
 }
 
+// Check the architecture and the hardware observation independently.
+// --gate-rf still compares the two raw results, including the saved RF.
+static bool check_gate_rf(const Test &t, const Result &r, Bytes mem, u32 fill, bool hardware) {
+  const u32 flags = t.flags | (fill & ARITH);
+  const bool rf = !(hardware && t.invalid_ss1 && __builtin_cpu_is("amd"));
+  const u32 frame[] = {t.error, t.ip, 0x23, flags | (u32(rf) << 16), u16(t.sp), 0x2b};
+  memcpy(mem.data() + KERNEL_SP - sizeof(frame), frame, sizeof(frame));
+  const auto [a, b] = std::mismatch(mem.begin() + ENTRY_SP, mem.end(), r.mem.begin() + ENTRY_SP);
+  bool ok = a == mem.end() && r.ip == HANDLERS + t.vector * 16 + 1 &&
+            r.gpr[4] == KERNEL_SP - sizeof(frame) && r.cr2 == 0 && r.flags == flags;
+  printf("%s %s %s expected #%u error=%x RF=%d\n",
+         ok ? "PASS" : "FAIL", hardware ? "KVM" : "Sail", t.name.c_str(), t.vector, t.error, rf);
+  if (a != mem.end())
+    fprintf(stderr, "  memory[%x] expected=%02x actual=%02x\n", unsigned(a - mem.begin()), *a, *b);
+  return ok;
+}
+
 int main(int argc, char **argv) {
-  bool model_only = false, check_reuse = false;
+  bool model_only = false, check_reuse = false, gate_rf = false, observations = false;
   unsigned slice = 0, slices = 1;
   for (int i = 1; i < argc; i++) {
     std::string arg = argv[i];
     if (arg == "--model-only") {
       model_only = true;
+    } else if (arg == "--gate-rf") {
+      gate_rf = true;
+    } else if (arg == "--check-gate-rf") {
+      observations = gate_rf = true;
     } else if (arg == "--check-reuse") {
       check_reuse = true;
     } else if (!arg.starts_with("--slice=") ||
                sscanf(argv[i] + 8, "%u/%u", &slice, &slices) != 2 || slice >= slices) {
-      fprintf(stderr, "usage: %s [--model-only] [--check-reuse] [--slice=K/N]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--model-only] [--gate-rf|--check-gate-rf] [--check-reuse] [--slice=K/N]\n", argv[0]);
       return 2;
     }
   }
+  if (observations && model_only) return 2;
   if (!model_only && access("/dev/kvm", R_OK | W_OK)) return 77;
   std::optional<Kvm> guest;
   if (!model_only) guest.emplace();
   unsigned passed = 0, failed = 0, index = 0;
-  auto all = tests(model_only);
-  add_simd_tests(all, model_only);
+  std::vector<Test> all;
+  if (gate_rf) {
+    add_gate_tests(all, true);
+  } else {
+    all = tests(model_only);
+    add_simd_tests(all, model_only);
+  }
   for (const auto &t : all) {
     if (index++ % slices != slice) continue;
     u32 model_writes = 0, hardware_writes = 0;
@@ -5050,6 +5102,8 @@ int main(int argc, char **argv) {
       Bytes mem = image(t, fill);
       Result m = run_model(t, mem, fill, !model_only);
       bool ok = m.ip == HANDLERS + t.vector * 16 + 1;
+      if (t.invalid_ss1 || gate_rf)
+        ok &= check_gate_rf(t, m, mem, fill, false);
       // Require each byte to overwrite at least one of two distinct
       // sentinels on each side. Compare every specified bit as usual.
       auto check_env = [&](Result &r, u32 &writes, const char *which) {
@@ -5066,7 +5120,7 @@ int main(int argc, char **argv) {
         }
       };
       check_env(m, model_writes, "model");
-      bool error = t.vector == 12 || t.vector == 13 || t.vector == 14;
+      bool error = t.vector == 10 || t.vector == 12 || t.vector == 13 || t.vector == 14;
       if ((t.gate_type & 8) && t.vm86_frame) {
         const u8 *frame = m.mem.data() + monitor_stack_addr(t, m) + (error ? 4 : 0);
         u32 saved_flags;
@@ -5086,6 +5140,12 @@ int main(int argc, char **argv) {
       }
       if (!model_only) {
         Result hw = guest->execute(t, mem, fill);
+        if (observations) {
+          ok &= check_gate_rf(t, hw, mem, fill, true);
+          ok &= m.gpr == hw.gpr && m.seg == hw.seg;
+          ok ? passed++ : failed++;
+          continue;
+        }
         if (check_reuse) {
           // Check the reset before normalizing any undefined fields.
           Result fresh = Kvm().execute(t, mem, fill);

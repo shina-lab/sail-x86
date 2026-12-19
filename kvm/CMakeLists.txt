@@ -111,3 +111,8 @@ endforeach()
 # Compare a sample with a second, newly created machine for each input.
 add_test(NAME kvm_check_vm_reuse COMMAND kvm_vm86 --check-reuse --slice=0/1024)
 set_tests_properties(kvm_check_vm_reuse PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
+# The raw --gate-rf differential fails on Zen 4. This test independently
+# checks the complete frames, including both expected values of RF.
+add_test(NAME kvm_gate_rf_observations COMMAND kvm_vm86 --check-gate-rf)
+set_tests_properties(kvm_gate_rf_observations PROPERTIES SKIP_RETURN_CODE 77)
