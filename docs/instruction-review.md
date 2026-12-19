@@ -659,32 +659,32 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 5-195 | `VFIXUPIMMPS` | Reviewed | [Classification and response tables](review-vfixup.md) |
 | 5-199 | `VFIXUPIMMSD` | Reviewed | [Classification and response tables](review-vfixup.md) |
 | 5-203 | `VFIXUPIMMSS` | Reviewed | [Classification and response tables](review-vfixup.md) |
-| 5-207 | `VFMADD132PD/VFMADD213PD/VFMADD231PD` | Pending |  |
+| 5-207 | `VFMADD132PD/VFMADD213PD/VFMADD231PD` | Reviewed | [Packed and scalar FMA](review-fma.md) |
 | 5-214 | `VF[,N]MADD[132,213,231]PH` | Reviewed | [Half-precision FMA](review-fma16.md#operand-order-and-signs) |
-| 5-220 | `VFMADD132PS/VFMADD213PS/VFMADD231PS` | Pending |  |
-| 5-226 | `VFMADD132SD/VFMADD213SD/VFMADD231SD` | Pending |  |
+| 5-220 | `VFMADD132PS/VFMADD213PS/VFMADD231PS` | Reviewed | [Packed and scalar FMA](review-fma.md) |
+| 5-226 | `VFMADD132SD/VFMADD213SD/VFMADD231SD` | Reviewed | [Packed and scalar FMA](review-fma.md) |
 | 5-229 | `VF[,N]MADD[132,213,231]SH` | Reviewed | [Half-precision FMA](review-fma16.md#operand-order-and-signs) |
-| 5-232 | `VFMADD132SS/VFMADD213SS/VFMADD231SS` | Pending |  |
+| 5-232 | `VFMADD132SS/VFMADD213SS/VFMADD231SS` | Reviewed | [Packed and scalar FMA](review-fma.md) |
 | 5-235 | `VFMADDSUB132PD/VFMADDSUB213PD/VFMADDSUB231PD` | Reviewed | [Alternating packed FMA](review-fma-alt.md) |
 | 5-243 | `VFMADDSUB132PH/VFMADDSUB213PH/VFMADDSUB231PH` | Reviewed | [Half-precision FMA](review-fma16.md#operand-order-and-signs) |
 | 5-248 | `VFMADDSUB132PS/VFMADDSUB213PS/VFMADDSUB231PS` | Reviewed | [Alternating packed FMA](review-fma-alt.md) |
-| 5-256 | `VFMSUB132PD/VFMSUB213PD/VFMSUB231PD` | Pending |  |
+| 5-256 | `VFMSUB132PD/VFMSUB213PD/VFMSUB231PD` | Reviewed | [Packed and scalar FMA](review-fma.md) |
 | 5-263 | `VF[,N]MSUB[132,213,231]PH` | Reviewed | [Half-precision FMA](review-fma16.md#operand-order-and-signs) |
-| 5-269 | `VFMSUB132PS/VFMSUB213PS/VFMSUB231PS` | Pending |  |
-| 5-276 | `VFMSUB132SD/VFMSUB213SD/VFMSUB231SD` | Pending |  |
+| 5-269 | `VFMSUB132PS/VFMSUB213PS/VFMSUB231PS` | Reviewed | [Packed and scalar FMA](review-fma.md) |
+| 5-276 | `VFMSUB132SD/VFMSUB213SD/VFMSUB231SD` | Reviewed | [Packed and scalar FMA](review-fma.md) |
 | 5-279 | `VF[,N]MSUB[132,213,231]SH` | Reviewed | [Half-precision FMA](review-fma16.md#operand-order-and-signs) |
-| 5-282 | `VFMSUB132SS/VFMSUB213SS/VFMSUB231SS` | Pending |  |
+| 5-282 | `VFMSUB132SS/VFMSUB213SS/VFMSUB231SS` | Reviewed | [Packed and scalar FMA](review-fma.md) |
 | 5-285 | `VFMSUBADD132PD/VFMSUBADD213PD/VFMSUBADD231PD` | Reviewed | [Alternating packed FMA](review-fma-alt.md) |
 | 5-292 | `VFMSUBADD132PH/VFMSUBADD213PH/VFMSUBADD231PH` | Reviewed | [Half-precision FMA](review-fma16.md#operand-order-and-signs) |
 | 5-297 | `VFMSUBADD132PS/VFMSUBADD213PS/VFMSUBADD231PS` | Reviewed | [Alternating packed FMA](review-fma-alt.md) |
-| 5-305 | `VFNMADD132PD/VFNMADD213PD/VFNMADD231PD` | Pending |  |
-| 5-312 | `VFNMADD132PS/VFNMADD213PS/VFNMADD231PS` | Pending |  |
-| 5-319 | `VFNMADD132SD/VFNMADD213SD/VFNMADD231SD` | Pending |  |
-| 5-322 | `VFNMADD132SS/VFNMADD213SS/VFNMADD231SS` | Pending |  |
-| 5-325 | `VFNMSUB132PD/VFNMSUB213PD/VFNMSUB231PD` | Pending |  |
-| 5-332 | `VFNMSUB132PS/VFNMSUB213PS/VFNMSUB231PS` | Pending |  |
-| 5-339 | `VFNMSUB132SD/VFNMSUB213SD/VFNMSUB231SD` | Pending |  |
-| 5-342 | `VFNMSUB132SS/VFNMSUB213SS/VFNMSUB231SS` | Pending |  |
+| 5-305 | `VFNMADD132PD/VFNMADD213PD/VFNMADD231PD` | Reviewed | [Packed and scalar FMA](review-fma.md) |
+| 5-312 | `VFNMADD132PS/VFNMADD213PS/VFNMADD231PS` | Reviewed | [Packed and scalar FMA](review-fma.md) |
+| 5-319 | `VFNMADD132SD/VFNMADD213SD/VFNMADD231SD` | Reviewed | [Packed and scalar FMA](review-fma.md) |
+| 5-322 | `VFNMADD132SS/VFNMADD213SS/VFNMADD231SS` | Reviewed | [Packed and scalar FMA](review-fma.md) |
+| 5-325 | `VFNMSUB132PD/VFNMSUB213PD/VFNMSUB231PD` | Reviewed | [Packed and scalar FMA](review-fma.md) |
+| 5-332 | `VFNMSUB132PS/VFNMSUB213PS/VFNMSUB231PS` | Reviewed | [Packed and scalar FMA](review-fma.md) |
+| 5-339 | `VFNMSUB132SD/VFNMSUB213SD/VFNMSUB231SD` | Reviewed | [Packed and scalar FMA](review-fma.md) |
+| 5-342 | `VFNMSUB132SS/VFNMSUB213SS/VFNMSUB231SS` | Reviewed | [Packed and scalar FMA](review-fma.md) |
 | 5-345 | `VFPCLASSPD` | Pending |  |
 | 5-348 | `VFPCLASSPH` | Pending |  |
 | 5-351 | `VFPCLASSPS` | Pending |  |
