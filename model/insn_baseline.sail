@@ -3,6 +3,10 @@
 // CMOVcc, Jcc, SETcc, BT/BTS/BTR/BTC, SHLD/SHRD, IMUL, MOVZX/MOVSX,
 // BSF/BSR, POPCNT, CMPXCHG, XADD, BSWAP, CPUID, RDTSC, and more.
 
+// The physical address width advertised by CPUID.80000008H:EAX[7:0].
+// MOV to CR3 checks this same limit before changing the page table.
+let MAXPHYADDR : range(32, 52) = 39
+
 // DR7.GD (SDM Vol.3B §20.2.4, §20.3.1.3): any MOV DR while GD is set raises
 // #DB before the access, with DR6.BD set and GD cleared. A native
 // general-detect fault saves RF=1. For an intercepted MOV DR, KVM
@@ -368,7 +372,7 @@ function cpuid(leaf, subleaf) = {
     2147483656 => {
       let virt_bits : dword = if has_la57 then 0x00003900 else 0x00003000;
       let ebx : dword = if has_rstr_fp_err_ptrs then 0x00000004 else 0x00000000;
-      (virt_bits | 0x00000027, ebx, 0x00000000, 0x00000000)
+      (virt_bits | to_bits_truncate(32, MAXPHYADDR), ebx, 0x00000000, 0x00000000)
     },
 
     // Unknown leaf: return zeros
@@ -976,6 +980,25 @@ function decode_mov_cr(pfx) = {
   (cr, unsigned(pfx.rex_b @ modrm[2..0]))
 }
 
+// SDM Vol. 2B pp. 4-32–34. Validate reserved bits with one test for
+// all control registers. CR3 bit 63 is an input hint only with PCIDE.
+val cr_reserved_mask : range(0, 15) -> qword
+function cr_reserved_mask(cr) = match cr {
+  0 => 0xFFFFFFFF00000000,
+  3 => ~(CR4[17] @ zero_extend(63, ones(MAXPHYADDR))),
+  4 => {
+    var mask : qword = 0xFFFFFFFEE4008000;
+    mask[12] = bool_to_bit(~(has_la57));
+    mask[13] = bool_to_bit(~(has_vmx));
+    mask[16] = bool_to_bit(~(has_fsgsbase));
+    mask[18] = bool_to_bit(~(has_xsave));
+    mask[21] = bool_to_bit(~(has_smap));
+    mask
+  },
+  8 => 0xFFFFFFFFFFFFFFF0,
+  _ => zeros(),
+}
+
 val decode_mov_dr : Prefixes -> (range(0, 7), gpr_idx)
 function decode_mov_dr(pfx) = {
   let modrm = fetch(1);
@@ -1452,18 +1475,20 @@ function dispatch_2byte_gpr(op, pfx) = {
       let (cr_idx, rm_idx) = decode_mov_cr(pfx);
       let cr_val = read_system_gpr(rm_idx);
       vmx_exit_if_cr_write(cr_idx, cr_val);
+      if (cr_val & cr_reserved_mask(cr_idx)) != zeros() then raise_GP0();
       match cr_idx {
         0 => {
           // SDM Vol.2B MOV to CR: setting a reserved bit in CR0[63:32] is
           // #GP(0), setting one in CR0[31:0] is ignored.  Reserved: all but
           // PE MP EM TS ET NE (5:0), WP (16), AM (18), NW CD PG (31:29).
-          if cr_val[63..32] != zeros() then raise_GP0();
-          let cr_val : qword = cr_val & 0x00000000E005003F;
+          // ET is read-only and always set (APM Vol. 2 p. 44).
+          let cr_val : qword = (cr_val & 0x00000000E005003F) | 0x0000000000000010;
           // #GP(0) on invalid combinations: PG = 1 with PE = 0, or CD = 0
           // with NW = 1; and in 64-bit mode on clearing PG.
           if cr_val[31] == 0b1 & cr_val[0] == 0b0 then raise_GP0();
           if cr_val[29] == 0b1 & cr_val[30] == 0b0 then raise_GP0();
-          if cur_mode == LongMode & cr_val[31] == 0b0 then raise_GP0();
+          let pg_required = bool_to_bit(cur_mode == LongMode) | CR4[17];
+          if (pg_required & ~(cr_val[31])) == bitone then raise_GP0();
           CR0 = cr_val;
           // EFER.LMA = EFER.LME & CR0.PG (SDM Vol.3 §4.1.1)
           let lme = EFER[8];
@@ -1482,22 +1507,22 @@ function dispatch_2byte_gpr(op, pfx) = {
           }
         },
         2 => CR2 = cr_val,
-        3 => { CR3 = cr_val; __tlb_flush() },
+        3 => {
+          // The emulator cache has no PCID tags. Flush it even when
+          // bit 63 permits retention (APM Vol. 2 §5.5.1).
+          CR3 = 0b0 @ cr_val[62..0];
+          __tlb_flush()
+        },
         4 => {
-          // SDM Vol.2B MOV to CR: #GP(0) on setting a reserved bit in CR4.
-          // Vol.3A §2.5 defines bits 14:0, 25:16, 27, 28 and 32; the rest
-          // (15, 26, 31:29, 63:33) are reserved.
-          if (cr_val & 0xFFFFFFFEE4008000) != zeros() then raise_GP0();
-          // #GP(0) on leaving IA-32e mode by clearing CR4.PAE
-          if EFER[10] == 0b1 & cr_val[5] == 0b0 then raise_GP0();
-          // SDM: #GP(0) if changing CR4.LA57 (bit 12) while paging is enabled
-          if CR0[31] == 0b1 & cr_val[12] != CR4[12] then raise_GP0();
+          // Keep PAE in IA-32e mode. LA57 cannot change while paging.
+          // Enabling PCIDE requires IA-32e mode and an aligned CR3.
+          let bad_pae = EFER[10] & ~(cr_val[5]);
+          let bad_la57 = CR0[31] & (cr_val[12] ^ CR4[12]);
+          let bad_pcid = cr_val[17] & ~(CR4[17]) & (~(EFER[10]) | is_nonzero(CR3[11..0]));
+          if (bad_pae | bad_la57 | bad_pcid) == bitone then raise_GP0();
           CR4 = cr_val
         },
         8 => {
-          // SDM Vol.2B MOV to CR: #GP(0) on setting a reserved bit in CR8;
-          // only the TPR field, bits 3:0, is defined (Vol.3A §2.5).
-          if cr_val[63..4] != zeros() then raise_GP0();
           CR8 = cr_val[3..0];
           __write_cr8(CR8)
         },

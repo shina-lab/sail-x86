@@ -902,6 +902,61 @@ TEST(mov_cr_operand_size) {
   }
 }
 
+TEST(mov_cr_reserved_bits) {
+  x86::Model m;
+  init_model(m);
+  auto write = [&](u8 modrm, u64 val) {
+    const u8 mov[] = {0x0F, 0x22, modrm};
+    m.zGPR.data[0] = val;
+    return run_code(m, 0x100000, mov, sizeof(mov), 1);
+  };
+  const u64 cr0 = m.zCR0, cr3 = m.zCR3, cr4 = m.zCR4;
+  ASSERT_EQ(write(0xC0, cr0 & ~0x10ULL), RUN_OK);
+  ASSERT_EQ(m.zCR0, cr0);
+
+  // The guest's physical width can differ from either KVM host.
+  const u8 cpuid[] = {0x0F, 0xA2};
+  m.zGPR.data[0] = 0x80000008;
+  ASSERT_EQ(run_code(m, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+  int width = m.zGPR.data[0] & 0xFF;
+  ASSERT_EQ(width, 39);
+  for (int bit : {width, 62, 63}) {
+    ASSERT_EQ(write(0xD8, cr3 | (1ULL << bit)), RUN_FAULTED);
+    ASSERT_EQ(m.zfault_vector, 13);
+    ASSERT_EQ(m.zCR3, cr3);
+  }
+  ASSERT_EQ(write(0xD8, cr3 | (1ULL << (width - 1))), RUN_OK);
+  ASSERT_EQ(m.zCR3, cr3 | (1ULL << (width - 1)));
+  m.zCR3 = cr3;
+
+  m.zhas_la57 = m.zhas_vmx = m.zhas_fsgsbase = m.zhas_xsave = m.zhas_smap = false;
+  for (int bit : {12, 13, 16, 18, 21}) {
+    ASSERT_EQ(write(0xE0, cr4 | (1ULL << bit)), RUN_FAULTED);
+    ASSERT_EQ(m.zfault_vector, 13);
+    ASSERT_EQ(m.zCR4, cr4);
+  }
+
+  // Enabling PCIDE requires CR3[11:0] = 0. Once set, CR3 bit 63 is
+  // an input hint and clearing CR0.PG is illegal even in compat mode.
+  const u64 pcide = 1ULL << 17;
+  m.zCR3 = cr3 | 7;
+  ASSERT_EQ(write(0xE0, cr4 | pcide), RUN_FAULTED);
+  ASSERT_EQ(m.zfault_vector, 13);
+  ASSERT_EQ(m.zCR4, cr4);
+  m.zCR3 = cr3;
+  m.zCR4 = cr4 | pcide;
+  ASSERT_EQ(write(0xD8, (1ULL << 63) | cr3 | 7), RUN_OK);
+  ASSERT_EQ(m.zCR3, cr3 | 7);
+
+  m.zcur_mode = x86::zCompatibilityMode;
+  m.zSegCache.data[x86::SEG_CS].zseg_l = 0;
+  m.zSegCache.data[x86::SEG_CS].zseg_db = 1;
+  ASSERT_EQ(write(0xC0, cr0 & ~(1ULL << 31)), RUN_FAULTED);
+  ASSERT_EQ(m.zfault_vector, 13);
+  ASSERT_EQ(m.zCR0, cr0);
+  m.model_fini();
+}
+
 TEST(mov_cr3_write) {
   x86::Model model;
   init_model(model);
@@ -4539,6 +4594,7 @@ int main() {
   run_test_prefixed_clac();
   run_test_sysret_compatibility_mode();
   run_test_invalid_system_register_encodings();
+  run_test_mov_cr_reserved_bits();
   run_test_mov_cr3_write();
   run_test_lgdt_sgdt();
   run_test_lidt_sidt();

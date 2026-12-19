@@ -246,7 +246,8 @@ void add_system_tests(std::vector<TestCase> &tests) {
   // =====================================================================
   cat = "System CR";
   {
-    // Reads.  CR3 is not compared: the two sides page from different tables.
+    // Reads. Compare only the low bits of CR3 below, as the two sides
+    // page from different tables.
     add_paged("mov rax,cr0", {0x0F, 0x20, 0xC0}, {}, mov_cr_flags);
     add_paged("mov r15,cr0 (REX.B)", {0x41, 0x0F, 0x20, 0xC7}, {}, mov_cr_flags);
     add_paged("mov rax,cr2", {0x0F, 0x20, 0xD0}, {}, mov_cr_flags);
@@ -281,6 +282,24 @@ void add_system_tests(std::vector<TestCase> &tests) {
                   code, {.rax = value | (1ULL << 40)}, mov_cr_flags);
         tests.back().compat_mode = true;
       }
+    }
+
+    for (bool compat : {false, true}) {
+      std::string mode = compat ? "32 " : "64 ";
+      write_read(mode + "mov cr0 ET stays set", CR0_GUEST & ~0x10ULL, mov_cr0_rax, mov_rbx_cr0);
+      tests.back().compat_mode = compat;
+
+      // Preserve the guest's page table base and restore CR3 before
+      // comparing the three bits ignored during address translation.
+      add_paged(mode + "mov cr3 low bits readback",
+                {0x0F,0x20,0xDA,             // mov rdx,cr3
+                 0x89,0xD0, 0x83,0xC8,7,     // mov eax,edx; or eax,7
+                 0x0F,0x22,0xD8,             // mov cr3,rax
+                 0x0F,0x20,0xD8,             // mov rax,cr3
+                 0x0F,0x22,0xDA,             // mov cr3,rdx
+                 0x31,0xD2, 0x83,0xE0,7},    // xor edx,edx; and eax,7
+                {}, FL_NO_AF);
+      tests.back().compat_mode = compat;
     }
 
     write_read("mov cr0,rax (unchanged); mov rbx,cr0", CR0_GUEST, mov_cr0_rax, mov_rbx_cr0);
@@ -349,6 +368,9 @@ void add_system_tests(std::vector<TestCase> &tests) {
               mov_cr0_rax, {.rax = CR0_GUEST | (1ULL << 40)}, 13);
     add_fault("mov cr0,rax with NW=1, CD=0 (#GP)", mov_cr0_rax, {.rax = CR0_GUEST | 0x20000000}, 13);
     add_fault("mov cr0,rax with PG=1, PE=0 (#GP)", mov_cr0_rax, {.rax = CR0_GUEST & ~1ULL}, 13);
+    for (int bit : {62, 63})
+      add_fault(std::format("mov cr3 bit {} without PCIDE (#GP)", bit),
+                {0x0F,0x22,0xD8}, {.rax = 1ULL << bit}, 13);
     add_fault("mov cr4,rax with bit 63 set (#GP: reserved)", mov_cr4_rax, {.rax = CR4_GUEST | (1ULL << 63)}, 13);
     add_fault("mov cr4,rax with bit 15 set (#GP: reserved)", mov_cr4_rax, {.rax = CR4_GUEST | 0x8000}, 13);
     add_fault("mov cr4,rax clearing PAE in IA-32e mode (#GP)", mov_cr4_rax, {.rax = CR4_GUEST & ~0x20ULL}, 13);
