@@ -74,13 +74,31 @@ function vmx_valid_msr_list(addr, count) = {
     (addr | last)[63..sizeof(MAXPHYADDR)] == zeros())
 }
 
+// SDM Vol.3D §§A.7–A.8 and Vol.3C §26.8. VMXON and both VMCS
+// states use the same bounds, except that an unrestricted guest can
+// clear PE and PG. VMXE must be set throughout VMX operation.
+let VMX_CR0_FIXED0 : qword = 0x0000000080000021
+let VMX_CR0_FIXED1 : qword = 0x00000000FFFFFFFF
+let VMX_CR4_FIXED0 : qword = 0x0000000000002000
+
+val vmx_valid_cr0 : (qword, bool) -> bool
+function vmx_valid_cr0(value, unrestricted) = {
+  var required = VMX_CR0_FIXED0;
+  required[0] = bool_to_bit(~(unrestricted));
+  required[31] = required[0];
+  (value & required) == required & (value & VMX_CR0_FIXED1) == value
+}
+
+val vmx_valid_cr4 : qword -> bool
+function vmx_valid_cr4(value) =
+  (value & VMX_CR4_FIXED0) == VMX_CR4_FIXED0 & (value & cr4_supported_mask()) == value
+
 // SDM Vol. 3C §29.2.1. Check the VM-execution, VM-exit and VM-entry controls.
 val check_vmentry_controls : unit -> bool
 function check_vmentry_controls() = {
   let pin = vmcs.pin_based_controls;
   let proc1 = vmcs.primary_proc_controls;
   let exit_ctl = vmcs.exit_controls;
-  let entry_ctl = vmcs.entry_controls;
 
   if (pin & ~(VMX_PIN_ALLOWED1)) != zeros() |
      (proc1 & ~(VMX_PRIMARY_ALLOWED1)) != zeros() then return false;
@@ -98,19 +116,6 @@ function check_vmentry_controls() = {
   // VM-exit controls: "host address-space size" (bit 9) must be consistent
   // with IA-32e mode. If host EFER.LMA will be set, bit 9 must be 1.
   // (We check this in host state checks instead.)
-
-  // VM-entry controls: "IA-32e mode guest" (bit 9) consistency checks.
-  // If entry_ctl bit 9 = 1 (IA-32e mode guest), then guest CR0.PG and
-  // CR4.PAE must both be set.
-  if entry_ctl[9] == 0b1 then {
-    if vmcs.guest_cr0[31] == 0b0 then return false;  // PG must be set
-    if vmcs.guest_cr4[5] == 0b0 then return false     // PAE must be set
-  };
-
-  // If entry_ctl bit 9 = 0 (not IA-32e mode), guest CR4.PCIDE must be 0.
-  if entry_ctl[9] == 0b0 then {
-    if vmcs.guest_cr4[17] == 0b1 then return false    // PCIDE
-  };
 
   // CR3-target count must not exceed 4 (SDM §27.2.1.1)
   if unsigned(vmcs.cr3_target_count) > 4 then return false;
@@ -140,60 +145,45 @@ function check_vmentry_controls() = {
     if int_type == 0b001 then return false
   };
 
-  // Guest CR0 fixed-bit checks (SDM §27.2.1.1)
-  // With unrestricted guest (secondary bit 7), PE and PG are not required.
-  let unrestricted : bool = proc1[31] == 0b1 & vmcs.secondary_proc_controls[7] == 0b1;
-  let cr0_fixed0 : qword = if unrestricted then 0x0000000000000020  // only NE
-                            else 0x0000000080000021;  // PE + NE + PG
-  let cr0_fixed1 : qword = 0x00000000FFFFFFFF;
-  if (vmcs.guest_cr0 & cr0_fixed0) != cr0_fixed0 then return false;
-  if (vmcs.guest_cr0 & cr0_fixed1) != vmcs.guest_cr0 then return false;
-
-  // Guest CR4 fixed-bit checks
-  let cr4_fixed0 : qword = 0x0000000000002000;  // VMXE
-  let cr4_fixed1 : qword = 0x00000000FFFFFFFF;
-  if (vmcs.guest_cr4 & cr4_fixed0) != cr4_fixed0 then return false;
-  if (vmcs.guest_cr4 & cr4_fixed1) != vmcs.guest_cr4 then return false;
-
   true
 }
 
-// Check guest-state area (SDM §27.2.3).
+// Check guest-state area (SDM Vol.3C §29.3.1).
 val valid_vm86_segment : (word, qword, dword, dword) -> bool
 function valid_vm86_segment(selector, base, limit, access) =
   base == (zero_extend(64, selector) << 4) & limit == 0x0000FFFF & access == 0x000000F3
+
+val valid_vmcs_link : unit -> bool
+function valid_vmcs_link() =
+  vmcs.guest_vmcs_link_pointer == 0xFFFFFFFFFFFFFFFF |
+  vmcs.guest_vmcs_link_pointer[11..0] == 0x000
 
 val check_vmentry_guest_state : unit -> bool
 function check_vmentry_guest_state() = {
   let entry_ctl = vmcs.entry_controls;
 
-  // CR0 fixed-bit checks — relaxed with unrestricted guest
+  // SDM Vol.3C §29.3.1.1. Unrestricted guest relaxes two CR0 bits.
   let unrestricted : bool = vmcs.primary_proc_controls[31] == 0b1
                           & vmcs.secondary_proc_controls[7] == 0b1;
-  let cr0_fixed0 : qword = if unrestricted then 0x0000000000000020
-                            else 0x0000000080000021;
-  if (vmcs.guest_cr0 & cr0_fixed0) != cr0_fixed0 then return false;
+  if ~(vmx_valid_cr0(vmcs.guest_cr0, unrestricted) & vmx_valid_cr4(vmcs.guest_cr4))
+    then return false;
 
-  // CR4 fixed-bit checks
-  let cr4_fixed0 : qword = 0x0000000000002000;
-  if (vmcs.guest_cr4 & cr4_fixed0) != cr4_fixed0 then return false;
-
-  // CR0.PG=1 requires CR0.PE=1 (SDM §27.2.3.1)
+  // CR0.PG=1 requires CR0.PE=1 (SDM §29.3.1.1)
   if vmcs.guest_cr0[31] == 0b1 & vmcs.guest_cr0[0] == 0b0 then return false;
 
-  // IA-32e mode consistency (SDM §27.2.3.1):
+  // IA-32e mode consistency (SDM §29.3.1.1):
   // If entry controls bit 9 (IA-32e mode guest) = 1:
-  //   guest EFER.LMA must be 1, CR0.PG must be 1
+  //   EFER.LMA, CR0.PG and CR4.PAE must be 1
   // If entry controls bit 9 = 0:
-  //   guest EFER.LMA must be 0
+  //   EFER.LMA and CR4.PCIDE must be 0
   if entry_ctl[9] == 0b1 then {
     if vmcs.guest_efer[10] == 0b0 then return false;  // LMA must be 1
-    if vmcs.guest_cr0[31] == 0b0 then return false     // PG must be 1
+    if vmcs.guest_cr0[31] == bitzero | vmcs.guest_cr4[5] == bitzero then return false
   } else {
-    if vmcs.guest_efer[10] == 0b1 then return false    // LMA must be 0
+    if vmcs.guest_efer[10] == bitone | vmcs.guest_cr4[17] == bitone then return false
   };
 
-  // RFLAGS checks (SDM §27.2.3.2):
+  // RFLAGS checks (SDM §29.3.1.4):
   // Bit 1 must be 1 (reserved, always 1)
   if vmcs.guest_rflags[1] == 0b0 then return false;
   // Bits 63:22 must be 0
@@ -202,7 +192,7 @@ function check_vmentry_guest_state() = {
   // If IA-32e mode guest, VM flag (bit 17) must be 0
   if entry_ctl[9] == 0b1 & vmcs.guest_rflags[17] == 0b1 then return false;
 
-  // Activity state checks (SDM §27.2.3.4):
+  // Activity state checks (SDM §29.3.1.5):
   // Must be 0 (active) or 1 (HLT)
   if unsigned(vmcs.guest_activity_state) > 1 then return false;
 
@@ -227,26 +217,18 @@ function check_vmentry_guest_state() = {
     if vmcs.guest_cs_access[4] == bitzero then return false
   };
 
-  // VMCS link pointer: if not 0xFFFFFFFFFFFFFFFF, must be 4KB-aligned
-  if vmcs.guest_vmcs_link_pointer != 0xFFFFFFFFFFFFFFFF then {
-    if vmcs.guest_vmcs_link_pointer[11..0] != 0x000 then return false
-  };
-
-  true
+  // SDM Vol.3C §29.3.1.5. The no-link sentinel is exempt from alignment.
+  valid_vmcs_link()
 }
 
-// Check host-state area (SDM §27.2.2).
+// Check host-state area (SDM Vol.3C §§29.2.2–29.2.4).
 val check_vmentry_host_state : unit -> bool
 function check_vmentry_host_state() = {
-  // Host CR0: PE (bit 0) and NE (bit 5) must be set
-  // (These are always-set bits per IA32_VMX_CR0_FIXED0)
-  if vmcs.host_cr0[0] == 0b0 then return false;
+  // SDM Vol.3C §§29.2.2, 29.2.4. A 64-bit host also requires PAE.
+  if ~(vmx_valid_cr0(vmcs.host_cr0, false) & vmx_valid_cr4(vmcs.host_cr4)) |
+     (vmcs.exit_controls[9] == bitone & vmcs.host_cr4[5] == bitzero) then return false;
 
-  // Host CR4: reserved bits check (simplified)
-  // VMXE (bit 13) must be set in host CR4
-  if vmcs.host_cr4[13] == 0b0 then return false;
-
-  // Host CS and TR selectors must not be 0x0000 (SDM §27.2.2)
+  // Host CS and TR selectors must not be 0x0000 (SDM §29.2.3)
   if vmcs.host_cs_selector == 0x0000 then return false;
   if vmcs.host_tr_selector == 0x0000 then return false;
 
@@ -290,11 +272,13 @@ function check_vmentry_host_state() = {
 }
 
 // =========================================================================
-// VM Entry (SDM Vol.3C Chapter 27)
+// VM Entry (SDM Vol.3C Chapter 29)
 //
 // Called by VMLAUNCH/VMRESUME. Validates VMCS, loads guest state from
 // the current VMCS into architectural registers, enters non-root.
 // =========================================================================
+
+val vmx_load_host_state : unit -> unit
 
 val vm_entry : bool -> unit
 function vm_entry(is_launch) = {
@@ -317,9 +301,8 @@ function vm_entry(is_launch) = {
     }
   };
 
-  // --- VM-entry checks (SDM Vol.3C Chapter 27) ---
-  // Validate control fields, guest state, and host state.
-  // On failure, set VM-instruction error and return (VMfailValid).
+  // SDM Vol.3C §§29.2–29.3. Control and host-state errors cause
+  // VMfailValid before the processor starts loading guest state.
   if ~(check_vmentry_controls()) then {
     vmx_fail_valid(VMXERR_VMENTRY_INVALID_CTRL);
     return ()
@@ -329,7 +312,11 @@ function vm_entry(is_launch) = {
     return ()
   };
   if ~(check_vmentry_guest_state()) then {
-    vmx_fail_valid(VMXERR_VMENTRY_INVALID_CTRL);
+    // §29.8. Load the host without saving guest state or exit MSRs.
+    // Of the checks above only a bad link needs a nonzero qualification.
+    vmcs.exit_reason = 0x80000000 | VMEXIT_ENTRY_FAIL_GUEST;
+    vmcs.exit_qualification = zero_extend(64, bool_to_bit(~(valid_vmcs_link()))) << 2;
+    vmx_load_host_state();
     return ()
   };
 
@@ -503,7 +490,7 @@ function vm_entry(is_launch) = {
 }
 
 // =========================================================================
-// VM Exit (SDM Vol.3C Chapter 28)
+// VM Exit (SDM Vol.3C Chapter 30)
 //
 // Called when a VM exit occurs. Saves guest state to VMCS, loads host
 // state from VMCS, records exit reason and qualification.
@@ -612,7 +599,11 @@ function complete_vm_exit(reason, qual) = {
     }
   };
 
-  // --- Load host state from VMCS ---
+  vmx_load_host_state()
+}
+
+// SDM Vol.3C §§30.5–30.6. Also used on late VM-entry failure.
+function vmx_load_host_state() = {
   CR0 = vmcs.host_cr0;
   CR3 = vmcs.host_cr3;
   CR4 = vmcs.host_cr4;
@@ -621,7 +612,7 @@ function complete_vm_exit(reason, qual) = {
   v(RSP) = vmcs.host_rsp;
   RIP = vmcs.host_rip;
 
-  // Host segment selectors (SDM §28.5.2)
+  // Host segment selectors (SDM §30.5.2)
   write_segreg(ES, vmcs.host_es_selector);
   write_segreg(CS, vmcs.host_cs_selector);
   write_segreg(SS, vmcs.host_ss_selector);
@@ -642,7 +633,7 @@ function complete_vm_exit(reason, qual) = {
   GDTR_base = vmcs.host_gdtr_base;
   IDTR_base = vmcs.host_idtr_base;
 
-  // Host CS/SS/DS/ES get flat segment descriptors (SDM §28.5.2)
+  // Host CS/SS/DS/ES get flat segment descriptors (SDM §30.5.2)
   // "Selector value is loaded. [...] The segment is loaded as a data
   // segment" with base=0, limit=FFFFFFFF, G=1, D/B=1, P=1, DPL=0.
   foreach (seg from 0 to 3) {
@@ -670,7 +661,7 @@ function complete_vm_exit(reason, qual) = {
   cur_cpl = 0;
   system_state = SysRunning;
 
-  // --- VM-exit MSR load (SDM §28.5.4) ---
+  // --- VM-exit MSR load (SDM §30.6) ---
   // Load host MSRs from the MSR-load area.
   if unsigned(vmcs.exit_msr_load_count) > 0 then {
     var msr_off : qword = zeros();
@@ -695,7 +686,7 @@ function complete_vm_exit(reason, qual) = {
   in_vmx_non_root = false;
   // in_vmx_root remains true
 
-  // RFLAGS: SDM §28.5.5: "RFLAGS is cleared, except bit 1 (always 1)"
+  // RFLAGS: SDM §30.5.3: "RFLAGS is cleared, except bit 1 (always 1)"
   write_rflags(0x0000000000000002);
   RF = bitzero;
   VIF = bitzero;

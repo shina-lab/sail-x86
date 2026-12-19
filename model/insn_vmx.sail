@@ -66,18 +66,8 @@ function exec_vmxon(addr) = {
   if ia32_feature_control[0] == 0b0 then raise_GP0();
   if ia32_feature_control[2] == 0b0 then raise_GP0();
 
-  // CR0 fixed-bit enforcement (SDM §24.8):
-  // (CR0 & CR0_FIXED0) == CR0_FIXED0 and (CR0 | ~CR0_FIXED1) == CR0
-  let cr0_fixed0 : qword = 0x0000000080000021;  // PE + NE + PG
-  let cr0_fixed1 : qword = 0x00000000FFFFFFFF;
-  if (CR0 & cr0_fixed0) != cr0_fixed0 then raise_GP0();
-  if (CR0 & cr0_fixed1) != CR0 then raise_GP0();
-
-  // CR4 fixed-bit enforcement:
-  let cr4_fixed0 : qword = 0x0000000000002000;  // VMXE
-  let cr4_fixed1 : qword = 0x00000000FFFFFFFF;
-  if (CR4 & cr4_fixed0) != cr4_fixed0 then raise_GP0();
-  if (CR4 & cr4_fixed1) != CR4 then raise_GP0();
+  // SDM Vol.3C §26.8 and VMXON. Check fixed bits before reading memory.
+  if ~(vmx_valid_cr0(CR0, false) & vmx_valid_cr4(CR4)) then raise_GP0();
 
   // Read the 64-bit physical address from the operand memory location
   let vmxon_pa : qword = read_mem(addr);

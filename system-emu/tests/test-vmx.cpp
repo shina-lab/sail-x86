@@ -1580,6 +1580,90 @@ static int run_one(x86::Model &m, std::initializer_list<u8> op) {
   return run_code(m, CODE_ADDR, op.begin(), op.size(), 1);
 }
 
+// SDM Vol.3D §A.8. The optional CR4 bits in FIXED1 track CPUID.
+TEST(vmx_cr4_fixed_bits) {
+  x86::Model m;
+  init_vmx_model(m);
+  for (bool enabled : {false, true}) {
+    m.zhas_la57 = m.zhas_smap = m.zhas_fsgsbase = m.zhas_xsave = enabled;
+    m.zGPR.data[0] = 1;
+    m.zGPR.data[1] = 0;
+    ASSERT_EQ(run_one(m, {0x0f,0xa2}), RUN_OK);
+    u64 ecx = m.zGPR.data[1];
+    m.zGPR.data[0] = 7;
+    m.zGPR.data[1] = 0;
+    ASSERT_EQ(run_one(m, {0x0f,0xa2}), RUN_OK);
+    u64 supported = 0x7ff | ((ecx >> 5 & 1) << 13) | ((ecx >> 26 & 1) << 18)
+                  | ((m.zGPR.data[3] & 1) << 16) | ((m.zGPR.data[3] >> 20 & 1) << 21)
+                  | ((m.zGPR.data[1] >> 16 & 1) << 12);
+    ASSERT_EQ(supported, enabled ? 0x2537ffUL : 0x27ffUL);
+    m.zGPR.data[1] = 0x489;
+    ASSERT_EQ(run_one(m, {0x0f,0x32}), RUN_OK);
+    ASSERT_EQ(m.zGPR.data[0], supported);
+    ASSERT_EQ(m.zGPR.data[2], 0);
+  }
+  // A stale PCIDE bit must fault before reading an unmapped operand.
+  m.zCR4 |= 1UL << 17;
+  m.zGPR.data[7] = 0x800000;
+  ASSERT_EQ(run_one(m, {0xf3,0x0f,0xc7,0x37}), RUN_FAULTED);
+  ASSERT_EQ(m.zfault_vector, 13);
+  ASSERT_EQ(m.zin_vmx_root, false);
+  m.model_fini();
+}
+
+// SDM Vol.3C §§29.2–29.3, 29.8. Bad host state causes VMfailValid.
+// Bad guest state loads the host without saving over the rejected state.
+TEST(vmentry_fixed_bits) {
+  x86::Model m;
+  init_vmx_model(m);
+  const u8 cpuid[] = {0x0f,0xa2};
+  setup_guest_vmcs(m, cpuid, sizeof(cpuid));
+  auto &v = m.zvmcs;
+  const u64 cr4 = m.zCR4;
+  v.zhost_cr4 &= ~(1UL << 5); // Missing PAE in a 64-bit host.
+  ASSERT_EQ(m.zcheck_vmentry_host_state(UNIT), false);
+  v.zhost_cr4 = cr4;
+  v.zhost_cr0 &= ~(1UL << 5); // Missing NE.
+  ASSERT_EQ(m.zcheck_vmentry_host_state(UNIT), false);
+  v.zhost_cr0 = m.zCR0;
+  v.zhost_rip = CODE_ADDR + 0x80;
+  v.zhost_cr4 |= 1UL << 17; // PCIDE is absent.
+  v.zguest_cr4 |= 1UL << 14; // SMXE is absent.
+  ASSERT_EQ(run_one(m, {0x0f,0x01,0xc2}), RUN_OK);
+  ASSERT_EQ(m.zRIP, CODE_ADDR + 3);
+  ASSERT_EQ(m.zZF, 1);
+  ASSERT_EQ(v.zvm_instruction_error, 8);
+  v.zhost_cr4 = cr4 | (1UL << 16); // FSGSBASE is present.
+  v.zexit_qualification = ~0UL;
+  v.zexit_instr_length = 7;
+  v.zexit_msr_store_count = 1;
+  v.zexit_msr_store_addr = DATA_ADDR;
+  m.phys_mem.write64(DATA_ADDR, 0xc0000080); // EFER
+  m.phys_mem.write64(DATA_ADDR + 8, ~0UL);
+  v.zexit_msr_load_count = 1;
+  v.zexit_msr_load_addr = DATA_ADDR + 16;
+  m.phys_mem.write64(DATA_ADDR + 16, 0xc0000102); // KERNEL_GS_BASE
+  m.phys_mem.write64(DATA_ADDR + 24, 0x1357);
+  ASSERT_EQ(run_one(m, {0x0f,0x01,0xc2}), RUN_OK);
+  ASSERT_EQ(m.zRIP, v.zhost_rip);
+  ASSERT_EQ(m.zCR4, v.zhost_cr4);
+  ASSERT_EQ(m.zKERNEL_GS_BASE, 0x1357);
+  ASSERT_EQ(m.zZF, 0);
+  ASSERT_EQ(v.zexit_reason, 0x80000021U);
+  ASSERT_EQ(v.zexit_qualification, 0);
+  ASSERT_EQ(v.zexit_instr_length, 7);
+  ASSERT_EQ(v.zvm_instruction_error, 8);
+  ASSERT_EQ(v.zlaunch_state, 0);
+  ASSERT_EQ(v.zguest_cr4, cr4 | (1UL << 14));
+  ASSERT_EQ(m.phys_mem.read64(DATA_ADDR + 8), ~0UL);
+  v.zguest_cr4 = cr4;
+  v.zguest_vmcs_link_pointer = 1;
+  ASSERT_EQ(run_one(m, {0x0f,0x01,0xc2}), RUN_OK);
+  ASSERT_EQ(v.zexit_reason, 0x80000021U);
+  ASSERT_EQ(v.zexit_qualification, 4);
+  m.model_fini();
+}
+
 // SDM Vol.3C §§33.2–33.3. A VMfail result needs a current VMCS
 // before it can set ZF and record an instruction error.
 TEST(vmx_region_errors) {
@@ -2081,6 +2165,8 @@ TEST(xsaves_guest_controls) {
 int main() {
   printf("VMX tests:\n");
   run_test_vmxon_basic();
+  run_test_vmx_cr4_fixed_bits();
+  run_test_vmentry_fixed_bits();
   run_test_vmx_region_errors();
   run_test_vmx_precedence();
   run_test_vmentry_blocking();
