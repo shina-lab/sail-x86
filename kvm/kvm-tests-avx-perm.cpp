@@ -25,8 +25,64 @@ static void add_evex_rr_tests_vl(
   }
 }
 
+// SDM Vol. 2A pp. 3-461 to 3-463. ZMask acts after insertion.
+// A memory source always reads one dword, even when ZMask clears it.
+static void add_insertps_forms(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    auto forms = [&](const char *kind, std::vector<u8> bytes, bool legacy = false) {
+      auto add = [&](std::string label, u8 imm, u64 addr = 0, int fault = -1) {
+        TestCase tc{std::format("{} {} INSERTPS {} {:#04x}", compat ? 32 : 64,
+                                kind, label, imm), "Insertion forms", bytes};
+        tc.compat_mode = compat;
+        tc.initial.xmm[legacy ? 0 : 1] = xmm_from_u64(0x2222222211111111, 0x4444444433333333);
+        // Include a signaling NaN with invalid unmasked. This is a bit copy.
+        tc.initial.mxcsr = 0x1F04;
+        if (addr) {
+          tc.code.back() = 7;
+          tc.initial.rdi = addr;
+          tc.enable_paging = true;
+          tc.init_data = {1, 0, 0x80, 0x7F};
+        } else {
+          tc.initial.xmm[2] = xmm_from_u64(0xAAAAAAAA7F800001, 0xCCCCCCCCBBBBBBBB);
+        }
+        tc.code.push_back(imm);
+        tc.expect_fault = fault >= 0;
+        tc.expected_vector = fault;
+        tests.push_back(std::move(tc));
+      };
+      for (int i = 0; i < 16; i++) {
+        // All combinations of source and destination, then each ZMask.
+        add("register", i << 4);
+        add("zero mask", (i << 4) | i);
+        add("memory", i << 4, DATA_ADDR);
+      }
+      add("page end", 0xE0, GUEST_MEM_SIZE - 4);
+      add("all zero across page", 0xFF, GUEST_MEM_SIZE - 3, 14);
+    };
+    if (host_has(feature::SSE4_1))
+      forms("legacy", {0x66, 0x0F, 0x3A, 0x21, 0xC2}, true);
+    Vex v{.mm = 3, .pp = 1, .vvvv = 1, .rm = 2, .opcode = 0x21};
+    if (host_has(feature::AVX)) {
+      forms("VEX", v.encode_rr());
+      // The last page of the SDM entry reverses the VEX.L check.
+      v.L = true;
+      TestCase bad{std::format("{} VINSERTPS VEX.L=1", compat ? 32 : 64),
+                   "Insertion forms", v.encode_rm_mem_imm(0)};
+      bad.compat_mode = compat;
+      bad.initial.rdi = GUEST_MEM_SIZE;
+      bad.enable_paging = true;
+      bad.expect_fault = true;
+      bad.expected_vector = 6;
+      tests.push_back(std::move(bad));
+    }
+    Evex e{.mm = 3, .pp = 1, .vvvv = 1, .rm = 2, .opcode = 0x21};
+    forms("EVEX", e.encode_rr());
+  }
+}
+
 void add_avx_perm_tests(std::vector<TestCase> &tests) {
   std::string cat = "AVX perm";
+  add_insertps_forms(tests);
 
   std::vector<u8> adata(64, 0x42);
   auto add_vok = [&](const std::string &name, std::vector<u8> code,
