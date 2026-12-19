@@ -2677,6 +2677,41 @@ TEST(real_mode_mov_ax_hlt) {
   model.model_fini();
 }
 
+// CPUID.(7,0):EBX.BMI1 selects TZCNT. Without it the very same
+// bytes execute BSF. ZF distinguishes even a source of one.
+TEST(tzcnt_feature_and_bsf_fallback) {
+  for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
+    x86::Model model;
+    init_model(model);
+    model.zvendor = vendor;
+    for (bool enabled : {false, true}) {
+      model.zhas_bmi1 = enabled;
+      model.zGPR.data[0] = 7;
+      model.zGPR.data[1] = 0;
+      const u8 cpuid[] = {0x0f,0xa2};
+      ASSERT_EQ(run_code(model, 0x8000, cpuid, sizeof(cpuid), 1), RUN_OK);
+      ASSERT_EQ((model.zGPR.data[3] >> 3) & 1, enabled);
+      for (unsigned width : {16, 32, 64}) {
+        std::vector<u8> code{0xf3};
+        if (width != 32) code.push_back(width == 16 ? 0x66 : 0x48);
+        code.insert(code.end(), {0x0f, 0xbc, 0xc8});
+        for (u64 src : {0ULL, 1ULL, 1ULL << (width - 1)}) {
+          constexpr u64 old = 0x12345678;
+          model.zGPR.data[0] = src;
+          model.zGPR.data[1] = old;
+          ASSERT_EQ(run_code(model, 0x8000, code.data(), code.size(), 1), RUN_OK);
+          u64 count = src == 0 ? width : src == 1 ? 0 : width - 1;
+          u64 expected = width == 16 ? (old & ~0xffffULL) | count : count;
+          ASSERT_EQ(model.zGPR.data[1], !enabled && !src ? old : expected);
+          ASSERT_EQ(model.zZF, enabled ? src == 1 : src == 0);
+          if (enabled) ASSERT_EQ(model.zCF, src == 0);
+        }
+      }
+    }
+    model.model_fini();
+  }
+}
+
 TEST(bit_scans_and_bswap_16bit) {
   for (auto mode : {x86::zRealMode, x86::zProtectedMode, x86::zVirtual8086Mode}) {
     x86::Model m;
@@ -5200,6 +5235,7 @@ int main() {
   run_test_real_mode_mov_ax_hlt();
   run_test_legacy_opcode82_group1();
   run_test_double_shift_operand_width();
+  run_test_tzcnt_feature_and_bsf_fallback();
   run_test_bit_scans_and_bswap_16bit();
   run_test_compare_and_move_16();
   run_test_xlat_segmented_table();

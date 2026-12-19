@@ -666,6 +666,20 @@ static void add_test_and_ud_tests(std::vector<Test> &ts, bool model_only) {
         }
       }
     }
+    if (!vm86) {
+      // DS is null after IRETD. CS is readable and the data page is
+      // read-only as well. TEST has no memory write or write check.
+      add("test null DS", {0x85,0x06,0,0x10}, 13);
+      for (bool imm : {true, false}) {
+        Bytes code = {0x2e,u8(imm ? 0xf7 : 0x85),0x06,0,0x10};
+        if (imm) code.insert(code.end(), {0x01,0x80});
+        auto &t = add(imm ? "test CS imm" : "test CS reg", code);
+        constexpr u32 addr = VM_CODE + 0x1000;
+        t.patches.push_back({PT + (addr >> 12) * 4, {5,u8(addr >> 8),u8(addr >> 16),0}});
+        t.patches.push_back({addr, {0x81,0x80}});
+        clear_undefined_flags(t, 0x10);
+      }
+    }
     auto boundary = [&](std::string name, Bytes code, bool incomplete) {
       for (bool page : {false, true}) {
         auto &t = add(name + (page ? " page" : " limit"), code, incomplete ? (page ? 14 : 13) : 6);
