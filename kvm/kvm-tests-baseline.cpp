@@ -256,7 +256,43 @@ static void add_debug_move_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// The slot size and the number of bytes accessed by a segment move
+// can differ (SDM Vol. 2B pp. 4-398–402, 4-522). Test an unmapped
+// page after the selector and mark the high bytes of a mapped slot.
+static void add_segment_stack_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) for (bool word : {false, true})
+  for (bool store : {false, true}) for (u8 seg = 0; seg < 6; seg++) {
+    if (!store && seg == 1) continue; // no POP CS
+    unsigned slot = word ? 2 : compat ? 4 : 8;
+    bool valid = compat || seg >= 4;
+    unsigned width = amd_host() || (store && slot == 8) ? slot : 2;
+    u8 push = seg < 4 ? 6 + 8 * seg : 0xA0 + 8 * (seg - 4);
+    for (unsigned left : {0u, 1u, 2u, 4u, 8u}) {
+      if (left > slot || (!valid && left != 1)) continue;
+      u64 addr = left ? GUEST_MEM_SIZE - left : DATA_ADDR;
+      std::vector<u8> code;
+      if (!store && left >= 2) {
+        // Put a valid selector in the low word, even for POP SS.
+        code = {0x66, 0xC7, 7, 0x10, 0};
+      }
+      if (word) code.push_back(0x66);
+      if (seg >= 4) code.push_back(0x0F);
+      code.push_back(push + !store);
+      if (!store) code.insert(code.end(), {0x8C, u8(0xC1 | seg << 3)});
+      int fault = !valid ? 6 : left && left < width ? 14 : -1;
+      tests.push_back({.name = std::format("{} {}{} sreg{} left {}", compat ? 32 : 64,
+                                          store ? "push" : "pop", 8 * slot, seg, left),
+                       .category = "Pop segment", .code = std::move(code),
+                       .initial = {.rdi = addr, .rsp = addr + (store ? slot : 0)},
+                       .init_data = {0x10, 0, 0xA5, 0xA5, 0x5A, 0x5A, 0x5A, 0x5A},
+                       .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+    }
+  }
+}
+
 void add_baseline_tests(std::vector<TestCase> &tests) {
+  add_segment_stack_tests(tests);
   add_move_tests(tests);
   add_direct_store_tests(tests);
   add_debug_move_tests(tests);

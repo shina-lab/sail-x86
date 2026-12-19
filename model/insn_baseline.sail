@@ -1935,14 +1935,7 @@ function dispatch_2byte_gpr(op, pfx) = {
     160 => push_segreg(opsize_default64(pfx), FS),
 
     // 0F A1: POP FS (d64)
-    161 => {
-      let os = opsize_default64(pfx);
-      load_data_segment_register(FS, match os {
-        16 => pop(16),
-        32 => pop(32)[15..0],
-        64 => pop(64)[15..0],
-      })
-    },
+    161 => load_data_segment_register(FS, pop_selector(opsize_default64(pfx))),
 
     // 0F A3: BT r/m, r
     163 => {
@@ -1979,14 +1972,7 @@ function dispatch_2byte_gpr(op, pfx) = {
     168 => push_segreg(opsize_default64(pfx), GS),
 
     // 0F A9: POP GS (d64)
-    169 => {
-      let os = opsize_default64(pfx);
-      load_data_segment_register(GS, match os {
-        16 => pop(16),
-        32 => pop(32)[15..0],
-        64 => pop(64)[15..0],
-      })
-    },
+    169 => load_data_segment_register(GS, pop_selector(opsize_default64(pfx))),
 
     // 0F AA: RSM — Resume from System Management Mode
     // SDM Vol.2B §RSM: #UD if not in SMM. Restores processor state from

@@ -594,6 +594,14 @@ static void add_legacy_size_tests(std::vector<Test> &ts, bool model_only) {
     add("leave word ss:fffe", {0xbd,0xfe,0xff, 0xc9});
     add("leave dword ss:fffe #SS", {0xbd,0xfe,0xff, 0x66,0xc9}, 12);
 
+    // SS.B is clear. A dword slot at FFFEh wraps SP between
+    // instructions. Intel accesses the low word, AMD the whole slot.
+    unsigned seg_vector = __builtin_cpu_is("amd") ? 12 : 3;
+    auto &sel = add("pop ds dword at fffe", {0x66,0x1f}, seg_vector);
+    sel.sp = 0x1234fffe;
+    sel.patches.push_back({VM_STACK + 0xfffe, {0x2b,0}});
+    add("push ss dword at fffe", {0x66,0x16}, seg_vector).sp = 0x12340002;
+
     for (bool addr : {false, true}) {
       for (int size : {1, 2, 4}) for (bool df : {false, true}) {
         Bytes code = {0x66,0xbe,0,4,0,0, 0x66,0xb9,2,0,0,0};

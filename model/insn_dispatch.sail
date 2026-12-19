@@ -1094,16 +1094,9 @@ function decode_execute() = {
       },
 
       // 07: POP ES — Pop stack into ES (SDM Vol.2B POP)
-      // Invalid in 64-bit mode. Pops operand-size value, loads low 16 bits
-      // into ES and updates descriptor cache (load_segment_register).
       7 => {
         if cur_mode == LongMode then raise_UD();
-        let os = opsize(pfx);
-        let x : word = match os {
-          32 => pop(32)[15..0],
-          _  => pop(16),
-        };
-        load_data_segment_register(ES, x)
+        load_data_segment_register(ES, pop_selector(opsize(pfx)))
       },
 
       // 0E: PUSH CS — Push CS selector onto stack (SDM Vol.2B PUSH)
@@ -1131,12 +1124,7 @@ function decode_execute() = {
       // single-step trap until after the next instruction (SDM Vol.3A §7.8.3).
       23 => {
         if cur_mode == LongMode then raise_UD();
-        let os = opsize(pfx);
-        let x : word = match os {
-          32 => pop(32)[15..0],
-          _  => pop(16),
-        };
-        load_data_segment_register(SS, x);
+        load_data_segment_register(SS, pop_selector(opsize(pfx)));
         ss_shadow = 2
       },
 
@@ -1151,12 +1139,7 @@ function decode_execute() = {
       // Invalid in 64-bit mode.
       31 => {
         if cur_mode == LongMode then raise_UD();
-        let os = opsize(pfx);
-        let x : word = match os {
-          32 => pop(32)[15..0],
-          _  => pop(16),
-        };
-        load_data_segment_register(DS, x)
+        load_data_segment_register(DS, pop_selector(opsize(pfx)))
       },
 
       // 27: DAA — Decimal Adjust AL After Addition (SDM Vol.2A)

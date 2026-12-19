@@ -173,7 +173,7 @@ function stack_linear(offset, size) = {
   }
 }
 
-// Stack push helper: decrement SP by the value's byte width, write
+// Stack push helper: decrement SP by the slot size in bytes, write
 // the value at the new SP, then commit the SP update — all as a
 // single logical operation.  Because SP is written only after the
 // store succeeds, a fault during write_mem leaves SP unchanged.
@@ -181,39 +181,46 @@ function stack_linear(offset, size) = {
 // In non-64-bit modes with SS.B=0, SP is 16-bit and wraps at 0xFFFF.
 // Without wrapping, SP=2 minus 4 would produce linear address SS.base-2,
 // which is below the segment — wrong.  It should wrap to SS.base+0xFFFE.
-val push : forall 'n, 8 <= 'n & 'n <= 512. (implicit('n), bits('n)) -> unit
-function push(n, v) = {
+val push_slot : forall 'n, 8 <= 'n & 'n <= 512. (implicit('n), int, bits('n)) -> unit
+function push_slot(n, size, v) = {
   let sas = stack_addr_size();
-  let new_sp = v(sas, RSP) - n / 8;
+  let new_sp = v(sas, RSP) - size;
   write_mem(stack_linear(zero_extend(new_sp), n / 8), v);
   v(RSP) = new_sp
 }
 
+val push : forall 'n, 8 <= 'n & 'n <= 512. (implicit('n), bits('n)) -> unit
+function push(n, v) = push_slot(n, n / 8, v)
+
 // Stack pop helper: read 'n bits from SP, then advance SP — again
 // as a single logical operation.
-val pop : forall 'n, 8 <= 'n & 'n <= 512. (implicit('n)) -> bits('n)
-function pop(n) = {
+val pop_slot : forall 'n, 8 <= 'n & 'n <= 512. (implicit('n), int) -> bits('n)
+function pop_slot(n, size) = {
   let sas = stack_addr_size();
   let sp = v(sas, RSP);
   let x : bits('n) = read_mem(stack_linear(zero_extend(sp), n / 8));
-  v(RSP) = sp + n / 8;
+  v(RSP) = sp + size;
   x
 }
 
-// PUSH of a segment register: "if the operand size is 64-bits, a
-// zero-extended value is pushed on the stack; if the operand size is
-// 32-bits, either a zero-extended value is pushed on the stack or the
-// segment selector is written on the stack using a 16-bit move", which
-// leaves "the upper portion of the stack location unmodified" (SDM Vol.2B
-// PUSH p.4-522).  The APM says only that the operand size "determines the
-// number of bytes pushed" (Vol.3 PUSH).  So with a 32-bit operand size the
-// upper two bytes of the slot are undefined.
+val pop : forall 'n, 8 <= 'n & 'n <= 512. (implicit('n)) -> bits('n)
+function pop(n) = pop_slot(n, n / 8)
+
+// A segment selector can occupy only part of a stack slot. SDM
+// Vol.2B p.4-522 permits a word store for a dword PUSH. At a page
+// or segment boundary Emerald Rapids also reads only a word for
+// POP Sreg of any width. Zen 4 accesses the full slot on both.
+val pop_selector : {16, 32, 64} -> word
+function pop_selector(os) =
+  if vendor == Vendor_Intel then pop_slot(16, os / 8)
+  else pop(os)[15..0]
+
 val push_segreg : ({16, 32, 64}, segreg_idx) -> unit
 function push_segreg(os, idx) = {
   let sel = read_segreg(idx);
   match os {
     16 => push(16, sel),
-    32 => push(32, (undefined : word) @ sel),
+    32 => if vendor == Vendor_Intel then push_slot(16, 4, sel) else push(32, zero_extend(sel)),
     64 => push(64, zero_extend(sel)),
   }
 }
