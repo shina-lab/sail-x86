@@ -20,8 +20,9 @@ updating a review.
   several operand sizes. AAD with base ten is a special case of AAD
   with an immediate. Keep all the row numbers in such cases.
 * The [AMD APM 4.11 combined PDF](https://kib.kiev.ua/x86docs/AMD/AMD64/40332-r4.11.pdf)
-  has 1,162 distinct instruction start pages in volumes 3–5. Several
-  bookmarks can share a page. The **APM** column is a lookup by family,
+  has 1,163 distinct instruction start pages in volumes 3–5. Several
+  bookmarks can share a page. The outline omits AESENC and VAESENC
+  on PDF page 2119. The **APM** column is a lookup by family,
   including AMD-specific instructions. Page 3531 uses VPMACSWWD in the
   bookmark and VPMADCSSWD in the opcode table. Pages 2932 and 2934
   give different operand widths for the same encodings. Keep both
@@ -95,7 +96,8 @@ python3 verify/instructions/check.py --manuals build/inventory
 
 This compares the SDM outline with the review headings and counts
 opcode rows by the rules in the first column of each table. It also
-compares the set of APM start pages with the PDF outline. A change in
+checks APM start pages against the printed headings and verifies the
+one known omission in the PDF outline. A change in
 layout or edition requires checking page offsets and table extraction.
 These are structural checks. They cannot establish that a row points
 to the right operand variant or that every APM opcode has an SDM match.

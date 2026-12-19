@@ -1,4 +1,4 @@
-"""Check review keys against the outlines and table rules in the pinned PDFs."""
+"""Check review keys against the headings and table rules in the pinned PDFs."""
 
 import re
 from collections import Counter
@@ -34,6 +34,26 @@ def opcode_rows(page):
     return rows
 
 
+def apm_starts(pdf):
+    # Vol. 3 general-purpose and system, Vol. 4 SIMD, Vol. 5 MMX and x87.
+    # Each entry starts with a 16 pt mnemonic near the top of the page.
+    # The outline alone misses AESENC, VAESENC in the combined 4.11 PDF.
+    sections = (range(1406, 1849), range(2091, 3853), range(4018, 4350))
+    starts = set()
+    for section in sections:
+        for p in section:
+            blocks = pdf[p - 1].get_text('dict', flags=0)['blocks']
+            if any(15 <= span['size'] < 17 and 85 < span['bbox'][1] < 140
+                   for block in blocks for line in block.get('lines', [])
+                   for span in line['spans']):
+                starts.add(p)
+    outline = {p for level, _, p in pdf.get_toc()
+               if level == 3 and any(p in section for section in sections)}
+    if starts ^ outline != {2119} or 2119 not in starts:
+        raise ValueError(f'Unexpected APM outline differences {sorted(starts ^ outline)}')
+    return starts
+
+
 def check_manuals(directory, expected, refs, pages):
     headings = {}
     counts = Counter()
@@ -58,9 +78,7 @@ def check_manuals(directory, expected, refs, pages):
             raise ValueError(f'{key} has {count} opcode rows, indexed {len(refs[key])}')
 
     with pymupdf.open(directory / 'apm.pdf') as pdf:
-        # Vol. 3 general-purpose and system, Vol. 4 SIMD, Vol. 5 MMX and x87.
-        starts = {p for level, _, p in pdf.get_toc() if level == 3 and (
-            1406 <= p < 1849 or 2091 <= p < 3853 or 4018 <= p < 4350)}
+        starts = apm_starts(pdf)
     if starts != pages:
         raise ValueError(f'APM references differ on PDF pages {sorted(starts ^ pages)}')
     print('Checked SDM table sizes and APM instruction start pages')

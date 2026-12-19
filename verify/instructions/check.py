@@ -66,7 +66,7 @@ def read_index():
     # Baselines refer to specific editions. Check each page against its PDF
     # with --manuals before accepting a new edition.
     totals = len(refs), sum(map(len, refs.values())), len(pages)
-    if totals != (822, 4227, 1162):
+    if totals != (822, 4227, 1163):
         raise ValueError(f'Unexpected SDM heading, opcode row or APM page count {totals}')
     print(f'{len(entries)} groups, {len(rows)} forms, {len(CODES)} iced codes')
     print(f'{totals[0]} SDM headings, {totals[1]} SDM rows, {totals[2]} APM pages')

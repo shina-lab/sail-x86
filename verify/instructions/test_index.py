@@ -10,6 +10,10 @@ from cases import decode, index_cases
 
 
 class IndexTests(unittest.TestCase):
+    def test_unbookmarked_aesenc(self):
+        rows = [row for row in check.read_index()[0].values() if row['Review'] == '3-45']
+        self.assertEqual([row['APM'] for row in rows], ['2119'] * 6)
+
     def test_addps(self):
         rows = [row for row in check.read_index()[0].values() if row['Review'] == '3-19']
         self.assertEqual(len(rows), 6)
