@@ -1420,7 +1420,7 @@ be scoped to the unordered case and the second pop added for FUCOMPP?
 
 <a name="sdm-81"></a>
 
-## FXRSTOR lists a nonexistent MXCSR bit
+## FXRSTOR bit numbering and FXSAVE area bounds
 
 [Vol. 2A, p. 3-409](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=527)
 numbers the reserved upper bits of MXCSR through bit 32. The field has
@@ -1430,6 +1430,19 @@ load.
 
 **Question for Intel.** Should the upper bound be 31 and the load use
 the same assignment as the non-64-bit arm?
+
+The real-mode and VM86 exceptions on
+[pp. 3-410](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=528)
+and [3-418](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=536)
+specify #GP for a part of the operand outside offsets 0 through FFFFh.
+On both hosts, in VM86 and 16-bit protected mode, an aligned image
+beginning at DI = FFF0h succeeds. The MXCSR field at displacement
+24 uses DS:0008h. With the address-size override and EDI = 0000FFF0h,
+the access instead faults with #GP(0). The [tests](../kvm/test-vm86.cpp)
+compare all application memory and live x87 state.
+
+**Question for Intel.** Should the description say that the effective
+address size applies to each component before segment checks?
 
 <a name="sdm-82"></a>
 
@@ -1702,6 +1715,51 @@ raised #GP(0) in both KVM guests.
 **Question for Intel.** Should these #SS entries be removed and the
 real-mode segment-limit condition refer only to ES?
 
+<a name="sdm-109"></a>
+
+## INVD names the BIOS completion MSR two ways
+
+[Vol. 2A, p. 3-483](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=601)
+uses `SR_BIOS_DONE` in the description. The exception conditions on
+[p. 3-484](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=602)
+use `MSR_BIOS_DONE`. Both identify bit 0 of MSR 151H. An initial M
+appears to be missing from the description.
+
+<a name="sdm-110"></a>
+
+## INVPCID accepts a nonzero PCID in compatibility mode with PCIDE set
+
+[Vol. 2A, p. 3-489](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=607)
+refers compatibility mode to the protected-mode exceptions on
+[p. 3-488](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=606).
+Those give an unconditional #GP(0) for a nonzero PCID with type 0 or 1.
+The description on p. 3-488 ties this restriction to CR4.PCIDE = 0.
+As [Vol. 3A §5.10.1](https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=153)
+explains, IA-32e mode permits CR4.PCIDE = 1. This includes compatibility
+mode.
+
+With CR4.PCIDE set and the 128-bit descriptor equal to ABCh,
+`66 0F 38 82 07` succeeds with EAX = 0 or 1 in 32-bit compatibility
+mode on both KVM hosts. With CR4.PCIDE clear, a nonzero PCID with
+these types gives #GP(0). The compatibility-mode entry should qualify
+this condition as the 64-bit entry does. In that entry, #SS refers
+to a memory destination, though the descriptor is a source operand.
+
+<a name="sdm-111"></a>
+
+## The VM-exit qualification list omits INVPCID
+
+[Vol. 3C §27.9.1, p. 27-28](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=34)
+lists INVEPT, INVLPG and INVVPID among instructions with an exit
+qualification. INVPCID is missing. The detailed rules on
+[p. 30-6](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=106)
+explicitly give INVPCID the displacement qualification used by
+INVEPT and INVVPID. The three also share the instruction-information
+format in [Table 30-9](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=118).
+
+In the [canonicality discussion of INVVPID](https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=111),
+the type and descriptor appear under the name INVPCID.
+
 <a name="sdm-118"></a>
 
 ## LDMXCSR and subsequent ZMM exceptions
@@ -1745,6 +1803,17 @@ as in the #GP entry. The same list tests RCX for a nonzero extension,
 whereas the description and APM Vol. 3 p. 424 specify ECX. The
 treatment of RCX[63:32] on Intel remains unverified. The KVM guests
 do not expose MONITOR.
+
+<a name="sdm-147"></a>
+
+## WRFSBASE and WRGSBASE intrinsics return void
+
+[Vol. 2D, p. 6-6](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=9)
+omits the return types of `_writefsbase_u64`, `_writegsbase_u32` and
+`_writegsbase_u64`. All three return `void` like the first entry,
+`_writefsbase_u32`. G++ 13.3 with `-mfsgsbase` accepts
+`static_assert(std::is_same_v<void, decltype(_writegsbase_u32(0))>)`
+for all four names.
 
 ## Reviewed and set aside
 
