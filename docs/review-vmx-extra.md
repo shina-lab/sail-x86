@@ -39,14 +39,46 @@ Only fields with width code 01 support high access. The operand
 selection uses a bit mask and the existing [field table](../model/vmx_vmcs.sail).
 The 66H and F2H SSE4a aliases retain priority when available.
 
-A static check paired all 121 explicitly modeled VMCS field encodings.
-The 110 writable cases use the same member as their readers. The other
-11, including guest physical address, reject writes. The compatibility
-fallback from `9dc9fb59` still accepts unmodeled control and state
-fields with structurally valid encodings, returning zero on reads and
-discarding writes. Restricting it to these cases allows errors 12 and
-13 to reach callers without removing the workaround for Linux KVM.
-This fallback can still accept nonexistent fields.
+## VMCS fields and capability checks
+
+The second pass compared the field table with
+[Vol. 3D Appendix B](https://cdrdv2-public.intel.com/929362/332831-093-sdm-vol-3d.pdf#page=215).
+Comparing readers to writers alone had missed four shared encoding
+mistakes. The VM-exit MSR-store, VM-exit MSR-load and VM-entry MSR-load
+addresses occupy 2006H, 2008H and 200AH. The executive pointer occupies
+200CH ([Table B-4](https://cdrdv2-public.intel.com/929362/332831-093-sdm-vol-3d.pdf#page=217)).
+Guest-linear address belongs at 640AH. Encodings 6402H through 6408H
+name the four I/O registers, which remain undefined for ordinary exits
+([Table B-13](https://cdrdv2-public.intel.com/929362/332831-093-sdm-vol-3d.pdf#page=225)
+and Vol. 3C §30.2.5).
+
+The table now has 133 full encodings, 118 writable and 15 read-only.
+All match Appendix B entries. A static comparison of the serialization
+offsets found 130 stored members including launch state, no overlaps,
+and matching load and store widths. Guest SMBASE, guest PDPTE0–3,
+the XSS-exiting bitmap and the two PERF_GLOBAL_CTRL fields retain
+writes across VMCLEAR and VMPTRLD. The compatibility fallback from
+`9dc9fb59` used to discard writes and return zero for unavailable
+fields. Unsupported fields now fail with error 12, including the
+preemption timer. The highest supported field index is 22 (202CH),
+which IA32_VMX_VMCS_ENUM reports in bits 9–1.
+
+VM entry checks the pin and primary allowed-one masks, and the secondary
+mask only when enabled. Secondary bit 5 requires a nonzero VPID, and
+bit 7 requires EPT. The virtual-8086 fixture maps the guest code via
+EPT and keeps both VM-exit MSR lists outside that mapping. The lists
+use host physical addresses. Entry checks their alignment and final
+byte when the count is nonzero (Vol. 3C §29.2.1). IA32_VMX_MISC
+reports four CR3 targets. A matching active target suppresses a
+CR3-load exit (§§27.6.7, 28.1.3).
+
+Without VM functions and tertiary controls, reads of MSRs 491H and
+492H raise #GP(0) ([Vol. 3D §A.11](https://cdrdv2-public.intel.com/929362/332831-093-sdm-vol-3d.pdf#page=213)
+and [§A.3.4](https://cdrdv2-public.intel.com/929362/332831-093-sdm-vol-3d.pdf#page=208)).
+XSAVES and XRSTORS in a guest require active secondary bit 20.
+Disabling it raises #UD before the CR0.TS check. IA32_XSS has no
+supported bits here, so the new XSS-exiting bitmap cannot request
+a guest exit (§28.3).
 
 The INVEPT type test guards an architecturally conditional memory
 read. The EPTP and VM-entry tests guard translation invalidation and
@@ -62,19 +94,32 @@ undefined in Sail. INVPCID retains its separate privilege check.
 
 ## Evidence and limits
 
-With the baseline library the 29 existing groups passed and each of
-the nine new groups exposed an error. Rebuilt
-[system_test_vmx](../system-emu/tests/test-vmx.cpp) in Release mode
-and ran the same executable on both hosts. All 38 groups passed on
+In the first pass the baseline library passed 29 groups. Each of the
+nine new groups exposed an error. After the fixes, all 38 groups in
+[system_test_vmx](../system-emu/tests/test-vmx.cpp) passed on
 the AMD Ryzen Threadripper 7980X (CTest `system_vmx`, 0.17 s) and
-Intel Xeon Platinum 8562Y+ (`xeon3`, 0.24 s). These are software
-model tests. No host entered VMX operation for them. There is no
-new hardware or KVM differential result.
+Intel Xeon Platinum 8562Y+ (`xeon3`, 0.24 s).
+
+The second pass reproduced failures in all six added VMX groups with
+the pre-change model. Both hosts then ran identical Release binaries.
+The [basic suite](../system-emu/tests/test-basic.cpp) includes the
+capability MSR tests.
+
+| System model test | AMD 7980X | Intel 8562Y+ |
+| --- | --- | --- |
+| `system_vmx` | 45/45 in 0.19 s | 45/45 in 0.28 s |
+| `system_basic` | 176/176 in 1.21 s | 176/176 in 1.91 s |
+
+These tests ran inside the software model. No host entered VMX
+operation for them. There is no new hardware or KVM differential result.
+Removing the unknown-field fallback changes the behavior seen by
+software that probes unsupported fields. Linux KVM as a nested
+hypervisor has not been tested with this change.
 
 Coverage is partial. INVVPID and VMFUNC have disabled-path coverage
 only. INVEPT conservatively invalidates additional translations.
 Figure 33-1 reserves the high half of the INVEPT descriptor. Operation
 omits an explicit check (SDM-766). Tests supply zero there. The full
-VM-entry and exit checks, unimplemented VMCS fields, dual-monitor SMM,
-SEAM, SMX, processor tracing, active VMCS migration and nested
-hypervisor workloads remain outside this pass.
+VM-entry and exit checks, the effects of all optional VMCS state
+loads and saves, dual-monitor SMM, SEAM, SMX, processor tracing and
+active VMCS migration remain outside this pass.
