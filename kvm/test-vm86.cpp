@@ -2127,8 +2127,10 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     // Encode each form twice, once with register 2 and once with [DI].
     // In 32-bit addressing r/m=5 would consume an absolute disp32 instead.
     auto forms = [&](std::string name, u8 map, u8 pp, u8 op, bool w, bool scalar = false) {
-      // AESKEYGENASSIST and AESIMC have no register source in vvvv.
-      bool binary = !(map == 3 && op == 0xdf) && !(map == 2 && op == 0xdb);
+      // AESKEYGENASSIST, AESIMC and PHMINPOSUW reserve vvvv.
+      bool binary = !(map == 3 && op == 0xdf) && !(map == 2 && (op == 0xdb || op == 0x41));
+      bool madd = (map == 1 && op == 0xf5) || (map == 2 && op == 4);
+      bool ph = map == 2 && op >= 1 && op <= 7 && !madd;
       bool aes_round = map == 2 && op >= 0xdc && op <= 0xdf;
       bool horizontal = map == 1 && (op == 0x7c || op == 0x7d);
       for (bool mem : {false, true}) {
@@ -2151,23 +2153,48 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         if (map == 3 && binary) p |= 0x80; // GFNI affine needs VEX.W=1
         if (avx) {
           emit("VEX.128 ", {0xc4, u8(0xe0 | map), p});
-          if (!scalar && binary && (!aes_round || vaes))
+          if (!scalar && binary && (!aes_round || vaes) && (!(ph || madd) || (ebx7 & bit_AVX2)))
             emit("VEX.256 ", {0xc4, u8(0xe0 | map), u8(p | 4)});
         }
         if (!avx512 || !binary || op == 0xd0 || horizontal || (aes_round && !vaes)) continue;
+        if (ph || (madd && !(ebx7 & bit_AVX512BW))) continue;
         if ((op == 0x54 || op == 0x55) && !(ebx7 & bit_AVX512DQ)) continue;
         for (int ll = 0; ll <= (scalar ? 0 : 2); ll++) {
           if (ll < 2 && !scalar && !(ebx7 & bit_AVX512VL)) continue;
           std::string tag = "EVEX." + std::to_string(128 << ll) + " ";
           Bytes evex = {0x62, u8(0xf0 | map), u8(p | 4 | (w ? 128 : 0)), u8(8 | ll << 5)};
           emit(tag, evex);
-          if (mem && !scalar && (map == 1 || map == 3)) {
+          if (mem && !scalar && !madd && (map == 1 || map == 3)) {
             evex[3] |= 0x10;
             emit(tag + "broadcast ", evex);
           }
         }
       }
     };
+    if (ecx1 & bit_SSE4_1) forms("phminposuw", 2, 1, 0x41, false);
+    auto integer = [&](std::string name, u8 op) {
+      bool wd = op == 0xf5;
+      for (bool mem : {false, true}) {
+        // FLDPI and FLD1 initialize the MM7 and MM6 physical slots.
+        Bytes code = {0xd9,0xeb, 0xd9,0xe8, 0x0f};
+        if (!wd) code.push_back(0x38);
+        code.insert(code.end(), {op, u8(mem ? 0x3d : 0xfe)});
+        add("MMX " + name + (mem ? " [di]" : " reg"), code, true, false, mem);
+        ts.back().simd_reads = 0;
+        ts.back().x87 = true;
+      }
+      forms(name, wd ? 1 : 2, 1, op, false);
+    };
+    integer("pmaddwd", 0xf5);
+    if (ecx1 & bit_SSSE3) {
+      integer("phaddw", 1);
+      integer("phaddd", 2);
+      integer("phaddsw", 3);
+      integer("pmaddubsw", 4);
+      integer("phsubw", 5);
+      integer("phsubd", 6);
+      integer("phsubsw", 7);
+    }
     forms("addpd", 1, 1, 0x58, true);
     forms("addps", 1, 0, 0x58, false);
     forms("addsd", 1, 3, 0x58, true, true);
