@@ -57,6 +57,20 @@ function exec_xadd(dst, src, os) = {
   v(dst) = a + b
 }
 
+// LAR, LSL, VERR and VERW check only the explicit word for #AC.
+// Both CPUs check alignment before paging and selector validation
+// (SDM Vol. 2C p. 5-163, APM Vol. 3 pp. 412, 421, 501–502).
+val read_query_selector : RM -> word
+function read_query_selector(src) = match src {
+  RM_reg(reg) => read_gpr_ref(reg),
+  RM_mem(m) => {
+    let addr = seg_linear(m, 2);
+    if (bool_to_bit(cur_cpl == 3) & CR0[18] & AC_flag & addr[0]) == bitone
+      then throw Fault(EXN_AC, 0x00000000);
+    read_mem_data(16, addr)
+  },
+}
+
 // SDM Vol.2A Tables 3-55 and 3-59, APM Vol.3 pp.411, 420.
 // The mask bit for each system type determines whether the query
 // accepts it. Code and data descriptors always have a valid type.
@@ -1130,7 +1144,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         // Presence only matters when loading the segment (APM Vol. 3
         // pp. 500, 502, SDM Vol. 2C VERR/VERW).
         r if r == 4 | r == 5 => {
-          let sel : word = v(rm);
+          let sel = read_query_selector(rm);
           ZF = bitzero;
           if sel[15..2] != zeros() & descriptor_in_bounds(sel) then {
             let hi = read_descriptor_entry(descriptor_address(sel))[63..32];
@@ -1445,7 +1459,7 @@ function dispatch_2byte_gpr(op, pfx) = {
       let os = opsize(pfx);
       let (reg, src) = fetch_modrm(pfx);
       if pfx.has_lock | cur_mode == RealMode | cur_mode == Virtual8086Mode then raise_UD();
-      let sel : word = v(src);
+      let sel = read_query_selector(src);
       ZF = bitzero;
       if (sel & 0xFFFC) != zeros() & descriptor_in_bounds(sel) then {
         let desc = read_descriptor_entry(descriptor_address(sel));

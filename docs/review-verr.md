@@ -41,14 +41,46 @@ or noncanonical address. Paging can fault on the source or
 [the implicit descriptor read](intel-sdm-issues.md#sdm-455).
 A fault after the handler has provisionally cleared ZF restores
 the prior flags in [the instruction step](../model/fetch_execute.sail).
-CPL 3 alignment checking remains a shared gap.
+
+## Alignment checking
+
+SDM Vol. 2C p. 5-163 and APM Vol. 3 pp. 501–502 specify
+#AC(0) on an odd word operand when CPL=3, CR0.AM=1 and
+RFLAGS.AC=1. The same applies to [LAR and LSL](review-descriptors.md#lar-and-lsl)
+(SDM Vol. 2A pp. 3-536, 3-575 and APM Vol. 3 pp. 412, 421).
+The old model completed a misaligned read of a null selector.
+All four queries now [check the linear address](../model/insn_baseline.sail)
+after segment and canonicality checks, before paging and
+selector validation. Register sources and implicit descriptor
+reads bypass the check. Intel LAR bits 19–16 remain undefined.
+
+The [regression](../system-emu/tests/test-basic.cpp) uses an
+odd GDTR base and aligned and unaligned selector words. It
+covers null, writable user data and out-of-bounds selectors,
+a split word, an unmapped word, a noncanonical address,
+supervisor mode and each enable bit cleared separately.
+On #AC the test checks that RIP, ZF, CR2 and the query
+destination stay intact.
+
+A native CPL 3 probe on each CPU used the selectors 0, 1, 3,
+4, 7, 2Bh (user data), 33h (user code), FFFBh and FFFFh.
+For each selector it ran the four queries with AC clear and
+set, using offsets 0, 1, 2, 4094, 4095, 4096 and 4097 around
+a page protected with PROT_NONE, plus a noncanonical address
+ending in 1. For an inaccessible word the selector value is
+immaterial. For each instruction on both CPUs the 144 trials
+gave 63 completions, 27 alignment faults, 36 page faults and
+18 general-protection faults. In particular, an odd address
+with alignment checking enabled gave #AC even if the first
+or last byte was inaccessible. A noncanonical address gave
+#GP(0). The LOCK controls are discussed below.
 
 ## AMD memory VERW
 
 SDM Vol. 2C p. 5-163 specifies #UD for LOCK, real mode and
 virtual-8086 mode. APM Vol. 3 §1.2.5 excludes VERW from the list
 of lockable instructions. Its p. 502 specifies #UD in real and
-virtual-8086 modes. The original Sail decoder enforces these
+virtual-8086 modes. The Sail decoder enforces these
 rules before reading the selector. The Threadripper 7980X
 deviates in the memory form of VERW.
 
@@ -120,3 +152,59 @@ the independent AMD memory VERW probes documented above.
 | Prefix variants from the baseline and system templates | 4,734 | 3,899 |
 | 16-bit protected and virtual-8086 modes | 58 | 58 |
 | System model basic tests | 152 | 152 |
+
+## Second pass
+
+The model retains the #UD rules in SDM Vol. 2C p. 5-163 and
+APM Vol. 3 §1.2.5 and p. 502. The AMD behavior is reproducible
+with valid and invalid selectors. Neither manual provides an
+exception for the memory form, and the CPUID bit discussed
+above does not identify this behavior. This entry remains
+partial. No comparison or exception expectation was relaxed.
+
+The native LOCK controls used the same 144 inputs per instruction.
+LOCK VERR always gave #UD. LOCK VERW always gave #UD on Intel
+and matched the ordinary VERW outcomes on AMD.
+
+The regular KVM cases passed on each host, including 364
+segment verification, 104 instruction length, 496 descriptor
+breakpoint, 480 split system descriptor and 798 descriptor
+query comparisons. The 46 VERR and VERW checks in the 16-bit
+monitor passed on both CPUs and in both model-only runs.
+The system test binary passed 169/169 on each host.
+
+Independent differential probes used both initial fills.
+The following counts are separate from CTest.
+
+| Comparison | Zen 4 passed | Emerald Rapids passed |
+|---|---:|---:|
+| 32/64-bit VERR and VERW | 1,520/1,520 | 1,520/1,520 |
+| Same cases with LOCK | 1,140/1,520 | 1,520/1,520 |
+| Protected 16-bit and virtual-8086 memory operands | 100/160 | 160/160 |
+
+* The 32/64-bit sweep used register and memory sources and
+  every indexed operand size in each mode. The 18 selectors
+  were 0–4, 7, 8, 10h, 13h, 18h, 28h, 38h, 40h, 48h, 53h,
+  5Bh, FFFBh and FFFFh. Another 20 cases used GDT entry 7
+  with RPL 0 and 3 for each access byte 02h, 10h, 12h, 16h,
+  18h, 1Ah, 1Eh, 92h, F2h and 9Eh. This includes absent
+  descriptors, read-only and writable data, system entries,
+  readable conforming code and selectors rejected by privilege.
+  All 380 AMD differences were LOCK VERW m16 completing where
+  Sail raised #UD, 76 per mode and size pair. An independent
+  KVM run with arithmetic flags initially clear gave ZF=1 in
+  35 of the 190 such cases and ZF=0 in 155. Each matched the
+  same case without LOCK.
+* At SS:FFFEh the 16-bit sweep used 0, 3, 4, 7, 18h, 2Bh,
+  30h, 33h, FFFBh and FFFFh with writable data at GDT index
+  6. AMD differed on 20 protected-mode LOCK VERW cases and
+  40 virtual-8086 VERW cases with or without LOCK. The VERR
+  controls agreed throughout.
+* A separate real-mode KVM guest tested both instructions
+  with AX or memory at 3000h, both LOCK settings, 11 selectors,
+  two initial flag patterns and two CPUID configurations.
+  Intel gave #UD in all 352 cases. AMD gave #UD in 264 and
+  completed all 88 VERW memory cases. Only 10h and 13h,
+  selecting non-present writable DPL 3 data, set ZF. The
+  writable descriptor in GDT entry zero did not make null
+  selectors valid.

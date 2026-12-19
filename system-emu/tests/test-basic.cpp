@@ -4529,6 +4529,65 @@ TEST(legacy_retf_outer_parameters_and_faults) {
   }
 }
 
+// Alignment checking precedes selector validation. Only the explicit
+// word operand can raise #AC, even with an odd GDTR base.
+TEST(descriptor_query_alignment) {
+  x86::Model m;
+  init_model(m);
+  m.phys_mem.write64(0x1000, 0x2007);
+  m.phys_mem.write64(0x2000, 0x3007);
+  m.phys_mem.write64(0x3000, 0x87); // first 2 MiB user accessible
+  m.phys_mem.write64(0x3008, 0);
+  m.zGDTR_base = 0x9001;
+  m.zGDTR_limit = 15;
+  m.phys_mem.write64(0x9009, 0x00cff2000000ffff); // writable user data
+  const u64 am = 1ULL << 18;
+  const u8 cases[][3] = {
+    {0x0f,0,0x27}, {0x0f,0,0x2f}, // VERR and VERW [rdi]
+    {0x0f,2,7}, {0x0f,3,7},       // LAR and LSL eax,[rdi]
+  };
+  for (const auto &code : cases) {
+    auto run = [&](u64 addr) {
+      m.zGPR.data[7] = addr;
+      return run_code(m, 0x100000, code, sizeof(code), 1) == RUN_FAULTED
+             ? int(m.zfault_vector) : -1;
+    };
+    m.zcur_cpl = 3;
+    m.zCR0 |= am;
+    m.zAC_flag = 1;
+    m.zCR2 = 0x1234;
+    for (u16 sel : {0, 0xb, 0xfffb}) {
+      m.phys_mem.write16(0x8001, sel);
+      m.zGPR.data[0] = 0x123456789abcdef0;
+      m.zZF = sel != 0xb;
+      ASSERT_EQ(run(0x8001), 17);
+      ASSERT_EQ(m.zfault_error_code, 0);
+      ASSERT_EQ(m.zRIP, 0x100000);
+      ASSERT_EQ(m.zZF, sel != 0xb);
+      ASSERT_EQ(m.zGPR.data[0], 0x123456789abcdef0);
+      m.phys_mem.write16(0x8000, sel);
+      ASSERT_EQ(run(0x8000), -1);
+      ASSERT_EQ(m.zZF, sel == 0xb);
+    }
+    ASSERT_EQ(run(0x1fffff), 17);
+    ASSERT_EQ(run(0x200001), 17);
+    ASSERT_EQ(run(0x0100000000000001), 13);
+    ASSERT_EQ(m.zCR2, 0x1234);
+    ASSERT_EQ(run(0x200000), 14);
+    ASSERT_EQ(m.zCR2, 0x200000);
+    m.zAC_flag = 0;
+    ASSERT_EQ(run(0x8001), -1);
+    ASSERT_EQ(run(0x1fffff), 14);
+    m.zAC_flag = 1;
+    m.zCR0 &= ~am;
+    ASSERT_EQ(run(0x8001), -1);
+    m.zCR0 |= am;
+    m.zcur_cpl = 0;
+    ASSERT_EQ(run(0x8001), -1);
+  }
+  m.model_fini();
+}
+
 TEST(ldt_cached_descriptor_lookup) {
   x86::Model model;
   init_model_16(model);
@@ -6462,6 +6521,7 @@ int main() {
   run_test_legacy_privilege_stack_descriptor_faults();
   run_test_legacy_retf_code_validation();
   run_test_legacy_retf_outer_parameters_and_faults();
+  run_test_descriptor_query_alignment();
   run_test_ldt_cached_descriptor_lookup();
   run_test_lldt_descriptor_validation();
   run_test_protected_mode_far_jmp_ea();
