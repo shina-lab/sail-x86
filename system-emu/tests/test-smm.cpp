@@ -429,6 +429,35 @@ TEST(rsm_restores_virtual_8086_context) {
   model.model_fini();
 }
 
+// SDM Vol. 3C §34.8 and APM Vol. 2 §10.3.3. A pending NMI
+// precedes the interrupted instruction unless it was already blocked.
+TEST(rsm_pending_nmi) {
+  for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
+    for (bool blocked : {false, true}) {
+      x86::Model m;
+      init_model(m);
+      m.zvendor = vendor;
+      m.znmi_blocked = blocked;
+      m.zRIP = 0;
+      m.phys_mem.write32(2 * 4, 0x10001234); // NMI -> 1000:1234
+      m.phys_mem.write8(CODE_ADDR, 0x40); // inc ax
+      m.zdeliver_smi(UNIT);
+      m.znmi_pending = true;
+      m.phys_mem.write16(SMBASE_DEFAULT + 0x8000, 0xaa0f);
+      m.zstep(UNIT); // RSM
+      ASSERT_EQ(m.zin_smm, false);
+      ASSERT_EQ(m.znmi_pending, true);
+      ASSERT_EQ(m.znmi_blocked, blocked);
+      m.zstep(UNIT);
+      ASSERT_EQ(m.znmi_pending, blocked);
+      ASSERT_EQ(m.znmi_blocked, true);
+      ASSERT_EQ(m.zRIP, blocked ? 1UL : 0x1234UL);
+      ASSERT_EQ(m.zGPR.data[0], blocked ? 1UL : 0UL);
+      m.model_fini();
+    }
+  }
+}
+
 TEST(rsm_restores_nmi_blocking_after_iret) {
   for (bool blocked : {false, true}) {
     x86::Model model;
@@ -437,6 +466,8 @@ TEST(rsm_restores_nmi_blocking_after_iret) {
     model.zdeliver_smi(UNIT);
     ASSERT_EQ(model.znmi_blocked, true);
 
+    // Intel leaves the handler SP undefined (Table 34-4).
+    model.zGPR.data[4] = 0x9000;
     // PUSHF, PUSH CS, PUSH 8006h, IRET, RSM (SDM Vol. 3C §34.8).
     static const u8 handler[] = {0x9c, 0x0e, 0x68, 6, 0x80, 0xcf, 0x0f, 0xaa};
     model.phys_mem.write_bytes(SMBASE_DEFAULT + 0x8000, handler, sizeof(handler));
@@ -454,6 +485,7 @@ int main() {
   printf("SMM tests:\n");
   run_test_smi_saves_state_at_smbase_plus_8000h();
   run_test_rsm_restores_nmi_blocking_after_iret();
+  run_test_rsm_pending_nmi();
   run_test_smbase_relocation_moves_handler_and_save_area();
   run_test_smi_preserves_mp_and_clears_em();
   run_test_smi_invalidates_translations();
