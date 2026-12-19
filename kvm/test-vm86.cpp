@@ -500,6 +500,40 @@ static void add_bit_string_tests(std::vector<Test> &ts) {
   }
 }
 
+// Exercise the operand-size and stack-address attributes independently.
+// CS.D=0, SS.B=0 preserves the high half of ESP. A 67 prefix must not
+// change the width of the implicit accesses through SS.
+static void add_enter_tests(std::vector<Test> &ts) {
+  for (bool vm86 : {false, true})
+  for (bool stack32 : {false, true})
+  for (bool op32 : {false, true}) {
+    if (vm86 && stack32) continue;
+    std::string tag = (vm86 ? "vm86 ENTER " : "protected16 ENTER ") +
+                      std::to_string(op32 ? 32 : 16) + " stack" +
+                      std::to_string(stack32 ? 32 : 16);
+    auto add = [&](std::string name, u32 bp, u16 sp, u16 alloc, u8 level, u8 vector) {
+      Test t{tag + name, {0x66, 0xbd, u8(bp), u8(bp >> 8), u8(bp >> 16), u8(bp >> 24)}};
+      if (!vm86) {
+        t.flags &= ~VM_FLAG;
+        t.vm86_frame = false;
+      }
+      t.user_stack32 = stack32;
+      t.sp = stack32 ? sp : (0x12340000 | sp);
+      t.vector = vector;
+      t.code.push_back(0x67);
+      if (op32) t.code.push_back(0x66);
+      t.code.insert(t.code.end(), {0xc8, u8(alloc), u8(alloc >> 8), level});
+      t.patches.push_back({VM_STACK + 0x2f8, {1,2,3,4,5,6,7,8}});
+      ts.push_back(std::move(t));
+    };
+    add(" nested", stack32 ? 0x300 : 0x98760300, 0xff01, 5, 0x23, 3);
+    add(" first push crosses SS limit", 0, 1, 0, 0, 12);
+    add(" frame read crosses SS limit", 1, 0xff00, 0, 2, 12);
+    add(" allocation below zero", 0x12345678, 8, 16, 0, stack32 ? 12 : 3);
+    add(" final check crosses SS limit", 0x12345678, 8, op32 ? 5 : 7, 0, 12);
+  }
+}
+
 static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
   // Both entries use a 16-bit code segment. The two background fills
   // exercise both values of the input AF, CF and OF in the IRETD frame.
@@ -785,6 +819,7 @@ static std::vector<Test> tests(bool model_only) {
   ts.push_back({"push/pop 32", {0x66,0x68,0x78,0x56,0x34,0x12, 0x66,0x58}});
   ts.push_back({"16-bit stack wrap", {0x68,0x34,0x12, 0x58}});
   ts.back().sp = 0xabcd0000;
+  add_enter_tests(ts);
   ts.push_back({"MOVS", {0xbe,0,1, 0xbf,0,2, 0xfc, 0xa5}});
   ts.push_back({"REP MOVS", {0xbe,0,1, 0xbf,0,2, 0xb9,2,0, 0xfc, 0xf3,0xa5}});
   for (u8 op : {0xa4, 0xa5, 0xac, 0xad})

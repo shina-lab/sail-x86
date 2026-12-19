@@ -1,5 +1,48 @@
 #include "kvm-harness.h"
 
+// SDM Vol. 2A pp. 3-295–297 and APM Vol. 3 pp. 182–183.
+static void add_enter_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true})
+  for (bool word : {false, true}) {
+    const unsigned width = word ? 2 : compat ? 4 : 8;
+    auto add = [&](std::string name, u16 alloc, u8 nesting, u64 bp, u64 sp, int fault = -1) {
+      std::vector<u8> code{0x67};
+      if (word) code.push_back(0x66);
+      code.insert(code.end(), {0xC8, u8(alloc), u8(alloc >> 8), nesting});
+      std::vector<u8> data(256);
+      for (unsigned i = 0; i < data.size(); i++) data[i] = i;
+      tests.push_back({.name = std::format("{} ENTER{} {}", compat ? 32 : 64, width * 8, name),
+                       .category = "ENTER", .code = std::move(code),
+                       .initial = {.rbp = bp, .rsp = sp}, .init_data = std::move(data),
+                       .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+
+    // The old display and the new frame occupy different pages. Force
+    // an odd frame pointer and supply nonzero high bits for BP writes.
+    for (u8 level : {0, 1, 2, 31, 32, 33, 34, 255})
+      add(std::format("level {}", level), 23, level, DATA_ADDR + 256, STACK_TOP - 1);
+
+    if (word)
+      add("preserve high bits of BP", 0, 1, compat ? 0x9876FF07 : 0xFEDCBA987654FF07,
+          STACK_TOP - 1);
+    add("display overlaps new frame", 0, 3, STACK_TOP, STACK_TOP);
+
+    // Allocation uses the stack address size even with 66 and 67.
+    // An SP-only subtraction here would wrap to 1FFFFh and avoid #PF.
+    add("allocation below 10000h", 0x1002, 0, 0x55551234, DATA_ADDR + width + 1, 14);
+    add("unmapped display", 0, 2, GUEST_MEM_SIZE + width, STACK_TOP, 14);
+    add("unmapped allocation after display copies", 0x1100, 3, DATA_ADDR + 256,
+        DATA_ADDR + 128, 14);
+    if (!compat)
+      add("noncanonical display", 0, 2, 0x0100000000000000ULL + width, STACK_TOP, 12);
+
+    add("LOCK before stack access", 0, 0, 0, 1, 6);
+    auto &code = tests.back().code;
+    code.insert(code.begin(), 0xF0);
+  }
+}
+
 void add_baseline_tests(std::vector<TestCase> &tests) {
   std::string cat;
 
@@ -2028,6 +2071,7 @@ void add_baseline_tests(std::vector<TestCase> &tests) {
   // ENTER with nesting levels
   // =====================================================================
   {
+    add_enter_tests(tests);
     cat = "ENTER";
 
     // ENTER 0, 0: just push RBP and set RBP=RSP (like push rbp; mov rbp,rsp)
