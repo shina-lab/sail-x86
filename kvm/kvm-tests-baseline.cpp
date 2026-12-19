@@ -43,7 +43,222 @@ static void add_enter_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2B pp. 4-28–31 and 4-45–46. The data width, address
+// width and number of bytes encoding the immediate vary independently.
+static void add_move_tests(std::vector<TestCase> &tests) {
+  constexpr u64 x = 0x12345678FEDC81AB;
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState s, int fault = -1,
+                   std::vector<u8> data = {}) {
+      tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name),
+                       .category = "Move operands", .code = std::move(code),
+                       .initial = s, .init_data = std::move(data),
+                       .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    auto append = [](std::vector<u8> code, u64 n, int bytes) {
+      for (int i = 0; i < bytes; i++) code.push_back(n >> (8 * i));
+      return code;
+    };
+    for (int bits : {8, 16, 32, 64}) {
+      if (compat && bits == 64) continue;
+      auto name = std::format("mov{} ", bits);
+      auto encode = [&](std::initializer_list<u8> op) {
+        std::vector<u8> code;
+        if (bits == 16) code.push_back(0x66);
+        if (bits == 64) code.push_back(0x48);
+        code.insert(code.end(), op);
+        return code;
+      };
+      int n = bits / 8;
+      u8 load = bits == 8 ? 0x8A : 0x8B;
+      u8 store = bits == 8 ? 0x88 : 0x89;
+      u8 imm = bits == 8 ? 0xC6 : 0xC7;
+      auto data = append({}, x, 8);
+      ArchState crossing = {.rdi = GUEST_MEM_SIZE - n + 1};
+      add(name + "load reg", encode({load, 0xC1}), {.rcx = x});
+      add(name + "store reg", encode({store, 0xC1}), {.rax = x});
+      add(name + "load mem", encode({load, 7}), {.rdi = DATA_ADDR}, -1, data);
+      add(name + "store mem", encode({store, 7}), {.rax = x, .rdi = DATA_ADDR});
+      add(name + "load fault", encode({load, 7}), crossing, 14);
+      add(name + "store fault", encode({store, 7}), {.rax = x, .rdi = crossing.rdi}, 14);
+      add(name + "opcode reg", append(encode({u8(n == 1 ? 0xB1 : 0xB9)}), x, n), {});
+      add(name + "imm reg", append(encode({imm, 0xC1}), x, std::min(n, 4)), {});
+      add(name + "imm mem", append(encode({imm, 7}), x, std::min(n, 4)), {.rdi = DATA_ADDR});
+      if (!compat) {
+        // IP-relative addressing includes the trailing immediate.
+        auto code = encode({imm, 5});
+        u64 disp = DATA_ADDR - CODE_ADDR - code.size() - 4 - std::min(n, 4);
+        add(name + "imm rip-relative", append(append(code, disp, 4), x, std::min(n, 4)), {});
+      }
+      for (bool addr : {false, true}) {
+        int size = (compat ? 4 : 8) >> addr;
+        auto moffs = [&](u8 op) {
+          auto code = encode({op});
+          if (addr) code.insert(code.begin(), 0x67);
+          return append(code, DATA_ADDR, size);
+        };
+        // With a flat segment, a 16-bit offset is below the mapped pages.
+        int fault = size == 2 ? 14 : -1;
+        auto label = name + std::format("moffs a{} ", 8 * size);
+        add(label + "load", moffs(n == 1 ? 0xA0 : 0xA1), {}, fault, data);
+        add(label + "store", moffs(n == 1 ? 0xA2 : 0xA3), {.rax = x}, fault);
+      }
+      if (n == 1) continue;
+      // A selector access is always two bytes in memory. A register
+      // destination follows the operand size, including zero extension.
+      add(name + "from ss", encode({0x8C, 0xD1}), {});
+      add(name + "from ss to mem", encode({0x8C, 0x17}), {.rdi = DATA_ADDR}, -1, data);
+      add(name + "to ds", encode({0x8E, 0xD9}), {.rcx = 0xBAD5EED000000038});
+      add(name + "mem to ds", encode({0x8E, 0x1F}), {.rdi = DATA_ADDR}, -1, {0x38, 0, 0xFF, 0xFF});
+      for (u8 op : {0x8C, 0x8E}) {
+        auto label = name + std::format("{:02x} ds ", op);
+        for (int left : {1, 2}) {
+          auto code = encode({op, 0x1F});
+          // Use a known selector at the last two bytes of a mapped page.
+          if (left == 2 && op == 0x8E)
+            code.insert(code.begin(), {0x66, 0xC7, 7, 0x38, 0});
+          add(label + std::to_string(left), code, {.rdi = GUEST_MEM_SIZE - left}, left == 1 ? 14 : -1);
+        }
+      }
+      for (u8 op : {0xF0, 0xF1}) {
+        auto label = std::format("movbe{} {:02x} ", bits, op);
+        auto mem = encode({0x0F, 0x38, op, 7});
+        ArchState s = {.rdi = DATA_ADDR + 1};
+        if (op == 0xF1) s.rax = x;
+        int fault = host_has(feature::MOVBE) ? -1 : 6;
+        add(label + "unaligned", mem, s, fault, append({0}, x, 8));
+        s.rdi = crossing.rdi;
+        add(label + "crossing", mem, s, fault < 0 ? 14 : fault);
+        add(label + "register", encode({0x0F, 0x38, op, 0xC1}), {}, 6);
+        mem.insert(mem.begin(), 0xF0);
+        add(label + "lock", mem, s, 6);
+      }
+    }
+    add("ah to cl", {0x88, 0xE1}, {.rax = x});
+    add("imm to bh", {0xB7, 0x8F}, {});
+    add("load cs before access", {0x8E, 0x0F}, {.rdi = GUEST_MEM_SIZE}, 6);
+    add("invalid sreg load", {0x8E, 0x37}, {.rdi = GUEST_MEM_SIZE}, 6);
+    add("invalid sreg store", {0x8C, 0x3F}, {.rdi = GUEST_MEM_SIZE}, 6);
+    add("RPL exceeds DPL", {0x8E, 0xD8}, {.rax = 0x13}, 13);
+    // Descriptor 38h is data. Clear P and choose a writable type to
+    // reach #NP on DS and #SS on SS, after the access checks.
+    add("non-present ds", {0xC6, 0x47, 5, 0x12, 0x8E, 0xD8}, {.rax = 0x38, .rdi = GDT_ADDR + 0x38}, 11);
+    add("non-present ss", {0xC6, 0x47, 5, 0x12, 0x8E, 0xD0}, {.rax = 0x38, .rdi = GDT_ADDR + 0x38}, 12);
+    add("lock store", {0xF0, 0x89, 7}, {.rdi = GUEST_MEM_SIZE}, 6);
+    if (!compat) {
+      add("mov dil,r9b", {0x44, 0x88, 0xCF}, {.r9 = x});
+      add("imm to r12b", {0x41, 0xB4, 0x8F}, {});
+      add("mov al,moffs rex.w", append({0x48, 0xA0}, DATA_ADDR, 8), {}, -1, {0xAB});
+      add("mov moffs,al rex.w", append({0x48, 0xA2}, DATA_ADDR, 8), {.rax = x});
+    }
+  }
+}
+
+// SDM Vol. 2B pp. 4-50–53. AMD lacks both direct stores on the
+// test host. Require #UD in that configuration, including before #PF.
+static void add_direct_store_tests(std::vector<TestCase> &tests) {
+  const bool block = host_has(feature::MOVDIR64B);
+  const bool integer = host_has(feature::MOVDIRI);
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState s, int fault) {
+      std::vector<u8> data(128);
+      for (unsigned i = 0; i < data.size(); i++) data[i] = 3 * i + 1;
+      tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name),
+                       .category = "Move direct stores", .code = std::move(code),
+                       .initial = s, .init_data = std::move(data),
+                       .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    const std::vector<u8> copy = {0x66, 0x0F, 0x38, 0xF8, 7};
+    add("movdir64b unaligned overlapping source", copy,
+        {.rax = DATA_ADDR, .rdi = DATA_ADDR + 1}, block ? -1 : 6);
+    add("movdir64b source crosses page", copy,
+        {.rax = DATA_ADDR, .rdi = GUEST_MEM_SIZE - 63}, block ? 14 : 6);
+    add("movdir64b misaligned", copy, {.rax = DATA_ADDR + 1, .rdi = DATA_ADDR}, block ? 13 : 6);
+    add("movdir64b register", {0x66, 0x0F, 0x38, 0xF8, 0xC1}, {}, 6);
+    add("lock movdir64b", {0xF0, 0x66, 0x0F, 0x38, 0xF8, 7}, {}, 6);
+    if (compat) {
+      // A 16-bit offset cannot reach the data page in a flat segment.
+      // Give ES and DS base 10000h in descriptor 38h. BX and AX
+      // supply offsets 1000h and 1040h, ignoring the high halves.
+      add("movdir64b ax,[bx]", {
+          0xC7, 0x47, 4, 1, 0x92, 0xCF, 0,  // mov dword [edi+4],00CF9201h
+          0x8E, 0xD9, 0x8E, 0xC1,           // mov ds,cx; mov es,cx
+          0x67, 0x66, 0x0F, 0x38, 0xF8, 7},
+          {.rax = 0xAAAA1040, .rbx = 0xBBBB1000, .rcx = 0x38, .rdi = GDT_ADDR + 0x38},
+          block ? -1 : 6);
+      add("movdir64b ax,[bx] flat", {0x67, 0x66, 0x0F, 0x38, 0xF8, 7},
+          {.rax = 0x1040, .rbx = 0x1000}, block ? 14 : 6);
+    }
+    for (bool wide : {false, true}) {
+      if (wide && compat) continue;
+      std::vector<u8> code = {0x0F, 0x38, 0xF9, 7};
+      if (wide) code.insert(code.begin(), 0x48);
+      auto name = std::format("movdiri{} ", wide ? 64 : 32);
+      for (u64 offset : {0u, 1u, 63u})
+        add(name + std::to_string(offset), code,
+            {.rax = 0x89ABCDEF12345678, .rdi = DATA_ADDR + offset}, integer ? -1 : 6);
+      add(name + "write fault", code, {.rax = 1, .rdi = GUEST_MEM_SIZE}, integer ? 14 : 6);
+      code.insert(code.begin(), 0xF0);
+      add(name + "lock", code, {}, 6);
+    }
+    add("movdiri register", {0x0F, 0x38, 0xF9, 0xC1}, {}, 6);
+    add("movdiri 66", {0x66, 0x0F, 0x38, 0xF9, 7}, {.rdi = GUEST_MEM_SIZE}, 6);
+  }
+}
+
+// MOV DR ignores ModR/M.mod and operand size overrides. Read address
+// registers back into a GPR so that writes are observable too.
+static void add_debug_move_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState s, int fault = -1, bool de = false) {
+      tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name),
+                       .category = "Move debug registers", .code = std::move(code),
+                       .initial = s, .flags_mask = fault < 0 ? FL_NONE : FL_ALL,
+                       .expect_fault = fault >= 0, .expected_vector = fault,
+                       .cr4_override = de ? guest_cr4() | 8 : 0,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    for (u8 dr = 0; dr < 8; dr++) {
+      u8 field = dr << 3;
+      ArchState s;
+      if (dr < 4) s.dr[dr] = 0x456712345678;
+      if (dr == 4 || dr == 6) s.dr6 = 0xFFFF0FF7;
+      if (dr == 5 || dr == 7) s.dr7 = 0x700;
+      auto name = std::format("dr{} ", dr);
+      for (u8 mod : {0, 1, 2, 3}) {
+        u8 m = (mod << 6) | field;
+        add(name + std::format("read mod={}", mod), {0x0F, 0x21, m}, s);
+        if (dr < 4) {
+          add(name + std::format("write mod={}", mod),
+              {0x0F, 0x23, m, 0x0F, 0x21, u8(m | 1)}, {.rax = 0x6789ABCDEF01});
+        }
+      }
+      add(name + "write 66", {0x66, 0x0F, 0x23, u8(0xC0 | field)}, {.rax = 0x400});
+      if (dr == 4 || dr == 5) {
+        add(name + "read DE", {0x0F, 0x21, u8(0xC0 | field)}, {}, 6, true);
+        add(name + "write DE", {0x0F, 0x23, u8(0xC0 | field)}, {}, 6, true);
+      }
+    }
+    for (u8 op : {0x21, 0x23}) {
+      add(std::format("lock {:02x}", op), {0xF0, 0x0F, op, 0xC0}, {}, 6);
+      if (!compat)
+        add(std::format("rex.r {:02x}", op), {0x44, 0x0F, op, 0xC0}, {}, 6);
+    }
+    if (!compat) {
+      add("r9 through dr1 to r10", {0x41, 0x0F, 0x23, 0xC9, 0x49, 0x0F, 0x21, 0xCA},
+          {.r9 = 0x123456789ABC});
+      for (u8 dr = 4; dr < 8; dr++)
+        add(std::format("high dr{}", dr), {0x0F, 0x23, u8(0xC0 | (dr << 3))}, {.rax = 1ULL << 32}, 13);
+    }
+  }
+}
+
 void add_baseline_tests(std::vector<TestCase> &tests) {
+  add_move_tests(tests);
+  add_direct_store_tests(tests);
+  add_debug_move_tests(tests);
   std::string cat;
 
   auto add = [&](const std::string &name, std::vector<u8> code, ArchState init,
