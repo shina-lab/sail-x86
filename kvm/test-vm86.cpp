@@ -19,6 +19,7 @@
 #include "packed-half.h"
 #include "packed-multiply.h"
 #include "packed-shifts.h"
+#include "permute-forms.h"
 #include "scalar-conversions.h"
 #include <algorithm>
 #include <array>
@@ -3787,6 +3788,29 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         }
       }
     }
+
+    permute_forms(avx, avx && (ebx7 & bit_AVX2), avx512, ebx7 & bit_AVX512VL,
+                  ebx7 & bit_AVX512BW, model_only || (leaf(7).ecx & bit_AVX512VBMI),
+                  [&](PermuteForm f) {
+      u8 map = f.imm ? 3 : 2;
+      u8 p = (f.w ? 0x80 : 0) | (f.has_v() ? 0x71 : 0x79);
+      Bytes code = f.evex ? Bytes{0x62,u8(0xf0 | map),u8(p | 4),u8(8 | (f.ll << 5)),f.opcode,0xc2}
+                          : Bytes{0xc4,u8(0xe0 | map),u8(p | (f.ll << 2)),f.opcode,0xc2};
+      if (f.imm) code.push_back(0x39);
+      std::string tag = "permute " + f.name;
+      add(tag + " reg", code, false, f.has_v(), false);
+      code[code.size() - 1 - f.imm] = 5; // [DI]
+      for (bool b : {false, true}) {
+        if (b && !f.broadcast()) continue;
+        if (b) code[3] |= 0x10;
+        for (bool over : {false, true}) {
+          int pos = 0x10000 - (b ? f.elem : 16 << f.ll) + over;
+          add(tag + (b ? " broadcast" : " memory") + (over ? " over limit" : " at limit"),
+              code, false, f.has_v(), true, {0xbf,u8(pos),0xff}, pos);
+          if (over && !vm86) ts.back().vector = 13;
+        }
+      }
+    });
 
     packed_shift_forms(avx, avx && (ebx7 & bit_AVX2), avx512,
                        ebx7 & bit_AVX512VL, ebx7 & bit_AVX512BW,
