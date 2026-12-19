@@ -2725,6 +2725,29 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       check("lock", {0xf0, 0x0f, op, u8(field | 5)}, true);
     }
 
+    // All SHA encodings are legacy XMM instructions. SHA256RNDS2
+    // reads XMM0 even when the explicit destination is XMM1.
+    if (ebx7 & bit_SHA) {
+      auto sha = [&](std::string name, u8 opcode, bool imm = false) {
+        for (int pos : {0, 0xfff0, 0xfff1}) {
+          bool mem = pos != 0;
+          Bytes code{0x0f, u8(imm ? 0x3a : 0x38), opcode, u8(mem ? 0x0d : 0xca)};
+          if (imm) code.push_back(0xfd);
+          add(name + (mem ? pos == 0xfff0 ? " at limit" : " over limit" : " reg"),
+              code, true, false, mem, {0xbf, u8(pos), u8(pos >> 8)}, pos);
+          ts.back().simd_reads |= 2 | (opcode == 0xcb ? 1 : 0);
+          if (pos == 0xfff1) ts.back().vector = 13;
+        }
+      };
+      sha("sha1msg1", 0xc9);
+      sha("sha1msg2", 0xca);
+      sha("sha1nexte", 0xc8);
+      sha("sha1rnds4", 0xcc, true);
+      sha("sha256msg1", 0xcc);
+      sha("sha256msg2", 0xcd);
+      sha("sha256rnds2", 0xcb);
+    }
+
     // All three fences ignore ModRM.r/m, including in 16-bit code.
     for (int modrm = 0xe8; modrm <= 0xff; modrm++) {
       add("fence modrm=" + std::to_string(modrm), {0x0f, 0xae, u8(modrm)}, true, false, false);
