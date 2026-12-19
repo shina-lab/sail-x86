@@ -799,7 +799,8 @@ TEST(scatter_restart) {
 }
 
 // The AVX512PF prefetch hints need a VSIB address and a nonzero
-// opmask selector. They can skip every prefetch and leave k1 intact.
+// opmask selector. Both gather (/1,/2) and scatter (/5,/6) can skip
+// every prefetch and leave k1 intact.
 TEST(scatter_prefetch) {
   x86::Model m;
   init_model(m);
@@ -807,7 +808,7 @@ TEST(scatter_prefetch) {
   m.zXCR0 = 0xe7;
   const u8 indices[64] = {};
   x86::bytes_to_bits(&m.zZMM.data[2], indices, 64, 512);
-  for (u8 op : {0xc6, 0xc7}) for (u8 reg : {5, 6}) for (bool w : {false, true}) {
+  for (u8 op : {0xc6, 0xc7}) for (u8 reg : {1, 2, 5, 6}) for (bool w : {false, true}) {
     m.zKREG.data[1] = 0xf0a5;
     m.zGPR.data[7] = 0x400000; // unmapped
     m.zCR2 = 0x1234;

@@ -3791,8 +3791,9 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
 
     // AVX512PF hints use VSIB without suppressing the #UD for a
     // missing feature. The model-only profile enables AVX512PF.
-    if (avx512) for (u8 op : {0xc6, 0xc7}) for (u8 hint : {5, 6}) for (bool w : {false, true}) {
-      auto name = std::format("scatterpf{} {:02x} W{}", hint - 5, op, int(w));
+    if (avx512) for (u8 op : {0xc6, 0xc7}) for (u8 hint : {1, 2, 5, 6}) for (bool w : {false, true}) {
+      auto name = std::format("{}pf{} {:02x} W{}", hint < 5 ? "gather" : "scatter",
+                              (hint - 1) & 1, op, int(w));
       Bytes code{0x67, 0x62, 0xf2, u8(w ? 0xfd : 0x7d), 0x49, op,
                  u8((hint << 3) | 4), 0x17};
       add(name, code, false, false, true, {0x66,0xbf,0,0,1,0}); // EDI beyond DS limit
