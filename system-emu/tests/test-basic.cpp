@@ -3490,6 +3490,22 @@ TEST(real_mode_int_limit) {
   model.model_fini();
 }
 
+TEST(real_mode_iretd_limit) {
+  x86::Model model;
+  init_model_16(model);
+  model.zGPR.data[4] = 0x8000;
+  model.phys_mem.write32(0x8000, 0x10000);  // beyond CS.limit
+  model.phys_mem.write32(0x8004, 0x1234);
+  model.phys_mem.write32(0x8008, 0x202);
+  const u8 code[] = {0x66, 0xCF};
+  ASSERT_EQ(run_code(model, 0x2000, code, sizeof(code), 1), RUN_FAULTED);
+  ASSERT_EQ(model.zfault_vector, 13);
+  ASSERT_EQ(model.zRIP, 0x2000UL);
+  ASSERT_EQ(model.zSegReg.data[x86::SEG_CS], 0UL);
+  ASSERT_EQ(model.zGPR.data[4], 0x8000UL);
+  model.model_fini();
+}
+
 TEST(real_mode_int_iret_preserves_regs) {
   // INT+IRET round-trip in real mode should return to the instruction
   // after INT with the same CS:IP and FLAGS (except IF/TF cleared by INT).
@@ -3534,6 +3550,10 @@ TEST(protected_mode_iret_same_privilege) {
   // only EIP, CS, EFLAGS are popped (not ESP/SS).
   x86::Model model;
   init_model_32(model);
+
+  model.zGDTR_base = 0x5000;
+  model.zGDTR_limit = 15;
+  model.phys_mem.write64(0x5008, 0x00cf9b000000ffff);
 
   // Manually push EFLAGS, CS (with RPL=0), EIP onto stack.
   // CPL = 0 and CS RPL = 0 → same privilege, no SP/SS pop.
@@ -4709,6 +4729,7 @@ int main() {
   run_test_x87_save_restore_large_memory_operand();
   run_test_real_mode_iret_with_nt();
   run_test_real_mode_int_limit();
+  run_test_real_mode_iretd_limit();
   run_test_real_mode_int_iret_preserves_regs();
   run_test_protected_mode_iret_same_privilege();
   run_test_iret_respects_original_privilege_for_flags();

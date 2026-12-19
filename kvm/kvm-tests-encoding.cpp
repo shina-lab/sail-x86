@@ -139,7 +139,7 @@ static void add_interrupt_tests(std::vector<TestCase> &tests) {
     add("int 1", {0xcd, 1}, 1);
     add("into OF=0", {0xce}, compat ? -1 : 6, {.rflags = initial_flags(FL_OF, 0)});
     add("into OF=1", {0xce}, compat ? 4 : 6, {.rflags = initial_flags(FL_OF, FL_OF)});
-    for (u8 op : {0xcc, 0xcd, 0xce, 0xf1})
+    for (u8 op : {0xcc, 0xcd, 0xce, 0xcf, 0xf1})
       add(std::format("lock {:x}", op), {0xf0, op, 3}, 6);
 
     add("int past IDT", {0xcd, 0x80}, 13);
@@ -167,6 +167,54 @@ static void add_interrupt_tests(std::vector<TestCase> &tests) {
     gate("CS outside GDT", 2, 0x60, 13);
     gate("CS high index", 3, 1, 13);  // 0108h, preserve the high byte in #GP
     gate("non-canonical RIP", 11, 0x40, 13);
+
+    // The slot width follows the operand size. A return that starts
+    // in 64-bit mode also pops SP and SS at the same privilege.
+    for (int width : {16, 32, 64}) {
+      if (width == 64 && compat) continue;
+      auto iret = [&](std::string test, u16 cs, u16 ss, int fault, u64 ip = CODE_ADDR + 16, u32 flags = 0x8d7,
+                      u64 desc = 0) {
+        Bytes frame, code;
+        if (desc)
+          code = {0x89, 0x07, 0x89, 0x57, 4};
+        for (u64 value : {ip, u64(cs), u64(flags), u64(STACK_TOP - 0x120), u64(ss)})
+          for (int i = 0; i < width; i += 8)
+            frame.push_back(value >> i);
+        if (width != 32) code.push_back(width == 16 ? 0x66 : 0x48);
+        code.push_back(0xcf);
+        code.resize(16, 0xf4);
+        code.insert(code.end(), {0x8c, 0xd0, 0xf4}); // mov eax,ss
+
+        add(std::format("iret{} {}", width, test), code, fault,
+            {.rax = u32(desc), .rdx = desc >> 32, .rdi = GDT_ADDR + 0x38, .rsp = DATA_ADDR}, frame);
+      };
+      int ok = width == 16 ? 14 : -1; // low target is unmapped
+      for (u16 cs : {8, 0x48})
+        iret(std::format("CS={:#x}", cs), cs, 0x10, ok);
+      for (u16 cs : {0, 3, 0x10, 0x18, 0x50, 0x60, 0x0b})
+        iret(std::format("invalid CS={:#x}", cs), cs, 0x10, 13);
+      iret("absent CS", 0x38, 0x10, 11, CODE_ADDR + 16, 2, 0x00cf1b000000ffff);
+      iret("invalid CS.D=L=1", 0x38, 0x10, 13, CODE_ADDR + 16, 2, 0x00ef9b000000ffff);
+      iret("IP beyond CS", 0x38, 0x10, 13, CODE_ADDR + 16, 2, 0x00409b000000000f);
+      if (!compat) {
+        iret("SS null", 8, 0, ok);
+        iret("compat SS null", 0x48, 0, 13);
+        iret("user SS null", 0x53, 0, 13);
+        for (u16 ss : {1, 2, 3})
+          iret(std::format("SS null RPL={}", ss), 8, ss, amd_host() ? ok : 13);
+        for (u16 ss : {8, 0x13, 0x18, 0x38, 0x58, 0x60})
+          iret(std::format("invalid SS={:#x}", ss), 8, ss, 13);
+        iret("absent SS", 8, 0x38, 12, CODE_ADDR + 16, 2, 0x00cf13000000ffff);
+      }
+      if (width >= 32)
+        iret("VM flag", 8, 0x10, ok, CODE_ADDR + 16, 0x20002);
+      if (width == 64) {
+        iret("non-canonical RIP", 8, 0x10, 13, 0x4000000000010010);
+        iret("non-canonical compat RIP", 0x48, 0x10, amd_host() ? 13 : ok, 0x4000000000010010);
+        iret("high compat RIP", 0x48, 0x10, amd_host() ? 13 : ok, 0x100010010);
+        iret("negative compat RIP", 0x48, 0x10, amd_host() ? 13 : ok, 0xffffffff00010010);
+      }
+    }
   }
 }
 
