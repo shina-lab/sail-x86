@@ -420,7 +420,7 @@ function fetch_modrm_raw(pfx) = {
 // this exception behavior for legacy load/execute SSE instructions"; "If
 // MXCSR.MM is set, the #GP is inhibited and the exception behavior depends
 // on the alignment checking mechanism" (APM Vol.1 §4.3.2 p.120-121), whose
-// #AC the model implements for no instruction.  MM can be 1 only on a
+// #AC is unmodeled for these instructions.  MM can be 1 only on a
 // machine whose MXCSR_MASK has bit 17, one with MisAlignSse
 // (has_misalignsse).  The instructions that "do not support misaligned
 // accesses" use decode_xmm_src_aligned.

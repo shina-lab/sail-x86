@@ -41,8 +41,9 @@ according to the mask. See [SDM-524](intel-sdm-issues.md#sdm-524)
 and [SDM-525](intel-sdm-issues.md#sdm-525).
 
 Type E6NF in SDM Table 2-56 requires the entire source even if
-every element in the inserted block is disabled. The existing
-`evex_src` reads all 16 or 32 bytes before masking. The
+every element in the inserted block is disabled. The shared
+[VINSERT read](../model/insn_vex_imm.sail) checks the address
+and reads all 16 or 32 bytes before masking. The
 [page checks](../model/mem.sail) therefore already cover a
 disabled tail. Both CPUs faulted on a missing last byte when
 only the first element of the untouched block was selected.
@@ -99,12 +100,53 @@ trap number 17 from the signal context. A dword MOV gave #AC
 at offsets 1 and 2 on both hosts. All eight VMASKMOV forms
 completed with full masks, as did the sampled empty masks.
 
-All 14 VINSERT forms completed on the Xeon. The Threadripper
+SDM Vol. 2A Tables 2-23 and 2-56 give #AC only for 2-, 4- or
+8-byte accesses. The Xeon completed all 14 unaligned VINSERT
+forms. APM Vol. 4 pp. 1201 and 1207 give a 16-byte boundary
+for VEX. APM Vol. 2 Table 8-7 specifies that same boundary for
+both 128- and 256-bit media operands. Vol. 4 §3.2.2 allows a
+choice of alignment unit for masked accesses. The Threadripper
 raised #AC at offsets 1, 2, 4 and 8 and completed at 16 and
-32, including for m256. The same held with k1=0 on ZMM
-VINSERTF32X4 and VINSERTI64X4. See APM pp. 1201 and 1207 and
-§3.2.2. **Sail lacks #AC**, so the AMD alignment faults remain
-unmodeled. The differential runs below have AC clear.
+32, even with an empty writemask.
+
+A second native test checked all 14 forms unmasked and all
+12 EVEX forms with k1=0 and zeroing. It covered those six
+offsets, a split operand starting one byte before a protected
+page, the first two addresses of that page, and a noncanonical
+address ending in 1. With AC both clear and set, this gave
+520 checks on each host. Initially we expected a page fault
+to take precedence in every case. On AMD, 52 accesses gave
+#AC instead. Both a split operand and an unaligned first byte
+in the protected page gave #AC when enabled. A 16-byte-aligned
+inaccessible operand gave #PF. A noncanonical address gave
+#GP on both machines. APM Vol. 2 §8.5 and Table 8-9 place
+these faults in priority group 7 and leave their relative
+priority implementation dependent.
+
+Previously Sail completed all 14 misaligned mapped reads with
+alignment checking enabled. [The shared source read](../model/insn_vex_imm.sail)
+now checks segmentation and the full canonical range, raises
+#AC(0) on AMD when CPL=3, CR0.AM=1, RFLAGS.AC=1 and the linear
+address is misaligned, then proceeds to the ordinary paged
+read on success. The [regression](../system-emu/tests/test-basic.cpp)
+covers both vendors, individual enable bits, supervisor mode,
+empty and active masks, the contribution of FS.base, register
+sources and fault priority. It checks that #AC leaves RIP,
+CR2 and the destination unchanged. The system test binary
+passed 166/166 on both hosts.
+
+### Related alignment gaps
+
+At the same six offsets, a separate native probe on AMD found
+the same 16-byte alignment behavior for VEXTRACTF128,
+VEXTRACTI128, VEXTRACTF32X4 and VEXTRACTI64X4 stores, VPERM2F128,
+VPERM2I128, VBROADCASTF128, VBROADCASTI128 and the VEX VMOVDQU
+YMM load. The Xeon completed all of them. Neither CPU faulted
+on the full-mask VMASKMOVPS YMM load. A qword MOV control
+raised #AC for offsets 1, 2 and 4 on both hosts. These checks
+show why applying a single rule to all memory operands would
+be incorrect. The model change is local to VINSERT. The
+observed #AC cases for those other instructions remain open.
 
 ## Differential runs
 

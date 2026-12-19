@@ -153,6 +153,21 @@ function check_vcvtps2ph_store(dst, nbytes, aaa) = {
   }
 }
 
+// AMD alignment checking uses a 16-byte boundary for both source
+// widths (APM Vol. 2 Table 8-7). Within priority group 7 (Table 8-9)
+// Zen 4 checks the linear address before paging, even with k1 empty.
+// Intel VINSERT permits unaligned data (SDM Vol. 2C pp. 5-406–415).
+val vinsert_src : forall 'n, 'n in {128, 256}. (implicit('n), XRM) -> bits('n)
+function vinsert_src(n, src) = match src {
+  XRM_reg(i) => read_simd(i),
+  XRM_mem(m) => {
+    let addr = seg_linear(m, n / 8);
+    let ac = bool_to_bit(vendor == Vendor_AMD & cur_cpl == 3) & CR0[18] & AC_flag;
+    if (ac & is_nonzero(addr[3..0])) == bitone then throw Fault(EXN_AC, 0x00000000);
+    read_mem_data(n, addr)
+  },
+}
+
 // VEX 0F3A map dispatch
 val dispatch_vex_0f3a : (byte, Prefixes) -> unit
 function dispatch_vex_0f3a(opcode, pfx) = {
@@ -246,7 +261,7 @@ function dispatch_vex_0f3a(opcode, pfx) = {
     if ~(pfx.vex_l) then raise_UD();
     let (dst, src, imm) = vex_fetch_xrm_imm(pfx);
     let src1 : ymmword = read_simd(pfx.vex_vvvv);
-    let src2 : xmmword = decode_vex_src(128, src);
+    let src2 : xmmword = vinsert_src(128, src);
     if imm[0] == 0b0 then write_simd(256, dst, src1[255..128] @ src2)
     else write_simd(256, dst, src2 @ src1[127..0])
   },

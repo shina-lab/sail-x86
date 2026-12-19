@@ -752,6 +752,84 @@ TEST(fp16_conversion_status) {
   model.model_fini();
 }
 
+// APM Vol. 2 Tables 8-7 and 8-9. Zen 4 checks both m128 and m256
+// against a 16-byte boundary, including a fully masked EVEX insert.
+TEST(vinsert_alignment) {
+  x86::Model m;
+  init_model(m);
+  m.phys_mem.write64(0x1000, 0x2007); // user mappings
+  m.phys_mem.write64(0x2000, 0x3007);
+  m.phys_mem.write64(0x3000, 0x87);
+  m.phys_mem.write64(0x3008, 0x200087);
+  m.zCR4 |= 1ULL << 18;
+  m.zXCR0 = 0xe7;
+  m.zKREG.data[1] = 0;
+  const u64 am = 1ULL << 18;
+  const u8 initial[64] = {0xaa};
+  auto check = [&](std::vector<u8> code) {
+    auto run = [&](u64 addr) {
+      m.zGPR.data[7] = addr;
+      return run_code(m, 0x100000, code.data(), code.size(), 1) == RUN_FAULTED
+             ? int(m.zfault_vector) : -1;
+    };
+    m.zvendor = x86::zVendor_AMD;
+    m.zcur_cpl = 3;
+    m.zCR0 |= am;
+    m.zAC_flag = 1;
+    m.zCR2 = 0x1234;
+    x86::bytes_to_bits(&m.zZMM.data[0], initial, 64, 512);
+    ASSERT_EQ(run(0x200008), 17);
+    ASSERT_EQ(m.zfault_error_code, 0);
+    ASSERT_EQ(m.zRIP, 0x100000);
+    u8 out[64];
+    x86::bits_to_bytes(m.zZMM.data[0], out, 64);
+    ASSERT_EQ(memcmp(out, initial, 64), 0);
+    ASSERT_EQ(run(0x3fffff), 17); // only the first byte is mapped
+    m.zKREG.data[1] = 0xffff;
+    ASSERT_EQ(run(0x400001), 17); // first byte unmapped
+    m.zKREG.data[1] = 0;
+    ASSERT_EQ(run(0x0100000000000001), 13);
+    ASSERT_EQ(m.zCR2, 0x1234);
+    ASSERT_EQ(run(0x400000), 14);
+    ASSERT_EQ(m.zCR2, 0x400000);
+    ASSERT_EQ(run(0x200010), -1);
+    m.zAC_flag = 0;
+    ASSERT_EQ(run(0x200001), -1);
+    ASSERT_EQ(run(0x3fffff), 14);
+    m.zAC_flag = 1;
+    m.zCR0 &= ~am;
+    ASSERT_EQ(run(0x200001), -1);
+    m.zCR0 |= am;
+    m.zcur_cpl = 0;
+    ASSERT_EQ(run(0x200001), -1);
+    m.zcur_cpl = 3;
+    m.zvendor = x86::zVendor_Intel;
+    ASSERT_EQ(run(0x200001), -1);
+    ASSERT_EQ(run(0x3fffff), 14);
+  };
+  for (u8 op : {0x18, 0x38}) {
+    check({0xc4,0xe3,0x75,op,0x07,1});
+    for (u8 p1 : {0x75, 0xf5}) {
+      check({0x62,0xf3,p1,0xa9,op,0x07,1});
+      check({0x62,0xf3,p1,0xc9,op,0x07,1});
+      check({0x62,0xf3,p1,0xc9,u8(op+2),0x07,1});
+    }
+  }
+  // Use the linear address, including FS.base. A register operand
+  // ignores both the segment override and the misaligned pointer.
+  m.zvendor = x86::zVendor_AMD;
+  m.zSegCache.data[x86::SEG_FS].zseg_base = 1;
+  u8 fs[] = {0x64,0xc4,0xe3,0x75,0x18,0x07,1};
+  m.zGPR.data[7] = 0x20000f;
+  ASSERT_EQ(run_code(m, 0x100000, fs, sizeof(fs), 1), RUN_OK);
+  m.zGPR.data[7] = 0x200010;
+  ASSERT_EQ(run_code(m, 0x100000, fs, sizeof(fs), 1), RUN_FAULTED);
+  ASSERT_EQ(m.zfault_vector, 17);
+  fs[5] = 0xc2;
+  ASSERT_EQ(run_code(m, 0x100000, fs, sizeof(fs), 1), RUN_OK);
+  m.model_fini();
+}
+
 // An ordinary page fault leaves the faulting element selected.
 // Restart with the failed page mapped and a sentinel at the first
 // destination so that replay of a completed store is observable.
@@ -5837,6 +5915,7 @@ int main() {
   run_test_vp2intersect();
   run_test_simd_unmasked_exceptions();
   run_test_fp16_conversion_status();
+  run_test_vinsert_alignment();
   run_test_scatter_restart();
   run_test_scatter_prefetch();
   run_test_fp16_add_compare();

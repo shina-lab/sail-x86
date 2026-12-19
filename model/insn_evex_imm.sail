@@ -476,7 +476,7 @@ function dispatch_evex_imm(op, pfx) = {
     let dst = evex_reg_idx(modrm, pfx);
     let src = modrm_xrm_evex(modrm, pfx, 16);
     let imm = fetch(1);
-    let src2 : xmmword = evex_src(128, src);
+    let src2 : xmmword = vinsert_src(128, src);
     match pfx.evex_ll {
       1 => {
         // 256-bit: imm8[0] selects which 128-bit lane
@@ -556,7 +556,7 @@ function dispatch_evex_imm(op, pfx) = {
     let dst = evex_reg_idx(modrm, pfx);
     let src = modrm_xrm_evex(modrm, pfx, 32);
     let imm = fetch(1);
-    let src2 : ymmword = evex_src(256, src);
+    let src2 : ymmword = vinsert_src(256, src);
     match pfx.evex_ll {
       2 => {
         // 512-bit only: imm8[0] selects which 256-bit half
@@ -730,7 +730,7 @@ function dispatch_evex_imm(op, pfx) = {
     let dst = evex_reg_idx(modrm, pfx);
     let src = modrm_xrm_evex(modrm, pfx, 16);
     let imm = fetch(1);
-    let src2 : xmmword = evex_src(128, src);
+    let src2 : xmmword = vinsert_src(128, src);
     match pfx.evex_ll {
       1 => {
         var result = read_simd(256, pfx.evex_vvvvv);
@@ -808,7 +808,7 @@ function dispatch_evex_imm(op, pfx) = {
     let dst = evex_reg_idx(modrm, pfx);
     let src = modrm_xrm_evex(modrm, pfx, 32);
     let imm = fetch(1);
-    let src2 : ymmword = evex_src(256, src);
+    let src2 : ymmword = vinsert_src(256, src);
     match pfx.evex_ll {
       2 => {
         var result = ZMM[pfx.evex_vvvvv];
