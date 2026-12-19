@@ -211,7 +211,8 @@ function sha1_k(sel) = match sel {
 }
 
 // SHA1RNDS4: performs four rounds of SHA-1 using the function and constant
-// K selected by imm8[1:0]. SRC1 holds state (A,B,C,D); SRC2 holds W+K values.
+// K selected by imm8[1:0]. SRC1 holds (A,B,C,D). SRC2 holds
+// (W0 + E, W1, W2, W3) in descending dword order (SDM Vol.2B p.4-634).
 //
 // Each round:  A' = f(B,C,D) + rotl(A,5) + W_i + K  (+ E in rounds 1-3)
 //              (B,C,D,E) <- (A, rotl(B,30), C, D)
@@ -229,7 +230,7 @@ function sha1rnds4(src1, src2, imm) = {
   let w1 : bits(32) = src2[95..64];
   let w2 : bits(32) = src2[63..32];
   let w3 : bits(32) = src2[31..0];
-  // Round 0: no E term
+  // Round 0 already includes E in w0.
   let a1 = sha1_f(sel, b0, c0, d0) + rotl(a0, 5) + w0 + k;
   let b1 = a0;
   let c1 = rotl(b0, 30);
