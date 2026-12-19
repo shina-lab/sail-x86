@@ -741,9 +741,9 @@ static void test_neg_not_or_edges(std::vector<TestCase> &tests, bool compat) {
   }
 }
 
-// SDM Vol. 2A pp. 3-9, 3-14 and Vol. 2B p. 4-163. Try both
+// SDM Vol. 2A pp. 3-9, 3-14 and Vol. 2B pp. 4-163, 4-613. Try both
 // ModR/M directions and all immediate sizes with the sign bit set.
-static void test_addition_and_or_forms(std::vector<TestCase> &tests, bool compat, int width) {
+static void test_alu_operand_forms(std::vector<TestCase> &tests, bool compat, int width) {
   int mode = compat ? 32 : 64;
   constexpr u64 a = 0xFEDCBA987FFFFF7FULL;
   constexpr u64 b = 0x0123456780000080ULL;
@@ -760,8 +760,12 @@ static void test_addition_and_or_forms(std::vector<TestCase> &tests, bool compat
     }
   };
   // The base is also the Group 1 extension shifted left by three.
-  for (u8 base : {0x00, 0x10, 0x08}) {
-    const char *name = base == 0 ? "add" : base == 0x10 ? "adc" : "or";
+  struct Op { u8 base; const char *name; const char *category; };
+  constexpr Op ops[] = {
+    {0x00, "add", "Addition forms"}, {0x10, "adc", "Addition forms"},
+    {0x08, "or", "OR forms"}, {0x18, "sbb", "SBB forms"},
+  };
+  for (auto [base, name, category] : ops) {
     u8 op = base + (width != 8);
     auto emit = [&](std::vector<u8> code, ArchState input, bool mem, int imm_bytes = 0) {
       u8 opcode = code.front();
@@ -771,7 +775,7 @@ static void test_addition_and_or_forms(std::vector<TestCase> &tests, bool compat
         code.push_back(0x91A2B3C4U >> (8 * i));
 
       TestCase tc;
-      tc.category = base == 0x08 ? "OR forms" : "Addition forms";
+      tc.category = category;
       tc.flags_mask = base == 0x08 ? FL_NO_AF : FL_ALL;
       tc.name = std::format("{} mode={} width={} opcode={:02x} {}",
                             name, mode, width, opcode, mem ? "mem" : "reg");
@@ -1184,8 +1188,28 @@ void add_systematic_tests(std::vector<TestCase> &tests) {
 
   for (bool compat : {false, true}) {
     for (int width : sizes)
-      if (!compat || width != 64) test_addition_and_or_forms(tests, compat, width);
+      if (!compat || width != 64) test_alu_operand_forms(tests, compat, width);
     test_addition_edges(tests, compat);
     test_neg_not_or_edges(tests, compat);
+
+    auto sbb = [&](std::string name, std::vector<u8> code, ArchState s, int fault = -1) {
+      tests.push_back({.name = std::format("{} sbb {}", compat ? 32 : 64, name),
+                       .category = "SBB edges", .code = std::move(code), .initial = s,
+                       .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    // With CF=1, -1 plus borrow wraps to zero. Subtracting the
+    // full value from zero sets both CF and the initially clear AF.
+    sbb("eax,-1", {0x83, 0xd8, 0xff},
+        {.rax = 0xfedcba9800000000, .rflags = initial_flags(FL_AF, 0)});
+    sbb("dh,bh", {0x1a, 0xf7}, {.rbx = 0x7f00, .rdx = 0x8000});
+    sbb("read fault", {0x1b, 7}, {.rdi = GUEST_MEM_SIZE}, 14);
+    sbb("locked write fault", {0xf0, 0x83, 0x1f, 0xff}, {.rdi = GUEST_MEM_SIZE}, 14);
+    sbb("lock register", {0xf0, 0x19, 0xc8}, {}, 6);
+    sbb("lock memory source", {0xf0, 0x1b, 7}, {.rdi = GUEST_MEM_SIZE}, 6);
+    if (!compat) {
+      sbb("sil,dil", {0x40, 0x1a, 0xf7}, {.rsi = 0x80, .rdi = 0x7f});
+      sbb("82 /3 in long mode", {0x82, 0xd8, 0x81}, {}, 6);
+    }
   }
 }
