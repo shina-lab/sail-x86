@@ -105,6 +105,16 @@ the whole FSW.
   of the low doublewords of FIP and FDP (bits 31:16 in protected mode,
   31:20 in real mode and VM86). SDM Vol. 1 §8.1.8 clears bits 63:32.
 
+Run [check-x87-env.py](../proofs/check-x87-env.py) with Sail and Z3
+to check the 28-byte save, 14-byte pointer load and register-only
+data pointer update. It extracts the helpers and supplies independent
+symbolic inputs for the undefined fields on each path. All three
+queries returned unsat. In separate copies, fixing one reserved word
+to FFFFh, forcing the absent upper FDP bits to zero and retaining
+Intel's register-only data pointer in VM86 each produced a
+counterexample. These checks cover field values. The KVM tests below
+check memory accesses and exceptions.
+
 ### Field addresses and exceptions
 
 The previous single memory access for each state image missed three
