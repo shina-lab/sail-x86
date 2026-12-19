@@ -1588,6 +1588,55 @@ static int run_one(x86::Model &m, std::initializer_list<u8> op) {
   return run_code(m, CODE_ADDR, op.begin(), op.size(), 1);
 }
 
+// SDM Vol. 3C §30.5.2. The VM86 guest leaves 64 KiB segments with
+// DPL 3 in the caches. VM exit replaces them with host descriptors.
+TEST(vmexit_host_segments) {
+  for (auto [host64, nulls] : {std::pair{false, false}, {false, true},
+                               {true, false}, {true, true}}) {
+    x86::Model m;
+    init_vmx_model(m);
+    setup_vm86_guest(m);
+    auto &v = m.zvmcs;
+    if (!host64) {
+      m.zcur_mode = x86::zProtectedMode;
+      m.zSegCache.data[x86::SEG_CS].zseg_l = 0;
+      m.zSegCache.data[x86::SEG_CS].zseg_db = 1;
+      m.zEFER = v.zhost_efer = 0;
+      m.zCR4 = v.zhost_cr4 = 0x2010; // VMXE and PSE
+      m.phys_mem.write32(0x1000, 0x83); // Map the first 4 MiB.
+      v.zexit_controls = 0;
+    }
+    v.zhost_fs_selector = nulls ? 0 : 0x20;
+    v.zhost_gs_selector = nulls ? 0 : 0x28;
+    v.zhost_ss_selector = host64 && nulls ? 0 : 0x10;
+    v.zhost_fs_base = 0x12345000;
+    v.zhost_gs_base = 0xffffffff80001000UL;
+    ASSERT_EQ(run_one(m, {0x0f,0x01,0xc2}), RUN_OK);
+    ASSERT_TRUE(m.zin_vmx_non_root);
+    m.zstep(UNIT); // CPUID
+    ASSERT_EQ(m.zfault_pending, false);
+    ASSERT_EQ(v.zexit_reason, 10U);
+    ASSERT_EQ(m.zencode_seg_access(x86::SEG_CS), host64 ? 0xa09bU : 0xc09bU);
+    ASSERT_EQ(m.zSegCache.data[x86::SEG_SS].zseg_db, 1U);
+    ASSERT_EQ(m.zSegCache.data[x86::SEG_SS].zseg_dpl, 0U);
+    if (host64 || !nulls) {
+      ASSERT_EQ(m.zSegCache.data[x86::SEG_FS].zseg_base, v.zhost_fs_base);
+      ASSERT_EQ(m.zSegCache.data[x86::SEG_GS].zseg_base, v.zhost_gs_base);
+    }
+    if (!nulls) {
+      for (int seg : {x86::SEG_FS, x86::SEG_GS, x86::SEG_SS}) {
+        ASSERT_EQ(m.zSegCache.data[seg].zseg_limit, 0xffffffffU);
+        ASSERT_EQ(m.zencode_seg_access(seg), 0xc093U);
+      }
+    } else if (!host64) {
+      // A null FS is unusable when the host is in protected mode.
+      ASSERT_EQ(run_one(m, {0x64,0x8b,0x00}), RUN_FAULTED);
+      ASSERT_EQ(m.zfault_vector, 13);
+    }
+    m.model_fini();
+  }
+}
+
 // SDM Vol.3D §A.8. The optional CR4 bits in FIXED1 track CPUID.
 TEST(vmx_cr4_fixed_bits) {
   x86::Model m;
@@ -2242,6 +2291,7 @@ int main() {
   run_test_msr_bitmap();
   run_test_wrmsr_bitmap();
   run_test_vm86_guest_entry_and_exit();
+  run_test_vmexit_host_segments();
   run_test_vm86_guest_segment_checks();
   printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
   return tests_failed > 0 ? 1 : 0;

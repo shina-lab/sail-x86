@@ -603,6 +603,16 @@ function complete_vm_exit(reason, qual) = {
   vmx_load_host_state()
 }
 
+// SDM Vol. 3C §30.5.2. A 64-bit host loads FS/GS bases even for null
+// selectors. With a null selector on a 32-bit host the base is undefined
+// but still canonical for the linear-address width reported by CPUID.
+val vmx_host_fs_gs_base : (word, qword) -> qword
+function vmx_host_fs_gs_base(selector, base) = {
+  let load = vmcs.exit_controls[9] | is_nonzero(selector);
+  let raw = blend(undefined, base, load);
+  blend(sign_extend(64, raw[47..0]), sign_extend(64, raw[56..0]), bool_to_bit(has_la57))
+}
+
 // SDM Vol.3C §§30.5–30.6. Also used on late VM-entry failure.
 function vmx_load_host_state() = {
   CR0 = vmcs.host_cr0;
@@ -624,10 +634,9 @@ function vmx_load_host_state() = {
   TR = vmcs.host_tr_selector;
   LDTR = 0x0000;
   LDTR_valid = false;
+  LDTR_base = undefined;
+  LDTR_limit = undefined;
 
-  // Host segment bases
-  SegCache[FS].seg_base = vmcs.host_fs_base;
-  SegCache[GS].seg_base = vmcs.host_gs_base;
   TR_base = vmcs.host_tr_base;
   TR_limit = 0x00000067;
   TR_type = 0xB;
@@ -639,24 +648,30 @@ function vmx_load_host_state() = {
   IDTR_base = vmcs.host_idtr_base;
   IDTR_limit = 0xFFFF;
 
-  // Host CS/SS/DS/ES get flat segment descriptors (SDM §30.5.2)
-  // "Selector value is loaded. [...] The segment is loaded as a data
-  // segment" with base=0, limit=FFFFFFFF, G=1, D/B=1, P=1, DPL=0.
-  foreach (seg from 0 to 3) {
-    SegCache[seg].seg_base = 0x0000000000000000;
-    SegCache[seg].seg_limit = 0xFFFFFFFF;
-    SegCache[seg].seg_type = 0x3;
-    SegCache[seg].seg_s = 0b1;
-    SegCache[seg].seg_dpl = 0;
-    SegCache[seg].seg_present = 0b1;
-    SegCache[seg].seg_db = 0b1;
-    SegCache[seg].seg_g = 0b1;
-    SegCache[seg].seg_l = 0b0;
+  // Usable data segments are flat, writable and accessed. As in
+  // load_null_segment, seg_present tracks whether the cache is usable.
+  foreach (seg from 0 to 5) {
+    let usable = is_nonzero(read_segreg(seg));
+    let access = blend(undefined, 0xC093, usable);
+    SegCache[seg].seg_base = blend(undefined, 0x0000000000000000, usable);
+    SegCache[seg].seg_limit = blend(undefined, 0xFFFFFFFF, usable);
+    SegCache[seg].seg_type = access[3..0];
+    SegCache[seg].seg_s = access[4];
+    SegCache[seg].seg_dpl = unsigned(access[6..5]);
+    SegCache[seg].seg_present = usable;
+    SegCache[seg].seg_db = access[14];
+    SegCache[seg].seg_g = access[15];
+    SegCache[seg].seg_l = access[13];
   };
+  SegCache[FS].seg_base = vmx_host_fs_gs_base(vmcs.host_fs_selector, vmcs.host_fs_base);
+  SegCache[GS].seg_base = vmx_host_fs_gs_base(vmcs.host_gs_selector, vmcs.host_gs_base);
 
-  // CS gets code segment attributes; if host is IA-32e, set L=1
-  SegCache[CS].seg_type = 0xB;  // code, execute/read, accessed
-  if vmcs.host_efer[10] == 0b1 then SegCache[CS].seg_l = 0b1;
+  // SS.DPL and SS.B are defined even with a null selector.
+  SegCache[SS].seg_dpl = 0;
+  SegCache[SS].seg_db = bitone;
+  SegCache[CS].seg_type = 0xB;
+  SegCache[CS].seg_l = vmcs.exit_controls[9];
+  SegCache[CS].seg_db = ~(vmcs.exit_controls[9]);
 
   // Determine host processor mode from EFER.LMA
   set_mode(if vmcs.host_efer[10] == 0b1 then LongMode
