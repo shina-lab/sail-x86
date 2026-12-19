@@ -751,6 +751,18 @@ static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
       ts.back().has_enqcmd = supported;
       ts.back().vector = supported ? 13 : 6;
     }
+    // With ES = 3001h the base contributes 10h to the low six bits.
+    // The store to ES:0200h is misaligned and ES:0230h is aligned.
+    if (vm86 && (model_only || (leaf(7).ecx & (1u << 28)))) {
+      Bytes data(64);
+      for (unsigned i = 0; i < data.size(); i++) data[i] = i + 1;
+      for (u8 low : {0, 0x30}) {
+        add(low ? "movdir64b aligned linear address" : "movdir64b aligned offset",
+            {0xb8,1,0x30, 0x8e,0xc0, 0xb8,low,2, 0x36,0x66,0x0f,0x38,0xf8,6,1,1});
+        ts.back().patches.push_back({VM_STACK + 0x101, data});
+        ts.back().vector = low ? 3 : 13;
+      }
+    }
     // The byte at SS:ffffh is valid in both modes, even at CPL 3.
     add("cldemote ss:[ffffh]", {0x36,0x0f,0x1c,0x06,0xff,0xff});
     add("clflush ss:[ffffh]", {0x36,0x0f,0xae,0x3e,0xff,0xff});

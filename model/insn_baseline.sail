@@ -547,23 +547,20 @@ function exec_umonitor(r, pfx) = {
 // any access (#GP(0) for a non-canonical address in 64-bit mode, beyond
 // the ES limit outside it), the destination must be 64-byte aligned
 // (#GP(0)), and the translation is a write's (#PF with W = 1), after a
-// data breakpoint on writes has seen the access.  MOVDIR64B is #GP(0) "If
-// address in destination (register) operand is not aligned to a 64-byte
-// boundary" (SDM Vol.2B 4-52; APM Vol.3 MOVDIR64B: "The destination
-// operand was not 64-byte aligned"), the offset; ENQCMD and ENQCMDS "If
-// destination linear address is not aligned" (SDM Vol.2A 3-290, 3-293),
-// the ES base added: `linear_aligned` selects the second.  The destination
+// data breakpoint on writes has seen the access. Check alignment
+// after adding ES.base for all three opcodes. In virtual-8086 mode
+// on Emerald Rapids, MOVDIR64B to 3001h:0200h faults, while a store
+// to 3001h:0230h succeeds (SDM Vol.2B pp.4-50–51). The destination
 // is not the ModR/M operand: a RIP-relative source's fixup in seg_linear
 // must not move it.
-val es_dest64_paddr : (Prefixes, GPRRef, bool) -> qword
-function es_dest64_paddr(pfx, reg, linear_aligned) = {
+val es_dest64_paddr : (Prefixes, GPRRef) -> qword
+function es_dest64_paddr(pfx, reg) = {
   rip_rel_pending = false;
   let asz = get_address_size(pfx);
   let offset : qword = zero_extend(v(asz, reg));
   let dst : MemRef = struct { seg = ES, addr = offset };
   let lin : qword = seg_linear_write(dst, 64);
-  let aligned : bits(6) = if linear_aligned then lin[5..0] else offset[5..0];
-  if aligned != 0b000000 then raise_GP0();
+  if lin[5..0] != 0b000000 then raise_GP0();
   note_data_access(lin, 64, true);
   translate_addr(lin, PT_Write)
 }
@@ -573,7 +570,7 @@ function es_dest64_paddr(pfx, reg, linear_aligned) = {
 // ordinary load that need not be aligned, and writes them to the
 // destination with one 64-byte direct store: "MOVDIR64B first reads
 // 64-bytes from the source memory address.  It then performs a 64-byte
-// direct-store operation to the destination address" (SDM Vol.2B 4-51),
+// direct-store operation to the destination address" (SDM Vol.2B 4-50),
 // so a fault on the source comes before one of the store (a non-canonical
 // or unmapped destination).  The exception lists give no order between a
 // source fault and a misaligned destination, nor between that and the
@@ -584,7 +581,7 @@ function exec_movdir64b(pfx) = {
   if ~(has_movdir64b) then raise_UD();
   let (reg, src) = fetch_modrm(pfx);
   let data : zmmword = rm_mem(src);
-  phys_write(es_dest64_paddr(pfx, reg, false), data)
+  phys_write(es_dest64_paddr(pfx, reg), data)
 }
 
 // ENQCMD r, m512 (F2 0F 38 F8 /r) and ENQCMDS r, m512 (F3 0F 38 F8 /r),
@@ -643,7 +640,7 @@ function exec_enqcmd(pfx, supervisor) = {
   let _command : zmmword =
     if supervisor then data
     else data[511..32] @ 0b000000000000 @ IA32_PASID[19..0];
-  let _ = es_dest64_paddr(pfx, reg, true);
+  let _ = es_dest64_paddr(pfx, reg);
   CF = 0b0;
   PF = 0b0;
   AF = 0b0;
