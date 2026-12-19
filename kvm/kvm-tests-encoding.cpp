@@ -123,6 +123,118 @@ static void add_bit_string_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// A taken 16-bit near branch truncates the target to the unmapped low
+// 64 KiB. Distinguish that fetch fault from a fault on the branch itself.
+// In wider forms a taken branch skips MOV AL,5Ah without touching flags.
+static void add_jump_tests(std::vector<TestCase> &tests) {
+  using Bytes = std::vector<u8>;
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, Bytes code, int fault = -1, ArchState state = {}, Bytes data = {}) {
+      tests.push_back({.name = (compat ? "compat " : "long ") + name, .category = "Jump forms",
+                       .code = std::move(code), .initial = state, .init_data = std::move(data),
+                       .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    for (Bytes prefix : {Bytes{}, Bytes{0x66}, Bytes{0x66,0x48}}) {
+      if (compat && prefix.size() == 2) continue;
+      bool word = prefix.size() == 1 && (compat || amd_host());
+      int n = word ? 2 : compat ? 4 : 8;
+      std::string tag = prefix.empty() ? "" : prefix.size() == 1 ? "66 " : "66 48 ";
+      for (u8 cc = 0; cc < 16; ++cc) {
+        // Exercise all assignments to exactly the flags this cc reads.
+        u64 mask = condition_flags_mask(cc);
+        for (u64 f = mask;; f = (f - 1) & mask) {
+          bool cf = f & FL_CF, zf = f & FL_ZF, sf = f & FL_SF, of = f & FL_OF;
+          bool even[] = {of, cf, zf, cf || zf, sf, bool(f & FL_PF), sf != of, zf || sf != of};
+          bool taken = even[cc / 2] != bool(cc & 1);
+          for (bool near : {false, true}) {
+            Bytes code = prefix;
+            if (near) code.push_back(0x0F);
+            code.push_back((near ? 0x80 : 0x70) + cc);
+            code.push_back(2);
+            if (near) code.resize(code.size() + (word ? 1 : 3));
+            code.insert(code.end(), {0xB0,0x5A});
+            add(tag + std::format("jcc {:x} {} flags={:x}", cc, near ? "near" : "short", f),
+                code, word && taken ? 14 : -1, {.rflags = initial_flags(mask, f)});
+          }
+          if (f == 0) break;
+        }
+      }
+      for (bool a67 : {false, true}) {
+        int address = compat ? (a67 ? 16 : 32) : (a67 ? 32 : 64);
+        for (u64 count : {0ULL, 1ULL, 1ULL << 16, 1ULL << 32}) {
+          Bytes code = prefix;
+          if (a67) code.insert(code.begin(), 0x67);
+          code.insert(code.end(), {0xE3, 2, 0xB0, 0x5A});
+          bool zero = (count & (~0ULL >> (64 - address))) == 0;
+          add(tag + std::format("e3 a{} count={:x}", address, count), code,
+              word && zero ? 14 : -1, {.rcx = count});
+        }
+      }
+      for (u8 op : {0xEB, 0xE9}) {
+        Bytes code = prefix;
+        code.insert(code.end(), {op, 2});
+        if (op == 0xE9) code.resize(code.size() + (word ? 1 : 3));
+        code.insert(code.end(), {0xB0,0x5A});
+        add(tag + std::format("jmp {:x}", op), code, word ? 14 : -1);
+      }
+      for (bool mem : {false, true}) {
+        Bytes code = prefix;
+        code.insert(code.end(), {0xFF, u8(mem ? 0x27 : 0xE0), 0xB0, 0x5A});
+        u64 dest = CODE_ADDR + code.size();
+        Bytes data(n);
+        memcpy(data.data(), &dest, n);
+        ArchState s{};
+        if (mem) s.rdi = DATA_ADDR;
+        else s.rax = dest;
+        add(tag + (mem ? "jmp [di]" : "jmp ax"), code, word ? 14 : -1, s, data);
+        if (mem)
+          add(tag + "jmp target crosses page", code, 14, {.rdi = GUEST_MEM_SIZE - n + 1});
+      }
+    }
+    // FF /5 has its own operand-size rules. With REX.W Intel reads
+    // m16:64, while AMD reads m16:32 as for the far CALL form.
+    for (u8 prefix : {0, 0x66, 0x48}) {
+      if (compat && prefix == 0x48) continue;
+      int n = prefix == 0x66 ? 2 : prefix == 0x48 && !amd_host() ? 8 : 4;
+      for (bool imm : {false, true}) {
+        Bytes code, data(n + 2);
+        if (prefix) code.push_back(prefix);
+        if (imm) code.push_back(0xEA);
+        else code.insert(code.end(), {0xFF, 0x2F});
+        u64 dest = CODE_ADDR + code.size() + (imm ? n + 2 : 0) + 2;
+        memcpy(data.data(), &dest, n);
+        data[n] = compat ? 0x48 : 8;
+        if (imm) code.insert(code.end(), data.begin(), data.end());
+        code.insert(code.end(), {0xB0, 0x5A});
+        std::string name = std::format("jmp far {:x} {}", prefix, imm ? "imm" : "mem");
+        add(name, code, imm && !compat ? 6 : n == 2 ? 14 : -1, {.rdi = DATA_ADDR}, data);
+        if (imm) continue;
+        add(name + " crosses page", code, 14, {.rdi = GUEST_MEM_SIZE - n - 1});
+        data[n] = 0;
+        add(name + " null", code, 13, {.rdi = DATA_ADDR}, data);
+        if (n == 8) {
+          data[n] = 0x48;
+          data[7] = 0x40;
+          add(name + " non-canonical to compat", code, -1, {.rdi = DATA_ADDR}, data);
+        }
+      }
+    }
+    // The negative displacement crosses zero. A truncated 32-bit
+    // sum would fault at a different address in 64-bit mode.
+    add("je rel32 across zero", {0x0F,0x84,0,0,0,0x80}, 14,
+        {.rflags = initial_flags(FL_ZF, FL_ZF)});
+    add("jmp far register", {0xFF,0xE8}, 6);
+    add("lock jcc short", {0xF0,0x74,0}, 6);
+    add("lock jcc near", {0xF0,0x0F,0x84,0,0,0,0}, 6);
+    add("lock e3", {0xF0,0xE3,0}, 6);
+    add("lock jmp short", {0xF0,0xEB,0}, 6);
+    add("lock jmp near", {0xF0,0xE9,0,0,0,0}, 6);
+    add("lock jmp indirect", {0xF0,0xFF,0x27}, 6, {.rdi = GUEST_MEM_SIZE});
+    add("lock jmp far", {0xF0,0xFF,0x2F}, 6, {.rdi = GUEST_MEM_SIZE});
+  }
+}
+
 // Use the actual guest IDT and its handler to compare the saved frame.
 static void add_interrupt_tests(std::vector<TestCase> &tests) {
   using Bytes = std::vector<u8>;
@@ -337,6 +449,7 @@ static void add_call_tests(std::vector<TestCase> &tests) {
 }
 
 void add_encoding_tests(std::vector<TestCase> &tests) {
+  add_jump_tests(tests);
   add_interrupt_tests(tests);
   add_call_tests(tests);
   std::string cat;
