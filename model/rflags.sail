@@ -152,18 +152,22 @@ function update_flags_sub(result, a, b) = {
   update_SF_ZF_PF(result)
 }
 
+// Both helpers receive CF as an argument. Write it only after the
+// last use of that argument. Sail 0.20.1's SMT inliner can otherwise
+// read the new CF when computing OF and AF (proofs/check-alu-arithmetic.py).
+
 // Compute CF and OF for addition with carry: dest = a + b + carry_in.
 val update_flags_adc : forall 'n, 'n >= 8. (bits('n), bits('n), bits('n), bit) -> unit
 function update_flags_adc(result, a, b, carry_in) = {
   // CF: carry bit from wide addition with carry_in
   let cf_wide : bits('n + 1) = (0b0 @ a) + (0b0 @ b) + zero_extend(carry_in);
-  CF = cf_wide['n];
   // OF: signed overflow from wide signed addition
   let of_wide : bits('n + 1) = sign_extend(a) + sign_extend(b) + zero_extend(carry_in);
   OF = (of_wide['n .. 'n] ^ of_wide['n - 1 .. 'n - 1])[0];
   // AF: nibble carry with carry_in
   let af_wide : bits(5) = (0b0 @ a[3..0]) + (0b0 @ b[3..0]) + zero_extend(carry_in);
   AF = af_wide[4];
+  CF = cf_wide['n];
   update_SF_ZF_PF(result)
 }
 
@@ -172,13 +176,13 @@ val update_flags_sbb : forall 'n, 'n >= 8. (bits('n), bits('n), bits('n), bit) -
 function update_flags_sbb(result, a, b, borrow_in) = {
   // CF: borrow bit from wide subtraction with borrow_in
   let cf_wide : bits('n + 1) = (0b0 @ a) - (0b0 @ b) - zero_extend(borrow_in);
-  CF = cf_wide['n];
   // OF: signed overflow from wide signed subtraction
   let of_wide : bits('n + 1) = sign_extend(a) - sign_extend(b) - zero_extend(borrow_in);
   OF = (of_wide['n .. 'n] ^ of_wide['n - 1 .. 'n - 1])[0];
   // AF: nibble borrow with borrow_in
   let af_wide : bits(5) = (0b0 @ a[3..0]) - (0b0 @ b[3..0]) - zero_extend(borrow_in);
   AF = af_wide[4];
+  CF = cf_wide['n];
   update_SF_ZF_PF(result)
 }
 
