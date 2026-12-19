@@ -862,6 +862,54 @@ static void add_legacy_size_tests(std::vector<Test> &ts, bool model_only) {
   }
 }
 
+// A 16-bit user CS and VM86 both run at CPL 3. The saved INT3 or
+// fault frame exposes IF, VIF, VIP, AC and the arithmetic flags.
+static void add_set_tests(std::vector<Test> &ts, bool model_only) {
+  for (bool vm86 : {false, true}) {
+    auto add = [&](std::string name, Bytes code, unsigned vector = 3) -> Test & {
+      Test t{(vm86 ? "vm86 " : "protected16 ") + name, std::move(code)};
+      if (!vm86) {
+        t.flags &= ~VM_FLAG;
+        t.vm86_frame = false;
+      }
+      t.vector = vector;
+      ts.push_back(std::move(t));
+      return ts.back();
+    };
+    add("stc", {0xf9});
+    add("std", {0xfd});
+    if (!vm86) add("stac at CPL 3", {0x0f,0x01,0xcb}, 6);
+    for (u8 op : {0xf9, 0xfb, 0xfd})
+      add(std::format("lock {:02x}", op), {0xf0,op}, 6).flags &= ~0x3000;
+    // Table 4-22. At IOPL < 3 only the matching virtual interrupt
+    // control (PVI or VME) permits STI, and only with VIP clear.
+    for (unsigned iopl = 0; iopl < 4; iopl++) for (bool vip : {false, true})
+    for (unsigned cr4 : {1, 2}) {
+      bool virt = cr4 == (vm86 ? 1 : 2);
+      auto name = std::format("sti IOPL={} VIP={} CR4={}", iopl, vip, cr4);
+      auto &t = add(name, {0xfb}, iopl == 3 || (virt && !vip) ? 3 : 13);
+      t.flags = (vm86 ? VM_FLAG : 0) | 2 | (iopl << 12) | (vip ? VIP_FLAG : 0);
+      t.cr4 = cr4;
+    }
+
+    if (!model_only && !(leaf(1).ecx & bit_XSAVE)) continue;
+    for (bool vex : {false, true}) {
+      if (vex && !model_only && !(leaf(1).ecx & bit_AVX)) continue;
+      for (u8 offset : {0xfc, 0xfd}) {
+        Bytes code = {0x36}; // SS:[fffc] or SS:[fffd]
+        if (vex) code.insert(code.end(), {0xc5,0xf8});
+        else code.push_back(0x0f);
+        code.insert(code.end(), {0xae,0x1e,offset,0xff});
+        auto name = std::format("{}stmxcsr at ff{:02x}", vex ? "v" : "", offset);
+        auto &t = add(name, std::move(code), vm86 && vex ? 6 : offset == 0xfc ? 3 : 12);
+        t.cr4 = 0x40600;
+        t.xcr0 = vex ? 7 : 3;
+        t.patches.push_back({VM_STACK + 0xfffb, Bytes(8, 0xcc)});
+      }
+    }
+  }
+}
+
 // With CS.D=0 check all three count encodings, both sides of the
 // five-bit count wrap, and both incoming values of CF (the two fills).
 static void add_rotate_tests(std::vector<Test> &ts, bool model_only) {
@@ -1948,6 +1996,7 @@ static std::vector<Test> tests(bool model_only) {
 
   ts.push_back({"VIF/VIP survive monitor entry", {0x90}});
   ts.back().flags |= VIF_FLAG | VIP_FLAG;
+  add_set_tests(ts, model_only);
   add_rotate_tests(ts, model_only);
   add_bit_string_tests(ts);
   ts.push_back({"16-bit arithmetic", {0xb8,0xff,0x7f, 0x05,0x01,0x00}});

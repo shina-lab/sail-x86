@@ -781,11 +781,16 @@ function dispatch_vex_with_byte2(first_byte, b1, lpfx) = {
     _ => false,
   };
   if ~(gpr_or_amx) then {
-    if ~(avx_enabled()) then raise_UD();
-    // At this point VEX.0F AE can only be VLDMXCSR or VSTMXCSR.
-    // Zen 4 applies the same EM-before-TS rule as the legacy forms.
-    if vendor == Vendor_AMD & map == 1 & opcode == 0xAE then check_cr0_sse()
-    else check_cr0_ts()
+    // Zen 4 executes VLDMXCSR and VSTMXCSR even with XCR0=1.
+    // It still requires AVX support and CR4.OSXSAVE and checks EM
+    // before TS. Intel requires the usual XCR0[2:1] and ignores EM.
+    if vendor == Vendor_AMD & map == 1 & opcode == 0xAE then {
+      if XCR0_SUPPORTED[2] == bitzero | CR4[18] == bitzero then raise_UD();
+      check_cr0_sse()
+    } else {
+      if ~(avx_enabled()) then raise_UD();
+      check_cr0_ts()
+    }
   };
 
   match map {

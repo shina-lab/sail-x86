@@ -406,6 +406,62 @@ void add_system_tests(std::vector<TestCase> &tests) {
     for (size_t i = first; i < tests.size(); i++) tests[i].compat_mode = compat;
   }
 
+  // SDM Vol. 2B, p. 4-676. A store preserves MXCSR, including sticky
+  // status bits with their masks clear. W never widens the store.
+  cat = "Store MXCSR";
+  for (bool compat : {false, true}) for (int encoding : {0, 1, 2, 3}) {
+    if (encoding && !host_has(feature::AVX)) continue;
+    const std::vector<u8> prefixes[] = {{0x0F}, {0xC5,0xF8}, {0xC4,0xE1,0x78}, {0xC4,0xE1,0xF8}};
+    auto store = [&](std::string name, ArchState s, int fault = -1,
+                     std::vector<u8> setup = {}, u8 rm = 0x1F) {
+      auto &prefix = prefixes[encoding];
+      setup.insert(setup.end(), prefix.begin(), prefix.end());
+      setup.insert(setup.end(), {0xAE, rm});
+      if (rm == 0x5D) setup.push_back(0); // [rbp+0]
+      tests.push_back({.name = std::format("{} {} {}", compat ? 32 : 64, encoding, name),
+                       .category = cat, .code = std::move(setup), .initial = s,
+                       .init_data = std::vector<u8>(12, 0xCC),
+                       .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    for (u32 v : {0U, 0x1D84U, 0xFFBFU, host_mxcsr_mask()})
+      store(std::format("unaligned mxcsr={:#x}", v), {.rdi = DATA_ADDR + 1, .mxcsr = v});
+    store("page end", {.rdi = GUEST_MEM_SIZE - 4});
+    store("crosses page", {.rdi = GUEST_MEM_SIZE - 3}, 14);
+    store("register", {}, 6, {}, 0xD8);
+    for (u8 prefix : {0xF0, 0x66, 0xF2, 0xF3})
+      store(std::format("prefix {:02x}", prefix), {.rdi = GUEST_MEM_SIZE}, 6, {prefix});
+    if (compat) {
+      for (int ds : {0, 0x38})
+        store(std::format("DS={:#x}", ds), {.rax = u64(ds), .rdi = DATA_ADDR}, 13, {0x8E,0xD8});
+    } else {
+      store("noncanonical DS", {.rdi = 1ULL << 60}, 13);
+      store("noncanonical SS", {.rbp = 1ULL << 60}, 12, {}, 0x5D);
+      if (!encoding) store("REX.W", {.rdi = DATA_ADDR}, -1, {0x48});
+    }
+    store("OSFXSR clear", {.rdi = DATA_ADDR}, encoding ? -1 : 6);
+    tests.back().cr4_override = guest_cr4() & ~CR4_OSFXSR;
+    if (encoding) {
+      store("OSXSAVE clear", {.rdi = GUEST_MEM_SIZE}, 6);
+      tests.back().cr4_override = guest_cr4() & ~CR4_OSXSAVE;
+      for (int xcr0 : {1, 3}) {
+        bool enabled = amd_host();
+        auto name = std::format("XCR0={}", xcr0);
+        store(name + " mapped", {.rdi = DATA_ADDR}, enabled ? -1 : 6);
+        tests.back().xcr0_override = xcr0;
+        store(name + " unmapped", {.rdi = GUEST_MEM_SIZE}, enabled ? 14 : 6);
+        tests.back().xcr0_override = xcr0;
+        if (encoding == 1) {
+          const std::vector<u8> load = {0xC5, 0xF8, 0xAE, 0x17};
+          add_fault(std::format("{} vldmxcsr {}", compat ? 32 : 64, name),
+                    load, {.rdi = GUEST_MEM_SIZE}, enabled ? 14 : 6);
+          tests.back().xcr0_override = xcr0;
+          tests.back().compat_mode = compat;
+        }
+      }
+    }
+  }
+
   cat = "System halt and disabled extensions";
   for (bool compat : {false, true}) {
     const size_t first = tests.size();
