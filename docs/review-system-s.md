@@ -143,5 +143,6 @@ Threadripper 7980X and 280/280 on the Xeon Platinum 8562Y+.
 These runs used the IDTR initialization fix. The
 [16-bit cases](../kvm/test-vm86.cpp) without UMIP passed 112/112
 per host. Before the privilege fix the 16 additional UMIP cases
-failed on each CPU. All counts include both register fills.
-See the [combined test record](review-runs.md) for integrated runs.
+failed on each CPU. With both fixes, each host passed all 128
+comparisons and all five SMM system tests. The 32/64-bit totals
+were unchanged. Both register fills are included for KVM.
