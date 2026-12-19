@@ -208,3 +208,31 @@ The following counts are separate from CTest.
   selecting non-present writable DPL 3 data, set ZF. The
   writable descriptor in GDT entry zero did not make null
   selectors valid.
+
+## Reproducing the 16-bit difference
+
+Run `kvm/kvm_vm86 --verw` from the build directory for a direct
+comparison. This smaller test places a null selector or a writable
+DPL 3 data selector (18h) at SS:FFFEh. It varies LOCK, mode and
+both initial arithmetic flag patterns. A completed VERW clears
+ZF for the null selector and sets it for 18h, then reaches INT3.
+A #UD saves the original IP and arithmetic flags with RF set.
+
+| Direct comparison | Zen 4 passed | Emerald Rapids passed |
+|---|---:|---:|
+| Protected 16-bit VERW | 4/4 | 4/4 |
+| Protected 16-bit LOCK VERW | 0/4 | 4/4 |
+| Virtual-8086 VERW | 0/4 | 4/4 |
+| Virtual-8086 LOCK VERW | 0/4 | 4/4 |
+
+The command exited with status 1 on AMD and 0 on Intel. All 12
+differences were completions on AMD where Sail raised #UD.
+`kvm/kvm_vm86 --model-only --verw` passed 16/16 on both hosts.
+
+CTest runs `kvm_verw_observations` via `kvm/kvm_vm86 --check-verw`.
+It checks each complete saved frame, handler IP, flags, registers
+and CR2 against separate expectations. Sail follows the manuals
+on both hosts. The KVM expectation uses the CPU vendor to select
+the observed Zen 4 behavior on AMD and the manual rules on Intel.
+A different observation on another AMD processor would fail the test.
+Both hosts passed all 16 cases.

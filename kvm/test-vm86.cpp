@@ -5122,8 +5122,58 @@ static bool check_gate_rf(const Test &t, const Result &r, Bytes mem, u32 fill, b
   return ok;
 }
 
+// SDM Vol. 2C p. 5-163 and APM Vol. 3 pp. 11, 502 require #UD
+// for LOCK or VM86. Zen 4 still executes the memory form of VERW.
+static void add_verw_tests(std::vector<Test> &ts) {
+  for (bool vm : {false, true}) for (bool lock : {false, true}) {
+    for (u8 sel : {0, 0x18}) {
+      Test t{std::format("{} {}VERW SS:FFFE selector={:x}",
+                         vm ? "vm86" : "protected16", lock ? "LOCK " : "", sel), {0x36}};
+      if (lock) t.code.push_back(0xf0);
+      t.code.insert(t.code.end(), {0x0f,0,0x2e,0xfe,0xff});
+      if (!vm) t.flags &= ~VM_FLAG;
+      t.vm86_frame = vm;
+      t.vector = vm || lock ? 6 : 3;
+      // TR already caches the TSS. Give selector 18h a writable
+      // DPL 3 data descriptor within the VM86 fixture's GDT limit.
+      t.patches.push_back({GDT + 24, {0xff,0xff,0,0,0,0xf3,0xcf,0}});
+      t.patches.push_back({VM_STACK + 0xfffe, {sel,0}});
+      ts.push_back(std::move(t));
+    }
+  }
+}
+
+// Check the entire saved frame and the flags after interrupt entry.
+// Normal completion reaches INT3. #UD saves the original IP and sets RF.
+static bool check_verw(const Test &t, const Result &r, Bytes mem, u32 fill, bool hardware) {
+  const bool complete = t.vector == 3 || (hardware && __builtin_cpu_is("amd"));
+  const bool writable = mem[VM_STACK + 0xfffe] == 0x18;
+  const unsigned vector = complete ? 3 : 6;
+  u32 flags = t.flags | (fill & ARITH);
+  if (complete) flags = (flags & ~0x40U) | (u32(writable) << 6);
+  const u32 ip = t.ip + (complete ? u32(t.code.size()) + 1 : 0);
+  const bool vm = t.vm86_frame;
+  const u32 frame[] = {ip, vm ? t.cs : 0x23U, flags | (u32(!complete) << 16),
+                       vm ? t.sp : u16(t.sp), vm ? VM_STACK >> 4 : 0x2bU,
+                       0x4000, 0x5000, 0x6000, 0x7000};
+  const u32 size = vm ? sizeof(frame) : 5 * sizeof(u32);
+  memcpy(mem.data() + KERNEL_SP - size, frame, size);
+  std::array<u32, 8> gpr;
+  gpr.fill(fill);
+  gpr[4] = KERNEL_SP - size;
+  const auto [a, b] = std::mismatch(mem.begin() + ENTRY_SP, mem.end(), r.mem.begin() + ENTRY_SP);
+  bool ok = a == mem.end() && r.ip == HANDLERS + vector * 16 + 1 && r.gpr == gpr &&
+            r.seg == std::array<u16, 6>{0, 8, 16, 0, 0, 0} && r.cr2 == 0 &&
+            r.flags == (flags & ~VM_FLAG);
+  printf("  VERW frame %s %s %s fill=%x expected #%u ZF=%u\n",
+         ok ? "PASS" : "FAIL", hardware ? "KVM" : "Sail", t.name.c_str(), fill, vector, (flags >> 6) & 1);
+  if (a != mem.end())
+    fprintf(stderr, "  memory[%x] expected=%02x actual=%02x\n", unsigned(a - mem.begin()), *a, *b);
+  return ok;
+}
+
 int main(int argc, char **argv) {
-  bool model_only = false, check_reuse = false, gate_rf = false, observations = false;
+  bool model_only = false, check_reuse = false, gate_rf = false, verw = false, observations = false;
   unsigned slice = 0, slices = 1;
   for (int i = 1; i < argc; i++) {
     std::string arg = argv[i];
@@ -5133,15 +5183,19 @@ int main(int argc, char **argv) {
       gate_rf = true;
     } else if (arg == "--check-gate-rf") {
       observations = gate_rf = true;
+    } else if (arg == "--verw") {
+      verw = true;
+    } else if (arg == "--check-verw") {
+      observations = verw = true;
     } else if (arg == "--check-reuse") {
       check_reuse = true;
     } else if (!arg.starts_with("--slice=") ||
                sscanf(argv[i] + 8, "%u/%u", &slice, &slices) != 2 || slice >= slices) {
-      fprintf(stderr, "usage: %s [--model-only] [--gate-rf|--check-gate-rf] [--check-reuse] [--slice=K/N]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--model-only] [--gate-rf|--check-gate-rf|--verw|--check-verw] [--check-reuse] [--slice=K/N]\n", argv[0]);
       return 2;
     }
   }
-  if (observations && model_only) return 2;
+  if ((gate_rf && verw) || (observations && model_only)) return 2;
   if (!model_only && access("/dev/kvm", R_OK | W_OK)) return 77;
   std::optional<Kvm> guest;
   if (!model_only) guest.emplace();
@@ -5149,6 +5203,8 @@ int main(int argc, char **argv) {
   std::vector<Test> all;
   if (gate_rf) {
     add_gate_tests(all, true);
+  } else if (verw) {
+    add_verw_tests(all);
   } else {
     all = tests(model_only);
     add_simd_tests(all, model_only);
@@ -5162,6 +5218,7 @@ int main(int argc, char **argv) {
       bool ok = m.ip == HANDLERS + t.vector * 16 + 1;
       if (t.invalid_ss1 || gate_rf)
         ok &= check_gate_rf(t, m, mem, fill, false);
+      if (verw) ok &= check_verw(t, m, mem, fill, false);
       // Require each byte to overwrite at least one of two distinct
       // sentinels on each side. Compare every specified bit as usual.
       auto check_env = [&](Result &r, u32 &writes, const char *which) {
@@ -5199,7 +5256,8 @@ int main(int argc, char **argv) {
       if (!model_only) {
         Result hw = guest->execute(t, mem, fill);
         if (observations) {
-          ok &= check_gate_rf(t, hw, mem, fill, true);
+          if (verw) ok &= check_verw(t, hw, mem, fill, true);
+          else ok &= check_gate_rf(t, hw, mem, fill, true);
           ok &= m.gpr == hw.gpr && m.seg == hw.seg;
           ok ? passed++ : failed++;
           continue;

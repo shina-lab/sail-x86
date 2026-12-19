@@ -121,3 +121,8 @@ set_tests_properties(kvm_gate_rf_observations PROPERTIES SKIP_RETURN_CODE 77)
 # The direct --gather-mask comparison reports the Xeon discrepancy.
 add_test(NAME kvm_gather_mask_observations COMMAND kvm_harness --check-gather-mask)
 set_tests_properties(kvm_gather_mask_observations PROPERTIES SKIP_RETURN_CODE 77)
+
+# --verw compares raw outcomes and fails on Zen 4. Check each side
+# independently here, including whether VERW reached the final INT3.
+add_test(NAME kvm_verw_observations COMMAND kvm_vm86 --check-verw)
+set_tests_properties(kvm_verw_observations PROPERTIES SKIP_RETURN_CODE 77)
