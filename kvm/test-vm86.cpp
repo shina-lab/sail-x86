@@ -634,6 +634,40 @@ static void add_legacy_size_tests(std::vector<Test> &ts, bool model_only) {
         add(std::format("loop {:x} 67={} 66={}", op, addr, wide), code);
       }
     }
+    // Load ES from SS, then try a CS override. DI wraps at the end
+    // of ES, but EDI reaches 10000h and faults on the next element.
+    for (int bytes : {1, 2, 4}) for (bool scan : {false, true}) {
+      auto name = std::format("{}{} ", scan ? "scas" : "stos", bytes * 8);
+      for (bool addr32 : {false, true}) for (u8 prefix : {0, 0xf2, 0xf3}) {
+        int pos = 0x10000 - bytes;
+        Bytes code{0x16,0x07, 0x66,0xbf,u8(pos),0xff,u8(addr32 ? 0 : 0x54),0,
+                   0x66,0xb8,0xef,0xcd,0xab,0x89}; // ES=SS, EDI, EAX
+        if (prefix)
+          code.insert(code.end(), {0x66,0xb9,2,0,u8(!addr32),0, prefix}); // ECX or CX
+        if (addr32) code.push_back(0x67);
+        if (bytes == 4) code.push_back(0x66);
+        code.insert(code.end(), {0x2e, u8((scan ? 0xae : 0xaa) + (bytes != 1))});
+        auto &t = add(name + std::format("wrap 67={} prefix={:02x}", addr32, prefix),
+                      code, prefix && addr32 ? 13 : 3);
+        Bytes match{0xef,0xcd,0xab,0x89};
+        match.resize(bytes);
+        if (prefix == 0xf2) match[0] ^= 1;
+        t.patches.push_back({VM_STACK + pos, match});
+      }
+    }
+    // An SS override cannot redirect a scan or store. A word that
+    // exceeds the ES limit raises #GP, including in virtual-8086 mode.
+    for (u8 op : {0xab, 0xaf}) {
+      std::string name = op == 0xab ? "stosw" : "scasw";
+      add(name + " beyond ES", {0x16,0x07, 0xbf,0xff,0xff, 0xb8,1,0, 0x36,op}, 13);
+      add(name + " empty CX", {0x16,0x07, 0xbf,0xff,0xff, 0xb8,1,0,
+                                0x66,0xb9,0,0,1,0, 0xf3,op});
+      if (!vm86) {
+        add(name + " null ES", {0xbf,0,4, 0xb8,1,0, op}, 13);
+        add(name + " read-only ES", {0x0e,0x07, 0xbf,0,4, 0xb8,1,0, op},
+            op == 0xab ? 13 : 3);
+      }
+    }
     // 66h permits a target beyond FFFFh. With just 67h the target
     // wraps even though the counter is ECX.
     add("loop o32 beyond CS #GP", {0xb9,2,0, 0x66,0xe2,0x10}, 13).ip = 0xfff0;
