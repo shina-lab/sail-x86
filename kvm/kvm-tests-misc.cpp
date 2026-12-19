@@ -118,9 +118,8 @@ static void add_compare_tests(std::vector<TestCase> &tests) {
 
 // SDM Vol. 2A Table 2-31. Without CMPCCXADD, #UD must precede a
 // memory fault. The instruction is also invalid in compatibility mode.
-// A host that implements the extension must expose the gap in Sail.
 static void add_cmpccxadd_tests(std::vector<TestCase> &tests) {
-  bool supported = host_has(7, 1, CPUID_EAX, 7);
+  bool supported = host_has(feature::CMPCCXADD);
   for (bool compat : {false, true}) {
     for (unsigned cc = 0; cc < 16; cc++) {
       for (bool wide : {false, true}) {
@@ -144,6 +143,17 @@ static void add_cmpccxadd_tests(std::vector<TestCase> &tests) {
       }
     }
   }
+  auto fault = [&](std::string name, std::vector<u8> code, ArchState init, int vector) {
+    tests.push_back({.name = "cmpzxadd " + name, .category = "CMPccXADD",
+                     .code = std::move(code), .initial = init, .expect_fault = true,
+                     .expected_vector = vector, .enable_paging = true});
+  };
+  fault("register", {0xC4,0xE2,0x71,0xE4,0xC2}, {}, 6);
+  fault("L=1", {0xC4,0xE2,0x75,0xE4,0x07}, {.rdi = GUEST_MEM_SIZE}, 6);
+  fault("LOCK", {0xF0,0xC4,0xE2,0x71,0xE4,0x07}, {.rdi = GUEST_MEM_SIZE}, 6);
+  constexpr u64 nc = 1ULL << 60;
+  fault("DS noncanonical", {0xC4,0xE2,0x71,0xE4,0x07}, {.rdi = nc}, supported ? 13 : 6);
+  fault("SS noncanonical", {0xC4,0xE2,0x71,0xE4,0x45,0}, {.rbp = nc}, supported ? 12 : 6);
 }
 
 // The compare is against the accumulator, even when the source field

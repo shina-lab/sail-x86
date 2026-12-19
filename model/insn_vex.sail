@@ -88,6 +88,14 @@ function vex_vl(pfx) = if pfx.vex_l then 256 else 128
 val vex_elem : Prefixes -> {32, 64}
 function vex_elem(pfx) = if pfx.vex_w then 64 else 32
 
+// Type 14 GPRs and AMD VINSERT use the linear address before paging.
+// For the #AC/#PF order used here, see docs/review-cmov.md.
+val check_vex_ac : (qword, bits(4)) -> unit
+function check_vex_ac(addr, mask) = {
+  let ac = bool_to_bit(cur_cpl == 3) & CR0[18] & AC_flag;
+  if (ac & is_nonzero(addr[3..0] & mask)) == bitone then throw Fault(EXN_AC, 0x00000000)
+}
+
 // The size of a general-purpose register or memory operand that VEX.W or
 // EVEX.W selects as REX.W does in a legacy instruction: 64 bits with W1 in
 // 64-bit mode, else 32.  "VEX.W1 is ignored in non-64-bit modes" (BMI1 and

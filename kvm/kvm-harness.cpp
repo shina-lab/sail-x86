@@ -1278,6 +1278,7 @@ static void set_model_profile(x86::Model &m) {
   m.zhas_vaes = host_has(feature::VAES);
   m.zhas_gfni = host_has(feature::GFNI);
   m.zhas_avx_vnni = host_has(AVX_VNNI);
+  m.zhas_cmpccxadd = host_has(CMPCCXADD);
   m.zhas_f16c = host_has(F16C);
   m.zhas_movbe = host_has(MOVBE);
   m.zhas_adx = host_has(ADX);

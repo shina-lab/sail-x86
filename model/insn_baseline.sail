@@ -275,12 +275,13 @@ function cpuid(leaf, subleaf) = {
         if has_amx_tile   then edx = edx | 0x01000000;  // bit 24 (AMX-TILE)
         if has_amx_int8   then edx = edx | 0x02000000;  // bit 25 (AMX-INT8)
         // EAX: maximum sub-leaf; sub-leaf 1 exists once something is in it
-        let max_sub : dword = if has_avx_vnni | has_avx512_bf16 then 0x00000001 else 0x00000000;
+        let max_sub : dword = if has_avx_vnni | has_avx512_bf16 | has_cmpccxadd then 0x00000001 else 0x00000000;
         (max_sub, ebx, ecx, edx)
       } else if sub_val == 1 then {
         var eax : dword = 0x00000000;
         if has_avx_vnni   then eax = eax | 0x00000010;  // bit 4 (AVX-VNNI)
         if has_avx512_bf16 then eax = eax | 0x00000020; // bit 5 (AVX512_BF16)
+        if has_cmpccxadd  then eax = eax | 0x00000080;  // bit 7 (CMPCCXADD)
         (eax, 0x00000000, 0x00000000, 0x00000000)
       } else {
         (0x00000000, 0x00000000, 0x00000000, 0x00000000)

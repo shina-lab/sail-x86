@@ -162,8 +162,7 @@ function vinsert_src(n, src) = match src {
   XRM_reg(i) => read_simd(i),
   XRM_mem(m) => {
     let addr = seg_linear(m, n / 8);
-    let ac = bool_to_bit(vendor == Vendor_AMD & cur_cpl == 3) & CR0[18] & AC_flag;
-    if (ac & is_nonzero(addr[3..0])) == bitone then throw Fault(EXN_AC, 0x00000000);
+    check_vex_ac(addr, sign_extend(bool_to_bit(vendor == Vendor_AMD)));
     read_mem_data(n, addr)
   },
 }

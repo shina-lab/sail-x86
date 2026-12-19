@@ -761,6 +761,7 @@ constexpr CpuidBit AMX_TILE{7, 0, CPUID_EDX, 24};
 constexpr CpuidBit AMX_INT8{7, 0, CPUID_EDX, 25};
 constexpr CpuidBit AVX_VNNI{7, 1, CPUID_EAX, 4};
 constexpr CpuidBit AVX512_BF16{7, 1, CPUID_EAX, 5};
+constexpr CpuidBit CMPCCXADD{7, 1, CPUID_EAX, 7};
 constexpr CpuidBit AMX_FP16{7, 1, CPUID_EAX, 21};
 constexpr CpuidBit XSAVEOPT{0xD, 1, CPUID_EAX, 0};
 constexpr CpuidBit XSAVEC{0xD, 1, CPUID_EAX, 1};

@@ -2425,6 +2425,131 @@ TEST(cpuid_monitor_mwait_disabled) {
   model.model_fini();
 }
 
+// SDM Vol. 1 Table 21-22, Vol. 2A pp. 3-163–167 and Table 2-31.
+// Neither differential test host has this optional GPR feature.
+TEST(cmpccxadd) {
+  x86::Model m;
+  init_model(m);
+  ASSERT_EQ(m.zhas_cmpccxadd, true);
+  m.zenable_features_v4(UNIT);
+  ASSERT_EQ(m.zhas_cmpccxadd, false);
+  m.zhas_avx_vnni = m.zhas_avx512_bf16 = false;
+  m.zCR0 |= 0xC; // EM and TS
+  m.zCR4 &= ~((1ULL << 18) | (1ULL << 9)); // no OSXSAVE or OSFXSR
+  m.zXCR0 = 1;
+  constexpr u64 ip = 0x100000, addr = 0x200000;
+  auto run = [&](std::initializer_list<u8> code) {
+    return run_code(m, ip, code.begin(), code.size(), 1) == RUN_FAULTED
+           ? int(m.zfault_vector) : -1;
+  };
+  for (bool enabled : {false, true}) {
+    m.zhas_cmpccxadd = enabled;
+    for (int sub : {0, 1}) {
+      m.zGPR.data[0] = 7;
+      m.zGPR.data[1] = sub;
+      ASSERT_EQ(run({0x0F,0xA2}), -1);
+      ASSERT_EQ(m.zGPR.data[0], enabled ? (sub ? 0x80U : 1U) : 0U);
+    }
+    m.zGPR.data[7] = 0x400000;
+    ASSERT_EQ(run({0xC4,0xE2,0x71,0xE4,0x07}), enabled ? 14 : 6);
+  }
+
+  // Expected flags of old - cmp. Cover both outcomes of each condition,
+  // including signed overflow, unsigned borrow and opposite parities.
+  for (bool wide : {false, true}) {
+    u64 mask = wide ? ~0ULL : 0xFFFFFFFF;
+    u64 sign = (mask >> 1) + 1;
+    constexpr u64 sentinel = 0xA5A5A5A500000000;
+    struct Row { u64 old, cmp, flags; };
+    const Row rows[] = {{3,3,0x44}, {0,1,0x95}, {1,0,0}, {mask,0,0x84},
+                        {sign,1,0x814}, {sign-1,mask,0x885}};
+    for (auto [old, cmp, flags] : rows) {
+      bool less = (old ^ sign) < (cmp ^ sign);
+      bool even_cc[] = {bool(flags & 0x800), old < cmp, old == cmp, old <= cmp,
+                        bool(flags & 0x80), bool(flags & 4), less, less || old == cmp};
+      for (unsigned cc = 0; cc < 16; cc++) {
+        m.phys_mem.write64(addr, (sentinel & ~mask) | old);
+        m.zGPR.data[7] = addr;
+        m.zGPR.data[0] = cmp | (sentinel & ~mask);
+        m.zGPR.data[1] = 7;
+        m.zDF = 1;
+        ASSERT_EQ(run({0xC4,0xE2,u8(wide ? 0xF1 : 0x71),u8(0xE0 + cc),0x07}), -1);
+        bool add = even_cc[cc / 2] != bool(cc & 1);
+        ASSERT_EQ(m.phys_mem.read64(addr), (sentinel & ~mask) | ((old + (add ? 7 : 0)) & mask));
+        ASSERT_EQ(m.zGPR.data[0], old);
+        ASSERT_EQ(m.zGPR.data[1], 7U);
+        ASSERT_EQ(m.zDF, 1U);
+        ASSERT_EQ(m.zCF | m.zPF<<2 | m.zAF<<4 | m.zZF<<6 | m.zSF<<7 | m.zOF<<11, flags);
+      }
+    }
+  }
+  // Both source registers may alias the base. Extended registers also
+  // apply to the SIB index, memory base, comparison and addend.
+  m.phys_mem.write64(addr, 3);
+  m.zGPR.data[0] = addr;
+  ASSERT_EQ(run({0xC4,0xE2,0xF9,0xE5,0}), -1); // cmpnzxadd [rax],rax,rax
+  ASSERT_EQ(m.zGPR.data[0], 3U);
+  ASSERT_EQ(m.phys_mem.read64(addr), addr + 3);
+  m.zGPR.data[9] = 1;
+  m.zGPR.data[10] = 8;
+  m.zGPR.data[12] = addr - 16;
+  ASSERT_EQ(run({0xC4,0x02,0xA9,0xE5,0x4C,0x14,8}), -1); // cmpnzxadd [r12+r10+8],r9,r10
+  ASSERT_EQ(m.phys_mem.read64(addr), addr + 11);
+  ASSERT_EQ(m.zGPR.data[9], addr + 3);
+  m.zGPR.data[7] = (1ULL << 60) | addr;
+  ASSERT_EQ(run({0x67,0xC4,0xE2,0x71,0xE4,0x07}), -1);
+  ASSERT_EQ(m.zGPR.data[0], addr + 11);
+
+  m.zGPR.data[7] = 0x400000;
+  for (u8 pre : {0xF0,0xF2,0xF3,0x66,0x48})
+    ASSERT_EQ(run({pre,0xC4,0xE2,0x71,0xE4,0x07}), 6);
+  for (u8 b : {0x70,0x72,0x73,0x75})
+    ASSERT_EQ(run({0xC4,0xE2,b,0xE4,0x07}), 6);
+  ASSERT_EQ(run({0xC4,0xE2,0x71,0xE4,0xC0}), 6);
+  for (auto mode : {x86::zProtectedMode, x86::zCompatibilityMode}) {
+    m.zcur_mode = mode;
+    ASSERT_EQ(run({0xC4,0xE2,0x71,0xE4,0x07}), 6);
+  }
+  m.zcur_mode = x86::zLongMode;
+  m.zGPR.data[5] = m.zGPR.data[7] = 1ULL << 60;
+  ASSERT_EQ(run({0xC4,0xE2,0x71,0xE4,0x07}), 13);
+  ASSERT_EQ(run({0xC4,0xE2,0x71,0xE4,0x45,0}), 12);
+
+  // Even a false condition writes the original value. With WP enabled
+  // the fault must precede any change to flags, RAX or the target word.
+  m.phys_mem.write64(0x3008, addr | 0x81);
+  m.z__tlb_flush(UNIT);
+  m.phys_mem.write64(addr, 3);
+  m.zGPR.data[7] = addr;
+  m.zGPR.data[0] = 8;
+  m.zZF = 1;
+  ASSERT_EQ(run({0xC4,0xE2,0x71,0xE4,0x07}), 14);
+  ASSERT_EQ(m.zfault_error_code, 3U);
+  ASSERT_EQ(m.zRIP, ip);
+  ASSERT_EQ(m.zZF, 1U);
+  ASSERT_EQ(m.zGPR.data[0], 8U);
+  ASSERT_EQ(m.phys_mem.read64(addr), 3U);
+
+  m.phys_mem.write64(0x1000, 0x2007);
+  m.phys_mem.write64(0x2000, 0x3007);
+  m.phys_mem.write64(0x3000, 0x87);
+  m.phys_mem.write64(0x3008, addr | 0x87);
+  m.z__tlb_flush(UNIT);
+  m.zcur_cpl = 3;
+  m.zCR0 |= 1U << 18;
+  m.zAC_flag = 1;
+  m.zGPR.data[7] = addr + 4;
+  ASSERT_EQ(run({0xC4,0xE2,0x71,0xE4,0x07}), -1);
+  ASSERT_EQ(run({0xC4,0xE2,0xF1,0xE4,0x07}), 17);
+  m.zGPR.data[7] = 0x3FFFFF;
+  ASSERT_EQ(run({0xC4,0xE2,0x71,0xE4,0x07}), 17);
+  m.zAC_flag = 0;
+  ASSERT_EQ(run({0xC4,0xE2,0x71,0xE4,0x07}), 14);
+  ASSERT_EQ(m.zfault_error_code, 6U);
+  ASSERT_EQ(m.zCR2, 0x400000U);
+  m.model_fini();
+}
+
 TEST(cpuid_profile_reset) {
   x86::Model model;
   init_model(model);
@@ -6042,6 +6167,7 @@ int main() {
   run_test_group9_read_features();
   run_test_cpuid_monitor_mwait_disabled();
   run_test_cpuid_profile_reset();
+  run_test_cmpccxadd();
   run_test_crc32_sse42();
   run_test_wbinvd();
   run_test_cache_line_features();

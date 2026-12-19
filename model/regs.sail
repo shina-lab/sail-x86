@@ -795,6 +795,7 @@ register has_pclmulqdq : bool
 register has_vpclmulqdq : bool // CPUID.07H:ECX[10] — VEX.256 and EVEX VPCLMULQDQ
 register has_vaes      : bool  // CPUID.07H:ECX[9] — VEX.256 and EVEX VAESENC/VAESENCLAST/VAESDEC/VAESDECLAST
 register has_gfni      : bool  // CPUID.07H:ECX[8] — GF2P8AFFINEQB/GF2P8AFFINEINVQB/GF2P8MULB in every encoding
+register has_cmpccxadd : bool  // CPUID.(07H,1):EAX[7] — CMPccXADD
 register has_avx_vnni  : bool  // CPUID.(07H,1):EAX[4] — VEX VPDPBUSD/VPDPBUSDS/VPDPWSSD/VPDPWSSDS
 register has_f16c      : bool
 register has_movbe     : bool
@@ -1036,6 +1037,7 @@ function enable_features_v1() = {
   has_vpclmulqdq = false;
   has_vaes = false;
   has_gfni = false;
+  has_cmpccxadd = false;
   has_avx_vnni = false;
   has_f16c = false;
   has_movbe = false;
@@ -1174,7 +1176,7 @@ function enable_features_v4() = {
   has_avx_vnni = true
 }
 
-// Everything the model implements: x86-64-v4 plus Intel AMX (AMX-TILE,
+// Everything the model implements: x86-64-v4 plus CMPccXADD, Intel AMX (AMX-TILE,
 // AMX-INT8, AMX-BF16), whose tile state XCR0 bits 17 and 18 enable, and
 // AVX512ER and AVX512PF, the extensions of the Xeon Phi processors only
 // (SDM Vol.1 Table 21-19).
@@ -1184,6 +1186,7 @@ function enable_features_all() = {
   XCR0_SUPPORTED = XCR0_SUPPORTED | 0x0000000000060000;  // + TILECFG + TILEDATA
   XCR0 = XCR0 | 0x0000000000060000;
   has_invpcid = true;
+  has_cmpccxadd = true;
   has_avx512er = true;
   has_avx512pf = true;
   // After the PKRU component (9, 2688, 8 bytes), each 64-byte aligned in

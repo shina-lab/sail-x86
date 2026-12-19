@@ -59,6 +59,28 @@ function dispatch_vex_0f38(opcode, pfx) = {
         | (219 <= op & op <= 223) | (242 <= op & op <= 243) | (245 <= op & op <= 247)
       => dispatch_vex_0f38_arith(op, pfx),
 
+    // CMPccXADD (SDM Vol.2A pp.3-163–167). Locking is implicit.
+    // Fetch both GPR inputs and the effective address before writing
+    // the old memory value back to the comparison register.
+    op if 224 <= op & op <= 239 => {
+      let (reg, dest) = fetch_modrm(pfx);
+      let m : MemRef = match dest {
+        RM_mem(m) => m,
+        RM_reg(_) => raise_UD(),
+      };
+      let os : {32, 64} = vex_gpr_size(pfx);
+      let addr = seg_linear_write(m, os / 8);
+      check_vex_ac(addr, to_bits(4, os / 8 - 1));
+      let old = read_mem_linear(os, addr, PT_Write);
+      let cmp = v(os, reg);
+      let src : gpr_idx = pfx.vex_vvvv % 16;
+      let sum = old + v(os, src);
+      update_flags_sub(old - cmp, old, cmp);
+      let cc : cc_idx = op - 224;
+      write_mem_linear(addr, blend(old, sum, eval_cc(cc)));
+      v(reg) = old
+    },
+
     // FMA3 instructions (0F38 96..BF)
     op if (150 <= op & op <= 159) | (166 <= op & op <= 175)
         | (182 <= op & op <= 191)
@@ -464,6 +486,7 @@ function vex_forms_0f38(op, mp) = match (op, mp) {
   (0xDD, MP_66)    => vex_form(VEX_L0 | VEX_L1, VEX_WIG, VEX_VVVV, VEX_RM), // VAESENCLAST
   (0xDE, MP_66)    => vex_form(VEX_L0 | VEX_L1, VEX_WIG, VEX_VVVV, VEX_RM), // VAESDEC
   (0xDF, MP_66)    => vex_form(VEX_L0 | VEX_L1, VEX_WIG, VEX_VVVV, VEX_RM), // VAESDECLAST
+  (o, MP_66) if o[7..4] == 0xE => vex_form(VEX_L0, VEX_W0 | VEX_W1, VEX_VVVV, VEX_MEM), // CMPccXADD
   (0xF2, MP_NONE)  => vex_form(VEX_L0, VEX_W0 | VEX_W1, VEX_VVVV, VEX_RM), // ANDN
   (0xF3, MP_NONE)  => vex_form(VEX_L0, VEX_W0 | VEX_W1, VEX_VVVV, VEX_RM), // BLSR /1, BLSMSK /2, BLSI /3
   (0xF5, MP_NONE)  => vex_form(VEX_L0, VEX_W0 | VEX_W1, VEX_VVVV, VEX_RM), // BZHI
@@ -641,6 +664,7 @@ function vex_feature_present(map, opcode, pfx) = {
         has_fma,
       // VGF2P8MULB
       207 => has_gfni,
+      op if 224 <= op & op <= 239 => has_cmpccxadd & cur_mode == LongMode,
       // VAESIMC
       219 => has_aesni,
       // VAESENC, VAESENCLAST, VAESDEC, VAESDECLAST: VEX.128 with AES-NI,
@@ -766,7 +790,8 @@ function dispatch_vex_with_byte2(first_byte, b1, lpfx) = {
   let opcode = fetch(1);
   check_vector_fxsave(map, opcode);
   let pfx = vex_check_form(map, opcode, pfx);
-  // The VEX-encoded general-purpose instructions, BMI1 and BMI2 (0F38
+  // The VEX-encoded general-purpose instructions, CMPccXADD (0F38 E0-EF,
+  // exception class 14, Table 2-31) and BMI1 and BMI2 (0F38
   // F2-F3, F5-F7; 0F3A F0: exception class 13, SDM Vol.2A Table 2-29),
   // need neither CR4.OSXSAVE and XCR0[2:1] = 11b nor CR0.TS = 0, and Intel
   // AMX (0F38 49, 4B, 5C, 5E) has its own state requirement (dispatch_amx)
@@ -776,7 +801,8 @@ function dispatch_vex_with_byte2(first_byte, b1, lpfx) = {
   // 1 (check_cr0_ts).
   let op : range(0, 255) = unsigned(opcode);
   let gpr_or_amx : bool = match map {
-    2 => (242 <= op & op <= 247) | op == 73 | op == 75 | op == 92 | op == 94,
+    2 => (224 <= op & op <= 239) | (242 <= op & op <= 247)
+       | op == 73 | op == 75 | op == 92 | op == 94,
     3 => op == 240,
     _ => false,
   };
