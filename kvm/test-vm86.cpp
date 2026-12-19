@@ -583,9 +583,58 @@ static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
   }
 }
 
+// A 16-bit effective address wraps between BOUND's two memory reads.
+// Keep the lower bound at the end of SS and the upper bound at SS:0.
+// A single operand crossing the limit must still fault.
+static void add_bound_tests(std::vector<Test> &ts) {
+  for (bool vm : {false, true}) {
+    for (bool wide : {false, true}) {
+      std::string label = std::string(vm ? "vm86 " : "protected16 ") + (wide ? "66 " : "");
+      auto add = [&](std::string name, Bytes code, unsigned vector) -> Test & {
+        Test t{label + name, std::move(code)};
+        if (!vm) {
+          t.flags &= ~VM_FLAG;
+          t.vm86_frame = false;
+        }
+        t.vector = vector;
+        ts.push_back(std::move(t));
+        return ts.back();
+      };
+      int bytes = wide ? 4 : 2;
+      for (int index : {-4, -3, 2, 3}) {
+        Bytes code = {0x66, 0xb8, u8(index), u8(index >> 8), u8(index >> 16), u8(index >> 24)};
+        if (wide) code.push_back(0x66);
+        code.insert(code.end(), {0x36, 0x62, 0x06, u8(-bytes), 0xff});
+        Test &t = add("bound ss wrap " + std::to_string(index), std::move(code),
+                      index < -3 || index > 2 ? 5 : 3);
+        t.patches.push_back({VM_STACK + 65536 - bytes,
+                             wide ? Bytes{0xfd,0xff,0xff,0xff} : Bytes{0xfd,0xff}});
+        t.patches.push_back({VM_STACK, {2,0,0,0}});
+      }
+      // With 67h the upper address is 10000h. A valid lower bound
+      // ensures the upper access is required on both vendors.
+      Bytes flat = {0x66, 0xb8, 2, 0, 0, 0};
+      if (wide) flat.push_back(0x66);
+      flat.insert(flat.end(), {0x67, 0x36, 0x62, 0x05, u8(-bytes), 0xff, 0, 0});
+      add("bound upper exceeds ss limit", std::move(flat), 12);
+      Bytes cross = {0x66, 0xb8, 0, 0, 0, 0};
+      if (wide) cross.push_back(0x66);
+      cross.insert(cross.end(), {0x36, 0x62, 0x06, 0xff, 0xff});
+      add("bound lower crosses ss limit", std::move(cross), 12);
+
+      Bytes arpl = {0xb9, 3, 0};
+      if (wide) arpl.push_back(0x66);
+      arpl.insert(arpl.end(), {0x36, 0x63, 0x0e, 0, 2});
+      Test &t = add("arpl ss:[0200],cx", std::move(arpl), vm ? 6 : 3);
+      t.patches.push_back({VM_STACK + 0x200, {0x10,0x12,0x34,0x56}});
+    }
+  }
+}
+
 static std::vector<Test> tests(bool model_only) {
   std::vector<Test> ts;
   add_arithmetic_tests(ts, model_only);
+  add_bound_tests(ts);
   ts.push_back({"nop", {0x90}});
   // Distinguish the interrupted ESP from the TSS's ESP0. Both AMD and
   // Intel preserve ESP[31:16] when the monitor stack has SS.B clear.
