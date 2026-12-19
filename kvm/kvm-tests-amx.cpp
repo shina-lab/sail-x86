@@ -193,6 +193,47 @@ void add_amx_tests(std::vector<TestCase> &tests) {
     tests.push_back(std::move(tc));
   };
 
+  // AMX-E2. Use nonzero guard bytes before and after a split-line
+  // destination. A fault must preserve the configuration and tile data.
+  category = "AMX STTILECFG";
+  {
+    Page p;
+    std::fill(p.data.begin(), p.data.end(), 0xa5);
+    auto cfg = tilecfg(1, 255, {64, 1, 3, 0, 5, 7, 9, 11}, {16, 1, 2, 0, 4, 5, 6, 7});
+    p.cfg(cfg);
+    ArchState r = base_regs;
+    r.rax = DATA_ADDR + 127;
+    add("sttilecfg unconfigured split line", sttilecfg_rax(), p, 192, &r);
+    add("sttilecfg configured split line", cat({ldtilecfg_rdi(), sttilecfg_rax()}), p, 192, &r);
+    cfg[1] = 0;
+    p.cfg(cfg);
+    auto store = cat({ldtilecfg_rdi(), tileloadd(0, RSI, RCX), sttilecfg_rax()});
+    add("sttilecfg preserves tile 0", store, p, 192, &r);
+    r.rax = GUEST_MEM_SIZE - 64;
+    add("sttilecfg last 64 bytes", store, p, 0, &r);
+    tests.back().enable_paging = true;
+    for (int avail : {1, 16, 32, 48, 63}) {
+      r.rax = GUEST_MEM_SIZE - avail;
+      add_fault("sttilecfg split " + std::to_string(avail), store, p, 14, amx_xcr0(), &r);
+      tests.back().enable_paging = true;
+    }
+    r.rax = r.rbp = 0x0100000000000000;
+    add_fault("sttilecfg noncanonical DS", sttilecfg_rax(), p, 13, amx_xcr0(), &r);
+    add_fault("sttilecfg noncanonical SS", AmxEnc{.pp = 1, .opcode = 0x49}.bytes(0x45, {0}),
+              p, 12, amx_xcr0(), &r);
+    auto invalid = [&](std::string name, std::vector<u8> bytes) {
+      add_fault("sttilecfg " + name, bytes, p, 6, amx_xcr0(), &r);
+    };
+    invalid("compatibility", sttilecfg_rax());
+    tests.back().compat_mode = true;
+    invalid("reg=1", AmxEnc{.pp = 1, .opcode = 0x49}.bytes(8));
+    invalid("vvvv", AmxEnc{.pp = 1, .vvvv = 1, .opcode = 0x49}.bytes(0));
+    invalid("W", AmxEnc{.pp = 1, .W = true, .opcode = 0x49}.bytes(0));
+    invalid("L", AmxEnc{.pp = 1, .L = true, .opcode = 0x49}.bytes(0));
+    for (u8 prefix : {0xf0, 0x66, 0xf2, 0xf3, 0x48})
+      invalid("prefix " + std::to_string(prefix), cat({{prefix}, sttilecfg_rax()}));
+  }
+
   // =====================================================================
   // LDTILECFG, STTILECFG, TILERELEASE, TILEZERO
   // =====================================================================

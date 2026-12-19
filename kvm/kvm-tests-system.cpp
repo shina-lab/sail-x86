@@ -47,6 +47,11 @@ static void add_selector_store_tests(std::vector<TestCase> &tests) {
         }
       }
     }
+    // The default XCR0 has neither tile component enabled on any host.
+    tests.push_back({.name = compat ? "32 sttilecfg" : "64 sttilecfg",
+                     .category = "STTILECFG disabled", .code = {0xc4,0xe2,0x79,0x49,7},
+                     .initial = {.rdi = GUEST_MEM_SIZE}, .expect_fault = true, .expected_vector = 6,
+                     .compat_mode = compat, .enable_paging = true});
     for (bool lock : {false, true}) {
       TestCase t{std::string(compat ? "32 " : "64 ") + (lock ? "lock stui" : "stui"),
                  "System store", {0xf3,0x0f,1,0xef}};
