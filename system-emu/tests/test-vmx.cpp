@@ -1031,19 +1031,30 @@ TEST(pause_exiting) {
 }
 
 // With no performance counters an unintercepted read raises #GP.
-// A fault due to the counter index has lower priority than VM exit.
+// SDM Vol. 3C §§28.1.1 and 28.1.3. Check privilege before the
+// intercept, and the counter index only if execution continues.
 TEST(rdpmc_controls) {
-  for (bool intercept : {false, true}) {
+  for (int mode = 0; mode < 4; mode++) {
+    bool intercept = mode != 0, user = mode >= 2, pce = mode == 3;
     x86::Model model;
     init_vmx_model(model);
     const u8 guest[] = {0x0F,0x33};
     setup_guest_vmcs(model, guest, sizeof(guest));
     model.zvmcs.zprimary_proc_controls = u32(intercept) << 11;
+    if (user) {
+      model.zvmcs.zguest_cs_selector = 0x1B;
+      model.zvmcs.zguest_ss_selector = 0x23;
+      model.zvmcs.zguest_cs_access |= 0x60;
+      model.zvmcs.zguest_ss_access |= 0x60;
+      model.zvmcs.zguest_cr4 |= u64(pce) << 8;
+      for (int p : {0x1000, 0x2000, 0x3008})
+        model.phys_mem.write64(p, model.phys_mem.read64(p) | 4);
+    }
     model.zGPR.data[1] = 0x12345678;
     model.zGPR.data[0] = model.zGPR.data[2] = ~0ULL;
     const u8 launch[] = {0x0F,0x01,0xC2, 0xF4};
     int result = run_code(model, CODE_ADDR, launch, sizeof(launch));
-    if (intercept) {
+    if (intercept && (!user || pce)) {
       ASSERT_EQ(result, RUN_HALTED);
       ASSERT_EQ(model.zvmcs.zexit_reason, 15U);
       ASSERT_EQ(model.zvmcs.zexit_instr_length, 2);

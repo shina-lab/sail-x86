@@ -1501,6 +1501,10 @@ void add_system_tests(std::vector<TestCase> &tests) {
     const std::vector<u8> ud2 = {0x0F, 0x0B}, sysretq = {0x48, 0x0F, 0x07};
     const u64 TARGET = CODE_ADDR + 8;
     const std::vector<std::pair<u32, u64>> to_cpl3 = {{MSR_EFER, EFER_SCE}, {MSR_STAR, STAR}};
+    // Counter zero is valid on both guests. With PCE clear, CPL 3
+    // still faults before reading the PMU. MOV preserves all flags.
+    sys("rdpmc CPL3 PCE=0", layout(sysretq, {0xB9,0,0,0,0, 0x0F,0x33, 0x0F,0x0B}),
+        {.rcx = TARGET, .r11 = 0xAD7}, to_cpl3, 13);
     // Set CR0.AM, then return with RFLAGS.AC set. A dword at +4
     // reaches UD2, but a qword there raises #AC. On Emerald Rapids
     // #AC also wins over a missing page. Check the saved fault RIP.
