@@ -1,6 +1,160 @@
 #include "kvm-avx-encoder.h"
 
+// 0F C2 returns a vector with SSE or VEX and a k-register with EVEX.
+// 0F 2F writes only arithmetic flags. Exercise every width in long and
+// compatibility mode with the first input in register 1 throughout.
+static void add_fp_compare_tests(std::vector<TestCase> &tests) {
+  static constexpr const char *names[] = {"cmpps", "cmppd", "cmpss", "cmpsd", "comiss", "comisd"};
+  enum Encoding { Legacy, VEX, EVEX };
+  for (int op = 0; op < 6; ++op) {
+    bool comi = op >= 4, scalar = op >= 2, dbl = op & 1;
+    int pp = op % 4;
+    u8 opcode = comi ? 0x2F : 0xC2;
+    int elem = dbl ? 8 : 4;
+    u64 inf = dbl ? 0x7FF0000000000000ULL : 0x7F800000;
+    u64 sign = dbl ? 1ULL << 63 : 1ULL << 31;
+    u64 qnan = inf | (dbl ? 1ULL << 51 : 1ULL << 22);
+    u64 snan = inf | 1;
+    auto put = [&](ZmmVal &x, int i, u64 value) {
+      if (dbl) x.set<u64>(i, value);
+      else x.set<u32>(i, value);
+    };
+    for (bool compat : {false, true}) {
+      auto form = [&](Encoding enc, int ll, std::vector<u8> code) {
+        const char *kind = enc == Legacy ? "legacy" : enc == VEX ? "VEX" : "EVEX";
+        std::string name = std::format("{} {}.{} {} ", compat ? 32 : 64, kind, 128 << ll, names[op]);
+        int bytes = scalar ? elem : 16 << ll;
+        int lanes = bytes / elem;
+        bool masked = enc == EVEX && !comi;
+        TestCase base{name, "FP comparison forms", code};
+        base.compat_mode = compat;
+        // VEX scalar compares also copy the rest of XMM1. Put a
+        // signaling NaN there to catch unintended exception reporting.
+        if (enc == VEX && scalar && !comi)
+          for (int i = 1; i < 16 / elem; ++i) put(base.initial.xmm[1], i, snan + i);
+        // Cycle through less, greater, signed zeros and unordered.
+        u64 a[] = {sign | inf, inf, sign, qnan};
+        u64 b[] = {inf, 0, 0, 0};
+        TestCase reg = base;
+        for (int i = 0; i < lanes; ++i) {
+          put(base.initial.xmm[1], i, a[i % 4]);
+          put(reg.initial.xmm[2], i, b[i % 4]);
+        }
+        reg.initial.xmm[1] = base.initial.xmm[1];
+        if (!comi) reg.code.push_back(1);
+        auto check = [&](TestCase tc, std::string label, int fault = -1) {
+          tc.name += label;
+          tc.expect_fault = fault >= 0;
+          tc.expected_vector = fault;
+          tests.push_back(std::move(tc));
+        };
+        check(reg, "register");
+        if (!compat && !comi) {
+          // Table 3-8. Bit 4 flips signaling without changing the
+          // result. Force an unordered lane even for scalar compares.
+          TestCase tc = reg;
+          tc.category = "FP comparison predicates";
+          put(tc.initial.xmm[1], 0, qnan);
+          for (int pred = 0; pred < (enc == Legacy ? 8 : 32); ++pred) {
+            tc.code.back() = pred;
+            check(tc, std::format("QNaN pred={}", pred));
+          }
+        }
+        if (comi) {
+          for (int i : {1, 2, 3}) {
+            TestCase tc = reg;
+            put(tc.initial.xmm[1], 0, a[i]);
+            put(tc.initial.xmm[2], 0, b[i]);
+            check(tc, i == 1 ? "greater" : i == 2 ? "equal zeros" : "unordered");
+          }
+        }
+
+        TestCase trap = reg;
+        trap.initial.mxcsr = 0x1F05; // unmask invalid, with IE and ZE already sticky
+        put(trap.initial.xmm[1], 0, snan);
+        check(trap, "unmasked invalid", 19);
+        if (enc == EVEX && (scalar || ll == 2)) {
+          TestCase sae = trap;
+          sae.initial.mxcsr &= ~1; // SAE must leave IE clear
+          sae.code[3] = 0x18; // register SAE, LL=0 even for packed ZMM
+          check(sae, "SAE");
+        }
+        if (masked) {
+          // Destination k1 aliases the writemask. Disabled results
+          // must be zero, with no invalid exception for the low SNaN.
+          trap.code[3] |= 1;
+          trap.initial.kregs[1] = ~u64(1);
+          if (lanes > 3) check(trap, "k1{k1} active QNaN", 19);
+          // LT_OQ keeps every QNaN quiet. The disabled SNaN
+          // would still report invalid with this predicate.
+          trap.code.back() = 0x11;
+          check(trap, "k1{k1} inactive SNaN");
+        }
+        TestCase tiny = reg;
+        put(tiny.initial.xmm[1], 0, 1);
+        put(tiny.initial.xmm[2], 0, 0);
+        tiny.initial.mxcsr = 0x1E80; // unmask denormal
+        check(tiny, "subnormal", 19);
+        tiny.initial.mxcsr |= 0x40;
+        check(tiny, "DAZ");
+
+        // R/M = [RDI] or [EDI]. A broadcast reads one element even
+        // when only the last comparison is active.
+        base.code.back() = (base.code.back() & 0x38) | 7;
+        if (!comi) base.code.push_back(1);
+        base.enable_paging = true;
+        for (bool broadcast : {false, true}) {
+          if (broadcast && (!masked || scalar)) continue;
+          TestCase mem = base;
+          if (broadcast) {
+            mem.name += "broadcast ";
+            mem.code[3] |= 0x11;
+            mem.initial.kregs[1] = 1ULL << (lanes - 1);
+          }
+          int size = broadcast ? elem : bytes;
+          mem.initial.rdi = DATA_ADDR;
+          mem.init_data.resize(size);
+          memcpy(mem.init_data.data(), reg.initial.xmm[2].q, size);
+          check(mem, "memory");
+          mem.init_data.clear();
+          mem.initial.rdi = GUEST_MEM_SIZE - size;
+          check(mem, "page end");
+          ++mem.initial.rdi;
+          if (enc == Legacy && !scalar) {
+            check(mem, "misaligned", 13);
+          } else {
+            check(mem, "crosses page", 14);
+            if (masked) {
+              mem.code[3] |= 1;
+              mem.initial.kregs[1] = broadcast ? 1ULL << lanes : (1ULL << (lanes - 1)) - 1;
+              check(mem, "masked across page");
+            }
+          }
+        }
+      };
+
+      constexpr u8 prefixes[] = {0, 0x66, 0xF3, 0xF2};
+      std::vector<u8> legacy = {0x0F, opcode, 0xCA};
+      if (pp) legacy.insert(legacy.begin(), prefixes[pp]);
+      form(Legacy, 0, legacy);
+      if (host_has(feature::AVX)) {
+        Vex v{.pp = pp, .W = !dbl, .reg = comi, .vvvv = !comi, .rm = 2, .opcode = opcode};
+        form(VEX, 0, v.encode_rr());
+        if (!scalar) {
+          v.L = true;
+          form(VEX, 1, v.encode_rr());
+        }
+      }
+      for (int ll = 0; ll <= (scalar ? 0 : 2); ++ll) {
+        Evex e{.pp = pp, .W = dbl, .LL = ll, .reg = 1, .vvvv = !comi, .rm = 2, .opcode = opcode};
+        form(EVEX, ll, e.encode_rr());
+      }
+    }
+  }
+}
+
 void add_avx_cmp_tests(std::vector<TestCase> &tests) {
+  add_fp_compare_tests(tests);
   std::string cat = "AVX cmp";
 
   // The same mask that filters the result in k0 controls the memory
