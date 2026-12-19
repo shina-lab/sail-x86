@@ -2020,7 +2020,9 @@ function decode_execute() = {
             // SDM Vol. 2D p. 6-29: even rel16 uses the full EIP or
             // RIP. Check the fallback target before writing EAX.
             branch_near(relative_target(if cur_mode == LongMode then 64 else 32, imm));
-            v(RAX) = 0x0000000000000000
+            // RTM reports status in EAX (SDM Vol. 1 Table 17-1).
+            // Only 64-bit mode defines the upper half of RAX.
+            v(RAX) = 0x00000000
           }
         } else {
           if modrm[5..3] != 0b000 then raise_UD();

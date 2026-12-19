@@ -2179,6 +2179,51 @@ TEST(tsx_disabled_and_forced_abort) {
   m.model_fini();
 }
 
+TEST(xbegin_fallback_status) {
+  // SDM Vol. 1 Table 17-1 and Vol. 2D pp. 6-29–30. Both encodings
+  // update EAX after checking the full fallback IP. Only long mode
+  // specifies the high dword of RAX after this 32-bit write.
+  for (auto mode : {x86::zRealMode, x86::zProtectedMode, x86::zCompatibilityMode, x86::zLongMode}) {
+    x86::Model m;
+    init_model(m);
+    m.zcur_mode = mode;
+    m.zrtm_force_abort = true;
+    auto &cs = m.zSegCache.data[x86::SEG_CS];
+    cs.zseg_l = mode == x86::zLongMode;
+    cs.zseg_db = mode == x86::zProtectedMode || mode == x86::zCompatibilityMode;
+    cs.zseg_limit = 0xffff;
+    if (mode == x86::zRealMode || mode == x86::zProtectedMode) {
+      m.zCR0 = mode == x86::zRealMode ? 0x30 : 0x31;
+      m.zCR4 = m.zEFER = 0;
+    }
+    for (bool rel32 : {false, true}) for (bool over : {false, true}) {
+      const bool prefix = rel32 == (mode == x86::zRealMode);
+      const u8 code[] = {0x66, 0xc7, 0xf8, u8(over ? 0 : 0xf0), u8(over ? 0 : 0xff),
+                         u8(over ? 0 : 0xff), u8(over ? 0 : 0xff)};
+      const unsigned len = (rel32 ? 6 : 4) + prefix;
+      const u64 start = 0x10000 - len;
+      const u64 initial = 0x12345678abcdef00ULL;
+      m.zGPR.data[0] = initial;
+      m.zwrite_rflags(0xcd7);
+      auto rc = run_code(m, start, code + !prefix, len, 1);
+      if (over && mode != x86::zLongMode) {
+        ASSERT_EQ(rc, RUN_FAULTED);
+        ASSERT_EQ(m.zfault_vector, 13);
+        ASSERT_EQ(m.zfault_error_code, 0);
+        ASSERT_EQ(m.zRIP, start);
+        ASSERT_EQ(m.zGPR.data[0], initial);
+      } else {
+        ASSERT_EQ(rc, RUN_OK);
+        ASSERT_EQ(m.zRIP, over ? 0x10000 : 0xfff0);
+        ASSERT_EQ(u32(m.zGPR.data[0]), 0);
+        if (mode == x86::zLongMode) ASSERT_EQ(m.zGPR.data[0], 0);
+      }
+      ASSERT_EQ(m.zread_rflags(UNIT) & 0xcd5, 0xcd5);
+    }
+    m.model_fini();
+  }
+}
+
 TEST(serialize_feature_and_prefixes) {
   x86::Model model;
   init_model(model);
@@ -6530,6 +6575,7 @@ int main() {
   run_test_wbinvd();
   run_test_cache_line_features();
   run_test_tsx_disabled_and_forced_abort();
+  run_test_xbegin_fallback_status();
   run_test_serialize_feature_and_prefixes();
   run_test_clts();
 

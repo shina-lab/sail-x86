@@ -2246,6 +2246,16 @@ static void add_tsx_tests(std::vector<Test> &ts, bool model_only) {
       add("XBEGIN rel16", {0xc7,0xf8,2,0,0x0f,0x0b}, ok);
       add("XBEGIN rel32", {0x66,0xc7,0xf8,2,0,0,0,0x0f,0x0b}, ok);
       add("XBEGIN CS limit", {0x66,0xc7,0xf8,0,0,1,0}, profile.force_abort ? 13 : 6);
+      // With the last instruction byte at FFFFh, a negative rel16
+      // returns inside CS. A zero displacement must not wrap to IP 0.
+      for (bool back : {false, true}) {
+        auto &t = add(back ? "XBEGIN back from CS end" : "XBEGIN past CS end",
+                      {0xc7, 0xf8, u8(back ? 0xf0 : 0), u8(back ? 0xff : 0)},
+                      profile.force_abort && !back ? 13 : ok);
+        t.ip = 0xfffc;
+        t.patches.push_back({VM_CODE + 0xfff0, {0xcc}});
+        t.patches.push_back({VM_CODE, {0xcc}});
+      }
       add("XEND", {0x0f,1,0xd5}, profile.force_abort ? 13 : 6);
       add("XTEST", {0x0f,1,0xd6}, ok);
     }
