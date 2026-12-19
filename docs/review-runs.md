@@ -7,6 +7,29 @@ CTest run covers the cases registered on that host. An instruction
 that raises #UD because a feature is absent supplies no evidence for
 the enabled operation.
 
+## Remaining partial reviews
+
+The 45 partial entries cover 142 form keys. A key belongs to its
+group even when individual encodings have passed. Rows follow the
+first occurrence of each topic in the [review order](instruction-review.md).
+
+| Topic | Entries | Keys | Open question or missing evidence |
+| --- | ---: | ---: | --- |
+| [CALL](review-call.md), [INT, IRET and JMP](review-control.md) | 4 | 32 | Task switches, nested faults and RF saved on an invalid gate stack |
+| [CPUID](review-cpuid.md) and [MOV CR](review-l.md#mov-control-registers) | 2 | 5 | Profile differences, PCID translations and legacy PAE checks |
+| [INS and REP](review-io.md#open-kvm-difference) | 2 | 39 | Port reads and restart registers after a fault |
+| [PTWRITE](review-psub.md#ptwrite) | 1 | 2 | Trace packets with tracing enabled |
+| [RDMSR, RDPMC](review-rd.md) and [WRMSR](review-wrmsr.md) | 3 | 4 | Platform MSRs, PMU counters and physical address widths |
+| [RSM](review-system-s.md#rsm) | 1 | 1 | AMD save map, invalid state and I/O restart |
+| [TPAUSE, UMONITOR and UMWAIT](review-wait.md) | 3 | 7 | Effective deadline and monitor wakeup behavior |
+| [VERR and VERW](review-verr.md#second-pass) | 1 | 6 | AMD memory VERW with LOCK |
+| [VGATHER and VPGATHER](review-gather.md#second-pass-on-vex-mask-dwords) | 2 | 8 | Unused mask dwords on a Xeon fault |
+| [WRMSRLIST, WRMSRNS and WRPKRU](review-wrmsr.md) | 3 | 4 | Enabled writes, list restart and protection keys |
+| [WRSS and WRUSS](review-wrss.md) | 2 | 4 | Writes with shadow stacks enabled |
+| [RTM, HLE and load tracking](review-wrss.md#rtm-and-xtest) | 7 | 9 | Execution inside a transaction or with lock elision |
+| [VMX](review-vmx-extra.md) | 13 | 17 | Nested execution, optional state and complete entry and exit checks |
+| [TDX](review-extra-profiles.md#intel-extensions) | 1 | 4 | Seven KVM internal errors on Intel and no enabled SEAM transitions |
+
 ## Control transfers, MSRs and virtualization
 
 At `4b9eaf5b` and `039cbaf7` the totals remained 742 reviewed,

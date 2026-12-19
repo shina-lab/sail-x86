@@ -10,7 +10,9 @@ useful for shared behavior and earlier coverage. The pages below follow
 the contents where a printed footer is wrong.
 
 See the [integration results](review-runs.md) for the two CPU models,
-test commands, suite totals and independent property checks.
+test commands, suite totals and independent property checks. The
+[remaining partial reviews](review-runs.md#remaining-partial-reviews)
+list the open questions by topic.
 
 ## Finding the forms of an instruction
 
