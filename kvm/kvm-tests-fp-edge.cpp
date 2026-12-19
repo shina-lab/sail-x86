@@ -1948,29 +1948,33 @@ void add_fp_edge_tests(std::vector<TestCase> &tests) {
     }
   }
 
-  // Adding three quarters of an ulp with both signs distinguishes
-  // the four rounding modes. Give MXCSR a different RC, a sticky ZE
-  // and unmasked precision. Embedded rounding must also imply SAE.
+  // Adding three quarters of an ulp and dividing by ten both round
+  // away from zero in nearest mode. Using both signs distinguishes
+  // all four modes. Give MXCSR a different RC, a sticky ZE and
+  // unmasked precision. Embedded rounding must also imply SAE.
   static constexpr const char *add_names[] = {"vaddps", "vaddpd", "vaddss", "vaddsd"};
-  for (int pp = 0; pp < 4; pp++) {
+  static constexpr const char *div_names[] = {"vdivps", "vdivpd", "vdivss", "vdivsd"};
+  for (bool div : {false, true}) for (int pp = 0; pp < 4; pp++) {
     bool dbl = pp == 1 || pp == 3;
     for (int rc = 0; rc < 4; rc++) {
-      Evex e{.pp = pp, .W = dbl, .LL = rc, .b = true, .vvvv = 1, .rm = 2, .opcode = 0x58};
+      Evex e{.pp = pp, .W = dbl, .LL = rc, .b = true, .vvvv = 1, .rm = 2,
+             .opcode = u8(div ? 0x5E : 0x58)};
       for (int sign : {-1, 1}) {
         ArchState s;
         s.mxcsr = 0x0F84 | ((rc ^ 3) << 13);
         for (int i = 0; i < (dbl ? 8 : 16); i++) {
           if (dbl) {
             s.xmm[1].set<double>(i, sign);
-            s.xmm[2].set<double>(i, sign * 0x1.8p-53);
+            s.xmm[2].set<double>(i, div ? 10 : sign * 0x1.8p-53);
           } else {
             s.xmm[1].set<float>(i, sign);
-            s.xmm[2].set<float>(i, sign * 0x1.8p-24f);
+            s.xmm[2].set<float>(i, div ? 10 : sign * 0x1.8p-24f);
           }
         }
         for (bool compat : {false, true}) {
-          auto name = std::format("{} {} sign={} RC={} SAE", compat ? 32 : 64, add_names[pp], sign, rc);
-          TestCase tc{name, "SIMD add rounding", e.encode_rr(), s};
+          auto op = div ? div_names[pp] : add_names[pp];
+          auto name = std::format("{} {} sign={} RC={} SAE", compat ? 32 : 64, op, sign, rc);
+          TestCase tc{name, div ? "SIMD div rounding" : "SIMD add rounding", e.encode_rr(), s};
           tc.compat_mode = compat;
           tests.push_back(std::move(tc));
         }
@@ -2054,6 +2058,11 @@ void add_fp_edge_tests(std::vector<TestCase> &tests) {
     check("divss tiny and inexact", {0xF3, 0x0F, 0x5E, 0xC1}, s, 16);
     s.xmm[0].lo = 0x00C00000;
     check("divss exact tiny quotient", {0xF3, 0x0F, 0x5E, 0xC1}, s, 16);
+    s.xmm[1].lo = 0x4008000000000000;  // 3
+    s.xmm[0].lo = 0x0010000000000000;
+    check("divsd tiny and inexact", {0xF2, 0x0F, 0x5E, 0xC1}, s, 16);
+    s.xmm[0].lo = 0x0018000000000000;
+    check("divsd exact tiny quotient", {0xF2, 0x0F, 0x5E, 0xC1}, s, 16);
     s.xmm[0].lo = 0x00800000;
     s.xmm[1].lo = 0x807FFFFF;
     check("addss tiny after cancellation", {0xF3, 0x0F, 0x58, 0xC1}, s, 16);
@@ -2151,6 +2160,29 @@ void add_fp_edge_tests(std::vector<TestCase> &tests) {
         check(std::format("{} broadcast SNaN", add_names[pp]), e.encode_rm_bcast(),
               with_vector_inputs(x, 0x2), 1);
       }
+    }
+
+    // Keep the nonzero mask bits above lane zero for scalar forms.
+    // A disabled lane needs to suppress both the divide and its flags.
+    for (int pp = 0; pp < 4; pp++) {
+      bool dbl = pp == 1 || pp == 3;
+      bool scalar = pp >= 2;
+      Evex e{.pp = pp, .W = dbl, .LL = scalar ? 0 : 2, .aaa = 1, .z = true,
+             .vvvv = 1, .rm = 2, .opcode = 0x5E};
+      ArchState x;
+      for (int i = 0; i < (scalar ? 16 : 64) / (dbl ? 8 : 4); i++) {
+        if (dbl) {
+          x.xmm[1].set<double>(i, 1 + i);
+          x.xmm[2].set<double>(i, i == 0 ? 0 : 2);
+        } else {
+          x.xmm[1].set<float>(i, 1 + i);
+          x.xmm[2].set<float>(i, i == 0 ? 0 : 2);
+        }
+      }
+      x.kregs[1] = ~u64(0);
+      check(std::format("{} active 1/0", div_names[pp]), e.encode_rr(), x, 4);
+      x.kregs[1] &= ~u64(1);
+      check(std::format("{} inactive 1/0", div_names[pp]), e.encode_rr(), x, 4, true);
     }
 
     // If the first lane traps before computation, the last lane's

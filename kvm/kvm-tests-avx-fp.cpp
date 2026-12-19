@@ -281,20 +281,22 @@ void add_avx_fp_tests(std::vector<TestCase> &tests) {
   // Check the same forms in 64-bit and compatibility mode. Keep the
   // inputs distinct so a reversed ADDSUB subtraction, a broadcast in
   // place of a vector load or a wrong scalar passthrough is visible.
-  struct Add {
+  struct Binary {
     const char *name;
     int pp;
     u8 opcode;
     int element_bytes;
     bool scalar;
   };
-  static constexpr Add adds[] = {
+  static constexpr Binary ops[] = {
     {"addpd", 1, 0x58, 8, false}, {"addps", 0, 0x58, 4, false},
     {"addsd", 3, 0x58, 8, true},  {"addss", 2, 0x58, 4, true},
     {"addsubpd", 1, 0xD0, 8, false}, {"addsubps", 3, 0xD0, 4, false},
+    {"divpd", 1, 0x5E, 8, false}, {"divps", 0, 0x5E, 4, false},
+    {"divsd", 3, 0x5E, 8, true},  {"divss", 2, 0x5E, 4, true},
   };
-  cat = "SIMD add forms";
-  for (const Add &op : adds) {
+  for (const Binary &op : ops) {
+    cat = op.opcode == 0x5E ? "SIMD div forms" : "SIMD add forms";
     ArchState pool = op.element_bytes == 8 ? make_pd_state() : make_ps_state();
     for (bool compat : {false, true}) {
       auto form = [&](std::string encoding, std::vector<u8> code, int width,
@@ -371,7 +373,7 @@ void add_avx_fp_tests(std::vector<TestCase> &tests) {
           form("VEX.256", v.encode_rr(), 32);
         }
       }
-      if (op.opcode == 0x58) {
+      if (op.opcode != 0xD0) {
         Evex e{.pp = op.pp, .W = op.element_bytes == 8, .vvvv = 1, .rm = 2, .opcode = op.opcode};
         for (int ll = 0; ll <= (op.scalar ? 0 : 2); ll++) {
           e.LL = ll;
