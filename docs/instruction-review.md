@@ -321,15 +321,15 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-22 | `MINSD` | Reviewed | [MASKMOV, MIN and MAX](review-minmax.md) |
 | 4-24 | `MINSS` | Reviewed | [MASKMOV, MIN and MAX](review-minmax.md) |
 | 4-26 | `MONITOR` | Out of scope | [Disabled feature and KVM differences](review-load.md#monitor) |
-| 4-28 | `MOV (data transfer)` | Pending |  |
+| 4-28 | `MOV (data transfer)` | Reviewed | [MOV and MOVBE](review-mov.md#data-transfers) |
 | 4-32 | `MOV (control registers)` | Partial | [MOV control registers](review-l.md#mov-control-registers) |
-| 4-35 | `MOV (debug registers)` | Pending |  |
+| 4-35 | `MOV (debug registers)` | Reviewed | [Debug registers](review-mov.md#debug-registers) |
 | 4-37 | `MOVAPD` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
 | 4-41 | `MOVAPS` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
-| 4-45 | `MOVBE` | Pending |  |
+| 4-45 | `MOVBE` | Reviewed | [MOV and MOVBE](review-mov.md#data-transfers) |
 | 4-47 | `MOVDDUP` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
-| 4-50 | `MOVDIR64B` | Pending |  |
-| 4-52 | `MOVDIRI` | Pending |  |
+| 4-50 | `MOVDIR64B` | Reviewed | [Direct stores](review-mov.md#direct-stores) |
+| 4-52 | `MOVDIRI` | Reviewed | [Direct stores](review-mov.md#direct-stores) |
 | 4-54 | `MOVD/MOVQ` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
 | 4-58 | `MOVDQ2Q` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
 | 4-59 | `MOVDQA,VMOVDQA32/64` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
@@ -399,18 +399,18 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-264 | `PCMPGTQ` | Reviewed | [Packed comparisons](review-pcmp.md#packed-comparisons) |
 | 4-267 | `PCMPISTRI` | Reviewed | [String comparisons](review-pcmp.md#string-comparisons) |
 | 4-269 | `PCMPISTRM` | Reviewed | [String comparisons](review-pcmp.md#string-comparisons) |
-| 4-271 | `PCONFIG` | Pending |  |
-| 4-282 | `PDEP` | Pending |  |
-| 4-284 | `PEXT` | Pending |  |
-| 4-286 | `PEXTRB/PEXTRD/PEXTRQ` | Pending |  |
-| 4-289 | `PEXTRW` | Pending |  |
+| 4-271 | `PCONFIG` | Out of scope | [Disabled PCONFIG](review-extract.md) |
+| 4-282 | `PDEP` | Reviewed | [Bit and element extraction and insertion](review-extract.md) |
+| 4-284 | `PEXT` | Reviewed | [Bit and element extraction and insertion](review-extract.md) |
+| 4-286 | `PEXTRB/PEXTRD/PEXTRQ` | Reviewed | [Bit and element extraction and insertion](review-extract.md) |
+| 4-289 | `PEXTRW` | Reviewed | [Bit and element extraction and insertion](review-extract.md) |
 | 4-292 | `PHADDSW` | Reviewed | [Integer reductions and multiply-add](review-phadd.md) |
 | 4-294 | `PHADDW/PHADDD` | Reviewed | [Integer reductions and multiply-add](review-phadd.md) |
 | 4-298 | `PHMINPOSUW` | Reviewed | [Integer reductions and multiply-add](review-phadd.md) |
 | 4-300 | `PHSUBSW` | Reviewed | [Integer reductions and multiply-add](review-phadd.md) |
 | 4-302 | `PHSUBW/PHSUBD` | Reviewed | [Integer reductions and multiply-add](review-phadd.md) |
-| 4-305 | `PINSRB/PINSRD/PINSRQ` | Pending |  |
-| 4-308 | `PINSRW` | Pending |  |
+| 4-305 | `PINSRB/PINSRD/PINSRQ` | Reviewed | [Bit and element extraction and insertion](review-extract.md) |
+| 4-308 | `PINSRW` | Reviewed | [Bit and element extraction and insertion](review-extract.md) |
 | 4-310 | `PMADDUBSW` | Reviewed | [Integer reductions and multiply-add](review-phadd.md) |
 | 4-313 | `PMADDWD` | Reviewed | [Integer reductions and multiply-add](review-phadd.md) |
 | 4-316 | `PMAXSB/PMAXSW/PMAXSD/PMAXSQ` | Reviewed | [Packed min and max](review-pmin.md#packed-min-and-max) |
@@ -430,10 +430,10 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-387 | `PMULLD/PMULLQ` | Reviewed | [Packed integer multiplies](review-pmul.md) |
 | 4-391 | `PMULLW` | Reviewed | [Packed integer multiplies](review-pmul.md) |
 | 4-395 | `PMULUDQ` | Reviewed | [Packed integer multiplies](review-pmul.md) |
-| 4-398 | `POP` | Pending |  |
-| 4-403 | `POPA/POPAD` | Pending |  |
-| 4-405 | `POPCNT` | Pending |  |
-| 4-407 | `POPF/POPFD/POPFQ` | Pending |  |
+| 4-398 | `POP` | Reviewed | [POP](review-pop.md#stack-and-destination) |
+| 4-403 | `POPA/POPAD` | Reviewed | [POPA and POPCNT](review-pop.md#popa-and-popcnt) |
+| 4-405 | `POPCNT` | Reviewed | [POPA and POPCNT](review-pop.md#popa-and-popcnt) |
+| 4-407 | `POPF/POPFD/POPFQ` | Reviewed | [POPF](review-pop.md#popf) |
 | 4-411 | `POR` | Reviewed | [Packed OR, prefetch and shuffles](review-shuffle.md) |
 | 4-414 | `PREFETCHh` | Reviewed | [Packed OR, prefetch and shuffles](review-shuffle.md) |
 | 4-416 | `PREFETCHW` | Reviewed | [Packed OR, prefetch and shuffles](review-shuffle.md) |
@@ -457,13 +457,13 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-500 | `PTWRITE` | Partial | [PTWRITE with tracing disabled](review-psub.md#ptwrite) |
 | 4-502 | `PUNPCKHBW/PUNPCKHWD/PUNPCKHDQ/PUNPCKHQDQ` | Reviewed | [High interleaves](review-unpack.md#interleave-and-memory-width) |
 | 4-512 | `PUNPCKLBW/PUNPCKLWD/PUNPCKLDQ/PUNPCKLQDQ` | Partial | [Low interleaves and MMX read width](review-unpack.md#interleave-and-memory-width) |
-| 4-522 | `PUSH` | Pending |  |
-| 4-526 | `PUSHA/PUSHAD` | Pending |  |
-| 4-528 | `PUSHF/PUSHFD/PUSHFQ` | Pending |  |
+| 4-522 | `PUSH` | Reviewed | [Stack slots and faults](review-push.md#push) |
+| 4-526 | `PUSHA/PUSHAD` | Reviewed | [PUSHA and PUSHAD](review-push.md#pusha-and-pushad) |
+| 4-528 | `PUSHF/PUSHFD/PUSHFQ` | Reviewed | [Flags on the stack](review-push.md#pushf-pushfd-and-pushfq) |
 | 4-530 | `PXOR` | Reviewed | [PXOR](review-unpack.md#exclusive-or) |
 | 4-533 | `RCL/RCR/ROL/ROR` | Reviewed | [Rotate checks across modes](review-rotate.md) · [Flag proofs](rotate-verification.md) · [SDM-05](intel-sdm-issues.md#sdm-05) |
-| 4-538 | `RCPPS` | Pending |  |
-| 4-540 | `RCPSS` | Pending |  |
+| 4-538 | `RCPPS` | Reviewed | [Reciprocal approximations](review-rcp.md#reciprocal-approximations) |
+| 4-540 | `RCPSS` | Reviewed | [Reciprocal approximations](review-rcp.md#reciprocal-approximations) |
 | 4-542 | `RDFSBASE/RDGSBASE` | Pending |  |
 | 4-544 | `RDMSR` | Pending |  |
 | 4-546 | `RDMSRLIST` | Pending | [SDM-11](intel-sdm-issues.md#sdm-11) covers the footer only |
@@ -480,39 +480,39 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-567 | `REPNE/REPNZ` | Reviewed | [REPE and REPNE](review-rep.md#repe-and-repne) · [SDM-04](intel-sdm-issues.md#sdm-04) |
 | 4-569 | `RET` | Pending |  |
 | 4-582 | `RORX` | Reviewed | [RORX](review-rotate.md) |
-| 4-583 | `ROUNDPD` | Pending |  |
-| 4-586 | `ROUNDPS` | Pending |  |
-| 4-588 | `ROUNDSD` | Pending |  |
-| 4-590 | `ROUNDSS` | Pending |  |
-| 4-592 | `RSM` | Pending |  |
-| 4-594 | `RSQRTPS` | Pending |  |
-| 4-596 | `RSQRTSS` | Pending |  |
-| 4-598 | `RSTORSSP` | Pending |  |
-| 4-601 | `SAHF` | Pending |  |
-| 4-603 | `SAL/SAR/SHL/SHR` | Partial | [Shift checks](shift-verification.md) · [SDM-08](intel-sdm-issues.md#sdm-08) |
-| 4-608 | `SALC` | Pending | [SDM-11](intel-sdm-issues.md#sdm-11) covers the footer only |
-| 4-609 | `SARX/SHLX/SHRX` | Pending |  |
-| 4-611 | `SAVEPREVSSP` | Pending |  |
-| 4-613 | `SBB` | Pending |  |
+| 4-583 | `ROUNDPD` | Reviewed | [Rounding and exceptions](review-rcp.md#rounding-and-exceptions) |
+| 4-586 | `ROUNDPS` | Reviewed | [Rounding and exceptions](review-rcp.md#rounding-and-exceptions) |
+| 4-588 | `ROUNDSD` | Reviewed | [Rounding and exceptions](review-rcp.md#rounding-and-exceptions) |
+| 4-590 | `ROUNDSS` | Reviewed | [Rounding and exceptions](review-rcp.md#rounding-and-exceptions) |
+| 4-592 | `RSM` | Partial | [RSM and save map limits](review-system-s.md#rsm) |
+| 4-594 | `RSQRTPS` | Reviewed | [Reciprocal approximations](review-rcp.md#reciprocal-approximations) |
+| 4-596 | `RSQRTSS` | Reviewed | [Reciprocal approximations](review-rcp.md#reciprocal-approximations) |
+| 4-598 | `RSTORSSP` | Out of scope | [CET disabled](review-system-s.md#rstorssp-saveprevssp-and-setssbsy) |
+| 4-601 | `SAHF` | Reviewed | [SAHF](review-sbb.md#sahf) |
+| 4-603 | `SAL/SAR/SHL/SHR` | Reviewed | [Scalar shifts across modes](review-shift.md) · [Shift checks](shift-verification.md) · [SDM-08](intel-sdm-issues.md#sdm-08) |
+| 4-608 | `SALC` | Reviewed | [SALC](review-sbb.md#salc) · [SDM-11](intel-sdm-issues.md#sdm-11) covers the footer only |
+| 4-609 | `SARX/SHLX/SHRX` | Reviewed | [Scalar shifts across modes](review-shift.md) · [Shift checks](shift-verification.md) |
+| 4-611 | `SAVEPREVSSP` | Out of scope | [CET disabled](review-system-s.md#rstorssp-saveprevssp-and-setssbsy) |
+| 4-613 | `SBB` | Reviewed | [SBB](review-sbb.md#sbb) |
 | 4-616 | `SCAS/SCASB/SCASW/SCASD` | Reviewed | [SCAS and STOS](review-rep.md#scas-and-stos) |
-| 4-620 | `SENDUIPI` | Pending |  |
-| 4-622 | `SERIALIZE` | Pending |  |
-| 4-623 | `SETcc` | Pending |  |
-| 4-626 | `SETSSBSY` | Pending |  |
-| 4-628 | `SFENCE` | Pending |  |
-| 4-629 | `SGDT` | Pending |  |
-| 4-631 | `SHA1MSG1` | Pending |  |
-| 4-632 | `SHA1MSG2` | Pending |  |
-| 4-633 | `SHA1NEXTE` | Pending |  |
-| 4-634 | `SHA1RNDS4` | Pending |  |
-| 4-636 | `SHA256MSG1` | Pending |  |
-| 4-637 | `SHA256MSG2` | Pending |  |
-| 4-638 | `SHA256RNDS2` | Pending |  |
-| 4-640 | `SHLD` | Partial | [Shift checks](shift-verification.md) |
-| 4-643 | `SHRD` | Partial | [Shift checks](shift-verification.md) |
+| 4-620 | `SENDUIPI` | Out of scope | [User interrupts disabled](review-system-s.md#senduipi) |
+| 4-622 | `SERIALIZE` | Reviewed | [SERIALIZE and SFENCE](review-system-s.md#serialize-and-sfence) |
+| 4-623 | `SETcc` | Reviewed | [SETcc](review-sbb.md#setcc) |
+| 4-626 | `SETSSBSY` | Out of scope | [CET disabled](review-system-s.md#rstorssp-saveprevssp-and-setssbsy) |
+| 4-628 | `SFENCE` | Reviewed | [SERIALIZE and SFENCE](review-system-s.md#serialize-and-sfence) |
+| 4-629 | `SGDT` | Reviewed | [SGDT and SIDT](review-system-s.md#sgdt-and-sidt) |
+| 4-631 | `SHA1MSG1` | Reviewed | [SHA instruction semantics and alignment](review-sha.md) |
+| 4-632 | `SHA1MSG2` | Reviewed | [SHA instruction semantics and alignment](review-sha.md) |
+| 4-633 | `SHA1NEXTE` | Reviewed | [SHA instruction semantics and alignment](review-sha.md) |
+| 4-634 | `SHA1RNDS4` | Reviewed | [SHA instruction semantics and alignment](review-sha.md) |
+| 4-636 | `SHA256MSG1` | Reviewed | [SHA instruction semantics and alignment](review-sha.md) |
+| 4-637 | `SHA256MSG2` | Reviewed | [SHA instruction semantics and alignment](review-sha.md) |
+| 4-638 | `SHA256RNDS2` | Reviewed | [SHA instruction semantics and alignment](review-sha.md) |
+| 4-640 | `SHLD` | Reviewed | [Scalar shifts across modes](review-shift.md) · [Shift checks](shift-verification.md) |
+| 4-643 | `SHRD` | Reviewed | [Scalar shifts across modes](review-shift.md) · [Shift checks](shift-verification.md) |
 | 4-646 | `SHUFPD` | Pending |  |
 | 4-651 | `SHUFPS` | Pending |  |
-| 4-655 | `SIDT` | Pending |  |
+| 4-655 | `SIDT` | Reviewed | [SGDT and SIDT](review-system-s.md#sgdt-and-sidt) |
 | 4-657 | `SLDT` | Pending |  |
 | 4-659 | `SMSW` | Pending |  |
 | 4-661 | `SQRTPD` | Pending |  |
@@ -949,7 +949,7 @@ Keep unimplemented families visible until their scope is recorded.
 | x87 | `FSTPNCE` | Pending | D9 D8+i has its own [execution path](../model/insn_x87.sail) |
 | x87 | `x87 aliases` | Pending | Seven register encodings of FCOM, FCOMP, FXCH and FSTP in [dispatch_x87](../model/insn_x87.sail) |
 | Legacy | `Group 1` | Pending | [82 /0–7](../model/insn_dispatch.sail) outside 64-bit mode |
-| Legacy | `Group 2` | Pending | [C0/C1/D0–D3 /6](../model/insn_groups.sail) shifts left. SAL and SHL in 4-603 both use /4 |
+| Legacy | `Group 2` | Reviewed | [C0/C1/D0–D3 /6](review-shift.md#legacy-encodings) |
 | Legacy | `Group 3` | Pending | [F6/F7 /1](../model/insn_groups.sail) also selects TEST |
 | Legacy | `Reserved NOPs` | Pending | Check [0F 0D and 0F 18–1F](../model/insn_baseline.sail) against assigned hints |
 | Legacy | `Fence aliases` | Reviewed | [LFENCE, MFENCE and SFENCE](review-load.md#lfence-mfence-and-fence-aliases) |
