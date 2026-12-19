@@ -445,6 +445,20 @@ function next_mem_field(m, asz, bytes) = {
   {m with addr = zero_extend(next[asz - 1 .. 0])}
 }
 
+// The width of the offset in the far pointer of far CALL, JMP and LxS at
+// operand size os.  With REX.W the manuals give the encoding different
+// meanings, so the model follows the vendor register (regs.sail): "REX.W
+// FF /3 CALL m16:64" and "REX.W FF /5 JMP m16:64" (SDM Vol.2A CALL, JMP),
+// where "If the operand-size is 32 or 64 bits, the operand is a 32-bit
+// offset followed by a 16-bit selector" (APM Vol.3 CALL (Far) p.139; JMP
+// (Far) p.210, "a 16-bit selector followed by a 32-bit offset").  The
+// operand size still sets the width of the pushes. For LFS/LGS/LSS
+// the APM (Vol.3 p.216) omits m16:64. With REX.W Zen 4 loads m16:32
+// into a 32-bit GPR and the specified segment. Emerald Rapids uses
+// m16:64 as in SDM Vol.2A p.3-540.
+val far_pointer_offset_size : {16, 32, 64} -> {16, 32, 64}
+function far_pointer_offset_size(os) = if os == 64 & vendor == Vendor_AMD then 32 else os
+
 // Read a far pointer (selector:offset) from memory.
 // Memory layout: [offset (os bits)][selector (16 bits)].
 // Returns (zero-extended offset, selector).

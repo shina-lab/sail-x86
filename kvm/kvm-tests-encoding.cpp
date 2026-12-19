@@ -499,12 +499,12 @@ void add_encoding_tests(std::vector<TestCase> &tests) {
   }
 
   // =====================================================================
-  // The two encodings whose meaning the manuals give differently, where
+  // The encodings whose meaning the manuals give differently, where
   // the model follows the host's vendor (vendor, model/regs.sail): 66h on
   // a near branch in 64-bit mode, ignored in the SDM, a 16-bit operand
   // size in the APM (opsize_forced64 and opsize_rel, model/operands.sail),
-  // and far CALL and JMP with REX.W, an m16:64 pointer in the SDM and an
-  // m16:32 one in the APM (far_pointer_offset_size, model/insn_groups.sail).
+  // and far CALL, JMP, LSS, LFS and LGS with REX.W, an m16:64 pointer on
+  // Intel and m16:32 on AMD (far_pointer_offset_size, model/mem.sail).
   // Each case runs to an outcome that tells them apart: the one manual's
   // target is at CODE_ADDR, the other's below it, where the guest maps
   // nothing, or above, in an unmapped page.  The run's outcome is the
@@ -549,6 +549,14 @@ void add_encoding_tests(std::vector<TestCase> &tests) {
         {.rdi = DATA_ADDR}, high_ptr);
     add("call far [rdi] with non-canonical m16:64 offset", {0x48, 0xFF, 0x1F, 0xF4},
         {.rdi = DATA_ADDR}, high_ptr);
+
+    // 38h at +4 is a read-only data selector. 10h at +8 permits
+    // writes. LSS raises #GP(38h) only on AMD. Read FS or GS back
+    // to check both the selector and the offset after a transfer.
+    const std::vector<u8> ptr = {0x78, 0x56, 0x34, 0x12, 0x38, 0, 0x78, 0x12, 0x10, 0};
+    add("lss with REX.W", {0x48, 0x0f, 0xb2, 0x07, 0x8c, 0xd3}, {.rdi = DATA_ADDR}, ptr);
+    add("lfs with REX.W", {0x48, 0x0f, 0xb4, 0x07, 0x8c, 0xe3}, {.rdi = DATA_ADDR}, ptr);
+    add("lgs with REX.W", {0x48, 0x0f, 0xb5, 0x07, 0x8c, 0xeb}, {.rdi = DATA_ADDR}, ptr);
   }
 
   // =====================================================================

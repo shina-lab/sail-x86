@@ -189,17 +189,6 @@ function dispatch_group3(reg_field, dest, os) = {
 // Group 5 (FF): INC/DEC/CALL/JMP/PUSH
 // =========================================================================
 
-// The width of the offset in the far pointer of FF /3 and FF /5 at
-// operand size os.  With REX.W the manuals give the encoding different
-// meanings, so the model follows the vendor register (regs.sail): "REX.W
-// FF /3 CALL m16:64" and "REX.W FF /5 JMP m16:64" (SDM Vol.2A CALL, JMP),
-// where "If the operand-size is 32 or 64 bits, the operand is a 32-bit
-// offset followed by a 16-bit selector" (APM Vol.3 CALL (Far) p.139; JMP
-// (Far) p.210, "a 16-bit selector followed by a 32-bit offset").  The
-// operand size still sets the width of the pushes.
-val far_pointer_offset_size : {16, 32, 64} -> {16, 32, 64}
-function far_pointer_offset_size(os) = if os == 64 & vendor == Vendor_AMD then 32 else os
-
 val dispatch_group5 : (range(0, 7), RM, Prefixes) -> unit
 function dispatch_group5(reg_field, dest, pfx) = {
   match reg_field {

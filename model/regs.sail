@@ -127,9 +127,9 @@ let R15 : gpr_idx = 15
 // one encoding different meanings that no undefined value can express:
 // 66h on the near branches in 64-bit mode, which changes the instruction's
 // length, its stack width and the truncation of RIP (opsize_forced64 and
-// opsize_rel, operands.sail), and far CALL and JMP with REX.W, which read
-// an m16:64 or an m16:32 pointer (far_pointer_offset_size,
-// insn_groups.sail). It also selects the observed priority of address
+// opsize_rel, operands.sail), and far CALL, JMP, LFS, LGS and LSS with
+// REX.W, which read an m16:64 or an m16:32 pointer (far_pointer_offset_size,
+// mem.sail). It also selects the observed priority of address
 // faults across masked SIMD elements (insn_simd.sail) and the stack
 // write left by a near CALL to an invalid target (operands.sail).
 // It does not change the CPUID vendor string.  The KVM
