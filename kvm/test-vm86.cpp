@@ -985,7 +985,10 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       bool binary = !(map == 3 || op == 0xdb);
       for (bool mem : {false, true}) {
         auto emit = [&](const std::string &tag, Bytes code, bool legacy = false) {
-          code.insert(code.end(), {op, u8(mem ? 5 : 0xc2)});
+          // VCOMISD/SS read XMM1 via ModR/M.reg and reserve vvvv.
+          u8 reg = op == 0x2f && !legacy ? 1 : 0;
+          code.insert(code.end(), {op, u8((reg << 3) | (mem ? 5 : 0xc2))});
+          if (op == 0xc2) code.push_back(legacy ? 1 : 0x11); // LT_OS or LT_OQ
           if (map == 3) code.push_back(0x1b); // AESKEYGENASSIST imm8
           add(tag + name + (mem ? " [di]" : " reg"), code, legacy, binary, mem);
           if (scalar && legacy) ts.back().xmm0_bytes = w ? 8 : 4;
@@ -996,7 +999,7 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         code.push_back(0x0f);
         if (map > 1) code.push_back(map == 2 ? 0x38 : 0x3a);
         emit("legacy ", code, true);
-        u8 p = (binary ? 0x70 : 0x78) | pp;
+        u8 p = (binary && op != 0x2f ? 0x70 : 0x78) | pp;
         if (avx) {
           emit("VEX.128 ", {0xc4, u8(0xe0 | map), p});
           if (!scalar && binary && (map == 1 || vaes))
@@ -1020,6 +1023,12 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     forms("addps", 1, 0, 0x58, false);
     forms("addsd", 1, 3, 0x58, true, true);
     forms("addss", 1, 2, 0x58, false, true);
+    forms("cmppd", 1, 1, 0xc2, true);
+    forms("cmpps", 1, 0, 0xc2, false);
+    forms("cmpsd", 1, 3, 0xc2, true, true);
+    forms("cmpss", 1, 2, 0xc2, false, true);
+    forms("comisd", 1, 1, 0x2f, true, true);
+    forms("comiss", 1, 0, 0x2f, false, true);
     if (ecx1 & bit_SSE3) {
       forms("addsubpd", 1, 1, 0xd0, false);
       forms("addsubps", 1, 3, 0xd0, false);
