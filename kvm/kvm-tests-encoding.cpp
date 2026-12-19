@@ -1192,5 +1192,98 @@ void add_encoding_tests(std::vector<TestCase> &tests) {
     add("lock test", {0xF0, 0xF6, 0x07, 1}, {.rdi = GUEST_MEM_SIZE}, 6);
     add("lock call", {0xF0, 0xFF, 0x17}, {.rdi = GUEST_MEM_SIZE}, 6);
     add("lock nop", {0xF0, 0x90}, {}, 6);
+
+    // LODS leaves flags unchanged. The last completed load and
+    // updates to the count and index must survive a later #PF.
+    cat = "LODS index";
+    std::vector<u8> data(64);
+    for (int i = 0; i < 64; i++) data[i] = 0x80 + i;
+    for (int n : {1, 2, 4, 8}) {
+      if (compat && n == 8) continue;
+      for (bool addr : {false, true}) for (bool df : {false, true}) {
+        auto encode = [&](bool rep) {
+          std::vector<u8> code;
+          if (rep) code.push_back(0xF3);
+          if (addr) code.push_back(0x67);
+          if (n == 2) code.push_back(0x66);
+          if (n == 8) code.push_back(0x48);
+          code.push_back(n == 1 ? 0xAC : 0xAD);
+          return code;
+        };
+        auto name = std::format("lods{} 67={} DF={}", 8 * n, addr, df);
+        u64 hi = !addr ? 0 : compat ? 0xCDEF0000 : 0x1234567800000000;
+        ArchState s = {.rcx = hi | 3, .rsi = hi | (DATA_ADDR + 24),
+                       .rflags = initial_flags() | (df ? FL_DF : 0)};
+        if (compat && addr) {
+          // The flat guest has no mappings below 10000h.
+          add(name + " #PF", encode(false), s, 14);
+        } else {
+          add(name, encode(false), s).init_data = data;
+          add(name + " rep", encode(true), s).init_data = data;
+          s.rsi = hi | (df ? CODE_ADDR : GUEST_MEM_SIZE - n);
+          add(name + " rep #PF second", encode(true), s, 14);
+        }
+        s.rcx = hi;
+        s.rsi = hi | GUEST_MEM_SIZE;
+        add(name + " rep zero", encode(true), s);
+      }
+    }
+    add("lock lodsb", {0xF0, 0xAC}, {.rsi = GUEST_MEM_SIZE}, 6);
+    if (!compat) {
+      add("lodsw #GP", {0x66, 0xAD}, {.rsi = bad}, 13);
+      if (host_has(feature::FSGSBASE))
+        add("wrfsbase rbx; fs lodsd", {0xF3,0x48,0x0F,0xAE,0xD3, 0x64,0xAD},
+            {.rbx = DATA_ADDR, .rsi = 4}).init_data = data;
+    }
+
+    // E0–E2. A taken branch skips MOV AL,55h. The first code page
+    // starts at 10000h, so a 16-bit target faults on the next fetch.
+    cat = "LOOP sizes";
+    for (u8 op : {0xE0, 0xE1, 0xE2}) {
+      for (bool addr : {false, true}) for (bool word : {false, true})
+      for (bool rex : {false, true}) {
+        if (compat && rex) continue;
+        std::vector<u8> code;
+        if (addr) code.push_back(0x67);
+        if (word) code.push_back(0x66);
+        if (rex) code.push_back(0x48);
+        code.insert(code.end(), {op, 2, 0xB0, 0x55});
+        u64 mask = compat ? (addr ? 0xFFFF : 0xFFFFFFFF) : (addr ? 0xFFFFFFFF : ~0ULL);
+        for (u64 count : {0ULL, 1ULL, 2ULL, 0x10001ULL, 0x100000001ULL}) {
+          ArchState s = {.rcx = count};
+          bool zf = s.rflags & FL_ZF;
+          bool take = (count & mask) != 1 && (op == 0xE2 || zf == (op == 0xE1));
+          bool wrap = word && (compat || (amd_host() && !rex));
+          add(std::format("loop {:02x} 67={} 66={} W={} count={:#x}", op, addr, word, rex, count),
+              code, s, take && wrap ? 14 : -1);
+        }
+      }
+      add(std::format("loop {:02x} backward", op), {op, 0xFE}, {.rcx = 2});
+      add(std::format("lock loop {:02x}", op), {0xF0, op, 0}, {.rcx = 2}, 6);
+    }
+
+    cat = "LZCNT inputs";
+    if (host_has(feature::LZCNT)) for (int os : {16, 32, 64}) {
+      if (compat && os == 64) continue;
+      auto encode = [&](u8 rm) {
+        std::vector<u8> code = {0xF3};
+        if (os == 16) code.push_back(0x66);
+        if (os == 64) code.push_back(0x48);
+        code.insert(code.end(), {0x0F, 0xBD, rm});
+        return code;
+      };
+      for (int bit = -1; bit < os; bit++) {
+        u64 src = bit < 0 ? 0 : 1ULL << bit;
+        auto name = std::format("lzcnt{} bit={}", os, bit);
+        add(name + " reg", encode(0xC1), {.rcx = src}, -1, FL_CF_ZF);
+        auto &m = add(name + " memory", encode(7), {.rdi = DATA_ADDR + 1}, -1, FL_CF_ZF);
+        m.init_data.resize(9);
+        memcpy(m.init_data.data() + 1, &src, sizeof(src));
+      }
+      add(std::format("lzcnt{} #PF", os), encode(7), {.rdi = GUEST_MEM_SIZE - os / 8 + 1}, 14);
+      add(std::format("lzcnt{} alias", os), encode(0xC0), {.rax = 0xDEADBEEF00000080},
+          -1, FL_CF_ZF);
+    }
+    add("lock lzcnt", {0xF0, 0xF3, 0x0F, 0xBD, 0x07}, {.rdi = GUEST_MEM_SIZE}, 6);
   }
 }
