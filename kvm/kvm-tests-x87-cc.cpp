@@ -75,9 +75,40 @@ TestCase x87_case(const std::string &category, const std::string &name, std::vec
   return tc;
 }
 
+// FRSTOR preloads a nonzero TOP. The harness compares the live FSW, tags
+// and every occupied register even for instructions that do not pop.
+static void add_x87_operand_tests(std::vector<TestCase> &tests) {
+  const F80 one = f80(1);
+  using Stack = std::vector<std::optional<F80>>;
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> op, const Stack &st, u16 cw = 0x37f,
+                   u16 sw = 0x4700) -> TestCase & {
+      auto tc = x87_case("x87 operands", std::format("{} {} cw={:04x}", compat ? 32 : 64, name, cw),
+                         x87_image(cw, sw, st), op);
+      tc.compat_mode = compat;
+      return tests.emplace_back(std::move(tc));
+    };
+
+    // Check all splits, including eight or nine writable bytes on
+    // Emerald Rapids, where the first eight are committed before #PF.
+    for (bool packed : {false, true}) {
+      for (int avail = 1; avail <= 10; avail++) {
+        auto name = std::format("{} m80 with {} bytes mapped", packed ? "fbstp" : "fstp", avail);
+        std::vector<u8> op = packed ? std::vector<u8>{0xdf,0x36} : std::vector<u8>{0xdb,0x3e};
+        auto &edge = add(name, op, {f80(-123456789123456789.L), one});
+        edge.initial.rsi = GUEST_MEM_SIZE - avail;
+        edge.enable_paging = true;
+        edge.expect_fault = avail < 10;
+        edge.expected_vector = avail < 10 ? 14 : -1;
+      }
+    }
+  }
+}
+
 }  // namespace
 
 void add_x87_cc_tests(std::vector<TestCase> &tests) {
+  add_x87_operand_tests(tests);
   const F80 five = {0xA000000000000000ull, 0x4001};
   const F80 seven = {0xE000000000000000ull, 0x4001};
 

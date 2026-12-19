@@ -149,6 +149,19 @@ function x87_store_result(result) = {
   result
 }
 
+// A page split can expose two stores on Intel. On Emerald Rapids,
+// FSTP m80fp and FBSTP m80bcd commit the first eight bytes if only
+// the final word faults. Zen 4 leaves all ten unchanged. Validate the
+// full logical destination before either store and pop only on success.
+val x87_store80 : (MemRef, bits(80)) -> unit
+function x87_store80(m, x) = {
+  let addr = seg_linear_write(m, 10);
+  if vendor == Vendor_Intel then {
+    write_mem(addr, x[63..0]);
+    write_mem(addr + 8, x[79..64])
+  } else write_mem(addr, x)
+}
+
 // FPTAN, FSINCOS and FXTRACT replace ST(0) and push a second result, for
 // which ST(7) must be empty.  After a masked stack fault, of either kind,
 // both results are the indefinite.  The manuals give the masked response
@@ -578,7 +591,7 @@ function dispatch_x87_db(modrm, operand, _) = {
         4 => raise_UD(),
         5 => x87_load(read_mem(m)),
         6 => raise_UD(),
-        7 => { let x = x87_operand(0); write_mem(m, x); let _ = x87_pop() },
+        7 => { x87_store80(m, x87_operand(0)); let _ = x87_pop() },
       }
     },
     RM_reg(_) => {
@@ -782,7 +795,7 @@ function dispatch_x87_df(modrm, operand, _) = {
         6 => {
           let src = x87_operand(0);
           let x = if x87_stack_faulted then x87_indefinite else __f80_to_bcd(src);
-          write_mem(m, x87_store_result(x));
+          x87_store80(m, x87_store_result(x));
           let _ = x87_pop()
         },
         7 => { v(m) = x87_store_result(__f80_to_int64(x87_operand(0))); let _ = x87_pop() },
