@@ -9,7 +9,9 @@ AMD APM 4.11 Vol. 3 pp. 360–363 and 366.
 - Rows 1–4 select AL, AX, EAX or RAX with A8/A9. Rows 5–8 use
   F6/F7 /0 with a register or memory operand. A qword TEST takes a
   sign-extended dword immediate in both groups. Both hosts also
-  decode /1 as TEST. The manuals list only /0.
+  decode /1 as TEST. The instruction tables list only /0. SDM Vol. 3B
+  §25.15 and APM Vol. 3 Table A-6 also specify the
+  [/1 alias](review-extra-legacy.md#group-1-and-group-3).
 - Rows 9–12 use 84/85 with the second register in ModR/M.reg.
   The byte register codes 4–7 select AH, CH, DH, BH without REX
   and SPL, BPL, SIL, DIL with an unextended REX prefix.
