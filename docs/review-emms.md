@@ -50,6 +50,17 @@ LOCK gives #UD. Enabled CET would reset the selected tracker and
 SUPPRESS in the matching mode. The profile has no such transition.
 See [SDM-62](intel-sdm-issues.md#sdm-62) for the ENDBR32 condition.
 
+The second pass included actual indirect jumps. In [32-bit and
+64-bit code](../kvm/kvm-tests-misc.cpp), FF E0 jumps over INT3 to
+the matching marker. In [16-bit protected and virtual-8086 code](../kvm/test-vm86.cpp),
+JMP AX skips HLT and lands on each marker at IP = 0106h. Both hosts
+continued past the marker with flags unchanged. LOCK raised #UD
+even at CPL 3. Separate probes covered segment, address-size and
+operand-size prefixes, both orders of F2 and F3, and lengths of
+14 through 16 bytes. A missing last byte gave an instruction #PF
+or a length #GP(0), including with LOCK. These observations cover
+disabled IBT only. Neither the tracker nor SUPPRESS is modeled.
+
 ## ENQCMD and ENQCMDS
 
 [Dispatch](../model/insn_dispatch.sail) selects F2 or F3 before the
@@ -60,7 +71,8 @@ effective address and the width of the GPR supplying the ES offset.
 The register is preserved. In 16-bit and 32-bit code the two sizes
 are a16 and a32. In 64-bit code they are a64 and a32.
 
-[exec_enqcmd](../model/insn_baseline.sail) checks the feature first.
+[exec_enqcmd](../model/insn_baseline.sail) checks the feature after
+fetching the address encoding and before accessing any data.
 ENQCMD requires IA32_PASID.Valid and a zero low source dword,
 then substitutes the zero-extended 20-bit PASID. ENQCMDS requires
 CPL 0 and zero source bits 30–20. Its command preserves bit 31
@@ -87,9 +99,36 @@ invalid PASID makes ENQCMD fault before even an unmapped load.
 valid PASID in 40 cases across real mode, 32-bit protected mode
 at CPL 0 and 3, and long mode. They check low source bits, faults,
 RIP, flags, GPR and PASID preservation and all 64 destination bytes.
-The dropped command's payload is checked by reading the handler.
-Hardware completion with a valid user PASID, device acceptance,
-atomicity and ordering remain untested.
+Because RAM drops a command, the same test now calls the Sail
+payload builder on each valid case. It checks all 60 device-specific
+bytes, substitution of the 20-bit user PASID with bit 31 clear and
+preservation of the supervisor command including bit 31. This tests
+the builder independently of the observable retry result. Hardware
+completion with a valid user PASID, device acceptance, atomicity
+and ordering remain untested.
+
+### Fetch and operand fault order
+
+The second pass found an early feature check. With eleven 66h
+prefixes before F2 or F3 0F 38 F8 07, the ModR/M byte would be
+byte 16. The Threadripper gave #GP(0) in 32-bit and 64-bit code,
+while Sail stopped at the unsupported feature with #UD. The same
+problem affected [MOVDIR64B and MOVDIRI](review-mov.md#direct-stores).
+All four handlers now consume ModR/M, SIB and displacement before
+testing the feature. The [regressions](../kvm/kvm-tests-exception.cpp)
+stop at the opcode or within a displacement at byte 15 and at the
+last mapped byte. Both CPUs gave #GP(0) and #PF respectively.
+A complete encoding still raises #UD before any data access when
+the feature is absent.
+
+With ENQCMD present on the Xeon, a noncanonical stack source and
+unmapped destination distinguish an invalid PASID (#GP) from
+supervisor execution at CPL 0 (#SS). At CPL 3 the invalid PASID
+and privilege checks both preceded an SS limit violation. LOCK
+gave #UD first. A dropped enqueue store still triggered a write
+breakpoint on the destination. The test now requires #DB for that
+case. See [SDM-799](intel-sdm-issues.md#sdm-799) and
+[SDM-800](intel-sdm-issues.md#sdm-800).
 
 ## Differential runs
 
@@ -110,3 +149,25 @@ The 36 new 16-bit cases per host passed in protected mode and VM86,
 including a16 and a32 enqueue faults at CPL 3. The focused run with
 the other x87 cases passed 252/252 per host. No comparison was
 removed or relaxed.
+
+### Second pass
+
+The new runs used the same hosts. The two exploratory sets below
+were run separately from CTest with zero and one background fills.
+The first varied prefixes, lengths, addresses, command bits and
+breakpoints. The second placed the next ModR/M, SIB or displacement
+byte across the page or length boundary, with and without LOCK.
+
+| Selection | Threadripper before → after | Xeon before → after |
+| --- | ---: | ---: |
+| Prefix and operand probes | 1,072 → 1,080 / 1,080 | 1,080 → 1,080 / 1,080 |
+| Instruction fetch probes | 64 → 144 / 144 | 144 → 144 / 144 |
+
+The 80 fetch differences split evenly across ENQCMD, ENQCMDS,
+MOVDIR64B and MOVDIRI. All were early #UDs. With the fix, the
+selected 32/64-bit KVM categories passed 208/208 on AMD and
+282/282 on Intel, including 32 fetch cases per host. The categories
+were Baseline/Data movement, EMMS and branch markers, MOVNTI,
+MOVDIR64B, Direct store fetch and both ENQCMD groups where available.
+The 16-bit cases passed 56/56 on each host, and both hosts passed
+the 40 model cases for enqueue to ordinary memory.
