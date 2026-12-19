@@ -1408,6 +1408,9 @@ ArchState run_sail(const TestCase &tc, MemPages *pages_out, FaultInfo *fault_out
   write_system_tables(nullptr);
   model.zGDTR_base = GDT_ADDR;
   model.zGDTR_limit = 12 * 8 - 1;
+  // SIDT can observe both fields even without guest exception delivery.
+  model.zIDTR_base = IDT_ADDR;
+  model.zIDTR_limit = 32 * 16 - 1;
   model.zTR = 0x18;
   model.zTR_base = TSS_ADDR;
   model.zTR_limit = 103;
@@ -1428,11 +1431,8 @@ ArchState run_sail(const TestCase &tc, MemPages *pages_out, FaultInfo *fault_out
 
   // System mode: the model delivers exceptions through the guest's IDT, and
   // its handlers record them at FAULT_INFO_ADDR and halt, as the guest's do.
-  if (tc.system_mode) {
-    model.zIDTR_base = IDT_ADDR;
-    model.zIDTR_limit = 32 * 16 - 1;
+  if (tc.system_mode)
     model.zsystem_mode = true;
-  }
 
   // Set ZMM registers and MXCSR
   model.mxcsr_state.mxcsr = tc.initial.mxcsr;
