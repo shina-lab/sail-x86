@@ -89,6 +89,17 @@ To run the emulator manually:
 ./build/system-emu/sail-x86-system -i initramfs.cpio bzImage
 ```
 
+You can also build the system emulator with
+[sail-llvm](https://github.com/shina-lab/sail-llvm), our LLVM-based
+Sail compiler. In [our benchmarks](#paper), sail-llvm compiled this
+model about 4x faster than the official Sail compiler, and the
+emulator it generated booted Linux to a shell about 20x faster.
+
+After building sail-llvm in `~/sail-llvm`, run
+[`./system-emu/build-llvm.sh`](system-emu/build-llvm.sh) to produce
+`build/llvm/sail-x86-system`. If you built sail-llvm elsewhere, set
+`SAIL_LLVM` to the path of your checkout.
+
 ## Testing
 
 ```
