@@ -93,6 +93,49 @@ static void add_mul_status_tests(std::vector<TestCase> &tests) {
       }
       invalid("EVEX", e.encode_rr(), s);
 
+      // Check #UD and #NM before the page fault. CMP defines all
+      // arithmetic flags after MOV CR0 so none need to be ignored.
+      auto access = [&](std::string desc, std::vector<u8> code, int vector, u32 cr0 = 0)
+          -> TestCase & {
+        ArchState init = {.rdi = GUEST_MEM_SIZE};
+        if (cr0) {
+          code.insert(code.begin(), {0x0f,0x22,0xc0, 0x39,0xc9});
+          init.rax = 0x80000011 | cr0;
+        }
+        auto &tc = add(desc, std::move(code), init, vector);
+        tc.category = "SIMD mul controls";
+        tc.enable_paging = true;
+        return tc;
+      };
+      legacy.back() = 7; // [rdi] or [edi]
+      access("legacy TS", legacy, 7, 8);
+      access("legacy EM", legacy, 6, 4);
+      access("legacy OSFXSR clear", legacy, 6).cr4_override = guest_cr4() & ~CR4_OSFXSR;
+      if (!scalar && (host_mxcsr_mask() & (1u << 17))) {
+        auto &mm = access("legacy unaligned MM", legacy, -1);
+        mm.initial.mxcsr |= 1u << 17;
+        mm.initial.rdi = DATA_ADDR + 1;
+      }
+      auto vector_access = [&](std::string kind, std::vector<u8> code, u64 xcr0) {
+        access(kind + " TS", code, 7, 8);
+        access(kind + " EM", code, 14, 4);
+        access(kind + " missing state", code, 6).xcr0_override = xcr0;
+        access(kind + " OSXSAVE clear", code, 6).cr4_override = guest_cr4() & ~CR4_OSXSAVE;
+      };
+      if (host_has(feature::AVX)) {
+        Vex v{.pp = pp, .L = !scalar, .vvvv = 1, .opcode = 0x59};
+        vector_access("VEX", v.encode_rm_mem(), 3);
+      }
+      Evex mem = e;
+      mem.aaa = 0;
+      vector_access("EVEX", mem.encode_rm_mem(), guest_xcr0() & 7);
+      if (scalar) access("scalar memory EVEX.b", mem.encode_rm_bcast(), 6);
+      mem.z = true;
+      access("EVEX.z without a mask", mem.encode_rm_mem(), 6);
+      mem.z = false;
+      mem.W = !dbl;
+      access("wrong EVEX.W", mem.encode_rm_mem(), 6);
+
       // Mask off lane zero containing infinity times zero. With only
       // mask bit 1 set a scalar access must also skip unmapped memory.
       for (bool z : {false, true}) {
