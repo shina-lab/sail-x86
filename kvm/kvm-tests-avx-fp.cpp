@@ -603,7 +603,66 @@ static void add_sqrt_status(std::vector<TestCase> &tests) {
   }
 }
 
+// Force a page fault if execution reaches the load. CR0.EM disables
+// legacy SSE. VEX and EVEX instead require OSXSAVE and XCR0 state.
+static void add_shuf_sqrt_state(std::vector<TestCase> &tests) {
+  constexpr u8 prefix[] = {0, 0x66, 0xF3, 0xF2};
+  constexpr const char *suffix[] = {"PS", "PD", "SS", "SD"};
+  for (bool compat : {false, true}) for (bool shuf : {false, true}) {
+    for (int pp : {0, 1, 2, 3}) {
+      bool scalar = pp >= 2;
+      if (scalar && shuf) continue;
+      u8 op = shuf ? 0xC6 : 0x51;
+      auto check = [&](std::string enc, std::vector<u8> code) {
+        if (shuf) code.push_back(0x96);
+        bool legacy = enc == "legacy";
+        auto add = [&](std::string control, int vector, u32 cr0 = 0) -> TestCase & {
+          std::string name = std::format("{} {}{} {} {}", compat ? 32 : 64,
+                                         shuf ? "SHUF" : "SQRT", suffix[pp], enc, control);
+          TestCase t{name, "SHUF SQRT state", code, {.rdi = GUEST_MEM_SIZE}};
+          t.compat_mode = compat;
+          t.enable_paging = true;
+          t.expected_vector = vector;
+          t.expect_fault = vector >= 0;
+          if (cr0) {
+            // Define flags with CMP ECX,ECX after MOV CR0,RAX.
+            t.code.insert(t.code.begin(), {0x0F,0x22,0xC0, 0x39,0xC9});
+            t.initial.rax = 0x80000011 | cr0;
+          }
+          return tests.emplace_back(std::move(t));
+        };
+        add("unmapped control", 14);
+        add("TS", 7, 8);
+        add("EM", legacy ? 6 : 14, 4);
+        if (legacy) {
+          add("OSFXSR clear", 6).cr4_override = guest_cr4() & ~CR4_OSFXSR;
+          if (!scalar && (host_mxcsr_mask() & (1u << 17))) {
+            auto &mm = add("unaligned MM", -1);
+            mm.initial.mxcsr |= 1u << 17;
+            mm.initial.rdi = DATA_ADDR + 1;
+          }
+        } else {
+          add("OSXSAVE clear", 6).cr4_override = guest_cr4() & ~CR4_OSXSAVE;
+          add("missing state", 6).xcr0_override = enc == "VEX" ? 3 : 7;
+        }
+      };
+      std::vector<u8> legacy = {0x0F, op, 7};
+      if (pp) legacy.insert(legacy.begin(), prefix[pp]);
+      check("legacy", legacy);
+      if (host_has(feature::AVX)) {
+        Vex v{.pp=pp, .L=!scalar, .vvvv=shuf || scalar, .opcode=op};
+        check("VEX", v.encode_rm_mem());
+      }
+      if (host_has(feature::AVX512F)) {
+        Evex e{.pp=pp, .W=bool(pp & 1), .LL=scalar ? 0 : 2, .vvvv=shuf || scalar, .opcode=op};
+        check("EVEX", e.encode_rm_mem());
+      }
+    }
+  }
+}
+
 void add_avx_fp_tests(std::vector<TestCase> &tests) {
+  add_shuf_sqrt_state(tests);
   add_sqrt_status(tests);
   add_shuffle_controls(tests);
   add_reciprocal_round_tests(tests);
