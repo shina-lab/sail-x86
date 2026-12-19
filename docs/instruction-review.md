@@ -61,6 +61,16 @@ and the scope of any independent proof. Keep hardware gaps explicit.
 When a bug is found, add a regression and check callers of the same
 helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.md).
 
+When a comparison fails, first check the translation, the test setup,
+the advertised CPU features and whether KVM handled the instruction.
+If the manuals require a specific result and both CPUs consistently
+give the same different result after those checks, model that result,
+record the evidence and flag the likely documentation error. A value
+observed for an undefined output does not contradict the manual.
+Preserve `undefined` in Sail unless an exception has a documented
+compatibility requirement. Keep unresolved differences reproducible
+and distinguish tests of known observations from agreement tests.
+
 ## Chapter 3 · A–L (239)
 
 | Page | Instruction | Review | Evidence or remaining work |
@@ -139,7 +149,7 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 3-156 | `CMC` | Reviewed | [Accumulator and flags](review-clear.md#accumulator-and-flags) |
 | 3-157 | `CMOVcc` | Reviewed | [CMOVcc](review-cmov.md#cmovcc) |
 | 3-161 | `CMP` | Reviewed | [CMP](review-cmov.md#cmp) |
-| 3-163 | `CMPccXADD` | Partial | [CMPccXADD disabled](review-cmov.md#cmpccxadd) |
+| 3-163 | `CMPccXADD` | Reviewed | [CMPccXADD conditions and faults](review-cmov.md#cmpccxadd) |
 | 3-168 | `CMPPD` | Reviewed | [FP comparisons](review-compare.md) |
 | 3-175 | `CMPPS` | Reviewed | [FP comparisons](review-compare.md) |
 | 3-181 | `CMPS/CMPSB/CMPSW/CMPSD/CMPSQ` | Reviewed | [Strings and compare-exchange](review-cmpx.md) |
@@ -187,10 +197,10 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 3-282 | `EMMS` | Reviewed | [EMMS](review-emms.md#emms) |
 | 3-283 | `ENCODEKEY128` | Out of scope | [Key Locker disabled](review-emms.md#encodekey-and-endbr) |
 | 3-285 | `ENCODEKEY256` | Out of scope | [Key Locker disabled](review-emms.md#encodekey-and-endbr) |
-| 3-287 | `ENDBR32` | Partial | [IBT disabled](review-emms.md#encodekey-and-endbr) |
-| 3-288 | `ENDBR64` | Partial | [IBT disabled](review-emms.md#encodekey-and-endbr) |
-| 3-289 | `ENQCMD` | Partial | [Enqueue to ordinary memory](review-emms.md#enqcmd-and-enqcmds) |
-| 3-292 | `ENQCMDS` | Partial | [Enqueue to ordinary memory](review-emms.md#enqcmd-and-enqcmds) |
+| 3-287 | `ENDBR32` | Reviewed | [IBT disabled](review-emms.md#encodekey-and-endbr) |
+| 3-288 | `ENDBR64` | Reviewed | [IBT disabled](review-emms.md#encodekey-and-endbr) |
+| 3-289 | `ENQCMD` | Reviewed | [Enqueue to ordinary memory](review-emms.md#enqcmd-and-enqcmds) |
+| 3-292 | `ENQCMDS` | Reviewed | [Enqueue to ordinary memory](review-emms.md#enqcmd-and-enqcmds) |
 | 3-295 | `ENTER` | Reviewed | [ENTER](review-enter.md#enter) |
 | 3-298 | `ERETS` | Out of scope | [FRED disabled](review-enter.md#erets-and-eretu) |
 | 3-301 | `ERETU` | Out of scope | [FRED disabled](review-enter.md#erets-and-eretu) |
@@ -535,7 +545,7 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-695 | `SUBSS` | Reviewed | [Integer and SIMD subtraction](review-sub.md) |
 | 4-697 | `SWAPGS` | Reviewed | [SWAPGS](review-syscall.md#swapgs) |
 | 4-699 | `SYSCALL` | Reviewed | [SYSCALL and SYSRET](review-syscall.md#syscall-and-sysret) |
-| 4-702 | `SYSENTER` | Partial | [SYSENTER and KVM interception](review-syscall.md#sysenter-and-sysexit) |
+| 4-702 | `SYSENTER` | Reviewed | [SYSENTER and KVM interception](review-syscall.md#sysenter-and-sysexit) |
 | 4-706 | `SYSEXIT` | Reviewed | [SYSEXIT](review-syscall.md#sysenter-and-sysexit) |
 | 4-709 | `SYSRET` | Reviewed | [SYSCALL and SYSRET](review-syscall.md#syscall-and-sysret) |
 | 4-712 | `TCMMIMFP16PS/TCMMRLFP16PS` | Out of scope | [Unavailable tile extensions](review-tile.md#unimplemented-extensions) |
