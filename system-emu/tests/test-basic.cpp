@@ -4474,6 +4474,7 @@ int main() {
   run_test_movdir64b();
   run_test_movdir64b_unaligned_faults();
   run_test_enqueue_to_memory();
+  run_test_x87_real_environment();
 
   printf("\n32-bit protected mode tests:\n");
   run_test_lgdt_sgdt_32bit();
