@@ -366,39 +366,39 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-148 | `MULSD` | Reviewed | [SIMD multiplication](review-simd-mul.md) |
 | 4-150 | `MULSS` | Reviewed | [SIMD multiplication](review-simd-mul.md) |
 | 4-152 | `MULX` | Reviewed | [MULX](review-extend.md#mul-and-mulx) |
-| 4-154 | `MWAIT` | Pending |  |
-| 4-158 | `NEG` | Pending |  |
-| 4-160 | `NOP` | Pending |  |
-| 4-161 | `NOT` | Pending |  |
-| 4-163 | `OR` | Pending |  |
-| 4-165 | `ORPD` | Pending |  |
-| 4-168 | `ORPS` | Pending |  |
-| 4-171 | `OUT` | Pending |  |
-| 4-173 | `OUTS/OUTSB/OUTSW/OUTSD` | Pending |  |
-| 4-177 | `PABSB/PABSW/PABSD/PABSQ` | Pending |  |
-| 4-183 | `PACKSSWB/PACKSSDW` | Pending |  |
-| 4-191 | `PACKUSDW` | Pending |  |
-| 4-196 | `PACKUSWB` | Pending |  |
-| 4-201 | `PADDB/PADDW/PADDD/PADDQ` | Pending |  |
-| 4-208 | `PADDSB/PADDSW` | Pending |  |
-| 4-212 | `PADDUSB/PADDUSW` | Pending |  |
-| 4-216 | `PALIGNR` | Pending |  |
-| 4-220 | `PAND` | Pending |  |
-| 4-223 | `PANDN` | Pending |  |
-| 4-226 | `PAUSE` | Pending |  |
-| 4-227 | `PAVGB/PAVGW` | Pending |  |
-| 4-231 | `PBLENDVB` | Pending |  |
-| 4-235 | `PBLENDW` | Pending |  |
-| 4-238 | `PBNDKB` | Pending |  |
-| 4-242 | `PCLMULQDQ` | Pending |  |
-| 4-245 | `PCMPEQB/PCMPEQW/PCMPEQD` | Pending |  |
-| 4-251 | `PCMPEQQ` | Pending |  |
-| 4-254 | `PCMPESTRI` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
-| 4-256 | `PCMPESTRM` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
-| 4-258 | `PCMPGTB/PCMPGTW/PCMPGTD` | Pending |  |
-| 4-264 | `PCMPGTQ` | Pending |  |
-| 4-267 | `PCMPISTRI` | Pending |  |
-| 4-269 | `PCMPISTRM` | Pending |  |
+| 4-154 | `MWAIT` | Out of scope | [MWAIT and KVM differences](review-out.md#mwait) |
+| 4-158 | `NEG` | Reviewed | [NEG and NOT](review-out.md#neg-and-not) |
+| 4-160 | `NOP` | Reviewed | [NOP](review-out.md#nop) |
+| 4-161 | `NOT` | Reviewed | [NEG and NOT](review-out.md#neg-and-not) |
+| 4-163 | `OR` | Reviewed | [OR](review-out.md#or) |
+| 4-165 | `ORPD` | Reviewed | [ORPD and ORPS](review-pack.md#orpd-and-orps) |
+| 4-168 | `ORPS` | Reviewed | [ORPD and ORPS](review-pack.md#orpd-and-orps) |
+| 4-171 | `OUT` | Reviewed | [OUT](review-out.md#out) |
+| 4-173 | `OUTS/OUTSB/OUTSW/OUTSD` | Partial | [OUTS and SS override differences](review-out.md#outs) |
+| 4-177 | `PABSB/PABSW/PABSD/PABSQ` | Reviewed | [PABS](review-pack.md#pabs) |
+| 4-183 | `PACKSSWB/PACKSSDW` | Reviewed | [PACK](review-pack.md#pack) |
+| 4-191 | `PACKUSDW` | Reviewed | [PACK](review-pack.md#pack) |
+| 4-196 | `PACKUSWB` | Reviewed | [PACK](review-pack.md#pack) |
+| 4-201 | `PADDB/PADDW/PADDD/PADDQ` | Reviewed | [PADD](review-pack.md#padd) |
+| 4-208 | `PADDSB/PADDSW` | Reviewed | [PADD](review-pack.md#padd) |
+| 4-212 | `PADDUSB/PADDUSW` | Reviewed | [PADD](review-pack.md#padd) |
+| 4-216 | `PALIGNR` | Reviewed | [PALIGNR](review-palign.md#palignr) |
+| 4-220 | `PAND` | Reviewed | [PAND and PANDN](review-palign.md#pand-and-pandn) |
+| 4-223 | `PANDN` | Reviewed | [PAND and PANDN](review-palign.md#pand-and-pandn) |
+| 4-226 | `PAUSE` | Reviewed | [PAUSE](review-palign.md#pause) |
+| 4-227 | `PAVGB/PAVGW` | Reviewed | [PAVGB and PAVGW](review-palign.md#pavgb-and-pavgw) |
+| 4-231 | `PBLENDVB` | Reviewed | [PBLENDVB and PBLENDW](review-palign.md#pblendvb-and-pblendw) |
+| 4-235 | `PBLENDW` | Reviewed | [PBLENDVB and PBLENDW](review-palign.md#pblendvb-and-pblendw) |
+| 4-238 | `PBNDKB` | Out of scope | [PBNDKB unavailable](review-palign.md#pbndkb) |
+| 4-242 | `PCLMULQDQ` | Reviewed | [PCLMULQDQ](review-palign.md#pclmulqdq) |
+| 4-245 | `PCMPEQB/PCMPEQW/PCMPEQD` | Reviewed | [Packed comparisons](review-pcmp.md#packed-comparisons) |
+| 4-251 | `PCMPEQQ` | Reviewed | [Packed comparisons](review-pcmp.md#packed-comparisons) |
+| 4-254 | `PCMPESTRI` | Reviewed | [String comparisons](review-pcmp.md#string-comparisons) · [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
+| 4-256 | `PCMPESTRM` | Reviewed | [String comparisons](review-pcmp.md#string-comparisons) · [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
+| 4-258 | `PCMPGTB/PCMPGTW/PCMPGTD` | Reviewed | [Packed comparisons](review-pcmp.md#packed-comparisons) |
+| 4-264 | `PCMPGTQ` | Reviewed | [Packed comparisons](review-pcmp.md#packed-comparisons) |
+| 4-267 | `PCMPISTRI` | Reviewed | [String comparisons](review-pcmp.md#string-comparisons) |
+| 4-269 | `PCMPISTRM` | Reviewed | [String comparisons](review-pcmp.md#string-comparisons) |
 | 4-271 | `PCONFIG` | Pending |  |
 | 4-282 | `PDEP` | Pending |  |
 | 4-284 | `PEXT` | Pending |  |
@@ -413,23 +413,23 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-308 | `PINSRW` | Pending |  |
 | 4-310 | `PMADDUBSW` | Reviewed | [Integer reductions and multiply-add](review-phadd.md) |
 | 4-313 | `PMADDWD` | Reviewed | [Integer reductions and multiply-add](review-phadd.md) |
-| 4-316 | `PMAXSB/PMAXSW/PMAXSD/PMAXSQ` | Pending |  |
-| 4-323 | `PMAXUB/PMAXUW` | Pending |  |
-| 4-328 | `PMAXUD/PMAXUQ` | Pending |  |
-| 4-332 | `PMINSB/PMINSW` | Pending |  |
-| 4-337 | `PMINSD/PMINSQ` | Pending |  |
-| 4-341 | `PMINUB/PMINUW` | Pending |  |
-| 4-346 | `PMINUD/PMINUQ` | Pending |  |
-| 4-350 | `PMOVMSKB` | Pending |  |
-| 4-352 | `PMOVSX` | Pending |  |
-| 4-362 | `PMOVZX` | Pending |  |
-| 4-372 | `PMULDQ` | Pending |  |
-| 4-375 | `PMULHRSW` | Pending |  |
-| 4-379 | `PMULHUW` | Pending |  |
-| 4-383 | `PMULHW` | Pending |  |
-| 4-387 | `PMULLD/PMULLQ` | Pending |  |
-| 4-391 | `PMULLW` | Pending |  |
-| 4-395 | `PMULUDQ` | Pending |  |
+| 4-316 | `PMAXSB/PMAXSW/PMAXSD/PMAXSQ` | Reviewed | [Packed min and max](review-pmin.md#packed-min-and-max) |
+| 4-323 | `PMAXUB/PMAXUW` | Reviewed | [Packed min and max](review-pmin.md#packed-min-and-max) |
+| 4-328 | `PMAXUD/PMAXUQ` | Reviewed | [Packed min and max](review-pmin.md#packed-min-and-max) |
+| 4-332 | `PMINSB/PMINSW` | Reviewed | [Packed min and max](review-pmin.md#packed-min-and-max) |
+| 4-337 | `PMINSD/PMINSQ` | Reviewed | [Packed min and max](review-pmin.md#packed-min-and-max) |
+| 4-341 | `PMINUB/PMINUW` | Reviewed | [Packed min and max](review-pmin.md#packed-min-and-max) |
+| 4-346 | `PMINUD/PMINUQ` | Reviewed | [Packed min and max](review-pmin.md#packed-min-and-max) |
+| 4-350 | `PMOVMSKB` | Reviewed | [PMOVMSKB](review-pmin.md#pmovmskb) |
+| 4-352 | `PMOVSX` | Reviewed | [Widening conversions](review-pmin.md#pmovsx-and-pmovzx) |
+| 4-362 | `PMOVZX` | Reviewed | [Widening conversions](review-pmin.md#pmovsx-and-pmovzx) |
+| 4-372 | `PMULDQ` | Reviewed | [Packed integer multiplies](review-pmul.md) |
+| 4-375 | `PMULHRSW` | Reviewed | [Packed integer multiplies](review-pmul.md) |
+| 4-379 | `PMULHUW` | Reviewed | [Packed integer multiplies](review-pmul.md) |
+| 4-383 | `PMULHW` | Reviewed | [Packed integer multiplies](review-pmul.md) |
+| 4-387 | `PMULLD/PMULLQ` | Reviewed | [Packed integer multiplies](review-pmul.md) |
+| 4-391 | `PMULLW` | Reviewed | [Packed integer multiplies](review-pmul.md) |
+| 4-395 | `PMULUDQ` | Reviewed | [Packed integer multiplies](review-pmul.md) |
 | 4-398 | `POP` | Pending |  |
 | 4-403 | `POPA/POPAD` | Pending |  |
 | 4-405 | `POPCNT` | Pending |  |
