@@ -5911,6 +5911,93 @@ as direct Boolean assignments also makes their false cases clear.
 The zero-fraction test must run for an all-ones exponent to
 distinguish infinities from NaNs.
 
+<a name="sdm-500"></a>
+
+## VGATHERDPD sources its indices from VSIB
+
+[Vol. 2C p. 5-358](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=364)
+places the dword indices in the low half of the mask register.
+The two or four dwords come from the VSIB index register. The
+separate VEX.vvvv register supplies one qword sign per load.
+The table and the VGATHERDPD operation make this distinction.
+
+<a name="sdm-501"></a>
+
+## VGATHERDPD feature test
+
+The EVEX.128 VGATHERDPD row on
+[Vol. 2C p. 5-362](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=368)
+ends its feature test with `R AVX10.11`. The adjacent EVEX.256
+row and both narrow VGATHERDPS rows give the intended expression
+`(AVX512VL AND AVX512F) OR AVX10.1`.
+
+<a name="sdm-502"></a>
+
+## EVEX gather destinations are read and written
+
+The operand tables on
+[Vol. 2C p. 5-362](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=368),
+[p. 5-369](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=375),
+[p. 5-548](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=554)
+and [p. 5-559](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=565)
+mark ModRM.reg as write-only. VGATHER and VPGATHER permit only
+merging masking. Each inactive result element takes its old
+destination value, making this operand read/write. The completion
+mask is also both input and output.
+
+<a name="sdm-503"></a>
+
+## VGATHERQPS and VGATHERQPD require an explicit mask
+
+Both EVEX operations on
+[Vol. 2C p. 5-370](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=376)
+allow a no-writemask alternative after testing k1[j]. This
+alternative is unreachable. The same page specifies #UD for
+aaa=000b. Both machines rejected that encoding at all three
+lengths. Use the k1[j] test alone as for VGATHERDPS and VGATHERDPD.
+
+<a name="sdm-504"></a>
+
+## VGATHERQPS and VGATHERQPD element counts
+
+The EVEX description on
+[Vol. 2C p. 5-369](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=375)
+fixes the count at eight locations. The table and operations
+give two, four or eight qword indices at VL 128, 256 or 512.
+The effective load count also depends on the mask. The VINDEX
+definition on the next page should allow XMM and YMM as well as
+ZMM.
+
+<a name="sdm-505"></a>
+
+## VEX gather effective-address expressions
+
+The operations on
+[Vol. 2C pp. 5-359–360](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=365),
+[pp. 5-366–368](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=372),
+[pp. 5-552–554](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=558)
+and [pp. 5-556–557](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=562)
+switch from the declared VINDEX to VINDEX1 without defining
+another vector. The first three groups also leave a parenthesis
+unclosed in DATA_ADDR. There is one VSIB index register in each
+case. The address is base plus signed index times scale plus
+displacement, truncated to the address size.
+
+<a name="sdm-506"></a>
+
+## EVEX floating-point gather intrinsic names and masks
+
+On [Vol. 2C p. 5-371](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=377)
+the 128- and 256-bit EVEX qword-index intrinsic names use
+`_mask_`, colliding with the VEX names on pp. 5-361 and 5-368.
+The forms taking an opmask use `_mm_mmask_` or `_mm256_mmask_`.
+The 512-bit index version of `_mm512_mask_i64gather_ps` takes
+`__mmask8` for its eight indices. The list prints `__mmask16`.
+The last VGATHERDPS entry on
+[p. 5-364](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=370)
+also drops the initial V from the mnemonic. Compared with the
+GCC 14 AVX2, AVX512VL and AVX512F headers.
+
 <a name="sdm-508"></a>
 
 ## VGETEXP normalization gives the wrong sign when the exponent reaches zero
@@ -6403,6 +6490,90 @@ rows write a vector register named by ModR/M.reg. Memory can
 supply the input. Remove the reference to a dense memory
 destination from the heading and footers.
 
+<a name="sdm-557"></a>
+
+## Fixed-predicate VPCMPUB and VPCMPUW intrinsics have an extra argument
+
+The [unsigned byte](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=464)
+and [unsigned word](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=473)
+intrinsic tables append `int cmp` even to names that specify
+the comparison. For example, `_mm512_cmpeq_epu8_mask(a, b)`
+takes only the two vectors. GCC 13.3 accepted all six predicates
+for both widths and all three lengths, with and without a
+writemask, using no predicate argument. Retain `int cmp` only
+on the generic compare intrinsics.
+
+<a name="sdm-560"></a>
+
+## Use the 32-bit unsigned saturation limit for VPDPBUUDS
+
+The [description on p. 5-479](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=485)
+uses `FFFFF_FFFFH` as the overflow threshold. It has nine hex digits.
+Use `FFFF_FFFFH`, the largest unsigned dword. For example, an initial
+FFFFFFFFH and a dot product of one already require saturation.
+The operation on the next page uses unsigned dword saturation, as
+does the description in AMD APM Vol. 4, p. 1328. The test hosts
+lack AVX_VNNI_INT8, so this correction rests on the specifications.
+
+<a name="sdm-561"></a>
+
+## Select the saturating intrinsics for VPDPWSSDS
+
+Eight [intrinsics on p. 5-490](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=496)
+use `dpwssd` where the operation calls for `dpwssds`. These are
+the two masked 128-bit spellings, both masked and the unmasked EVEX
+256-bit spellings, and all three 512-bit spellings. Retain the
+prefix, mask and suffix in each name and add the final s to the
+stem. With AVX512VL and AVX512VNNI enabled, GCC 13 emitted opcode
+52H for all eight printed names and 53H for their corrected forms.
+With accumulator zero and both word pairs equal to (−32768, −32768),
+52H wraps to 80000000H while 53H saturates to 7FFFFFFFH.
+
+<a name="sdm-562"></a>
+
+## Define both byte extensions in the VEX dot products
+
+The VEX operations for
+[VPDPBUSD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=488)
+and [VPDPBUSDS](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=491)
+define `src1extend` and `src2extend` only in comments, then call
+them in each product. Make the two definitions executable or inline
+them as in the EVEX operations. Zero-extend each byte from vvvv and
+sign-extend the corresponding byte from r/m. This assigns a product
+of −32640 to FFH times 80H.
+
+<a name="sdm-563"></a>
+
+## Clarify where the signed dot products saturate
+
+The descriptions of
+[VPDPBUSDS](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=490)
+and [VPDPWSSDS](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=495)
+refer to an intermediate sum and join the two saturation choices
+with “of”. Specify that the complete mathematical sum, including
+the original accumulator, clamps once to 7FFFFFFFH on positive
+overflow or 80000000H on negative overflow. Two products of −32768
+times −32768 sum to 2147483648, but adding an initial −1 brings
+the result into range. Both hosts returned 7FFFFFFFH in this case.
+Clamping the products' sum before accumulation would give 7FFFFFFEH.
+
+<a name="sdm-564"></a>
+
+## Qualify memory fault suppression by encoding for VPDP
+
+The descriptions of
+[VPDPBUSD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=487),
+[VPDPBUSDS](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=490),
+[VPDPWSSD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=493)
+and [VPDPWSSDS](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=495)
+state that the instruction supports fault suppression without
+distinguishing the encodings. Scope this to EVEX writemasking.
+Only active dwords are read and an entirely inactive mask suppresses
+even a broadcast. For VEX the full vector must be accessible. On
+Xeon, a VEX operand crossing a page boundary by one byte faulted at
+both widths. With four bytes remaining, EVEX succeeded for mask 1
+and faulted for mask 2 at all widths on both hosts.
+
 <a name="sdm-578"></a>
 
 ## VPERMI2B gets the byte offset from the old destination
@@ -6482,6 +6653,65 @@ and [5-547](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#pag
 take `void *`. Use `const void *` as for the corresponding byte
 and word loads on p. 5-543. GCC's `avx512fintrin.h` and
 `avx512vlintrin.h` declare the pointed-to data const at all widths.
+
+<a name="sdm-588"></a>
+
+## VPGATHERQQ clears part of its own result in the operation
+
+The EVEX operation on
+[Vol. 2C p. 5-560](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=566)
+pairs KL of 2, 4 or 8 with VL of 64, 128 or 256. The final clear
+from VL upward would erase the upper half of the qwords just
+loaded. Use VL of 128, 256 or 512 respectively, as in the opcode
+table and VGATHERQPD. Both CPUs preserved the full result.
+
+<a name="sdm-589"></a>
+
+## VPGATHERQD gathers dwords
+
+[Vol. 2C p. 5-551](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=557)
+describes gathering two or four qwords with qword indices and
+clearing 128 or 256 high bits. The **indices** are qwords. The
+data elements are dwords. The result occupies 64 or 128 low bits,
+with all higher bits cleared on completion. The length-specific
+notes at the foot of the same page and the operations agree.
+
+<a name="sdm-590"></a>
+
+## VPGATHERDQ index and mask registers
+
+As in VGATHERDPD,
+[Vol. 2C p. 5-555](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=561)
+places the dword indices in the lower half of the vector mask.
+The first two or four dwords come from the VSIB index register.
+Each qword sign bit in the separate vector mask selects one
+memory access.
+
+<a name="sdm-591"></a>
+
+## EVEX integer gather descriptions assume the longest form
+
+[Vol. 2C p. 5-548](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=554)
+describes 16 or 8 elements with a ZMM index. The counts are
+4/8/16 for DD and 2/4/8 for DQ. Even the longest DQ uses a YMM
+index. Likewise the eight locations on
+[p. 5-559](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=565)
+apply only at VL 512. QD and QQ use two or four locations at
+VL 128 or 256, before masking.
+
+<a name="sdm-592"></a>
+
+## EVEX integer gather intrinsic spellings
+
+The VPGATHERDQ declarations on
+[Vol. 2C p. 5-550](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=556)
+include `i32logather`. The corresponding GCC 14 AVX512F and
+AVX512VL headers use `i32gather`. Likewise on
+[p. 5-561](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=567)
+the VPGATHERQD forms use `i64gather_epi32` without a final
+`lo`. The 128- and 256-bit EVEX QD and QQ forms use the
+`_mm_mmask_` or `_mm256_mmask_` prefix for their opmask,
+distinguishing them from VEX vector-mask forms.
 
 ## Reviewed and set aside
 
