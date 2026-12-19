@@ -1607,6 +1607,41 @@ static std::vector<Test> tests(bool model_only) {
 
   Test pf{"user page protection", {0xa1,0,1}};
   pf.supervisor_data = true; pf.vector = 14; pf.error = 5; ts.push_back(pf);
+
+  // A 16-bit protected-mode GDT can contain 286 TSS descriptors,
+  // 16-bit call gates and task gates. The last entry starts at 30h.
+  for (bool vm : {false, true}) {
+    auto add = [&](std::string name, Bytes code, unsigned vector) {
+      Test t{std::string(vm ? "vm86 " : "protected16 ") + name, std::move(code)};
+      if (!vm) {
+        t.flags &= ~VM_FLAG;
+        t.vm86_frame = false;
+      }
+      t.vector = vector;
+      ts.push_back(std::move(t));
+    };
+    for (u8 op : {2, 3}) {
+      std::string name = op == 2 ? "lar" : "lsl";
+      if (vm) {
+        add(name + " invalid", {0x0f,op,0xc3}, 6);
+        continue;
+      }
+      for (u8 type = 0; type < 16; type++) {
+        Bytes code{0xbb,0x33,0};
+        if (op == 3) code.push_back(0x66);
+        code.insert(code.end(), {0x0f,op,0xc3});
+        add(name + " legacy type " + std::to_string(type), code, 3);
+        ts.back().patches.push_back({GDT + 48, {0x34,0x12,0,0,0,u8(0xe0 | type),0x82,0}});
+      }
+    }
+    add("lldt privilege", {0x0f,0,0xd0}, vm ? 6 : 13);
+    add("ltr privilege", {0x0f,0,0xd8}, vm ? 6 : 13);
+    add("lmsw privilege", {0x0f,1,0xf0}, 13);
+    add("lgdt privilege", {0x0f,1,0x16,0,1}, 13);
+    add("lidt privilege", {0x0f,1,0x1e,0,1}, 13);
+    add("lkgs invalid", {0xf2,0x0f,0,0xf0}, 6);
+  }
+
   Test limit{"data segment limit", {0x67,0xa1,0,0,1,0}};
   limit.vector = 13; ts.push_back(limit);
   Test stack{"stack segment limit", {0x66,0x58}};
