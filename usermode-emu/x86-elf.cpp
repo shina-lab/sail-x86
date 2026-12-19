@@ -328,7 +328,11 @@ u64 setup_stack(x86::Model &model, const ElfLoadResult &elf,
     case AT_RANDOM:   val = random_addr; break;
     case AT_PLATFORM: val = platform_addr; break;
     case AT_HWCAP:    val = EMU_CPUID_1_EDX; break;
-    case AT_HWCAP2:   val = EMU_CPUID_1_ECX; break;
+    case AT_HWCAP2:
+      // Linux asm/hwcap2.h defines bit 1 for FSGSBASE at CPL 3.
+      // Bit 0 (ring 3 MONITOR/MWAIT) is unavailable in this emulator.
+      val = model.zhas_fsgsbase && (model.zCR4 & (1ULL << 16)) ? 2 : 0;
+      break;
     default: break;
     }
     guest_auxv.push_back({type, val});

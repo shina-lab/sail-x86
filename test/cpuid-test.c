@@ -189,6 +189,11 @@ void _main(void) {
     cpuid_leaf(7, 0, &eax, &ebx, &ecx, &edx);
 
     // All Linux user profiles allow these instructions at CPL 3.
+    char **env = av + ac + 1;
+    while (*env) env++;
+    const unsigned long *auxv = (const unsigned long *)(env + 1);
+    while (auxv[0] && auxv[0] != 26) auxv += 2;  // AT_HWCAP2
+    check(auxv[0] == 26 && auxv[1] == 2, "AT_HWCAP2 enables only FSGSBASE");
     check(HAS(ebx, 0), "leaf7 EBX: FSGSBASE");
     unsigned long old_gs, new_gs;
     __asm__ volatile("rdgsbase %0; wrgsbase %2; rdgsbase %1; wrgsbase %0"
