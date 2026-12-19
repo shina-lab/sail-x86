@@ -211,11 +211,12 @@ static void add_direct_store_tests(std::vector<TestCase> &tests) {
 // MOV DR ignores ModR/M.mod and operand size overrides. Read address
 // registers back into a GPR so that writes are observable too.
 static void add_debug_move_tests(std::vector<TestCase> &tests) {
+  const u64 mov_dr_flags = amd_host() ? FL_ALL : FL_DF;
   for (bool compat : {false, true}) {
     auto add = [&](std::string name, std::vector<u8> code, ArchState s, int fault = -1, bool de = false) {
       tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name),
                        .category = "Move debug registers", .code = std::move(code),
-                       .initial = s, .flags_mask = fault < 0 ? FL_NONE : FL_ALL,
+                       .initial = s, .flags_mask = fault < 0 ? mov_dr_flags : FL_ALL,
                        .expect_fault = fault >= 0, .expected_vector = fault,
                        .cr4_override = de ? guest_cr4() | 8 : 0,
                        .compat_mode = compat, .enable_paging = true});

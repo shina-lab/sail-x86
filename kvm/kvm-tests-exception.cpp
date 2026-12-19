@@ -206,11 +206,9 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   // ---- #DB (vector 1): Debug exception ----
   cat = "Exception #DB";
 
-  // A completed MOV DR leaves the arithmetic flags undefined: "The OF, SF,
-  // ZF, AF, PF, and CF flags are undefined" (SDM Vol.2B MOV—Move to/from
-  // Debug Registers, 4-35), where the APM's "rFLAGS Affected: None" (Vol.3
-  // MOV DRn, p.428) is one of the values the SDM allows.
-  const u64 mov_dr_undefined_flags = FL_ARITH;
+  // Successful MOV DR preserves the arithmetic flags on AMD (APM
+  // Vol. 3 p. 428). Intel leaves them undefined (SDM Vol. 2B p. 4-35).
+  const u64 mov_dr_flags = amd_host() ? FL_ALL : FL_DF;
 
   // INT1/ICEBP (F1) is a trap: the pushed RIP is past the instruction and
   // DR6 is not modified (SDM Vol.2A INT n/INTO/INT3/INT1; APM Vol.2 §8.2.2:
@@ -250,7 +248,7 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   add_fault("single-step ud2 (fault, no #DB)", {0x0F, 0x0B}, {.rflags = initial_flags() | 0x100}, 6);
   add_step("single-step mov dr7", {0x0F, 0x23, 0xF8, 0x90, 0xF4},
            {.rax = 0x400, .rflags = initial_flags() | 0x100}, 1);
-  tests.back().flags_mask &= ~mov_dr_undefined_flags;
+  tests.back().flags_mask = mov_dr_flags;
   // Probes whose outcome the SDM leaves to the reader; the host decides.
   add_step("single-step sti; nop (STI shadow and the trap)",
            {0xFB, 0x90, 0xF4}, {.rflags = initial_flags() | 0x100}, -1);
@@ -463,7 +461,7 @@ void add_exception_tests(std::vector<TestCase> &tests) {
         u8 read = 0xC1 | ((dr ^ 2) << 3);
         tests.push_back({.name = std::format("{} mov dr{},{:#x} read dr{}", compat ? 32 : 64, dr, x, dr ^ 2),
                          .category = "Move debug status", .code = {0x0F, 0x23, write, 0x0F, 0x21, read},
-                         .initial = {.rax = x}, .flags_mask = FL_NONE, .compat_mode = compat});
+                         .initial = {.rax = x}, .flags_mask = mov_dr_flags, .compat_mode = compat});
       }
     }
   }
@@ -481,7 +479,7 @@ void add_exception_tests(std::vector<TestCase> &tests) {
     ArchState s = {.rax = 0, .rdi = HANDLER_ADDR + 16};
     if (name == "general detect") s.rbx = 0x2400;
     tests.push_back({.name = "DR6 before and after " + name, .category = "Move debug delivery",
-                     .code = std::move(code), .initial = s, .flags_mask = FL_NONE,
+                     .code = std::move(code), .initial = s, .flags_mask = mov_dr_flags,
                      .enable_paging = true, .system_mode = true});
   }
   // MOV to DR6/DR7 in 64-bit mode: a 1 in bits 63:32 is #GP(0) (§20.2.6);
@@ -494,13 +492,13 @@ void add_exception_tests(std::vector<TestCase> &tests) {
     add_fault("mov dr6,rax with bit 32 set (#GP)", {0x0F, 0x23, 0xF0, 0xF4}, s, 13);
     s.rax = 0x1400;  // bits 10 and 12: bit 10 reads as 1 regardless, bit 12 is dropped
     add_no_fault("mov dr7,rax with reserved bits 10 and 12 (reads back 0x400)",
-                 {0x0F, 0x23, 0xF8, 0xF4}, s, FL_ALL & ~mov_dr_undefined_flags);
+                 {0x0F, 0x23, 0xF8, 0xF4}, s, mov_dr_flags);
     s.rax = 0xFFFFFFFF;  // low 32 all ones: the status bits are set, the rest fixed
     add_no_fault("mov dr6,rax with all low bits set", {0x0F, 0x23, 0xF0, 0xF4},
-                 s, FL_ALL & ~mov_dr_undefined_flags);
+                 s, mov_dr_flags);
     s.rax = 0;
     add_no_fault("mov dr6,rax with zero (reserved ones stay)",
-                 {0x0F, 0x23, 0xF0, 0xF4}, s, FL_ALL & ~mov_dr_undefined_flags);
+                 {0x0F, 0x23, 0xF0, 0xF4}, s, mov_dr_flags);
   }
 
   // ---- #GP (vector 13): General protection fault ----
