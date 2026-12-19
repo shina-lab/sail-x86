@@ -110,6 +110,18 @@ lane count. Both masks vanish for an empty store. AMD retains the
 per-element checks. The pass selection depends on the vendor and
 operation. No new control flow depends on the data or mask.
 
+## Mask properties
+
+[The Sail SMT checks](../proofs/check-masked-memory.py) extract the
+mask calculations from both fixes. For every 64-bit mask, each
+broadcast input must be read exactly when a selected destination
+lane has that index modulo the tuple length. The store probes must
+select the first and last lanes found by scanning the truncated
+mask, and the write pass must visit the full truncated set. Z3
+proved all 21 broadcast shapes and the variable-length store
+property. These properties cover the masks alone. KVM exercises
+address generation, paging and fault ordering.
+
 ## Differential tests
 
 The [32-bit compatibility and 64-bit tests](../kvm/kvm-tests-avx-perm.cpp)
