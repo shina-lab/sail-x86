@@ -201,14 +201,25 @@ int main() {
   expect(shift_flags_mask(2, 8, 9) == (FL_ALL & ~FL_OF), "rotate through carry by 0 bits, masked count 9");
   expect(shift_flags_mask(2, 8, 10) == (FL_ALL & ~FL_OF), "OF uses masked count, not effective count");
 
-  // SDM Vol. 2B, Flags Affected. Every count congruent to 0 or 1
-  // requires a full comparison, even if the raw byte is greater than 1.
-  for (int digit = 0; digit < 4; ++digit)
-    for (int width : {8, 16, 32, 64})
-      for (unsigned count = 0; count < 256; ++count) {
-        unsigned residue = count % (width == 64 ? 64 : 32);
-        u64 expected = residue < 2 ? FL_ALL : FL_ALL & ~FL_OF;
-        expect(shift_flags_mask(digit, width, count) == expected, "rotate comparison mask");
+  // Build the expected masks from the individual flags in Flags Affected.
+  for (unsigned width : {8, 16, 32, 64}) {
+    for (unsigned count = 0; count < 256; ++count) {
+      unsigned n = count % (width == 64 ? 64 : 32);
+      u64 common = FL_DF | FL_PF | FL_SF | FL_ZF;
+      if (n <= 1) common |= FL_OF;
+      if (n == 0) common |= FL_AF;
+      for (int digit = 0; digit < 4; ++digit)
+        expect(shift_flags_mask(digit, width, count) == (common | FL_CF | FL_AF),
+               "rotate comparison mask");
+      for (int digit : {4, 5, 6, 7}) {
+        u64 expected = common;
+        if (digit == 7 || n < width) expected |= FL_CF;
+        expect(shift_flags_mask(digit, width, count) == expected, "shift comparison mask");
       }
+      if (width >= 16 && n <= width)
+        expect(double_shift_flags_mask(width, count) == (common | FL_CF),
+               "double shift comparison mask");
+    }
+  }
   puts("State comparison regressions passed");
 }

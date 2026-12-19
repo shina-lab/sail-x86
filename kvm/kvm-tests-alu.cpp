@@ -102,9 +102,11 @@ static std::vector<u8> encode_shift_cl(int digit, int sz, int reg) {
 // Check every count byte in both encodings. The CL tests below vary
 // the data at selected counts, but don't cover all the aliases of 0
 // and 1. Use different initial CF and OF, and let both fills vary them.
-static void add_rotate_tests(std::vector<TestCase> &tests) {
-  const char *names[] = {"rol", "ror", "rcl", "rcr"};
-  for (int digit = 0; digit < 4; ++digit) {
+static void add_group2_count_tests(std::vector<TestCase> &tests) {
+  // /4 encodes both SHL and SAL. Hardware also accepts /6 as SHL.
+  const char *names[] = {"rol", "ror", "rcl", "rcr", "shl", "shr", "shl /6", "sar"};
+  for (int digit = 0; digit < 8; ++digit) {
+    const char *category = digit < 4 ? "Rotate counts" : "Shift counts";
     for (int width : {8, 16, 32, 64}) {
       auto add = [&](u8 opcode, int count, bool mem) {
         ArchState s;
@@ -113,7 +115,7 @@ static void add_rotate_tests(std::vector<TestCase> &tests) {
         s.rcx = 0xFEDCBA9876543200 | (opcode == 0xD2 ? count : count ^ 1);
         s.rflags = initial_flags() ^ (FL_CF | FL_PF | FL_SF);
         TestCase tc;
-        tc.category = "Rotate counts";
+        tc.category = category;
         u8 op = opcode + (width != 8);
         tc.name = std::format("{} {} {} count={} opcode={:02x}", names[digit],
                               width, mem ? "[rdi]" : "reg", count, op);
@@ -157,13 +159,67 @@ static void add_rotate_tests(std::vector<TestCase> &tests) {
       u8 m = 0xC4 | (digit << 3);
       auto add = [&](const char *reg, std::vector<u8> code) {
         auto name = std::format("{} {},cl count={}", names[digit], reg, count);
-        tests.push_back({name, "Rotate counts", std::move(code), s, mask});
+        tests.push_back({name, category, std::move(code), s, mask});
       };
       add("ah", {0xD2, m});
       add("spl", {0x40, 0xD2, m});
       add("spl (REX.R)", {0x44, 0xD2, m});
       add("r12b", {0x41, 0xD2, m});
       add("cl", encode_shift_cl(digit, 8, 1));
+    }
+  }
+}
+
+static void add_double_shift_tests(std::vector<TestCase> &tests) {
+  for (bool left : {true, false}) {
+    for (int width : {16, 32, 64}) {
+      auto add = [&](int count, bool imm, int dst, int src, bool mem = false) {
+        TestCase tc;
+        tc.category = "Double shift counts";
+        tc.name = std::format("{} {} {},{},{} count={}", left ? "shld" : "shrd",
+                              width, mem ? "[rdi]" : GPR_NAMES[dst], GPR_NAMES[src],
+                              imm ? "imm8" : "cl", count);
+        if (width == 16) tc.code.push_back(0x66);
+        u8 rex = 0x40 | (width == 64 ? 8 : 0) | (src >= 8 ? 4 : 0) | (dst >= 8);
+        if (rex != 0x40) tc.code.push_back(rex);
+        tc.code.push_back(0x0F);
+        tc.code.push_back((left ? 0xA4 : 0xAC) + !imm);
+        tc.code.push_back((mem ? 0 : 0xC0) | ((src & 7) << 3) | (dst & 7));
+        if (imm) tc.code.push_back(count);
+
+        ArchState &s = tc.initial;
+        s.rax = 0x8123456789ABCDF3;
+        s.rbx = 0xB64A9A7D3120C119;
+        s.rcx = 0xFEDCBA9876543200 | (imm ? count ^ 1 : count);
+        s.r8 = 0xF06426C7E1390421;
+        s.r11 = 0x35AB408710557F02;
+        s.rflags = initial_flags() ^ (FL_CF | FL_ZF | FL_PF);
+        if (mem) {
+          s.rdi = DATA_ADDR;
+          // Detect writes past the end of a word or dword.
+          tc.init_data = {0x01, 0x80, 0x34, 0x92, 0x55, 0x66, 0x77, 0x88};
+        }
+        tc.flags_mask = double_shift_flags_mask(width, count);
+        tests.push_back(std::move(tc));
+      };
+
+      // SDM Vol. 2B pp. 4-641 and 4-644. A full word shift has
+      // defined data and CF. Beyond it even the result is undefined.
+      for (int count = 0; count < 256; ++count) {
+        if (width == 16 && count % 32 > 16) continue;
+        add(count, true, 0, 3);
+        add(count, false, 0, 3);
+      }
+      for (int count : {0, 1, 2, 15, 16, 31, 32, 33, 63, 64, 65, 255}) {
+        if (width == 16 && count % 32 > 16) continue;
+        for (bool imm : {true, false}) {
+          add(count, imm, 7, 3, true);
+          add(count, imm, 8, 11);  // REX.B and REX.R
+          add(count, imm, 0, 0);   // identical source and destination
+        }
+        add(count, false, 1, 3);   // CL aliases the destination
+        add(count, false, 0, 1);   // CL aliases the source
+      }
     }
   }
 }
@@ -260,7 +316,8 @@ void add_systematic_tests(std::vector<TestCase> &tests) {
   //    Tests shift/rotate with boundary counts and values.
   //    Check every defined flag, including preserved flags at zero count.
   // ================================================================
-  add_rotate_tests(tests);
+  add_group2_count_tests(tests);
+  add_double_shift_tests(tests);
   struct ShiftOp { const char *name; int digit; bool needs_cf; };
   ShiftOp shift_ops[] = {
     {"shl", 4, false},

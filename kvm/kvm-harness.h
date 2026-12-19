@@ -125,6 +125,15 @@ inline u64 shift_flags_mask(int digit, int width, unsigned count) {
   return mask;
 }
 
+// For SHLD and SHRD the shift by exactly one operand width still
+// defines CF. Only generate comparisons with a defined destination.
+inline u64 double_shift_flags_mask(int width, unsigned count) {
+  count &= width == 64 ? 63 : 31;
+  assert(count <= unsigned(width));
+  if (count == 0) return FL_ALL;
+  return count == 1 ? FL_NO_AF : FL_NO_AF_OF;
+}
+
 // 512-bit ZMM value stored as eight 64-bit quadwords (little-endian).
 // Union provides .lo/.hi aliases for backward compatibility with XMM-only tests.
 struct ZmmVal {
