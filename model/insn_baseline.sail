@@ -45,31 +45,33 @@ function exec_xadd(dst, src, os) = {
   v(dst) = a + b
 }
 
-// Descriptor type validation for LAR in IA-32e mode (SDM Table 1-49).
-// System segment types (S=0): valid = 2 (LDT), 9 (avail TSS), B (busy TSS), C (call gate).
-// Code/data segments (S=1): all valid.
-val lar_type_valid_64 : dword -> bool
-function lar_type_valid_64(desc_hi) = {
-  let s_bit : bit = desc_hi[12];
-  if s_bit == 0b1 then {
-    true
+// SDM Vol.2A Tables 3-55 and 3-59, APM Vol.3 pp.411, 420.
+// The mask bit for each system type determines whether the query
+// accepts it. Code and data descriptors always have a valid type.
+val query_descriptor_valid : (word, dword, bool) -> bool
+function query_descriptor_valid(sel, hi, lar) = {
+  let typ = hi[11..8];
+  // Legacy LSL permits 1,2,3,9,B. LAR also permits 4,5,C.
+  // In IA-32e mode only 2,9,B and (for LAR) C remain.
+  let mask : word = if cur_mode == ProtectedMode then {
+    if lar then 0x1A3E else 0x0A0E
   } else {
-    let typ : bits(4) = desc_hi[11..8];
-    typ == 0x2 | typ == 0x9 | typ == 0xB | typ == 0xC
-  }
-}
+    if lar then 0x1A04 else 0x0A04
+  };
+  let valid = hi[12] | mask[unsigned(typ)];
 
-// Descriptor type validation for LSL in IA-32e mode (SDM Table 1-53).
-// System segment types (S=0): valid = 2 (LDT), 9 (avail TSS), B (busy TSS).
-// Code/data segments (S=1): all valid.
-val lsl_type_valid_64 : dword -> bool
-function lsl_type_valid_64(desc_hi) = {
-  let s_bit : bit = desc_hi[12];
-  if s_bit == 0b1 then {
-    true
+  // Long mode checks bits 12:8 of dword +12 on system descriptors.
+  // In compatibility mode only the call gate needs this check. Zen 4
+  // also checks that the whole 16-byte LDT or TSS fits in the table.
+  let compat = bool_to_bit(cur_mode == CompatibilityMode);
+  let check_hi = bool_to_bit(cur_mode == LongMode) | (compat & bool_to_bit(typ == 0xC));
+  let pair = check_hi | (compat & bool_to_bit(vendor == Vendor_AMD));
+  let fits = hi[12] | ~(pair) | bool_to_bit(descriptor_bytes_in_bounds(sel, 16));
+  if (valid & fits & ~(hi[12]) & check_hi) == bitone then {
+    let ext : dword = read_mem_implicit(descriptor_address(sel) + 12);
+    ext[12..8] == 0b00000
   } else {
-    let typ : bits(4) = desc_hi[11..8];
-    typ == 0x2 | typ == 0x9 | typ == 0xB
+    (valid & fits) == bitone
   }
 }
 
@@ -79,13 +81,9 @@ val desc_privilege_ok : (dword, word) -> bool
 function desc_privilege_ok(desc_hi, selector) = {
   let s_bit : bit = desc_hi[12];
   let is_conforming : bool = s_bit == 0b1 & desc_hi[11] == 0b1 & desc_hi[10] == 0b1;
-  if is_conforming then {
-    true
-  } else {
-    let dpl : range(0, 3) = unsigned(desc_hi[14..13]);
-    let rpl : range(0, 3) = unsigned(selector[1..0]);
-    cur_cpl <= dpl & rpl <= dpl
-  }
+  let dpl : range(0, 3) = unsigned(desc_hi[14..13]);
+  let rpl : range(0, 3) = unsigned(selector[1..0]);
+  is_conforming | (cur_cpl <= dpl & rpl <= dpl)
 }
 
 // CPUID — returns (EAX, EBX, ECX, EDX) for a given leaf/subleaf.
@@ -1417,59 +1415,27 @@ function dispatch_2byte_gpr(op, pfx) = {
       }
     },
 
-    // 0F 02: LAR r, r/m16 — Load Access Rights Byte
-    // Reads descriptor from GDT, validates type and privilege, loads access rights.
-    2 => {
+    // LAR and LSL validate the same selector and preserve the
+    // destination on failure. Only the low word of the source is read.
+    2 | 3 => {
       let os = opsize(pfx);
       let (reg, src) = fetch_modrm(pfx);
-      let selector : word = v(src);
-      if (selector & 0xFFFC) == zeros() then {
-        ZF = 0b0
-      } else {
-        let desc_addr = descriptor_address(selector);
-        if ~(descriptor_in_bounds(selector)) then {
-          ZF = 0b0
-        } else {
-          let desc_hi : dword = read_mem_implicit(desc_addr + 4);
-          if ~(lar_type_valid_64(desc_hi)) | ~(desc_privilege_ok(desc_hi, selector)) then {
-            ZF = 0b0
+      let sel : word = v(src);
+      ZF = bitzero;
+      if (sel & 0xFFFC) != zeros() & descriptor_in_bounds(sel) then {
+        let desc : qword = read_mem_implicit(descriptor_address(sel));
+        let hi = desc[63..32];
+        if query_descriptor_valid(sel, hi, op == 2) & desc_privilege_ok(hi, sel) then {
+          // LAR bits 19:16 are undefined in the SDM. The APM
+          // specifies the mask 00FF_FF00h, as observed on both hosts.
+          let result : dword = if op == 2 then {
+            hi & 0x00FFFF00
           } else {
-            let ar : qword = zero_extend(zero_extend(desc_hi[23..0]) & 0x00FFFF00 : dword);
-            v(reg) = ar[(os - 1) .. 0];
-            ZF = 0b1
-          }
-        }
-      }
-    },
-
-    // 0F 03: LSL r, r/m16 — Load Segment Limit
-    // Reads descriptor from GDT, validates type and privilege, loads segment limit.
-    3 => {
-      let os = opsize(pfx);
-      let (reg, src) = fetch_modrm(pfx);
-      let selector : word = v(src);
-      if (selector & 0xFFFC) == zeros() then {
-        ZF = 0b0
-      } else {
-        let desc_addr = descriptor_address(selector);
-        if ~(descriptor_in_bounds(selector)) then {
-          ZF = 0b0
-        } else {
-          let desc_lo : dword = read_mem_implicit(desc_addr);
-          let desc_hi : dword = read_mem_implicit(desc_addr + 4);
-          if ~(lsl_type_valid_64(desc_hi)) | ~(desc_privilege_ok(desc_hi, selector)) then {
-            ZF = 0b0
-          } else {
-            let limit_lo : word = desc_lo[15..0];
-            let limit_hi : bits(4) = desc_hi[19..16];
-            let granularity : bit = desc_hi[23];
-            let limit : dword = zero_extend(limit_hi @ limit_lo);
-            let fl_ext : qword = zero_extend(if granularity == 0b1
-              then (limit << 12) | 0x00000FFF
-              else limit);
-            v(reg) = fl_ext[(os - 1) .. 0];
-            ZF = 0b1
-          }
+            (parse_seg_descriptor(desc[31..0], hi)).seg_limit
+          };
+          let ext : qword = zero_extend(result);
+          v(reg) = ext[os - 1 .. 0];
+          ZF = bitone
         }
       }
     },

@@ -492,6 +492,57 @@ void add_system_tests(std::vector<TestCase> &tests) {
     }
   }
 
+  // SDM Vol. 2A Tables 3-55, 3-59 and APM Vol. 3 pp. 411, 420.
+  // Both queries read a selector word even for wider destinations.
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState in,
+                   int fault = -1, std::vector<u8> data = {}) {
+      tests.push_back({.name = (compat ? "32 " : "64 ") + name,
+                       .category = "Descriptor queries", .code = std::move(code),
+                       .initial = in, .init_data = std::move(data),
+                       .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    for (u8 op : {2, 3}) {
+      std::string name = op == 2 ? "lar" : "lsl";
+      for (int bits : {16, 32, 64}) {
+        if (compat && bits == 64) continue;
+        auto query = [&](bool mem) {
+          std::vector<u8> code;
+          if (bits == 16) code.push_back(0x66);
+          if (bits == 64) code.push_back(0x48);
+          code.insert(code.end(), {0x0F, op, u8(mem ? 0x07 : 0xC3)});
+          return code;
+        };
+        for (u8 sel : {0, 4, 8, 0x13, 0x5B, 0x60}) {
+          auto label = std::format("{}{} sel={:x}", name, bits, sel);
+          add(label + " reg", query(false), {.rbx = 0x12345678ABCD0000ULL | sel});
+          add(label + " mem", query(true), {.rdi = DATA_ADDR}, -1, {sel, 0});
+        }
+        add(std::format("{}{} last word", name, bits), query(true), {.rdi = GUEST_MEM_SIZE - 2});
+        add(std::format("{}{} split word", name, bits), query(true), {.rdi = GUEST_MEM_SIZE - 1}, 14);
+      }
+
+      // Replace the guest's TSS descriptor type. Its upper half is
+      // normally zero. The GDT ends after the low half at selector 58h.
+      for (u8 type = 0; type < 32; type++) {
+        auto check = [&](u8 sel, u8 ext, u8 rpl) {
+          std::vector<u8> code = {0xC6,0x46,5,u8(0x80 | type), 0xC6,0x46,13,ext, 0x0F,op,0xC3};
+          add(std::format("{} type={:x} sel={:x} ext={:x} rpl={}", name, type, sel, ext, rpl),
+              code, {.rbx = u64(sel | rpl), .rsi = GDT_ADDR + sel});
+        };
+        check(0x18, 0, 0);
+        if (type == 2 || type == 9 || type == 11 || type == 12) {
+          check(0x18, 1, 0);
+          check(0x18, 0xE0, 0);
+          check(0x58, 0, 0);
+        }
+        if (type >= 16) check(0x18, 0, 3);
+      }
+      add("lock " + name, {0xF0,0x0F,op,0xC3}, {}, 6);
+    }
+  }
+
   // =====================================================================
   // LTR r/m16 (0F 00 /3) and STR (0F 00 /1)
   // =====================================================================

@@ -228,11 +228,14 @@ val descriptor_address : word -> qword
 function descriptor_address(sel) =
   (if sel[2] == 0b1 then LDTR_base else GDTR_base) + zero_extend(sel & 0xFFF8)
 
-val descriptor_in_bounds : word -> bool
-function descriptor_in_bounds(sel) = {
+val descriptor_bytes_in_bounds : (word, {8, 16}) -> bool
+function descriptor_bytes_in_bounds(sel, size) = {
   let limit : dword = if sel[2] == 0b1 then LDTR_limit else zero_extend(GDTR_limit);
-  (sel[2] == 0b0 | LDTR_valid) & unsigned(sel & 0xFFF8) + 7 <= unsigned(limit)
+  (sel[2] == 0b0 | LDTR_valid) & unsigned(sel & 0xFFF8) + size - 1 <= unsigned(limit)
 }
+
+val descriptor_in_bounds : word -> bool
+function descriptor_in_bounds(sel) = descriptor_bytes_in_bounds(sel, 8)
 
 // Load a segment register with a selector, updating both the visible
 // selector and the hidden descriptor cache (SDM Vol.3A §3.4.5).
