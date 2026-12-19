@@ -100,8 +100,8 @@ val dispatch_alu_opcode : (range(0, 63), Prefixes) -> unit
 function dispatch_alu_opcode(op, pfx) = {
   let alu_op = opcode_to_alu(op);
   let col : range(0, 7) = op % 8;
-  // LOCK is only valid on columns 0-1 (r/m destination), not CMP, and only with memory
-  if pfx.has_lock & col >= 2 then raise_UD();
+  // Check LOCK after fetching the complete address or immediate.
+  // Only columns 0 and 1 can write a memory operand.
   match col {
     // OP r/m8, r8
     0 => {
@@ -119,23 +119,27 @@ function dispatch_alu_opcode(op, pfx) = {
     // OP r8, r/m8
     2 => {
       let (reg, src) = fetch_modrm(pfx);
+      if pfx.has_lock then raise_UD();
       exec_alu_reg_rm(alu_op, reg, src, 8)
     },
     // OP r, r/m (word/dword/qword)
     3 => {
       let os = opsize(pfx);
       let (reg, src) = fetch_modrm(pfx);
+      if pfx.has_lock then raise_UD();
       exec_alu_reg_rm(alu_op, reg, src, os)
     },
     // OP AL, imm8
     4 => {
       let imm : byte = fetch(1);
+      if pfx.has_lock then raise_UD();
       exec_alu_acc_imm(alu_op, imm, 8, pfx)
     },
     // OP rAX, imm (Iz: 16 or 32 bit, sign-extended)
     5 => {
       let os = opsize(pfx);
       let imm : qword = sign_extend(fetch(if os == 16 then 2 else 4));
+      if pfx.has_lock then raise_UD();
       exec_alu_acc_imm(alu_op, imm[(os - 1) .. 0], os, pfx)
     },
     _ => raise_UD(),  // unreachable
@@ -337,19 +341,22 @@ function exec_rep(prefix, op, os, asz, pfx) = {
 // 2-Byte Opcode Map (0F xx) Dispatch
 // =========================================================================
 
-// Check if a 2-byte opcode (0F xx) is lockable.
-// Lockable: BTS (0F AB), BTR (0F B3), BTC (0F BB),
-// CMPXCHG (0F B0, 0F B1), XADD (0F C0, 0F C1), CMPXCHG8B/16B (0F C7)
-val is_lockable_2byte : range(0, 255) -> bool
-function is_lockable_2byte(op) = match op {
+// Opcodes that check LOCK after the second opcode byte. BSF, BSR
+// and the count instructions always reject LOCK, but a fault while
+// fetching ModR/M, SIB or displacement takes priority.
+val defer_lock_2byte : range(0, 255) -> bool
+function defer_lock_2byte(op) = match op {
   32 => altmovcr8_enabled(), // F0 0F 20: MOV from CR8
   34 => altmovcr8_enabled(), // F0 0F 22: MOV to CR8
   171 => true,  // 0F AB: BTS
   176 => true,  // 0F B0: CMPXCHG
   177 => true,  // 0F B1: CMPXCHG
   179 => true,  // 0F B3: BTR
+  184 => true,  // F3 0F B8: POPCNT
   186 => true,  // 0F BA: Group 8 (BTS/BTR/BTC imm, not BT)
   187 => true,  // 0F BB: BTC
+  188 => true,  // 0F BC: BSF/TZCNT
+  189 => true,  // 0F BD: BSR/LZCNT
   192 => true,  // 0F C0: XADD
   193 => true,  // 0F C1: XADD
   199 => true,  // 0F C7: CMPXCHG8B/16B
@@ -621,8 +628,7 @@ function dispatch_opcode_2byte(opcode, pfx) = {
     };
     raise_UD()
   };
-  // LOCK prefix is only valid on specific 2-byte opcodes; #UD otherwise.
-  if pfx.has_lock & ~(is_lockable_2byte(op)) then raise_UD();
+  if pfx.has_lock & ~(defer_lock_2byte(op)) then raise_UD();
   match op {
     // 0F 38: 3-byte escape (SSSE3/SSE4/AES-NI)
     56 => {
@@ -824,15 +830,18 @@ function dispatch_opcode_2byte(opcode, pfx) = {
 // 1-Byte Opcode Map Dispatch
 // =========================================================================
 
-// Check if a 1-byte opcode is lockable (LOCK prefix valid with memory dest).
-// Lockable: ALU cols 0-1 (00-3F), 80-83 (ALU imm), 86-87 (XCHG),
-// F6/F7 (NOT /2, NEG /3), FE/FF (INC /0, DEC /1)
-val is_lockable_1byte : range(0, 255) -> bool
-function is_lockable_1byte(op) = {
+// These handlers check LOCK after decoding more instruction bytes.
+// In particular, for TEST and ALU instructions even invalid LOCK
+// forms can fault fetching an immediate or crossing byte 15.
+val defer_lock_1byte : range(0, 255) -> bool
+function defer_lock_1byte(op) = {
   match op {
-    op if op <= 63 & (op % 8 == 0 | op % 8 == 1) => true,   // ALU r/m, r
-    op if 128 <= op & op <= 131 => true,                    // 80-83: ALU r/m, imm
-    op if 134 <= op & op <= 135 => true,                    // 86-87: XCHG
+    15 => true,                                             // 0F: two-byte escape
+    op if op <= 63 & op % 8 <= 5 => true,                   // 00-3F: ALU
+    op if 128 <= op & op <= 135 => true,                    // 80-87: ALU, TEST, XCHG
+    143 => true,                                            // 8F: POP
+    168 => true,                                            // A8: TEST AL, imm8
+    169 => true,                                            // A9: TEST rAX, imm
     op if 246 <= op & op <= 247 => true,                    // F6-F7: TEST/NOT/NEG/MUL/DIV
     op if 254 <= op & op <= 255 => true,                    // FE-FF: INC/DEC
     _ => false,
@@ -1071,11 +1080,7 @@ function decode_execute() = {
   let (pfx, opcode) = scan_prefixes();
   let op : range(0, 255) = unsigned(opcode);
 
-  // LOCK prefix is only valid on specific opcodes; #UD otherwise.
-  // (Per-instruction checks for register vs memory are done later.)
-  // 8F validates LOCK after fetching the POP destination, so a
-  // sixteenth instruction byte raises #GP before the LOCK #UD.
-  if pfx.has_lock & ~(is_lockable_1byte(op)) & op != 15 & op != 143 then raise_UD();
+  if pfx.has_lock & ~(defer_lock_1byte(op)) then raise_UD();
   if op <= 63 & op % 8 <= 5 then {
     // ALU instructions 00-3F (regular pattern, columns 0-5 only)
     dispatch_alu_opcode(op, pfx)
@@ -1504,6 +1509,7 @@ function decode_execute() = {
       // 84: TEST r/m8, r8
       132 => {
         let (reg, src) = fetch_modrm(pfx);
+        if pfx.has_lock then raise_UD();
         update_flags_logic(v(8, src) & v(8, reg))
       },
 
@@ -1511,6 +1517,7 @@ function decode_execute() = {
       133 => {
         let os = opsize(pfx);
         let (reg, src) = fetch_modrm(pfx);
+        if pfx.has_lock then raise_UD();
         update_flags_logic(v(os, src) & v(os, reg))
       },
 
@@ -1792,6 +1799,7 @@ function decode_execute() = {
       // A8: TEST AL, imm8
       168 => {
         let imm : qword = zero_extend(fetch(1));
+        if pfx.has_lock then raise_UD();
         let a : qword = zero_extend(v(8, RAX));
         let result = a & imm;
         update_flags_logic(result[7..0])
@@ -1801,6 +1809,7 @@ function decode_execute() = {
       169 => {
         let os = opsize(pfx);
         let imm = sign_extend(os, fetch(if os == 16 then 2 else 4));
+        if pfx.has_lock then raise_UD();
         let a = v(os, RAX);
         let result = a & imm;
         update_flags_logic(result)
@@ -2332,20 +2341,14 @@ function decode_execute() = {
       // F6: Group 3 — unary byte operations
       246 => {
         let (reg_field, dest) = fetch_modrm_raw(pfx);
-        // LOCK valid only for NOT (/2) and NEG (/3) with memory destination
-        if pfx.has_lock & (reg_field != 2 & reg_field != 3) then raise_UD();
-        check_lock_rm(pfx, dest, false);
-        dispatch_group3_byte(reg_field, dest)
+        dispatch_group3_byte(pfx, reg_field, dest)
       },
 
       // F7: Group 3 — unary word/dword/qword operations
       247 => {
         let os = opsize(pfx);
         let (reg_field, dest) = fetch_modrm_raw(pfx);
-        // LOCK valid only for NOT (/2) and NEG (/3) with memory destination
-        if pfx.has_lock & (reg_field != 2 & reg_field != 3) then raise_UD();
-        check_lock_rm(pfx, dest, false);
-        dispatch_group3(reg_field, dest, os)
+        dispatch_group3(pfx, reg_field, dest, os)
       },
 
       // F8: CLC

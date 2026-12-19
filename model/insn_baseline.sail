@@ -40,13 +40,13 @@ function altmovcr8_enabled() = vendor == Vendor_AMD & has_altmovcr8
 
 // LOCK is valid only on the lockable instructions and only where the
 // destination is in memory (SDM Vol.2A LOCK): with a register operand,
-// or on CMP (which does not write), it raises #UD.
+// or on a read-only operation such as CMP, it raises #UD.
 val check_lock_rm : (Prefixes, RM, bool) -> unit
-function check_lock_rm(pfx, dest, is_cmp) = {
+function check_lock_rm(pfx, dest, read_only) = {
   if pfx.has_lock then {
     match dest {
       RM_reg(_) => raise_UD(),
-      RM_mem(_) => if is_cmp then raise_UD(),
+      RM_mem(_) => if read_only then raise_UD(),
     }
   }
 }
@@ -2163,6 +2163,7 @@ function dispatch_2byte_gpr(op, pfx) = {
     188 => {
       let os = opsize(pfx);
       let (reg, src) = fetch_modrm(pfx);
+      if pfx.has_lock then raise_UD();
       if pfx.has_rep & has_bmi1 then {
         // TZCNT r16/r32/r64, r/m16/r/m32/r/m64.  "On processors that do
         // not support TZCNT, the instruction byte encoding is executed as
@@ -2192,6 +2193,7 @@ function dispatch_2byte_gpr(op, pfx) = {
     189 => {
       let os = opsize(pfx);
       let (reg, src) = fetch_modrm(pfx);
+      if pfx.has_lock then raise_UD();
       if pfx.has_rep & has_lzcnt then {
         // LZCNT r16/r32/r64, r/m16/r/m32/r/m64.  "On processors that do
         // not support LZCNT, the instruction byte encoding is executed as
@@ -2279,6 +2281,7 @@ function dispatch_2byte_gpr(op, pfx) = {
       if ~(has_popcnt) then raise_UD();
       let os = opsize(pfx);
       let (reg, src) = fetch_modrm(pfx);
+      if pfx.has_lock then raise_UD();
       let src_val = v(os, src);
       let count : range(0, 64) = popcount(zero_extend(src_val) : qword);
       OF = 0b0;

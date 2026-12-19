@@ -123,6 +123,37 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   fetch_boundary("UD2", {0x0F, 0x0B}, false);
   fetch_boundary("UDB", {0xD6}, false);
 
+  // Both CPUs finish decoding these encodings before rejecting
+  // LOCK. Neither may touch the memory operand through RDI first.
+  cat = "Invalid LOCK fetch";
+  fetch_boundary("LOCK TEST EAX", {0xF0, 0xA9}, true);
+  fetch_boundary("LOCK TEST dword [RAX]", {0xF0, 0xF7, 0x00}, true);
+  fetch_boundary("LOCK TEST missing ModRM", {0xF0, 0x85}, true);
+  fetch_boundary("LOCK TEST AL", {0xF0, 0xA8}, true);
+  fetch_boundary("LOCK TEST AX", {0xF0, 0x66, 0xA9, 1}, true);
+  fetch_boundary("LOCK TEST RAX", {0xF0, 0x48, 0xA9, 1, 2, 3}, true);
+  fetch_boundary("LOCK TEST r/m8,r8", {0xF0, 0x84}, true);
+  fetch_boundary("LOCK TEST r/m32,r32", {0xF0, 0x85, 0x04}, true);
+  fetch_boundary("LOCK TEST r/m8,imm8", {0xF0, 0xF6, 0x07}, true);
+  fetch_boundary("LOCK TEST r/m16,imm16", {0xF0, 0x66, 0xF7, 0xC0, 1}, true);
+  fetch_boundary("LOCK TEST r/m64,imm32", {0xF0, 0x48, 0xF7, 0x07, 1, 2, 3}, true);
+  fetch_boundary("LOCK TEST /1", {0xF0, 0xF7, 0x0F}, true);
+  fetch_boundary("LOCK BSF", {0xF0, 0x0F, 0xBC, 0x47}, true);
+  fetch_boundary("LOCK BSR", {0xF0, 0x0F, 0xBD}, true);
+  fetch_boundary("LOCK TZCNT", {0xF0, 0xF3, 0x0F, 0xBC}, true);
+  fetch_boundary("LOCK LZCNT", {0xF0, 0xF3, 0x0F, 0xBD, 0x04}, true);
+  fetch_boundary("LOCK POPCNT", {0xF0, 0xF3, 0x0F, 0xB8}, true);
+  for (u8 base = 0; base < 0x40; base += 8) {
+    for (u8 column : {2, 3, 4, 5}) {
+      u8 op = base + column;
+      fetch_boundary(std::format("LOCK ALU opcode {:02X}", op), {0xF0, op}, true);
+    }
+  }
+  add_fault("LOCK TEST invalid data address", {0xF0, 0xF7, 0x07, 0, 0, 0, 0},
+            {.rdi = 1ULL << 60}, 6);
+  add_fault("LOCK TZCNT invalid data address", {0xF0, 0xF3, 0x0F, 0xBC, 0x07},
+            {.rdi = 1ULL << 60}, 6);
+
   // ---- #UD (vector 6): Invalid opcode ----
   cat = "Exception #UD";
 

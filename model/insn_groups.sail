@@ -129,15 +129,17 @@ function exec_push_imm(os, imm) = {
 // Group 3 (F6): Unary byte operations
 // =========================================================================
 
-val dispatch_group3_byte : (range(0, 7), RM) -> unit
-function dispatch_group3_byte(reg_field, dest) = {
+val dispatch_group3_byte : (Prefixes, range(0, 7), RM) -> unit
+function dispatch_group3_byte(pfx, reg_field, dest) = {
   if reg_field == 0 | reg_field == 1 then {
     // TEST r/m8, imm8
     // Fetch imm BEFORE reading dest so decode_pos is final for RIP-relative fixup
     let imm : byte = fetch(1);
+    if pfx.has_lock then raise_UD();
     update_flags_logic(v(8, dest) & imm)
   } else {
-    // NOT and NEG write their operand back; MUL and DIV only read it.
+    // Only NOT and NEG may lock a memory destination.
+    check_lock_rm(pfx, dest, reg_field >= 4);
     let x = if reg_field <= 3 then read_rmw(8, dest) else v(8, dest);
     match reg_field {
       // NOT r/m8
@@ -159,15 +161,17 @@ function dispatch_group3_byte(reg_field, dest) = {
 // Group 3 (F7): Unary word/dword/qword operations
 // =========================================================================
 
-val dispatch_group3 : (range(0, 7), RM, {16, 32, 64}) -> unit
-function dispatch_group3(reg_field, dest, os) = {
+val dispatch_group3 : (Prefixes, range(0, 7), RM, {16, 32, 64}) -> unit
+function dispatch_group3(pfx, reg_field, dest, os) = {
   if reg_field == 0 | reg_field == 1 then {
     // TEST r/m, imm (Iz)
     // Fetch imm BEFORE reading dest so decode_pos is final for RIP-relative fixup
     let imm : qword = sign_extend(fetch(if os == 16 then 2 else 4));
+    if pfx.has_lock then raise_UD();
     update_flags_logic(v(os, dest) & imm[(os - 1) .. 0])
   } else {
-    // NOT and NEG write their operand back; MUL and DIV only read it.
+    // Only NOT and NEG may lock a memory destination.
+    check_lock_rm(pfx, dest, reg_field >= 4);
     let x = if reg_field <= 3 then read_rmw(os, dest) else v(os, dest);
     match reg_field {
       // NOT r/m
