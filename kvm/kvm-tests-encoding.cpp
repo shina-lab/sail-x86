@@ -327,6 +327,31 @@ static void add_interrupt_tests(std::vector<TestCase> &tests) {
             {.rax = u32(desc), .rdx = desc >> 32, .rdi = GDT_ADDR + 0x38, .rsp = DATA_ADDR}, frame);
       };
       int ok = width == 16 ? 14 : -1; // low target is unmapped
+      // In IA-32e mode NT in the running flags faults before any pop.
+      // Use an unmapped frame to distinguish #GP(0) from #PF.
+      Bytes op;
+      if (width != 32) op.push_back(width == 16 ? 0x66 : 0x48);
+      op.push_back(0xcf);
+      add(std::format("iret{} NT and unmapped stack", width), op, 13,
+          {.rsp = GUEST_MEM_SIZE, .rflags = 0x4002});
+      add(std::format("iret{} unmapped stack", width), op, 14,
+          {.rsp = GUEST_MEM_SIZE, .rflags = 2});
+      iret("restore NT", 8, 0x10, ok, CODE_ADDR + 16, 0x4002);
+      // Map only IP, CS and FLAGS. A stack switch always reads SS:SP
+      // for a valid user CS. With a data selector Intel checks CS first.
+      for (u8 cs : {0x53, 0x13}) {
+        int slot = width / 8;
+        Bytes code;
+        for (int i = 0; i < 3; ++i) {
+          if (width != 32) code.push_back(op[0]);
+          u32 val = i == 0 ? CODE_ADDR + 64 : i == 1 ? cs : 2;
+          code.insert(code.end(), {0xc7, 0x44, 0x24, u8(i * slot), u8(val), u8(val >> 8)});
+          if (width != 16) code.insert(code.end(), {u8(val >> 16), u8(val >> 24)});
+        }
+        code.insert(code.end(), op.begin(), op.end());
+        add(std::format("iret{} CS={:x} missing SS:SP", width, cs), code,
+            cs == 0x53 || amd_host() ? 14 : 13, {.rsp = GUEST_MEM_SIZE - 3 * slot});
+      }
       for (u16 cs : {8, 0x48})
         iret(std::format("CS={:#x}", cs), cs, 0x10, ok);
       for (u16 cs : {0, 3, 0x10, 0x18, 0x50, 0x60, 0x0b})

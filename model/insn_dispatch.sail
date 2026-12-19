@@ -992,9 +992,7 @@ function exec_iret(os) = {
   };
   if NT == bitone & cur_mode != RealMode then raise_GP0();
   let old_cpl = cur_cpl;
-  let ip : qword = zero_extend(pop(os));
-  let cs : word = pop_selector(os);
-  let flags : qword = zero_extend(pop(os));
+  let (ip, cs, flags) = pop_iret_frame(os);
   if cur_mode == RealMode then {
     if unsigned(ip) > unsigned(SegCache[CS].seg_limit) then raise_GP0();
     load_segment_register(CS, cs);
@@ -1012,13 +1010,18 @@ function exec_iret(os) = {
   let outer = rpl > old_cpl;
   let pop_stack = cur_mode == LongMode | outer;
   if rpl < old_cpl then raise_GP(selector_error_code(cs));
-  var sp : qword = zeros();
-  var ss : word = zeros();
-  if pop_stack then {
-    sp = zero_extend(pop(os));
-    ss = pop_selector(os)
-  };
-  let code = validate_return_cs(cs);
+  // Intel checks CS before reading SS:SP. Zen 4 reads both stack
+  // slots first, as in APM Vol. 3 IRET_PROTECTED.
+  let (code, sp, ss) = if pop_stack then {
+    if vendor == Vendor_AMD then {
+      let (sp, ss) = pop_far_pointer(os);
+      (validate_return_cs(cs), sp, ss)
+    } else {
+      let code = validate_return_cs(cs);
+      let (sp, ss) = pop_far_pointer(os);
+      (code, sp, ss)
+    }
+  } else (validate_return_cs(cs), 0x0000000000000000, 0x0000);
   let to_long = EFER[10] & code.seg_l;
   let null_ss = ss[15..2] == zeros();
   var stack = {default_seg_desc_cache() with seg_dpl = rpl};

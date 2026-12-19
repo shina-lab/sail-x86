@@ -44,13 +44,14 @@ function iret_to_vm86(ip, cs, flags) = {
 val iret_in_vm86 : forall 'os, 'os in {16, 32}. int('os) -> unit
 function iret_in_vm86(os) = {
   let virtualize = IOPL != 0b11;
-  if virtualize & (CR4[0] == bitzero | os != 16) then raise_GP0();
-  let ip : qword = zero_extend(pop(os));
-  let cs : word = pop_selector(os);
-  var flags : qword = zero_extend(pop(os));
+  // With VME active AMD reads the frame before rejecting IRETD
+  // (APM Vol. 3 IRET_VIRTUAL). Intel rejects it before any pop.
+  if virtualize & (CR4[0] == bitzero | (os != 16 & vendor == Vendor_Intel)) then raise_GP0();
+  let (ip, cs, image) = pop_iret_frame(os);
+  var flags : qword = image;
   if unsigned(ip) > 65535 then raise_GP0();
   if virtualize then {
-    if flags[8] == bitone | (VIP == bitone & flags[9] == bitone) then raise_GP0();
+    if os != 16 | flags[8] == bitone | (VIP == bitone & flags[9] == bitone) then raise_GP0();
     VIF = flags[9];
     flags[9] = IF_flag
   };

@@ -496,7 +496,7 @@ function read_far_pointer(os, asz, m) = {
   (zero_extend(offset), selector)
 }
 
-// RETF uses two operand-size slots. Both CPUs access the selector
+// RETF and IRET use two slots per far pointer. Both CPUs access the selector
 // first (observable in CR2 when both slots fault). Intel reads only
 // its low word, AMD reads the whole slot. The slot address wraps at
 // the stack address size independently of the operand size.
@@ -514,6 +514,18 @@ function pop_far_pointer(os) = {
   let offset : bits('os) = read_mem(stack_linear(zero_extend(sp), os / 8));
   v(RSP) = sp + os / 4;
   (zero_extend(offset), selector)
+}
+
+// Both hosts read FLAGS, CS and IP in that order, observable in CR2
+// when more than one slot faults. Wrap each address at the stack size.
+val pop_iret_frame : forall 'os, 'os in {16, 32, 64}. int('os) -> (qword, word, qword)
+function pop_iret_frame(os) = {
+  let sas = stack_addr_size();
+  let flags_sp : qword = zero_extend(v(sas, RSP) + os / 4);
+  let flags : bits('os) = read_mem(stack_linear(flags_sp, os / 8));
+  let (ip, cs) = pop_far_pointer(os);
+  v(RSP) = v(sas, RSP) + os / 8;
+  (ip, cs, zero_extend(flags))
 }
 
 // =========================================================================

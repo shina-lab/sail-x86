@@ -579,6 +579,53 @@ public:
   }
 };
 
+// CR2 distinguishes the first inaccessible slot when the entire frame,
+// or just the IP and CS pair, is on a missing page.
+static void add_iret_fault_tests(std::vector<Test> &ts) {
+  const bool amd = __builtin_cpu_is("amd");
+  for (int size : {2, 4}) {
+    Bytes op = size == 2 ? Bytes{0xcf} : Bytes{0x66, 0xcf};
+    for (bool vm : {false, true}) for (bool flags_mapped : {false, true}) {
+      Test t{std::format("{} iret{} missing {}",
+                         vm ? "vm86" : "protected", size * 8,
+                         flags_mapped ? "IP and CS" : "entire frame"), op};
+      if (vm) t.flags |= 1 << 14; // VM86 takes precedence over NT.
+      else t.flags &= ~VM_FLAG;
+      t.vm86_frame = vm;
+      t.sp = flags_mapped ? 0x1000 - 2 * size : 0x1000;
+      t.patches.push_back({PT + (flags_mapped ? 0x30u : 0x31u) * 4, Bytes(4)});
+      t.vector = 14;
+      t.error = 4;
+      ts.push_back(std::move(t));
+    }
+
+    for (bool vme : {false, true}) for (bool limit : {false, true}) {
+      Test t{std::format("vm86 iret{} VME={} IOPL=0 #GP vs {}",
+                         size * 8, vme, limit ? "#SS" : "#PF"), op};
+      t.flags = VM_FLAG | 2;
+      t.cr4 = vme;
+      t.sp = limit ? 0xffff : 0x100;
+      if (!limit) t.patches.push_back({PT + 0x30 * 4, Bytes(4)});
+      t.vector = vme && (size == 2 || amd) ? (limit ? 12 : 14) : 13;
+      if (t.vector == 14) t.error = 4;
+      ts.push_back(std::move(t));
+    }
+  }
+
+  // Leave both ESP and SS unmapped. Only Intel checks CS first.
+  for (u8 cs : {0x23, 0x13}) {
+    Test t{std::format("outer IRETD CS={:x} missing SS:ESP", cs), {}};
+    t.flags &= ~VM_FLAG;
+    t.vm86_frame = false;
+    t.patches.push_back({ENTRY, {0xbc, 0xf4, 0xaf, 0, 0, 0xcf}});
+    t.patches.push_back({0xaff4, {0, 1, 0, 0, cs, 0, 0, 0, 2, 0, 0, 0}});
+    t.patches.push_back({PT + 0xb * 4, Bytes(4)});
+    t.vector = cs == 0x23 || amd ? 14 : 13;
+    if (t.vector == 13) t.error = 0x10;
+    ts.push_back(std::move(t));
+  }
+}
+
 // Start in the monitor with NMI delivery blocked. A pending request
 // makes the point at which an IRET unblocks NMIs visible in the saved IP.
 static void add_iret_nmi_tests(std::vector<Test> &ts) {
@@ -2819,6 +2866,7 @@ static std::vector<Test> tests(bool model_only) {
   ts.push_back({"DS memory", {0xa1,0x00,0x01}});
   add_iret_boundary_tests(ts);
   add_iret_nmi_tests(ts);
+  add_iret_fault_tests(ts);
   add_gate_tests(ts, false);
   add_task_tests(ts, false);
   if (model_only) add_task_tests(ts, true);
