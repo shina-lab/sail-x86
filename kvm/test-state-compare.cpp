@@ -43,6 +43,34 @@ int main() {
   }
 
   {
+    TestCase tc;
+    tc.name = "gather fault";
+    tc.expected_vector = 14;
+    tc.gather_half = {256, true};
+    for (int reg : {0, 1})
+      for (int i = 0; i < 8; ++i) tc.initial.xmm[reg].q[i] = i + 1;
+    ArchState a = tc.initial, b = tc.initial;
+    a.xmm[0].q[2] = a.xmm[0].q[3] = 0;
+    b.xmm[1].q[2] = b.xmm[1].q[3] = 0;
+    expect(tc.check_gather_half(a, b) && a.compare(b), "independent gather upper clears");
+    a = b = tc.initial;
+    a.xmm[0].q[2] = b.xmm[0].q[2] = 0;
+    expect(!tc.check_gather_half(a, b), "mixed old and zero fails even on agreement");
+    a = b = tc.initial;
+    b.xmm[1].q[3] ^= 1;
+    expect(!tc.check_gather_half(a, b), "corrupt unused mask fails");
+    for (int reg : {0, 1}) for (int i : {0, 1, 4, 7}) {
+      a = b = tc.initial;
+      a.xmm[reg].q[i] ^= 1;
+      expect(tc.check_gather_half(a, b) && !a.compare(b), "outside the optional half stays exact");
+    }
+    a = b = tc.initial;
+    tc.gather_half.vex = false;
+    a.xmm[1].q[2] = a.xmm[1].q[3] = 0;
+    expect(tc.check_gather_half(a, b) && !a.compare(b), "EVEX only permits the destination clear");
+  }
+
+  {
     ArchState expected = {.rax = 42, .rsp = 0x2000, .rip = 0x1000, .rflags = 0x10002};
     FaultInfo fault{.faulted = true, .vector = 13, .faulting_rip = expected.rip,
                     .saved_rsp = expected.rsp, .rflags_image = expected.rflags};

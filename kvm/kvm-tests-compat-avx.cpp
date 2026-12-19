@@ -1,6 +1,118 @@
 #include "kvm-avx-encoder.h"
 #include <cpuid.h>
 
+// SDM Vol. 2C pp. 5-358–371, 5-548–561. With address size 32, the VSIB sum
+// wraps even with qword indices. Exercise both CS.D and 67h in long
+// mode, and the same operands without truncation in 64-bit mode.
+static void add_gather_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) for (bool evex : {false, true}) {
+    for (int ll = 0; ll <= (evex ? 2 : 1); ++ll) {
+      if (evex ? !host_has(feature::AVX512F) || (ll < 2 && !host_has(feature::AVX512VL))
+               : !host_has(feature::AVX2))
+        continue;
+      for (bool fp : {false, true}) for (bool qi : {false, true}) for (bool pd : {false, true}) {
+        int n = (16 << ll) / (qi || pd ? 8 : 4);
+        u8 op = 0x90 + 2 * fp + qi;
+        Vex v{.mm = 2, .pp = 1, .W = pd, .L = bool(ll), .vvvv = 1, .opcode = op};
+        Evex e{.mm = 2, .pp = 1, .W = pd, .LL = ll, .aaa = 1, .opcode = op};
+        auto name = std::format("{}{}{} {}.{} {}", fp ? "VGATHER" : "VPGATHER", qi ? 'Q' : 'D',
+                                fp ? (pd ? "PD" : "PS") : (pd ? "Q" : "D"),
+                                evex ? "EVEX" : "VEX", 128 << ll, compat ? "compat" : "long");
+        auto make = [&](std::string suffix, int scale, int trap = -1) {
+          TestCase tc;
+          tc.name = name + " " + suffix;
+          tc.category = "VSIB gather";
+          tc.compat_mode = compat;
+          tc.code = evex ? e.encode_vsib(2, scale) : v.encode_vsib(2, scale);
+          tc.expect_fault = trap != -1;
+          tc.expected_vector = trap;
+          tc.enable_paging = trap == 14;
+          tc.initial.rdi = DATA_ADDR + 128;
+          tc.initial.rflags = initial_flags();
+          tc.initial.mxcsr = 0x4004;
+          if (evex) tc.initial.kregs[1] = 0;
+          tc.init_data.resize(256);
+          for (int i = 0; i < 256; ++i) tc.init_data[i] = u8(0x35 + i * 23);
+          // Loading an SNaN as raw bits cannot raise invalid operation.
+          u64 snan = pd ? 0x7ff0000000000001ULL : 0x7f800001;
+          memcpy(tc.init_data.data() + 128, &snan, sizeof(snan));
+          for (int i = 0; i < 64; ++i) tc.initial.xmm[0].set<u8>(i, 0xc0 + i);
+          return tc;
+        };
+        auto index = [&](TestCase &tc, int i, int64_t x) {
+          if (qi) tc.initial.xmm[2].set<int64_t>(i, x);
+          else tc.initial.xmm[2].set<int32_t>(i, x);
+        };
+        auto mask = [&](TestCase &tc, int i, u64 x) {
+          if (evex) tc.initial.kregs[1] |= (x >> 63) << i;
+          else if (pd) tc.initial.xmm[1].set<u64>(i, x);
+          else tc.initial.xmm[1].set<u32>(i, x >> 32);
+        };
+        for (int scale : {1, 2, 4, 8}) {
+          TestCase tc = make(std::format("scale {}", scale), scale);
+          if (!compat && scale <= 2) tc.code.insert(tc.code.begin(), 0x67);
+          if (evex) {
+            tc.code[tc.code.size() - 2] |= 0x40; // disp8 * element size
+            tc.code.push_back(1);
+            tc.initial.rdi -= pd ? 8 : 4;
+            tc.initial.kregs[1] = ~0ULL << n;
+          }
+          bool a32 = compat || scale <= 2;
+          if (a32) tc.initial.rdi |= 0xdeadbeef00000000ULL;
+          for (int i = 0; i < n; ++i) {
+            bool active = (i % 3 != 1) || scale == 2;
+            // Scales 1 and 4 also exercise inactive in-range addresses.
+            // At scale 8 an inactive element would fault if accessed.
+            int64_t x = !active && scale == 8 ? int64_t(GUEST_MEM_SIZE) : -(i % 4);
+            if (a32 && qi) x += 1LL << 32;
+            index(tc, i, x);
+            mask(tc, i, active ? 0x8000000100000001ULL : 0x7fffffffffffffffULL);
+          }
+          tests.push_back(std::move(tc));
+        }
+        // A split final or sole active element faults. No higher
+        // element can complete out of order. VEX mask elements are
+        // canonical so the mask normalization cannot change them.
+        for (bool first : {false, true}) {
+          auto tc = make(first ? "first #PF" : "last #PF", 1, 14);
+          if (!evex) tc.initial.xmm[1] = {};
+          if (qi && !pd) {
+            tc.gather_half = {128 << ll, !evex};
+            if (!evex)
+              for (int i = n; i < 2 * n; ++i) mask(tc, i, ~0ULL);
+          }
+          int f = first ? 0 : n - 1;
+          for (int i = 0; i < n; ++i) {
+            index(tc, i, i == f ? GUEST_MEM_SIZE - tc.initial.rdi - 1 : i * 8);
+            mask(tc, i, i <= f ? ~0ULL : 0);
+          }
+          tests.push_back(std::move(tc));
+        }
+        auto bad = [&](std::string suffix, int byte, int change) {
+          auto tc = make(suffix, 1, 6);
+          tc.code[byte] ^= change;
+          tests.push_back(std::move(tc));
+        };
+        bad("dst=index", evex ? 6 : 5, 0x10);
+        bad("no SIB", evex ? 5 : 4, 3);
+        if (evex) {
+          bad("k0", 3, 1);
+          bad("z", 3, 0x80);
+          bad("vvvv", 2, 8);
+        } else {
+          bad("dst=mask", 2, 8);
+          bad("mask=index", 2, 0x18);
+        }
+        if (compat) {
+          auto tc = make("a16", 1, 6);
+          tc.code.insert(tc.code.begin(), 0x67);
+          tests.push_back(std::move(tc));
+        }
+      }
+    }
+  }
+}
+
 // VEX and EVEX outside 64-bit mode, in compatibility mode (CS.L = 0, CS.D =
 // 1).  Only eight registers of each kind exist there, and the prefixes'
 // extension bits and W are reinterpreted (SDM Vol.2A §2.3.5 for VEX, §2.7.11
@@ -35,6 +147,7 @@
 //     ignores (§2.3.5.6) and of which the APM says "Values 0000h to 0111h
 //     are not valid in 32-bit modes" (Vol.3 Table 1-21).
 void add_compat_avx_tests(std::vector<TestCase> &tests) {
+  add_gather_tests(tests);
   std::string cat;
   enum Outcome { DONE, UD, EITHER };
   auto add = [&](const std::string &name, std::vector<u8> code, const ArchState &init,

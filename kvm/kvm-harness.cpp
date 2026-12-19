@@ -2137,6 +2137,9 @@ static CaseResult run_case(KvmVm &vm, const TestCase &orig) {
     kvm_fault.restore_frame(kvm_state);
     sail_fault.restore_frame(sail_state);
     ok = compare_faults(vm, kvm_fault, sail_fault);
+    if (tc.gather_half.vl && tc.expected_vector == 14 && kvm_fault.vector == 14 &&
+        !tc.check_gather_half(kvm_state, sail_state))
+      ok = false;
   }
   // On a fault even the destination of an approximate instruction must
   // match exactly. The handlers use IST1 and leave the test's pages alone.

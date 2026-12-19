@@ -17,6 +17,7 @@
 #include <sys/mman.h>
 #include <random>
 #include <string>
+#include <string_view>
 #include <unistd.h>
 #include <asm/kvm.h>
 #include <vector>
@@ -567,6 +568,40 @@ struct TestCase {
   // For a single instruction whose fault precedes all flag writes.
   // Sequences can already have undefined flags at a later fault.
   bool preserve_flags_on_fault = false;
+
+  // The QPS/QD #PF cases use ZMM0 and (VEX only) ZMM1 for the mask.
+  // SDM Vol. 2C pp. 5-365, 5-369, 5-551, 5-559 allow either register
+  // to clear its unused half even before the first load. Validate each
+  // whole half against its input or zero, including on exact agreement.
+  struct {
+    int vl = 0;
+    bool vex = false;
+  } gather_half;
+
+  bool check_gather_half(ArchState &kvm, ArchState &sail) const {
+    int vl = gather_half.vl;
+    assert(vl == 128 || vl == 256 || vl == 512);
+    int first = vl / 128, end = vl / 64;
+    for (int reg = 0; reg <= int(gather_half.vex); ++reg) {
+      auto outcome = [&](const ArchState &s) {
+        bool zero = true, old = true;
+        for (int i = first; i < end; ++i) {
+          zero &= s.xmm[reg].q[i] == 0;
+          old &= s.xmm[reg].q[i] == initial.xmm[reg].q[i];
+        }
+        return old ? "unchanged" : zero ? "zero" : "invalid";
+      };
+      std::string_view a = outcome(kvm), b = outcome(sail);
+      if (a != b || a == "invalid") {
+        fprintf(stderr, "  %s ZMM%d[%d:%d] (unchanged or zero) kvm=%s sail=%s\n",
+                name.c_str(), reg, vl - 1, vl / 2, a.data(), b.data());
+        if (a == "invalid" || b == "invalid") return false;
+        for (int i = first; i < end; ++i)
+          kvm.xmm[reg].q[i] = sail.xmm[reg].q[i] = 0;
+      }
+    }
+    return true;
+  }
 
   u64 compared_flags(const FaultInfo &outcome) const {
     return outcome.faulted && preserve_flags_on_fault ? FL_ALL : flags_mask;
