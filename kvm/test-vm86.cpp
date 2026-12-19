@@ -1337,7 +1337,7 @@ static std::vector<Test> tests(bool model_only) {
   ts.push_back({"far call/return", {0x9a,0x00,0x04,0x01,0x20}});
   ts.back().patches.push_back({0x20410, {0xcb}});
   for (bool vm86 : {true, false}) {
-    auto add_call = [&](std::string name, Bytes code, unsigned vector = 3) -> Test & {
+    auto add_transfer = [&](std::string name, Bytes code, unsigned vector = 3) -> Test & {
       Test t{(vm86 ? "vm86 " : "protected16 ") + name, std::move(code)};
       if (!vm86) {
         t.flags &= ~VM_FLAG;
@@ -1352,15 +1352,54 @@ static std::vector<Test> tests(bool model_only) {
     };
     u8 sel = vm86 ? 0 : 0x23;
     u8 high = vm86 ? 0x20 : 0;
-    add_call("call rel32 past CS", {0x66,0xe8,0xfa,0xfe,0,0}, 13);
-    add_call("call eax past CS", {0x66,0xb8,0,0,1,0, 0x66,0xff,0xd0}, 13);
-    add_call("call far past CS", {0x66,0x9a,0,0,1,0,sel,high}, 13);
-    add_call("call rel32 beyond SS", {0x66,0xe8,0,0,0,0}, 12).sp = 0x12340002;
+    // A zero condition image and OF=PF=ZF=CF=1 with SF=0 invert
+    // all sixteen predicates. A taken branch skips MOV AL,5Ah.
+    for (u8 cc = 0; cc < 16; ++cc) {
+      for (bool set : {false, true}) for (int width : {8, 16, 32}) {
+        Bytes code = {0x68, u8(set ? 0x45 : 0), u8(set ? 8 : 0), 0x9d}; // push; popf
+        if (width == 32) code.push_back(0x66);
+        if (width != 8) code.push_back(0x0f);
+        code.push_back((width == 8 ? 0x70 : 0x80) + cc);
+        code.push_back(2);
+        code.resize(code.size() + width / 8 - 1);
+        code.insert(code.end(), {0xb0,0x5a});
+        add_transfer(std::format("jcc {:x} rel{} set={}", cc, width, set), code);
+      }
+    }
+    for (bool a32 : {false, true}) for (bool o32 : {false, true}) {
+      // ECX = 10000h. JCXZ branches and JECXZ falls through.
+      Bytes code = {0x66,0xb9,0,0,1,0};
+      if (a32) code.push_back(0x67);
+      if (o32) code.push_back(0x66);
+      code.insert(code.end(), {0xe3,2, 0xb0,0x5a});
+      add_transfer(std::format("count jump a{} o{}", a32 ? 32 : 16, o32 ? 32 : 16), code);
+    }
+    // FF00h + 3 + FDh = 10000h. Truncate before checking CS.limit.
+    auto &wrap = add_transfer("jmp rel16 wraps IP", {0xe9,0xfd,0});
+    wrap.ip = 0xff00;
+    wrap.patches.push_back({VM_CODE, {0xcc}});
+    add_transfer("jmp rel32 past CS", {0x66,0xe9,0xfa,0xfe,0,0}, 13);
+    add_transfer("jmp eax past CS", {0x66,0xb8,0,0,1,0, 0x66,0xff,0xe0}, 13);
+    add_transfer("jmp far past CS", {0x66,0xea,0,0,1,0,sel,high}, 13);
+    add_transfer("jump taken past CS", {0x31,0xc0, 0x66,0x0f,0x84,0xf7,0xfe,0,0}, 13);
+    add_transfer("jump not taken past CS", {0x31,0xc0, 0x66,0x0f,0x85,0xf7,0xfe,0,0});
+    add_transfer("int1 through DPL 0 gate", {0xf1}, 1).gate_dpl = 0;
+    auto &denied = add_transfer("int 1 through DPL 0 gate", {0xcd,1}, 13);
+    denied.gate_dpl = 0;
+    denied.error = 1 * 8 + 2;
+    add_transfer("into OF clear", {0x31,0xc0, 0xce});
+    add_transfer("into OF set", {0xb0,0x7f, 0x04,1, 0xce}, 4);
+    if (!vm86)
+      add_transfer("iret null CS", {0x68,2,0, 0x6a,0, 0x68,0,4, 0xcf}, 13);
+    add_transfer("call rel32 past CS", {0x66,0xe8,0xfa,0xfe,0,0}, 13);
+    add_transfer("call eax past CS", {0x66,0xb8,0,0,1,0, 0x66,0xff,0xd0}, 13);
+    add_transfer("call far past CS", {0x66,0x9a,0,0,1,0,sel,high}, 13);
+    add_transfer("call rel32 beyond SS", {0x66,0xe8,0,0,0,0}, 12).sp = 0x12340002;
     // SP may wrap between the two dword pushes (SP=4). A single
     // push crossing FFFFh raises #SS, on the CS slot for SP=1..3
     // and after writing CS on the EIP slot for SP=5..7.
     for (u8 sp = 0; sp <= 8; ++sp) {
-      auto &t = add_call("call far ptr16:32 sp=" + std::to_string(sp),
+      auto &t = add_transfer("call far ptr16:32 sp=" + std::to_string(sp),
                          {0x66,0x9a,8,1,0,0,sel,high}, sp % 4 == 0 ? 3 : 12);
       t.sp = 0x12340000 + sp;
     }
