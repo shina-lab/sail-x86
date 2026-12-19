@@ -80,9 +80,119 @@ static void add_insertps_forms(std::vector<TestCase> &tests) {
   }
 }
 
+// Use distinct lanes and both immediate boundaries. A zero result or
+// a selection entirely from the first source still reads the memory
+// operand. EVEX VPALIGNR is E4NF.nb, so even an empty mask reads it.
+static void add_packed_immediates(std::vector<TestCase> &tests) {
+  const std::string cat = "Packed immediate boundaries";
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, u64 addr = 0,
+                   int fault = -1, u64 mask = 0) {
+      TestCase tc{std::format("{} {}", compat ? 32 : 64, name), cat, std::move(code)};
+      tc.compat_mode = compat;
+      tc.initial.rdi = addr;
+      if (tc.code.front() == 0x62) tc.initial.kregs[1] = mask;
+      for (int i = 0; i < 8; i++) {
+        tc.initial.xmm[0].q[i] = 0xdefaced0fedcba98ULL + i;
+        tc.initial.xmm[1].q[i] = 0x0123456789abcdefULL + i;
+        tc.initial.xmm[2].q[i] = 0xffeeddccbbaa9988ULL - i;
+      }
+      tc.init_data.resize(80);
+      for (int i = 0; i < 80; i++) tc.init_data[i] = i * 7 + 1;
+      tc.enable_paging = addr != 0;
+      tc.expect_fault = fault >= 0;
+      tc.expected_vector = fault;
+      tests.push_back(std::move(tc));
+    };
+    auto immediates = [&](std::string name, u8 op, std::vector<u8> bytes) {
+      auto check = [&](u8 imm, u64 addr = 0, int fault = -1) {
+        auto code = bytes;
+        if (addr) code.back() = 7;
+        code.push_back(imm);
+        add(std::format("{} imm={:#x} addr={:#x}", name, imm, addr), code, addr, fault);
+      };
+      if (op == 0x0f) {
+        for (int i : {0, 1, 15, 16, 17, 31, 32, 33, 255}) check(i);
+      } else if (op == 0x44) {
+        // Only bits 4 and 0 select the two source qwords.
+        for (int i : {0xee, 0xef, 0xfe, 0xff}) check(i);
+      } else {
+        for (int i : {0, 1, 0x80, 0xa5, 0xff}) check(i);
+      }
+      check(0x10, DATA_ADDR + 1, bytes[0] == 0x66 ? 13 : -1);
+      check(op == 0x0f ? 32 : 0, GUEST_MEM_SIZE, 14);
+    };
+    for (u8 op : {0x0e, 0x0f, 0x44}) {
+      std::string name = op == 0x0e ? "pblendw" : op == 0x0f ? "palignr" : "pclmulqdq";
+      if (host_has(op == 0x0e ? feature::SSE4_1 :
+                   op == 0x0f ? feature::SSSE3 : feature::PCLMULQDQ))
+        immediates("legacy " + name, op, {0x66,0x0f,0x3a,op,0xc2});
+      if (host_has(feature::AVX)) {
+        for (bool wide : {false, true}) {
+          if (op == 0x44) {
+            if (!host_has(wide ? feature::VPCLMULQDQ : feature::PCLMULQDQ)) continue;
+          } else if (wide && !host_has(feature::AVX2)) continue;
+          Vex v{.mm = 3, .pp = 1, .W = true, .L = wide, .vvvv = 1, .rm = 2, .opcode = op};
+          immediates((wide ? "VEX.256 " : "VEX.128 ") + name, op, v.encode_rr());
+        }
+      }
+      if (op == 0x0e) continue;
+      for (int ll = 0; ll <= 2; ll++) {
+        auto label = std::format("EVEX.{} v{}", 128 << ll, name);
+        Evex e{.mm = 3, .pp = 1, .W = true, .LL = ll, .vvvv = 1, .rm = 2, .opcode = op};
+        immediates(label, op, e.encode_rr());
+        e.b = true;
+        add(label + " reserved b", e.encode_rm_mem_imm(1), GUEST_MEM_SIZE, 6);
+        e.b = false;
+        e.aaa = 1;
+        if (op == 0x44) {
+          add(label + " reserved mask", e.encode_rm_mem_imm(1), GUEST_MEM_SIZE, 6);
+        } else {
+          for (bool zero : {false, true}) {
+            e.z = zero;
+            auto suffix = zero ? " {k1}{z}" : " {k1}";
+            add(label + suffix, e.encode_rr_imm(15), 0, -1, 0x9001800180018001ULL);
+            add(label + suffix + " empty mask", e.encode_rm_mem_imm(32),
+                GUEST_MEM_SIZE - 8, 14);
+          }
+        }
+      }
+    }
+    // SSE4.1 PBLENDVB may use XMM0 as both old destination and mask.
+    if (host_has(feature::SSE4_1)) {
+      add("pblendvb xmm0,xmm2,xmm0", {0x66,0x0f,0x38,0x10,0xc2});
+      add("pblendvb with VEX prefix", {0xc4,0xe2,0x71,0x10,0xc2}, 0, 6);
+    }
+    for (bool wide : {false, true}) {
+      Vex v{.mm = 3, .pp = 1, .W = true, .L = wide, .vvvv = 1, .rm = 2, .opcode = 0x4c};
+      add(wide ? "vpblendvb ymm W1" : "vpblendvb xmm W1", v.encode_rm_mem_imm(0x30),
+          GUEST_MEM_SIZE, 6);
+    }
+  }
+
+  // VPAND(D/Q), VPANDN(D/Q) and VPAVG(B/W) support fault
+  // suppression per element. A broadcast needs only one element.
+  for (u8 op : {0xdb, 0xdf, 0xe0, 0xe3}) {
+    for (bool w : {false, true}) {
+      bool logic = op == 0xdb || op == 0xdf;
+      int size = logic ? (w ? 8 : 4) : (op == 0xe0 ? 1 : 2);
+      for (int ll = 0; ll <= 2; ll++) {
+        Evex e{.pp = 1, .W = w, .LL = ll, .vvvv = 1, .opcode = op};
+        auto name = std::format("EVEX.{} op={:02x} W{}", 128 << ll, op, int(w));
+        add_evex_page_tests(tests, cat, name, e, GUEST_MEM_SIZE - size, 1, 3);
+        if (logic) {
+          e.b = true;
+          add_evex_page_tests(tests, cat, name + " broadcast", e, GUEST_MEM_SIZE, 0, 1);
+        }
+      }
+    }
+  }
+}
+
 void add_avx_perm_tests(std::vector<TestCase> &tests) {
   std::string cat = "AVX perm";
   add_insertps_forms(tests);
+  add_packed_immediates(tests);
 
   std::vector<u8> adata(64, 0x42);
   auto add_vok = [&](const std::string &name, std::vector<u8> code,
