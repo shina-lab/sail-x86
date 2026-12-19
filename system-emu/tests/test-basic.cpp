@@ -1825,6 +1825,39 @@ TEST(cache_line_features) {
   model.model_fini();
 }
 
+// The review Xeon hides HLE and RTM but still decodes the forced-abort
+// instructions. Load tracking has an independent CPUID bit.
+TEST(tsx_disabled_and_forced_abort) {
+  x86::Model m;
+  init_model(m);
+  auto vector = [&](std::initializer_list<u8> code) {
+    return run_code(m, 0x100000, code.begin(), code.size(), 1) == RUN_FAULTED
+        ? int(m.zfault_vector) : -1;
+  };
+  for (bool abort : {false, true}) for (bool tracking : {false, true}) {
+    m.zrtm_force_abort = abort;
+    m.zhas_tsxldtrk = tracking;
+    m.zGPR.data[0] = 7;
+    m.zGPR.data[1] = 0;
+    ASSERT_EQ(vector({0x0f,0xa2}), -1);
+    ASSERT_EQ(m.zGPR.data[3] & ((1u << 4) | (1u << 11)), 0);
+    ASSERT_EQ((m.zGPR.data[2] >> 16) & 1, tracking);
+    ASSERT_EQ(vector({0xf2,0x0f,1,0xe8}), tracking ? -1 : 6);
+    ASSERT_EQ(vector({0xf2,0x0f,1,0xe9}), tracking ? -1 : 6);
+    ASSERT_EQ(vector({0x0f,1,0xd5}), abort ? 13 : 6);
+    ASSERT_EQ(vector({0x0f,1,0xd6}), abort ? -1 : 6);
+    const u64 initial = 0x12345678abcdef00ULL;
+    m.zGPR.data[0] = initial;
+    ASSERT_EQ(vector({0xc6,0xf8,0xa5}), abort ? -1 : 6);
+    ASSERT_EQ(m.zGPR.data[0], initial);
+    // A negative rel16 keeps the upper address bits.
+    ASSERT_EQ(vector({0x66,0xc7,0xf8,0xf0,0xff}), abort ? -1 : 6);
+    ASSERT_EQ(m.zRIP, abort ? 0xffff5 : 0x100000);
+    ASSERT_EQ(m.zGPR.data[0], abort ? 0 : initial);
+  }
+  m.model_fini();
+}
+
 TEST(serialize_feature_and_prefixes) {
   x86::Model model;
   init_model(model);
@@ -5690,6 +5723,7 @@ int main() {
   run_test_crc32_sse42();
   run_test_wbinvd();
   run_test_cache_line_features();
+  run_test_tsx_disabled_and_forced_abort();
   run_test_serialize_feature_and_prefixes();
   run_test_clts();
 

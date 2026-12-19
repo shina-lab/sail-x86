@@ -25,6 +25,7 @@
 #include "permute-forms.h"
 #include "evex-bitops.h"
 #include "packed-bit-ops.h"
+#include "tsx-profile.h"
 #include "scalar-conversions.h"
 #include <algorithm>
 #include <array>
@@ -248,6 +249,10 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill, bool kvm_gues
   m.zhas_avx_vnni = t.has_avx_vnni;
   m.zhas_enqcmd = t.has_enqcmd;
   m.zhas_ptwrite = t.has_ptwrite;
+  if (kvm_guest) {
+    m.zrtm_force_abort = host_tsx_profile().force_abort;
+    m.zhas_tsxldtrk = host_tsx_profile().load_tracking;
+  }
   m.zhas_serializze = t.has_serialize;
   m.zhas_waitpkg = t.has_waitpkg;
   m.zx87_init(UNIT);
@@ -2032,6 +2037,42 @@ static void add_wait_tests(std::vector<Test> &ts, bool model_only) {
   }
 }
 
+// CET is disabled in this guest. The Xeon still decodes RTM while
+// forcing every XBEGIN onto the fallback path with zero status.
+static void add_tsx_tests(std::vector<Test> &ts, bool model_only) {
+  auto profile = model_only ? TsxProfile{} : host_tsx_profile();
+  for (bool vm86 : {false, true}) {
+    auto add = [&](std::string name, Bytes code, unsigned vec = 6) -> Test & {
+      Test t{(vm86 ? "vm86 TSX " : "protected16 TSX ") + name, std::move(code)};
+      if (!vm86) {
+        t.flags &= ~VM_FLAG;
+        t.vm86_frame = false;
+      }
+      t.vector = vec;
+      return ts.emplace_back(std::move(t));
+    };
+    add("WRSSD", {0x0f,0x38,0xf6,0x06,0xff,0xff});
+    add("WRUSSD", {0x66,0x0f,0x38,0xf5,0x06,0xff,0xff});
+    if (!profile.advertised) {
+      auto ok = profile.force_abort ? 3 : 6;
+      add("XABORT", {0xc6,0xf8,0x5a}, ok);
+      add("XBEGIN rel16", {0xc7,0xf8,2,0,0x0f,0x0b}, ok);
+      add("XBEGIN rel32", {0x66,0xc7,0xf8,2,0,0,0,0x0f,0x0b}, ok);
+      add("XBEGIN CS limit", {0x66,0xc7,0xf8,0,0,1,0}, profile.force_abort ? 13 : 6);
+      add("XEND", {0x0f,1,0xd5}, profile.force_abort ? 13 : 6);
+      add("XTEST", {0x0f,1,0xd6}, ok);
+    }
+    add("XSUSLDTRK", {0xf2,0x0f,1,0xe8}, profile.load_tracking ? 3 : 6);
+    add("XRESLDTRK", {0xf2,0x0f,1,0xe9}, profile.load_tracking ? 3 : 6);
+    for (u8 hint : {0xf2, 0xf3}) {
+      // push ss, pop ds. XCHG takes an implicit lock.
+      add(hint == 0xf2 ? "XACQUIRE" : "XRELEASE",
+          {0x16,0x1f,hint,0xf0,0x01,0x06,0,4,hint,0x87,0x06,0,4}, 3);
+    }
+    add("XRELEASE MOV", {0x16,0x1f,0xf3,0xc7,0x06,0,4,0x34,0x12}, 3);
+  }
+}
+
 // Exercise the disabled CET and UINTR encodings at CPL3 alongside
 // the unprefixed SERIALIZE. RSM is invalid outside SMM.
 static void add_system_store_tests(std::vector<Test> &ts, bool model_only) {
@@ -2226,6 +2267,7 @@ static void add_pusha_tests(std::vector<Test> &ts) {
 static std::vector<Test> tests(bool model_only) {
   std::vector<Test> ts;
   add_invalidate_tests(ts, model_only);
+  add_tsx_tests(ts, model_only);
   add_system_store_tests(ts, model_only);
   add_wait_tests(ts, model_only);
   add_arithmetic_tests(ts, model_only);
