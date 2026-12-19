@@ -1,6 +1,89 @@
 #include "kvm-avx-encoder.h"
 
+// The selection mask does not suppress memory accesses. Check the full
+// source width even with every element taken from the first input.
+static void add_blend_forms(std::vector<TestCase> &tests) {
+  struct Op { const char *name; u8 sse, vex; bool variable; };
+  constexpr Op ops[] = {
+    {"BLENDPD", 0x0D, 0x0D, false}, {"BLENDPS", 0x0C, 0x0C, false},
+    {"BLENDVPD", 0x15, 0x4B, true}, {"BLENDVPS", 0x14, 0x4A, true},
+  };
+  for (Op op : ops) {
+    for (int vl : {0, 128, 256}) {
+      bool legacy = vl == 0;
+      if (!host_has(legacy ? feature::SSE4_1 : feature::AVX)) continue;
+      int bytes = vl == 256 ? 32 : 16;
+      auto encode = [&](bool mem, u8 imm, bool w = false) {
+        if (legacy) {
+          // XMM1 is the first input and destination, XMM0 the implicit mask.
+          std::vector<u8> code = {0x66, 0x0F, u8(op.variable ? 0x38 : 0x3A),
+                                  op.sse, u8(mem ? 0x0F : 0xCA)};
+          if (!op.variable) code.push_back(imm);
+          return code;
+        }
+        Vex v{.mm = 3, .pp = 1, .W = w, .L = vl == 256, .vvvv = 1, .rm = 2, .opcode = op.vex};
+        if (op.variable) imm = 0x35; // XMM3 or YMM3, low nibble ignored
+        return mem ? v.encode_rm_mem_imm(imm) : v.encode_rr_imm(imm);
+      };
+      for (bool compat : {false, true}) {
+        auto label = std::format("{}{} {} mode{} ", legacy ? "" : "V", op.name,
+                                 bytes * 8, compat ? 32 : 64);
+        // Distinct payloads include signaling NaNs and subnormals.
+        // Unmask all FP exceptions and leave a sticky ZE set.
+        ArchState s{.mxcsr = 4};
+        ZmmVal right{};
+        int mask = legacy ? 0 : 3;
+        for (int i = 0; i < bytes / 8; i++) {
+          s.xmm[1].q[i] = 0x7FF000017F800001ULL + i;
+          right.q[i] = 0x0000000100000001ULL + i;
+          if (op.variable)
+            s.xmm[mask].q[i] = i == 1 || i == 2 ? 0x800000007FFFFFFFULL : 0x7FFFFFFF80000000ULL;
+        }
+        // 95h uses different bits in the upper and lower 128-bit lanes.
+        // VEX.W is ignored for the immediate forms.
+        TestCase reg{label + "register", "Blend forms", encode(false, 0x95, !op.variable), s};
+        reg.compat_mode = compat;
+        memcpy(reg.initial.xmm[2].q, right.q, bytes);
+        tests.push_back(std::move(reg));
+
+        auto mem = [&](const char *name, u64 addr, int vector = -1, bool w = false) {
+          TestCase tc{label + name, "Blend forms", encode(true, 0x95, w), s};
+          tc.compat_mode = compat;
+          tc.enable_paging = true;
+          tc.initial.rdi = addr;
+          tc.expect_fault = vector >= 0;
+          tc.expected_vector = vector;
+          if (addr == DATA_ADDR || addr == DATA_ADDR + 1) {
+            tc.init_data.resize(bytes + 1);
+            memcpy(tc.init_data.data() + (addr - DATA_ADDR), right.q, bytes);
+          }
+          tests.push_back(std::move(tc));
+        };
+        mem("memory", DATA_ADDR + !legacy);
+        if (legacy) {
+          mem("misaligned", DATA_ADDR + 1, 13);
+          if (host_mxcsr_mask() & (1u << 17)) {
+            mem("misaligned MM=1", DATA_ADDR + 1);
+            tests.back().initial.mxcsr |= 1u << 17;
+          }
+        } else if (op.variable) {
+          mem("W=1 before #PF", GUEST_MEM_SIZE, 6, true);
+        }
+        mem("end of page", GUEST_MEM_SIZE - bytes);
+        mem("unused memory input", legacy ? GUEST_MEM_SIZE : GUEST_MEM_SIZE - bytes + 1, 14);
+        if (op.variable) tests.back().initial.xmm[mask] = {};
+        else tests.back().code.back() = 0;
+
+        mem("disabled before #PF", GUEST_MEM_SIZE, 6);
+        if (legacy) tests.back().cr4_override = guest_cr4() & ~CR4_OSFXSR;
+        else tests.back().xcr0_override = 3;
+      }
+    }
+  }
+}
+
 void add_avx_vex_only_tests(std::vector<TestCase> &tests) {
+  add_blend_forms(tests);
   std::string cat = "AVX VEX-only";
 
   std::vector<u8> adata(64, 0x42);
