@@ -685,39 +685,39 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 5-332 | `VFNMSUB132PS/VFNMSUB213PS/VFNMSUB231PS` | Reviewed | [Packed and scalar FMA](review-fma.md) |
 | 5-339 | `VFNMSUB132SD/VFNMSUB213SD/VFNMSUB231SD` | Reviewed | [Packed and scalar FMA](review-fma.md) |
 | 5-342 | `VFNMSUB132SS/VFNMSUB213SS/VFNMSUB231SS` | Reviewed | [Packed and scalar FMA](review-fma.md) |
-| 5-345 | `VFPCLASSPD` | Pending |  |
-| 5-348 | `VFPCLASSPH` | Pending |  |
-| 5-351 | `VFPCLASSPS` | Pending |  |
-| 5-353 | `VFPCLASSSD` | Pending |  |
-| 5-355 | `VFPCLASSSH` | Pending |  |
-| 5-356 | `VFPCLASSSS` | Pending |  |
+| 5-345 | `VFPCLASSPD` | Reviewed | [Floating-point classification](review-fpclass.md) |
+| 5-348 | `VFPCLASSPH` | Reviewed | [Floating-point classification](review-fpclass.md) |
+| 5-351 | `VFPCLASSPS` | Reviewed | [Floating-point classification](review-fpclass.md) |
+| 5-353 | `VFPCLASSSD` | Reviewed | [Floating-point classification](review-fpclass.md) |
+| 5-355 | `VFPCLASSSH` | Reviewed | [Floating-point classification](review-fpclass.md) |
+| 5-356 | `VFPCLASSSS` | Reviewed | [Floating-point classification](review-fpclass.md) |
 | 5-358 | `VGATHERDPD/VGATHERQPD` | Pending |  |
 | 5-362 | `VGATHERDPS/VGATHERDPD` | Pending |  |
 | 5-365 | `VGATHERDPS/VGATHERQPS` | Pending |  |
 | 5-369 | `VGATHERQPS/VGATHERQPD` | Pending |  |
-| 5-372 | `VGETEXPPD` | Pending |  |
-| 5-376 | `VGETEXPPH` | Pending |  |
-| 5-379 | `VGETEXPPS` | Pending |  |
-| 5-383 | `VGETEXPSD` | Pending |  |
-| 5-385 | `VGETEXPSH` | Pending |  |
-| 5-387 | `VGETEXPSS` | Pending |  |
-| 5-389 | `VGETMANTPD` | Pending |  |
-| 5-393 | `VGETMANTPH` | Pending |  |
-| 5-397 | `VGETMANTPS` | Pending |  |
-| 5-400 | `VGETMANTSD` | Pending |  |
-| 5-402 | `VGETMANTSH` | Pending |  |
-| 5-404 | `VGETMANTSS` | Pending |  |
-| 5-406 | `VINSERTF128/VINSERTF32x4/VINSERTF64x2/VINSERTF32x8/VINSERTF64x4` | Pending |  |
-| 5-411 | `VINSERTI128/VINSERTI32x4/VINSERTI64x2/VINSERTI32x8/VINSERTI64x4` | Pending |  |
-| 5-416 | `VMASKMOV` | Pending |  |
-| 5-419 | `VMAXPH` | Pending |  |
-| 5-421 | `VMAXSH` | Pending |  |
-| 5-423 | `VMINPH` | Pending |  |
-| 5-425 | `VMINSH` | Pending |  |
-| 5-427 | `VMOVSH` | Pending |  |
-| 5-429 | `VMOVW` | Pending |  |
-| 5-430 | `VMULPH` | Pending |  |
-| 5-432 | `VMULSH` | Pending |  |
+| 5-372 | `VGETEXPPD` | Reviewed | [Exponent extraction](review-getexp.md) |
+| 5-376 | `VGETEXPPH` | Reviewed | [Exponent extraction](review-getexp.md) |
+| 5-379 | `VGETEXPPS` | Reviewed | [Exponent extraction](review-getexp.md) |
+| 5-383 | `VGETEXPSD` | Reviewed | [Exponent extraction](review-getexp.md) |
+| 5-385 | `VGETEXPSH` | Reviewed | [Exponent extraction](review-getexp.md) |
+| 5-387 | `VGETEXPSS` | Reviewed | [Exponent extraction](review-getexp.md) |
+| 5-389 | `VGETMANTPD` | Reviewed | [Mantissa extraction](review-getmant.md) |
+| 5-393 | `VGETMANTPH` | Reviewed | [Mantissa extraction](review-getmant.md) |
+| 5-397 | `VGETMANTPS` | Reviewed | [Mantissa extraction](review-getmant.md) |
+| 5-400 | `VGETMANTSD` | Reviewed | [Mantissa extraction](review-getmant.md) |
+| 5-402 | `VGETMANTSH` | Reviewed | [Mantissa extraction](review-getmant.md) |
+| 5-404 | `VGETMANTSS` | Reviewed | [Mantissa extraction](review-getmant.md) |
+| 5-406 | `VINSERTF128/VINSERTF32x4/VINSERTF64x2/VINSERTF32x8/VINSERTF64x4` | Partial | [Insertions and the missing alignment check](review-insert.md#vinsertf-and-vinserti) |
+| 5-411 | `VINSERTI128/VINSERTI32x4/VINSERTI64x2/VINSERTI32x8/VINSERTI64x4` | Partial | [Insertions and the missing alignment check](review-insert.md#vinsertf-and-vinserti) |
+| 5-416 | `VMASKMOV` | Reviewed | [Masked floating-point transfers](review-insert.md#vmaskmovps-and-vmaskmovpd) |
+| 5-419 | `VMAXPH` | Reviewed | [FP16 extrema](review-vmaxph.md#maximum-and-minimum) |
+| 5-421 | `VMAXSH` | Reviewed | [FP16 extrema](review-vmaxph.md#maximum-and-minimum) |
+| 5-423 | `VMINPH` | Reviewed | [FP16 extrema](review-vmaxph.md#maximum-and-minimum) |
+| 5-425 | `VMINSH` | Reviewed | [FP16 extrema](review-vmaxph.md#maximum-and-minimum) |
+| 5-427 | `VMOVSH` | Reviewed | [VMOVSH](review-vmaxph.md#vmovsh) |
+| 5-429 | `VMOVW` | Reviewed | [VMOVW](review-vmaxph.md#vmovw) |
+| 5-430 | `VMULPH` | Reviewed | [FP16 multiplication](review-vmaxph.md#multiplication) |
+| 5-432 | `VMULSH` | Reviewed | [FP16 multiplication](review-vmaxph.md#multiplication) |
 | 5-433 | `VP2INTERSECTD/VP2INTERSECTQ` | Pending |  |
 | 5-435 | `VPBLENDD` | Pending |  |
 | 5-437 | `VPBLENDMB/VPBLENDMW` | Pending |  |
