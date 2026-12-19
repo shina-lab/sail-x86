@@ -132,9 +132,104 @@ static void add_cmpccxadd_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// The compare is against the accumulator, even when the source field
+// is itself part of the accumulator. A failed memory comparison is
+// still a write (SDM Vol. 2A pp. 3-194, 3-196, APM Vol. 3 pp. 167–170).
+static void add_cmpxchg_tests(std::vector<TestCase> &tests) {
+  constexpr u64 lo = 0xC123456780008081, hi = 0x89ABCDEF12345678;
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState init,
+                   int vector = -1, std::vector<u8> data = {}) {
+      tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name),
+                       .category = "CMPXCHG operands", .code = std::move(code),
+                       .initial = init, .init_data = std::move(data),
+                       .expect_fault = vector >= 0, .expected_vector = vector,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    for (int bits : {8, 16, 32, 64}) {
+      if (compat && bits == 64) continue;
+      auto encode = [&](bool memory, bool lock) {
+        std::vector<u8> code;
+        if (lock) code.push_back(0xF0);
+        if (bits == 16) code.push_back(0x66);
+        if (bits == 64) code.push_back(0x48);
+        // cmpxchg [rdi] or rbx, rcx
+        code.insert(code.end(), {0x0F, u8(bits == 8 ? 0xB0 : 0xB1), u8(memory ? 0x0F : 0xCB)});
+        return code;
+      };
+      std::vector<u8> data(8);
+      memcpy(data.data(), &lo, 8);
+      for (bool equal : {false, true}) {
+        // With a dword destination distinguish the two possible
+        // zero-extending writes, even when the low halves agree.
+        u64 acc = equal ? lo : (1ULL << (bits - 1)) - 1;
+        auto name = std::format("cmpxchg{} {}", bits, equal ? "equal" : "unequal");
+        add(name + " register", encode(false, false), {.rax = acc, .rbx = lo, .rcx = hi});
+        for (bool lock : {false, true})
+          add(name + (lock ? " lock memory" : " memory"), encode(true, lock),
+              {.rax = acc, .rcx = hi, .rdi = DATA_ADDR}, -1, data);
+      }
+      add(std::format("lock cmpxchg{} register", bits), encode(false, true), {}, 6);
+      add(std::format("cmpxchg{} write fault", bits), encode(true, false),
+          {.rax = lo, .rcx = hi, .rdi = GUEST_MEM_SIZE - (bits / 8 - 1)}, 14);
+    }
+
+    // Without REX the source fields 4–7 read AH, CH, DH and BH.
+    // With REX they read SPL, BPL, SIL and DIL respectively.
+    for (u8 r = 4; r <= 7; r++) {
+      u8 modrm = 0xC3 | (r << 3);
+      ArchState high = {.rax = 0x1201, .rbx = 0x3401};
+      if (r == 5) high.rcx = 0x5600;
+      if (r == 6) high.rdx = 0x7800;
+      add(std::format("cmpxchg bl,high{}", r), {0x0F, 0xB0, modrm}, high);
+      if (!compat) {
+        ArchState low = {.rax = 1, .rbx = 1};
+        if (r == 4) low.rsp = STACK_TOP - 8;
+        if (r == 5) low.rbp = 0x41;
+        if (r == 6) low.rsi = 0x42;
+        if (r == 7) low.rdi = 0x43;
+        add(std::format("cmpxchg bl,rex{}", r), {0x40, 0x0F, 0xB0, modrm}, low);
+      }
+    }
+
+    for (bool wide : {false, true}) {
+      if (wide && (compat || !host_has(feature::CX16))) continue;
+      std::string op = wide ? "cmpxchg16b" : "cmpxchg8b";
+      std::vector<u8> code = {0x0F, 0xC7, 0x0F};
+      if (wide) code.insert(code.begin(), 0x48);
+      std::vector<u8> data(16);
+      memcpy(data.data(), &lo, 8);
+      memcpy(data.data() + 8, &hi, 8);
+      ArchState init = {.rax = lo, .rbx = 0x012345679ABCDEF0, .rcx = 0xEEDDCCBB99887766,
+                        .rdx = wide ? hi : (hi << 32) | (lo >> 32), .rdi = DATA_ADDR};
+      for (int mismatch : {0, 1, 2}) {
+        ArchState s = init;
+        if (mismatch == 1) s.rax ^= 1;
+        if (mismatch == 2) s.rdx ^= 1;
+        auto name = std::format("{} mismatch={}", op, mismatch);
+        add(name, code, s, -1, data);
+        for (u8 prefix : {0x66, 0xF0}) {
+          auto prefixed = code;
+          prefixed.insert(prefixed.begin(), prefix);
+          add(name + (prefix == 0x66 ? " 66h" : " lock"), prefixed, s, -1, data);
+        }
+      }
+      init.rdi = GUEST_MEM_SIZE;
+      add(op + " write fault", code, init, 14);
+      init.rdi++;
+      add(op + " misaligned unmapped", code, init, wide ? 13 : 14);
+      init.rdi = DATA_ADDR + 1;
+      add(op + " misaligned", code, init, wide ? 13 : -1, data);
+      code.back() = 0xCF;
+      add(op + " register", code, {}, 6);
+    }
+  }
+}
+
 void add_misc_instruction_tests(std::vector<TestCase> &tests) {
   add_compare_tests(tests);
   add_cmpccxadd_tests(tests);
+  add_cmpxchg_tests(tests);
   std::string cat;
 
   auto add = [&](const std::string &name, std::vector<u8> code, ArchState init,
