@@ -70,7 +70,7 @@ function dispatch_vex_0f38(opcode, pfx) = {
       };
       let os : {32, 64} = vex_gpr_size(pfx);
       let addr = seg_linear_write(m, os / 8);
-      check_vex_ac(addr, to_bits(4, os / 8 - 1));
+      check_operand_ac(addr, to_bits(4, os / 8 - 1));
       let old = read_mem_linear(os, addr, PT_Write);
       let cmp = v(os, reg);
       let src : gpr_idx = pfx.vex_vvvv % 16;

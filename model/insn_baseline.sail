@@ -65,8 +65,7 @@ function read_query_selector(src) = match src {
   RM_reg(reg) => read_gpr_ref(reg),
   RM_mem(m) => {
     let addr = seg_linear(m, 2);
-    if (bool_to_bit(cur_cpl == 3) & CR0[18] & AC_flag & addr[0]) == bitone
-      then throw Fault(EXN_AC, 0x00000000);
+    check_operand_ac(addr, 0x1);
     read_mem_data(16, addr)
   },
 }
@@ -1928,9 +1927,7 @@ function dispatch_2byte_gpr(op, pfx) = {
             // SDM Vol.2B pp.4-500–501. Emerald Rapids checks the
             // linear address for #AC before translating either page.
             let addr = seg_linear(m, if pfx.rex_w then 8 else 4);
-            let mask = bool_to_bit(pfx.rex_w) @ 0b11;
-            let ac = bool_to_bit(cur_cpl == 3) & CR0[18] & AC_flag;
-            if (ac & is_nonzero(addr[2..0] & mask)) == bitone then throw Fault(EXN_AC, 0x00000000);
+            check_operand_ac(addr, 0b0 @ bool_to_bit(pfx.rex_w) @ 0b11);
             let _ = if pfx.rex_w then read_mem(64, addr) else zero_extend(64, read_mem(32, addr));
             ()
           },

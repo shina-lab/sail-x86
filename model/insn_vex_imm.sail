@@ -162,7 +162,7 @@ function vinsert_src(n, src) = match src {
   XRM_reg(i) => read_simd(i),
   XRM_mem(m) => {
     let addr = seg_linear(m, n / 8);
-    check_vex_ac(addr, sign_extend(bool_to_bit(vendor == Vendor_AMD)));
+    check_operand_ac(addr, sign_extend(bool_to_bit(vendor == Vendor_AMD)));
     read_mem_data(n, addr)
   },
 }

@@ -485,3 +485,11 @@ function decode_xmm_partial_src(n, src) = match src {
   XRM_reg(xi) => ZMM[xi][('n - 1) .. 0],
   XRM_mem(m)  => read_mem(m),
 }
+
+// Only for operands whose #AC check precedes paging. A mask of zero
+// disables the check. Segmentation has already produced a linear address.
+val check_operand_ac : (qword, bits(4)) -> unit
+function check_operand_ac(addr, mask) = {
+  let ac = bool_to_bit(cur_cpl == 3) & CR0[18] & AC_flag;
+  if (ac & is_nonzero(addr[3..0] & mask)) == bitone then throw Fault(EXN_AC, 0x00000000)
+}
