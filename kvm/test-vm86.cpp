@@ -1384,6 +1384,35 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       t.code.insert(t.code.end(), op.begin(), op.end());
       ts.push_back(std::move(t));
     };
+    // [DI] addresses the last complete operand, then one byte beyond
+    // the segment limit. A VEX prefix in VM86 takes #UD first.
+    auto load = [&](std::string name, Bytes code, bool legacy, int bytes) {
+      for (bool over : {false, true}) {
+        int pos = 0x10000 - bytes + over;
+        add(name + (over ? " over limit" : " at limit"), code, legacy, false, true,
+            {0xbf, u8(pos), 0xff}, pos);
+        if (bytes == 4)
+          ts.back().patches.back().second = {0x84, 0x1d, 0, 0}; // ZE set, ZM clear
+        if (over && (legacy || !vm86)) ts.back().vector = 13;
+      }
+    };
+    load("ldmxcsr", {0x0f, 0xae, 0x15}, true, 4);
+    if (ecx1 & bit_SSE3) load("lddqu", {0xf2, 0x0f, 0xf0, 5}, true, 16);
+    if (avx) {
+      load("vldmxcsr", {0xc5, 0xf8, 0xae, 0x15}, false, 4);
+      load("vlddqu xmm", {0xc5, 0xfb, 0xf0, 5}, false, 16);
+      load("vlddqu ymm", {0xc5, 0xff, 0xf0, 5}, false, 32);
+    }
+
+    // All three fences ignore ModRM.r/m, including in 16-bit code.
+    for (int modrm = 0xe8; modrm <= 0xff; modrm++) {
+      add("fence modrm=" + std::to_string(modrm), {0x0f, 0xae, u8(modrm)}, true, false, false);
+      ts.back().simd_reads = 0;
+    }
+    add("loadiwkey KL disabled", {0xf3, 0x0f, 0x38, 0xdc, 0xca}, true, false, false);
+    ts.back().simd_reads = 0;
+    ts.back().vector = 6;
+
     // EXTRACTPS always writes a dword. Use the last four bytes of SS
     // and then overrun by one byte. Only legacy SSE runs in VM86.
     auto extract = [&](std::string name, Bytes prefix, bool legacy) {
