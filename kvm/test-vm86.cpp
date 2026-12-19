@@ -2651,6 +2651,42 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       }
     }
 
+    // Use exact special results for the reciprocal instructions.
+    // MOVUPS supplies the register input without needing AVX in VM86.
+    struct Unary { const char *name; u8 op; bool scalar; };
+    for (Unary u : {Unary{"rcpps",0x53,false}, {"rcpss",0x53,true},
+                    {"rsqrtps",0x52,false}, {"rsqrtss",0x52,true},
+                    {"roundpd",9,false}, {"roundps",8,false},
+                    {"roundsd",11,true}, {"roundss",10,true}}) {
+      bool round = u.op < 0x10;
+      if (round && !(ecx1 & bit_SSE4_1)) continue;
+      for (bool mem : {false, true}) {
+        auto emit = [&](std::string tag, Bytes op, bool legacy) {
+          if (!round && !mem) op.insert(op.begin(), {0x0f,0x10,0x15}); // xmm2,[di]
+          op.insert(op.end(), {u.op, u8(mem ? 5 : 0xc2)});
+          if (round) op.push_back(2);
+          add(tag + u.name + (mem ? " [di]" : " reg"), op, legacy, u.scalar, mem || !round);
+          if (!round) {
+            u32 first = u.op == 0x53 ? 0x7e800000 : 0xbf800000;
+            u32 input[] = {first, 0x80000001, 0x7f800001, 0xff800000,
+                           0, 0x80000000, 0x7f800000, 0xffc00456};
+            memcpy(ts.back().patches.back().second.data(), input, sizeof(input));
+          }
+        };
+        Bytes op;
+        if (round) op = {0x66,0x0f,0x3a};
+        else if (u.scalar) op = {0xf3,0x0f};
+        else op = {0x0f};
+        emit("legacy ", op, true);
+        if (avx) {
+          u8 p = (u.scalar ? 0x70 : 0x78) | (round ? 1 : u.scalar ? 2 : 0);
+          u8 map = round ? 0xe3 : 0xe1;
+          emit("VEX.128 ", {0xc4,map,p}, false);
+          if (!u.scalar) emit("VEX.256 ", {0xc4,map,u8(p | 4)}, false);
+        }
+      }
+    }
+
     // Encode each form twice, once with register 2 and once with [DI].
     // In 32-bit addressing r/m=5 would consume an absolute disp32 instead.
     auto forms = [&](std::string name, u8 map, u8 pp, u8 op, bool w, bool scalar = false) {
