@@ -8847,6 +8847,23 @@ requires the 32-bit format with a minimum limit of 6Bh.
 [Direct CALL probes](review-call.md#task-descriptor-checks) reached
 the new task at exactly 2Bh and 67h with CR4.CET clear on both guests.
 
+<a name="sdm-857"></a>
+
+## Which PDPTEs does RSM install when returning to PAE paging?
+
+[Vol. 3A §5.4.1](https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=126)
+lists MOV CR, task switches and VMX transitions as loads of the
+four PDPTE registers. [Vol. 3C §34.5.2](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=223)
+allows an SMI handler to enable its own paging and execute RSM
+directly. Please specify whether RSM restores the pre-SMI PDPTEs
+or loads the table at the incoming CR3, and how a reserved bit
+in a present entry is handled in the latter case.
+
+The [Xeon guest](review-system-s.md#legacy-pae-and-nmis-across-rsm)
+saw a directory change made in the handler. A second change after
+RSM took effect only on a CR3 reload. KVM emulates the transition,
+so this does not establish how hardware handles a physical SMI.
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the
