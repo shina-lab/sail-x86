@@ -51,6 +51,23 @@ bits clear. This models the observed Xeon behavior without
 advertising transactional execution. It does not establish how
 other processors behave with masked CPUID bits.
 
+A second pass covered the seven indexed forms across the six RTM
+and load-tracking headings. AMD APM 4.11 has no entries for them.
+A focused KVM run passed 1,084/1,084 comparisons per host. Of these,
+1,020 used 17 prefix strings in compatibility mode and 34 in 64-bit
+mode, each with both initial fills. They included segment and address
+overrides, both orders of F2h and F3h, REX extensions and 66h before
+and after REX.W. Each string was followed by C6 F8 with five immediate
+values, C7 F8 and each of the four Group 7 encodings D5h, D6h, E8h
+and E9h. The 64 other comparisons used signed XBEGIN displacements,
+including backward branches to mapped code and out-of-page targets.
+
+A separate real-mode KVM guest compared 36 cases per host against
+those profiles. It ran XABORT, XTEST, XEND, XSUSLDTRK, XRESLDTRK
+and both XBEGIN widths with two target offsets. Every case ran
+with and without LOCK and from two arithmetic and direction flag
+patterns. The handler IP, EAX and those flags agreed in every case.
+
 ### XABORT
 
 SDM pp. 6-21–22. C6 F8 consumes an imm8. On the forced-abort
@@ -68,6 +85,34 @@ the target, then writes the abort status. The
 [16-bit tests](../kvm/test-vm86.cpp) also target an address
 beyond the CS limit. No path enters a transaction, so nesting,
 checkpointing and other abort causes remain open.
+
+The abort status occupies EAX ([Vol. 1 §17.3.5](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=407)).
+The original implementation set all of RAX to zero. Outside 64-bit
+mode that fixed an undefined high dword. [XBEGIN](../model/insn_dispatch.sail)
+now writes a dword through [gpr32_result](../model/regs.sail).
+SDM Vol. 1 §3.4.1.1 defines zero extension in 64-bit mode. Other
+instructions with an explicit upper-half rule, including
+[CPUID](review-cpuid.md#cpuid) and [RDMSR](review-rd.md#rdmsr),
+keep their full-width writes.
+
+The [boundary test](../system-emu/tests/test-basic.cpp) ends XBEGIN
+at offset FFFFh with either immediate width. Displacement −16 leads
+to FFF0h. Displacement zero gives #GP(0) on a legacy or compatibility
+segment with a FFFFh limit, preserving the original registers. It
+branches to 10000h in 64-bit mode. Both arms preserve the arithmetic
+flags and DF. The [KVM monitor](../kvm/test-vm86.cpp) exercises the
+rel16 boundary in protected 16-bit and VM86 code. Additional probes
+passed 128/128 per host, split equally between fallback limits and
+instruction fetches ending at or beyond FFFFh, including LOCK.
+
+The normal C++ backend chooses zero for the undefined high
+dword. To check that the width change affects the Sail semantics,
+a local diagnostic changed just that choice in the generated
+`gpr32_result` to A5C35A3Ch. In the old model all six successful
+non-64-bit combinations still had a zero high dword. With the fix
+all six used the diagnostic value. All four 64-bit combinations
+retained a zero high dword. This choice is absent from the committed
+model and tests.
 
 ### XEND
 
@@ -103,6 +148,12 @@ The [baseline decoder](../model/insn_baseline.sail) keeps bare
 invalid LOCK. The direct test varies TSXLDTRK independently of
 forced abort and checks CPUID. Changes to tracking state inside
 transactions remain open. See [SDM-723](intel-sdm-issues.md#sdm-723).
+
+On the Xeon, a final F2h among the repeat prefixes selected load
+tracking even with an additional 66h in either order. A final F3h
+gave #UD. With no mandatory prefix E8h selected SERIALIZE and E9h
+gave #UD. On the AMD host all these cases gave #UD. The results
+with repeated prefixes are observations only.
 
 ## Fetch order and verification
 
