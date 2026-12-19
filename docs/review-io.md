@@ -69,9 +69,15 @@ The new cases exercise all widths in 64-bit and 32-bit compatibility
 mode, immediate FFh, nonzero bits above DX, a segment override,
 DF in both directions, zero CX with a nonzero ECX, addr32 and REX.W,
 LOCK, #GP and #PF. All port log entries, saved registers and defined
-flags are compared. These KVM cases run at CPL 0. They do not cover
-real, virtual-8086 or 16-bit protected execution, ring-3 #AC, hardware
-VMX interception or asynchronous interruption. There is no symbolic
+flags are compared. These KVM cases run at CPL 0.
+
+[Additional 16-bit tests](../kvm/test-vm86.cpp) in protected and
+virtual-8086 modes passed 44 cases per host. These exercise every
+IN width with both encodings, REP INS at all widths and a denied
+word transfer spanning two permission-map bytes. They compare
+registers, memory and interrupt frames. Only the main KVM harness
+compares port logs. Real mode, ring-3 #AC, hardware VMX interception
+and asynchronous interruption remain untested. There is no symbolic
 proof for this group.
 
 ## Open KVM difference

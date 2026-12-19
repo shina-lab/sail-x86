@@ -108,9 +108,15 @@ not cover decoding, flags from subtraction, access checks or atomicity.
 
 Hardware runs used KVM on a Threadripper 7980X and Xeon Platinum
 8562Y+ in 64-bit and 32-bit compatibility mode. Both expose CX16.
-Other CPU generations, real, virtual-8086 and 16-bit protected modes,
-CPL3 alignment checks, asynchronous interruptions, and concurrent
-atomicity remain outside these runs. Code inspection covered default
-16-bit sizing and the shared segment, alignment and paging paths.
+[Additional 16-bit tests](../kvm/test-vm86.cpp) in protected and
+virtual-8086 modes passed on both machines. Each ran 40 CMPS cases
+including a segment-limit fault, 48 CMPXCHG register and locked
+memory cases, and eight CMPXCHG8B cases with the default operand
+size. Both comparison outcomes and both initial fills are covered.
+
+Other CPU generations, real mode, CPL3 alignment checks,
+asynchronous interruptions and atomicity under contention remain
+outside these runs. Code inspection covered default 16-bit sizing
+and the shared segment, alignment and paging paths.
 The high halves of dword writes outside 64-bit mode can be undefined.
 None of these forms requires masking an arithmetic flag.

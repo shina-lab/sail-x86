@@ -1228,6 +1228,74 @@ static std::vector<Test> tests(bool model_only) {
       }
     }
   }
+
+  // Both entries use CS.D = 0. Load DS and ES from SS so that both
+  // point at VM_STACK in protected and virtual-8086 mode.
+  for (bool vm86 : {true, false}) {
+    auto add = [&](std::string name, const Bytes &body, unsigned vector = 3) {
+      Test t{std::string(vm86 ? "vm86 " : "protected16 ") + name,
+             {0x16,0x1f, 0x16,0x07}}; // push ss, pop ds, push ss, pop es
+      if (!vm86) {
+        t.flags &= ~VM_FLAG;
+        t.vm86_frame = false;
+      }
+      t.code.insert(t.code.end(), body.begin(), body.end());
+      t.patches.push_back({VM_STACK + 0x100, {0xef,0xcd,0xab,0x89,1,2,3,4}});
+      t.patches.push_back({VM_STACK + 0x200, {0xef,0xcd,0xab,0x89,0,0,0,0}});
+      t.vector = vector;
+      ts.push_back(std::move(t));
+    };
+    for (int bits : {8, 16, 32}) {
+      auto width = std::to_string(bits);
+      auto emit = [&](Bytes &code, u8 byte_op, u8 other_op) {
+        if (bits == 32) code.push_back(0x66);
+        code.push_back(bits == 8 ? byte_op : other_op);
+      };
+      for (u8 prefix : {0, 0xf2, 0xf3}) {
+        Bytes code{0xbe,0,1, 0xbf,u8(prefix == 0xf3 ? 0 : 4),2};
+        if (prefix) code.insert(code.end(), {0xb9,7,0, prefix});
+        emit(code, 0xa6, 0xa7);
+        add("cmps" + width + " prefix=" + std::to_string(prefix), code);
+      }
+      for (bool equal : {false, true}) for (bool memory : {false, true}) {
+        Bytes code{0x66,0xb8,u8(equal ? 0xef : 0xee),0xcd,0xab,0x89,
+                   0x66,0xb9,0x54,0x76,0xba,0x98};
+        if (memory) code.push_back(0xf0);
+        else code.insert(code.end(), {0x66,0xbb,0xef,0xcd,0xab,0x89});
+        if (bits == 32) code.push_back(0x66);
+        code.insert(code.end(), {0x0f,u8(bits == 8 ? 0xb0 : 0xb1),u8(memory ? 0x0e : 0xcb)});
+        if (memory) code.insert(code.end(), {0,1});
+        add("cmpxchg" + width + (memory ? " lock memory" : " register") +
+            (equal ? " equal" : " unequal"), code);
+      }
+      Bytes imm;
+      emit(imm, 0xe4, 0xe5);
+      imm.push_back(0xe0);
+      add("in" + width + " imm8", imm);
+      ts.back().allow_io = true;
+      Bytes dx{0xba,0xe0,0};
+      emit(dx, 0xec, 0xed);
+      add("in" + width + " dx", dx);
+      ts.back().allow_io = true;
+      Bytes str{0xba,0xe0,0, 0xbf,0,2, 0xb9,3,0, 0xf3};
+      emit(str, 0x6c, 0x6d);
+      add("rep ins" + width, str);
+      ts.back().allow_io = true;
+    }
+    add("cmpsw segment limit", {0xbe,0,1, 0xbf,0xff,0xff, 0xa7}, 13);
+    for (bool equal : {false, true})
+      add(equal ? "cmpxchg8b equal" : "cmpxchg8b unequal",
+          {0x66,0xb8,0xef,0xcd,0xab,0x89, 0x66,0xba,1,2,3,u8(equal ? 4 : 5),
+           0x66,0xbb,1,2,3,4, 0x66,0xb9,5,6,7,8, 0x0f,0xc7,0x0e,0,1});
+    // E7h is permitted and E8h denied. A word spans both map bytes.
+    for (bool str : {false, true}) {
+      add(str ? "insw bitmap crossing" : "in ax bitmap crossing",
+          {0xba,0xe7,0, 0xbf,0,2, u8(str ? 0x6d : 0xed)}, 13);
+      ts.back().flags &= ~0x3000;
+      ts.back().allow_io = true;
+    }
+  }
+
   Test pf{"user page protection", {0xa1,0,1}};
   pf.supervisor_data = true; pf.vector = 14; pf.error = 5; ts.push_back(pf);
   Test limit{"data segment limit", {0x67,0xa1,0,0,1,0}};
