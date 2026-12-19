@@ -945,8 +945,32 @@ static void add_x87_tests(std::vector<Test> &ts) {
   }
 }
 
+static void add_invalidate_tests(std::vector<Test> &ts, bool model_only) {
+  bool invpcid = model_only || (leaf(7).ebx & (1u << 10));
+  for (bool vm86 : {true, false}) {
+    auto add = [&](std::string name, Bytes code, unsigned vector) {
+      Test t{(vm86 ? "vm86 " : "protected16 ") + name, std::move(code)};
+      if (!vm86) {
+        t.flags &= ~VM_FLAG;
+        t.vm86_frame = false;
+      }
+      t.vector = vector;
+      ts.push_back(std::move(t));
+    };
+    add("INVD", {0x0f,0x08}, 13);
+    add("INVLPG [0]", {0x0f,0x01,0x3e,0,0}, 13);
+    add("LOCK INVLPG [0]", {0xf0,0x0f,0x01,0x3e,0,0}, 6);
+    // APM Vol. 3 p. 402 lists #UD in VM86. Both hosts deliver
+    // #GP(0) as in SDM Vol. 2A p. 3-489.
+    if (invpcid)
+      add("INVPCID eax,[0]", {0x66,0x0f,0x38,0x82,0x06,0,0}, 13);
+    add("INVPCID eax,edi", {0x66,0x0f,0x38,0x82,0xc7}, 6);
+  }
+}
+
 static std::vector<Test> tests(bool model_only) {
   std::vector<Test> ts;
+  add_invalidate_tests(ts, model_only);
   add_arithmetic_tests(ts, model_only);
   add_bound_tests(ts);
   add_far_pointer_wrap_tests(ts);

@@ -1,6 +1,71 @@
 #include "kvm-harness.h"
 #include <cpuid.h>
 
+static void add_invalidate_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState input, int fault = -1) {
+      tests.push_back({.name = (compat ? "32 " : "64 ") + name,
+                       .category = "System invalidate", .code = std::move(code), .initial = input,
+                       .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    add("INVD", {0x0F,0x08}, {});
+    add("LOCK INVD", {0xF0,0x0F,0x08}, {}, 6);
+    // INVLPG computes the address without reading the addressed byte
+    // (SDM Vol. 2A p. 3-485, Vol. 3A §4.5.4 and Vol. 3C p. 30-6).
+    add("INVLPG unmapped", {0x0F,0x01,0x3F}, {.rdi = GUEST_MEM_SIZE});
+    add("INVLPG address override", {0x67,0x0F,0x01,0x3F},
+        compat ? ArchState{.rbx = 0xFFFE} : ArchState{.rdi = 0x0000800000000000});
+    add("LOCK INVLPG", {0xF0,0x0F,0x01,0x3F}, {.rdi = GUEST_MEM_SIZE}, 6);
+    if (compat) {
+      add("INVLPG null DS", {0x8E,0xD8, 0x0F,0x01,0x3F}, {.rax = 0, .rdi = DATA_ADDR});
+    } else {
+      add("INVLPG noncanonical DS", {0x0F,0x01,0x3F}, {.rdi = 0x0000800000000000});
+      add("INVLPG noncanonical SS", {0x0F,0x01,0x7D,0}, {.rbp = 0x0100000000000000});
+    }
+    // SDM Vol. 2A pp. 3-487–489 and APM Vol. 3 pp. 401–402.
+    const std::vector<u8> opcode{0x66,0x0F,0x38,0x82,0x07};
+    add("INVPCID register", {0x66,0x0F,0x38,0x82,0xC7}, {}, 6);
+    add("LOCK INVPCID", {0xF0,0x66,0x0F,0x38,0x82,0x07}, {.rax = 2, .rdi = GUEST_MEM_SIZE}, 6);
+    if (!host_has(feature::INVPCID)) {
+      add("INVPCID disabled", opcode, {.rax = 2, .rdi = GUEST_MEM_SIZE}, 6);
+      continue;
+    }
+
+    auto descriptor = [&](u64 type, u64 low, u64 high, int vec = -1) {
+      add(std::format("INVPCID type={:#x} low={:#x} high={:#x}", type, low, high),
+          opcode, {.rax = type, .rdi = DATA_ADDR + 1}, vec);
+      auto &data = tests.back().init_data;
+      data.resize(17);
+      memcpy(&data[1], &low, 8);
+      memcpy(&data[9], &high, 8);
+    };
+    // The descriptor can be unaligned. Type 0 checks its target
+    // against the CPU width even on the four-level guest page tables.
+    for (u64 type : {0, 1, 2, 3}) {
+      descriptor(type, 0, 0xFFFF800000000000);
+      descriptor(type, 0xFFF, 0, type < 2 ? 13 : -1);
+      descriptor(type, 0x1000, 0, 13);
+      descriptor(type, 0x8000000000000000, 0, 13);
+      descriptor(type, 0, 0x0000800000000000, type == 0 && !host_has(feature::LA57) ? 13 : -1);
+      descriptor(type, 0, 0x0100000000000000, type == 0 ? 13 : -1);
+    }
+    descriptor(4, 0, 0, 13);
+    descriptor(0x10000, 0, 0, 13);
+    descriptor(0x100000002, 0, 0, compat ? -1 : 13);
+    add("INVPCID last descriptor", opcode, {.rax = 2, .rdi = GUEST_MEM_SIZE - 16});
+    add("INVPCID descriptor crossing page", opcode, {.rax = 2, .rdi = GUEST_MEM_SIZE - 15}, 14);
+    // Invalid types fault before the memory access on both hosts.
+    add("INVPCID invalid type and unmapped", opcode, {.rax = 4, .rdi = GUEST_MEM_SIZE}, 13);
+    if (!compat) {
+      // Here the address of the descriptor is noncanonical for paging.
+      add("INVPCID noncanonical DS", opcode, {.rax = 2, .rdi = 0x0000800000000000}, 13);
+      add("INVPCID noncanonical SS", {0x66,0x0F,0x38,0x82,0x45,0},
+          {.rax = 2, .rbp = 0x0000800000000000}, 12);
+    }
+  }
+}
+
 // System and privileged instructions that the differential suite can observe
 // from CPL 0 in the guest: control-register moves and CLTS, RDTSC's zero
 // extension, RDPMC's #GP, SYSCALL and SYSRET and what CPL 3 reaches by
@@ -112,6 +177,7 @@ void add_system_tests(std::vector<TestCase> &tests) {
     for (size_t i = first; i < tests.size(); i++) tests[i].compat_mode = compat;
   }
 
+  add_invalidate_tests(tests);
   cat = "System cache operands";
   for (bool compat : {false, true}) {
     const size_t first = tests.size();
@@ -554,7 +620,11 @@ void add_system_tests(std::vector<TestCase> &tests) {
       user_fault("f2 0f 01 d3", {0xF2, 0x0F, 0x01, 0xD3}, 6);
       user_fault("lgdt [rax]", {0x0F, 0x01, 0x10}, 13);
       user_fault("lidt [rax]", {0x0F, 0x01, 0x18}, 13);
+      user_fault("invd", {0x0F, 0x08}, 13);
       user_fault("invlpg [rax]", {0x0F, 0x01, 0x38}, 13);
+      user_fault("invpcid eax,edi", {0x66, 0x0F, 0x38, 0x82, 0xC7}, 6);
+      user_fault("invpcid rax,[rax]", {0x66, 0x0F, 0x38, 0x82, 0x00},
+                 host_has(feature::INVPCID) ? 13 : 6);
 
       // SYSRET in compatibility mode at CPL 3, where the manuals give
       // different vectors: "#UD The SYSRET instruction is not recognized in
