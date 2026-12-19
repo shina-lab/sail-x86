@@ -556,7 +556,7 @@ static void add_fixup_tests(std::vector<TestCase> &tests) {
           m.aaa = 1;
           m.b = broadcast;
           int scale = bytes * (broadcast ? 1 : n);
-          auto mem = [&](const char *label, u64 addr, u64 mask, int fault = -1) {
+          auto mem = [&](const char *label, u64 addr, u64 mask, int fault = -1) -> TestCase & {
             auto code = m.encode_rm_mem_imm(3);
             code[5] |= 0x40;
             code.insert(code.begin() + 6, 1); // disp8
@@ -566,16 +566,15 @@ static void add_fixup_tests(std::vector<TestCase> &tests) {
             t.initial.rdi = addr - scale;
             t.initial.kregs[1] = mask;
             put(t.initial.xmm[1], 0, 0);
-            if (addr == DATA_ADDR + 1) {
-              t.init_data.resize(scale + 1);
-              memcpy(t.init_data.data() + 1, s.xmm[2].q, scale);
-            }
+            return t;
           };
           if (scalar && broadcast) {
             mem("reserved", GUEST_MEM_SIZE, 1, 6);
             continue;
           }
-          mem("disp8", DATA_ADDR + 1, ~0ULL);
+          auto &data = mem("disp8", DATA_ADDR + 1, ~0ULL).init_data;
+          data.resize(scale + 1);
+          memcpy(data.data() + 1, s.xmm[2].q, scale);
           mem("page end", GUEST_MEM_SIZE - scale, last);
           mem("inactive tail", GUEST_MEM_SIZE - scale + 1, broadcast ? 0 : last - 1);
           mem("active tail", GUEST_MEM_SIZE - scale + 1, ~0ULL, 14);
