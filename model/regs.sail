@@ -603,13 +603,12 @@ register Final_result : bits(128) = zeros()
 // emulator.
 register mem_window : bits(2048)
 
-// RIP-relative fixup state: when modrm_rm sees mod=00 rm=101 (RIP+disp32),
-// it saves decode_pos after consuming the displacement bytes. If the
-// instruction has trailing bytes (imm8, imm32), decode_pos will advance
-// further. The fixup delta (decode_pos - rip_rel_saved_pos) is added to
-// the preliminary RM_mem address at use time.
+// The effective address uses the end of the instruction, including
+// any immediates that follow the displacement. Keep the address-size
+// mask with the displacement until decode_pos reaches that point.
 register rip_rel_pending : bool
 register rip_rel_disp : qword
+register rip_rel_mask : qword
 
 // VSIB (Vector SIB) addressing info for gather/scatter
 struct VSIB = {

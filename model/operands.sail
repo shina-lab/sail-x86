@@ -87,15 +87,6 @@ function xrm_reg(xm) = match xm {
   XRM_mem(_)  => { raise_UD(); 0 },
 }
 
-// RIP-relative fixup for effective addresses.  When rip_rel_pending is true,
-// the offset was computed with an intermediate decode_pos (before trailing
-// imm bytes were fetched).  seg_linear() handles this automatically, so
-// instruction code rarely needs to call this directly.
-val fixup_addr : qword -> qword
-function fixup_addr(addr) =
-  if rip_rel_pending then decode_pos + rip_rel_disp
-  else addr
-
 // =========================================================================
 // ALU operation codes (for the regular 00-3F pattern + Group 1)
 // =========================================================================

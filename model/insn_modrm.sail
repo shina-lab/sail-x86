@@ -234,6 +234,16 @@ function decode_vsib_evex(modrm, pfx, disp_n) = {
            vsib_seg = seg, vsib_addr64 = addr64 }
 }
 
+// Both ModR/M decoders use the same unscaled disp32. LEA uses the
+// address here, while a memory access recomputes it after any immediate.
+val rip_relative_rm : (Prefixes, qword) -> RM
+function rip_relative_rm(pfx, disp) = {
+  rip_rel_pending = true;
+  rip_rel_disp = disp;
+  rip_rel_mask = sign_extend(~(pfx.has_adsize)) | 0x00000000FFFFFFFF;
+  RM_mem(struct { seg = resolve_seg(pfx, DS), addr = rip_relative_offset() })
+}
+
 // Decode ModR/M with EVEX compressed disp8. disp_n is the scale factor.
 val modrm_rm_evex : (byte, Prefixes, range(1, 64)) -> RM
 function modrm_rm_evex(modrm, pfx, disp_n) = {
@@ -245,13 +255,7 @@ function modrm_rm_evex(modrm, pfx, disp_n) = {
   } else if modbits == 0 & rm_raw == 0b101 then {
     let disp : qword = sign_extend(fetch(4));
     if cur_mode == LongMode then {
-      // RIP-relative: [RIP + disp32] (no compression for disp32)
-      rip_rel_pending = true;
-      rip_rel_disp = disp;
-      let ea : qword = decode_pos + disp;
-      let ad_keep : qword = sign_extend(~(pfx.has_adsize));
-      let ea : qword = ea & (ad_keep | 0x00000000FFFFFFFF);
-      RM_mem(struct { seg = resolve_seg(pfx, DS), addr = ea })
+      rip_relative_rm(pfx, disp)
     } else {
       // Compat/protected mode: [disp32] absolute
       let ea : qword = disp & 0x00000000FFFFFFFF;
@@ -352,16 +356,7 @@ function modrm_rm(modrm, pfx) = {
   } else if modbits == 0 & rm_raw == 0b101 then {
     let disp : qword = sign_extend(fetch(4));
     if cur_mode == LongMode then {
-      // RIP-relative: [RIP + disp32]
-      // With 67h prefix, uses EIP + disp32 (truncated to 32 bits).
-      // If the instruction has trailing bytes (imm8/imm32),
-      // fixup_addr() will adjust by the delta at use time.
-      rip_rel_pending = true;
-      rip_rel_disp = disp;
-      let ea : qword = decode_pos + disp;
-      let ad_keep : qword = sign_extend(~(pfx.has_adsize));
-      let ea : qword = ea & (ad_keep | 0x00000000FFFFFFFF);
-      RM_mem(struct { seg = resolve_seg(pfx, DS), addr = ea })
+      rip_relative_rm(pfx, disp)
     } else {
       // Compat/protected mode: [disp32] absolute (no RIP-relative)
       let ea : qword = disp & 0x00000000FFFFFFFF;

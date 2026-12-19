@@ -248,6 +248,32 @@ void add_systematic_tests(std::vector<TestCase> &tests) {
     tests.push_back({n, cat, std::move(code), init, mask});
   };
 
+  // SDM Vol. 2A §2.2.1.6. The negative displacement makes RIP+disp32
+  // underflow. Both addresses fault on access, but CR2 distinguishes
+  // them. LEA uses the address directly. BT fixes it up before indexing
+  // the bit string. ADD includes a trailing immediate in the base, and
+  // VPADDD uses the EVEX ModR/M decoder.
+  for (bool addr32 : {false, true}) {
+    auto check = [&](const char *op, std::vector<u8> code, ArchState input, bool fault = true) {
+      if (addr32) code.insert(code.begin(), 0x67);
+      TestCase tc;
+      tc.name = std::format("{} [{}-0x80000000]", op, addr32 ? "eip" : "rip");
+      tc.category = "Addition relative addressing";
+      tc.code = std::move(code);
+      tc.initial = input;
+      tc.expect_fault = fault;
+      tc.expected_vector = fault ? 14 : -1;
+      tc.enable_paging = true;
+      tests.push_back(std::move(tc));
+    };
+    check("lea rax,", {0x48, 0x8D, 0x05, 0, 0, 0, 0x80}, {}, false);
+    check("bt", {0x0F, 0xA3, 0x0D, 0, 0, 0, 0x80}, {.rcx = 32});
+    check("add", {0x83, 0x05, 0, 0, 0, 0x80, 1}, {});
+    ArchState s;
+    s.xmm[1] = {};
+    check("vpaddd zmm0,zmm1,", {0x62, 0xF1, 0x75, 0x48, 0xFE, 0x05, 0, 0, 0, 0x80}, s);
+  }
+
   // ================================================================
   // 1. ALU reg,reg — 8 ops × 4 sizes × NVALS × NVALS
   //    Tests all flag-setting ALU operations with boundary values.

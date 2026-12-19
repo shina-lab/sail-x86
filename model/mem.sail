@@ -366,6 +366,17 @@ val check_branch_target : qword -> unit
 function check_branch_target(target) =
   if cur_mode == LongMode & ~(is_canonical_linear(target)) then raise_GP0()
 
+// RIP-relative addresses use the final decode_pos. With 67h truncate
+// the sum to 32 bits and zero-extend it before adding a segment base
+// (SDM Vol. 2A §2.2.1.6, APM Vol. 1 §2.2.5.2).
+val rip_relative_offset : unit -> qword
+function rip_relative_offset() = (decode_pos + rip_rel_disp) & rip_rel_mask
+
+val fixup_addr : qword -> qword
+function fixup_addr(addr) =
+  if rip_rel_pending then rip_relative_offset()
+  else addr
+
 // Translate a logical address and check the bytes of one data access.
 // For a masked operand, add the element offset after the RIP-relative
 // fixup so that it is included even when the base is relative to RIP.
@@ -383,7 +394,7 @@ function check_branch_target(target) =
 //   Real/protected:   32-bit linear — same truncation.
 val seg_linear_at : (MemRef, int, int) -> qword
 function seg_linear_at(m, byte_offset, access_size) = {
-  let base = if rip_rel_pending then decode_pos + rip_rel_disp else m.addr;
+  let base = fixup_addr(m.addr);
   let offset = base + byte_offset;
   check_seg_limit(m.seg, offset, access_size);
   let linear : qword = offset + get_seg_base(m.seg);

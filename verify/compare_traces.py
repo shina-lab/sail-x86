@@ -36,7 +36,7 @@ FLAG_BIT = {
 # Registers to ignore in write tracking
 INTERNAL_REGS = {
     'decode_pos', 'insn_start', 'insn_buf', 'fault_pending',
-    'rip_rel_pending', 'next_rip', 'Final result',
+    'rip_rel_pending', 'rip_rel_mask', 'next_rip', 'Final result',
     'log_register_writes', 'ms_reg', 'fault_reg',
     'msrs', 'seg_hidden_attrs', 'seg_hidden_bases', 'seg_hidden_limits',
     'cur_mode', 'cur_cpl', 'system_mode', 'rip_rel_disp', 'seg_regs',
