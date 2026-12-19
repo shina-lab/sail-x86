@@ -1,4 +1,4 @@
-#include "kvm-harness.h"
+#include "kvm-avx-encoder.h"
 
 // 30 values chosen to hit: zero, one, -1, signed min/max at each operand
 // size (8/16/32/64), unsigned max at each size, just-past-boundary values,
@@ -219,6 +219,93 @@ static void add_double_shift_tests(std::vector<TestCase> &tests) {
         }
         add(count, false, 1, 3);   // CL aliases the destination
         add(count, false, 0, 1);   // CL aliases the source
+      }
+    }
+  }
+}
+
+// SDM Vol. 2A, pp. 3-77, 3-87–89 and 3-120. F3 /1–3 puts the
+// destination in VEX.vvvv. F5 and F7 put a control register there.
+// VEX.W is ignored outside 64-bit mode, even at a page boundary.
+static void add_bmi_tests(std::vector<TestCase> &tests) {
+  struct Op {
+    const char *name;
+    u8 opcode;
+    int digit;
+  };
+  constexpr Op ops[] = {
+    {"bextr", 0xF7, 0}, {"blsi", 0xF3, 3}, {"blsmsk", 0xF3, 2},
+    {"blsr", 0xF3, 1}, {"bzhi", 0xF5, 0},
+  };
+  for (bool compat : {false, true}) {
+    for (bool w : {false, true}) {
+      int bits = w && !compat ? 64 : 32;
+      auto add = [&](std::string name, std::vector<u8> code, ArchState init,
+                     u64 flags, int fault = -1) {
+        tests.push_back({.name = std::format("{} W{} {}", compat ? 32 : 64, int(w), name),
+                         .category = "BMI boundaries", .code = std::move(code),
+                         .initial = init, .flags_mask = fault < 0 ? flags : FL_ALL,
+                         .expect_fault = fault >= 0, .expected_vector = fault,
+                         .compat_mode = compat, .enable_paging = true});
+      };
+      for (auto [op, opcode, digit] : ops) {
+        if (!host_has(opcode == 0xF5 ? feature::BMI2 : feature::BMI1)) continue;
+        bool control = digit == 0;
+        bool extract = opcode == 0xF7;
+        Vex v{.mm = 2, .W = w, .reg = digit, .vvvv = control ? 1 : 0,
+              .rm = 2, .opcode = opcode};
+        u64 flags = FL_NO_AF & ~FL_PF;
+        if (extract) flags &= ~FL_SF;
+        // Exercise the top bit at both widths. Set unused control bits
+        // and DF to catch any influence on the result or unrelated flags.
+        constexpr u64 src = 0x8123456789ABCDF0;
+        auto reg = [&](u64 x, int ctrl = 0) {
+          ArchState s = {.rdx = x, .rflags = initial_flags() | FL_DF};
+          if (control) s.rcx = 0xFEDCBA9876540000 | ctrl;
+          add(std::format("{} src={:#x} ctrl={:#x}", op, x, ctrl), v.encode_rr(), s, flags);
+        };
+        if (extract) {
+          for (int start : {0, 1, bits - 1, bits, bits + 1, 255})
+            for (int len : {0, 1, bits - 1, bits, bits + 1, 255})
+              reg(src, len << 8 | start);
+        } else if (control) {
+          // N = bits - 1 clears the sign bit, N >= bits preserves it.
+          for (int n : {0, 1, 4, 5, bits - 1, bits, bits + 1, 127, 128, 255, 256})
+            reg(src, n);
+        } else {
+          reg(0);
+          reg(src);
+          for (int i = 0; i < bits; i++) reg(1ULL << i);
+        }
+
+        // An alias must use the old source. Type 13 has no AVX state
+        // requirement, even for an instruction encoded with VEX.W1.
+        auto alias = v;
+        alias.rm = 0;
+        ArchState s = {.rax = src};
+        if (control) s.rcx = 0x081C;
+        add(std::format("{} dst=src", op), alias.encode_rr(), s, flags);
+        tests.back().cr4_override = guest_cr4() & ~CR4_OSXSAVE;
+        tests.back().xcr0_override = 3;
+
+        ArchState m = {.rdi = DATA_ADDR + 1};
+        if (control) m.rcx = 0x081C;
+        add(std::format("{} unaligned", op), v.encode_rm_mem(), m, flags);
+        tests.back().init_data.resize(1 + sizeof(src));
+        memcpy(tests.back().init_data.data() + 1, &src, sizeof(src));
+        m.rdi = GUEST_MEM_SIZE - bits / 8;
+        add(std::format("{} ends at page", op), v.encode_rm_mem(), m, flags);
+        m.rdi++;
+        // Even with zero length or index the r/m input must be read.
+        if (control) m.rcx = 0;
+        add(std::format("{} crosses page", op), v.encode_rm_mem(), m, flags, 14);
+        v.L = true;
+        add(std::format("{} L=1", op), v.encode_rm_mem(), {.rdi = GUEST_MEM_SIZE}, flags, 6);
+      }
+      for (int digit : {0, 4, 5, 6, 7}) {
+        Vex v{.mm = 2, .W = w, .reg = digit, .opcode = 0xF3};
+        add(std::format("invalid F3 /{}", digit), v.encode_rm_mem(),
+            {.rdi = GUEST_MEM_SIZE}, FL_ALL, 6);
       }
     }
   }
@@ -493,6 +580,8 @@ void add_systematic_tests(std::vector<TestCase> &tests) {
       }
     }
   }
+
+  add_bmi_tests(tests);
 
   // ================================================================
   // 2. Shifts by CL — 7 ops × 4 sizes × NSHIFTS × NVALS
