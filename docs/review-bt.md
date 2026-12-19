@@ -16,8 +16,8 @@ All 24 forms take either a register or a memory bit base.
 ## Index and result
 
 The [handlers](../model/insn_baseline.sail) use
-[opsize](../model/operands.sail) for both operands. CS.D and 66h
-select between 16 and 32 bits outside 64-bit mode. In 64-bit mode,
+[opsize](../model/operands.sail) for the base and any register index.
+CS.D and 66h select between 16 and 32 bits outside 64-bit mode. In 64-bit mode,
 32 is the default and REX.W selects 64. REX.B extends the bit base,
 REX.R the register index. The Group 8 extension uses the raw reg field.
 A 16-bit register write preserves higher bits. A 32-bit write clears
