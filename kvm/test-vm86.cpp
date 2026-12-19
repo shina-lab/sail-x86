@@ -1064,6 +1064,23 @@ static std::vector<Test> tests(bool model_only) {
   add_far_pointer_wrap_tests(ts);
   add_x87_tests(ts);
   ts.push_back({"nop", {0x90}});
+  // With MONITOR disabled, both 16-bit user contexts take #UD.
+  // Keep the address valid and clear extensions and hints. For the
+  // separate KVM behavior at CPL0 see docs/review-load.md.
+  for (bool vm86 : {false, true}) for (bool a32 : {false, true}) {
+    Test t{std::string(vm86 ? "vm86" : "protected16") + (a32 ? " monitor a32" : " monitor a16"), {}};
+    if (!vm86) {
+      t.flags &= ~VM_FLAG;
+      t.vm86_frame = false;
+      t.code = {0x0e, 0x1f}; // push cs; pop ds
+    }
+    t.code.insert(t.code.end(), {0x66,0xb8,0,4,0,0,                 // mov eax,0x400
+                                 0x66,0x31,0xc9, 0x66,0x31,0xd2}); // zero ecx and edx
+    if (a32) t.code.push_back(0x67);
+    t.code.insert(t.code.end(), {0x0f, 0x01, 0xc8});
+    t.vector = 6;
+    ts.push_back(std::move(t));
+  }
   // Distinguish the interrupted ESP from the TSS's ESP0. Both AMD and
   // Intel preserve ESP[31:16] when the monitor stack has SS.B clear.
   Test high{"16-bit monitor stack preserves ESP[31:16]", {0x90}};
