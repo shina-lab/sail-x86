@@ -181,7 +181,93 @@ static void add_packed_compare_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// Exercise all documented control bytes with different byte and word
+// terminators, signed range endpoints and a trailing unmatched bound.
+static void add_string_compare_tests(std::vector<TestCase> &tests) {
+  for (u8 op : {0x60, 0x61, 0x62, 0x63}) {
+    bool implicit = op & 2;
+    for (bool vex : {false, true}) {
+      if (!host_has(vex ? feature::AVX : feature::SSE4_2)) continue;
+      for (bool compat : {false, true}) {
+        auto add = [&](std::string label, u8 imm, bool wide = false, bool mem = false,
+                       int fault = -1) -> TestCase & {
+          TestCase tc;
+          tc.name = std::format("{}pcmp{}str{} mode{} W={} imm={:#04x} {}",
+                                vex ? "v" : "", implicit ? "i" : "e", op & 1 ? "i" : "m",
+                                compat ? 32 : 64, wide, imm, label);
+          tc.category = "String comparisons";
+          tc.compat_mode = compat;
+          tc.enable_paging = true;
+          tc.expect_fault = fault >= 0;
+          tc.expected_vector = fault;
+          if (vex) tc.code = {0xC4, 0xE3, u8(wide ? 0xF9 : 0x79)};
+          else {
+            tc.code = {0x66};
+            if (wide) tc.code.push_back(0x48);
+            tc.code.insert(tc.code.end(), {0x0F, 0x3A});
+          }
+          tc.code.insert(tc.code.end(), {op, u8(mem ? 0x0F : 0xCA), imm});
+          if (fault != 6) {
+            if (!implicit) {
+              tc.initial.rax = -5LL;
+              tc.initial.rdx = 7;
+            }
+            tc.initial.xmm[1] = xmm_from_u64(0x000051007F80FE81, 0x1122334455667788);
+            auto b = xmm_from_u64(0x7F0081827F80FE81, 0x334455660000ABCD);
+            if (mem) {
+              tc.initial.rdi = DATA_ADDR + 1;
+              tc.init_data.resize(17);
+              memcpy(tc.init_data.data() + 1, b.q, 16);
+            } else tc.initial.xmm[2] = b;
+          }
+          return tests.emplace_back(std::move(tc));
+        };
+        if (!compat)
+          for (int imm = 0; imm < 128; imm++) add("controls", imm);
+        add("unaligned", 0x34, false, true);
+        auto &end = add("short input crossing page", 0x08, false, true, 14);
+        end.initial.rdi = GUEST_MEM_SIZE - 15;
+        if (!implicit) end.initial.rax = end.initial.rdx = 0;
+        if (vex) {
+          add("L=1", 0, false, false, 6).code[2] |= 4;
+          add("vvvv=1110", 0, false, false, 6).code[2] ^= 8;
+        } else {
+          auto &code = add("LOCK", 0, false, false, 6).code;
+          code.insert(code.begin(), 0xF0);
+        }
+        // Width is imm8[0]. With a length of nine only words saturate.
+        for (u8 imm : {0x00, 0x01, 0x08, 0x09, 0x41, 0x42}) {
+          auto &s = add("width", imm).initial;
+          if (!implicit) s.rax = s.rdx = 9;
+          s.xmm[1] = xmm_from_u64(0x1111111111111111, 0x1111111111111111);
+          s.xmm[2] = xmm_from_u64(0x2222222222111111, 0x2222222222222222);
+        }
+        if (vex || !compat) {
+          auto &s = add("high halves", 0, true, true).initial;
+          if (!implicit) s.rax = s.rdx = 0x100000000;
+        }
+        // The last lane of a full input can start a partial ordered
+        // match. With a terminator in that lane the match must fail.
+        for (bool words : {false, true}) {
+          for (bool full : {false, true}) {
+            auto &s = add(full ? "partial" : "terminated", 0x0C | words).initial;
+            if (!implicit) {
+              s.rax = 2;
+              s.rdx = (words ? 8 : 16) - !full;
+            }
+            s.xmm[1] = xmm_from_u64(words ? 0x42420041 : 0x4241, 0);
+            s.xmm[2] = xmm_from_u64(0x5555555555555555, 0x5555555555555555);
+            if (words) s.xmm[2].set<u16>(7, full ? 0x41 : 0);
+            else s.xmm[2].set<u8>(15, full ? 0x41 : 0);
+          }
+        }
+      }
+    }
+  }
+}
+
 void add_sse_tests(std::vector<TestCase> &tests) {
+  add_string_compare_tests(tests);
   add_packed_compare_tests(tests);
   add_cvtpi_tests(tests);
   std::string cat;
@@ -2210,10 +2296,10 @@ void add_sse_tests(std::vector<TestCase> &tests) {
       add_xmm("pcmpestri eq_any explicit", {0x66, 0x0F, 0x3A, 0x61, 0xC1, 0x00}, s, 0);
     }
 
-    // PCMPESTRI: negative length (treated as unsigned, saturated to 16)
+    // PCMPESTRI: negative length with magnitude below the limit
     if (host_has(feature::SSE4_2)) {
       ArchState s;
-      s.rax = -1LL;  // abs(-1) = 1? No, SDM says abs value, saturated to 16
+      s.rax = -1LL;  // abs(-1) = 1
       s.rdx = 4;
       s.xmm[0] = xmm_from_u64(0x0000000044434241, 0);
       s.xmm[1] = xmm_from_u64(0x0000000044434241, 0);
