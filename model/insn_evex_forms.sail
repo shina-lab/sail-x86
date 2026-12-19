@@ -1188,6 +1188,11 @@ function evex_check_form(mmm, opcode, pfx) = {
   let dst = evex_reg_idx(modrm, pfx);
   if f.vvvv == V_VSIB then {
     if modrm[2..0] != 0b100 then raise_UD();
+    // An invalid 16-bit address size takes priority over CR0.TS
+    // for gathers on both hosts and for scatters on Zen 4. Emerald
+    // Rapids checks TS first for scatters (see vsib_seg_asize).
+    if get_address_size(pfx) == 16 & (vendor == Vendor_AMD | (144 <= op & op <= 147))
+    then raise_UD();
     let sib = peek_sib();
     let index : simd_idx =
       (if pfx.evex_vvvvv >= 16 then 16 else 0) + unsigned(pfx.rex_x @ sib[5..3]);

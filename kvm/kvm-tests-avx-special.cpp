@@ -1237,8 +1237,35 @@ static void add_lzcnt_ifma_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// VSIB with a 16-bit address size and CR0.TS set. Both CPUs
+// reject gathers before #NM. Only Zen 4 does so for scatters.
+static void add_vsib_ts_tests(std::vector<TestCase> &tests) {
+  for (u8 op : {0x90, 0x91, 0x92, 0x93, 0xa0, 0xa1, 0xa2, 0xa3}) {
+    for (bool vex : {false, true}) for (bool w : {false, true}) {
+      if (vex && op >= 0xa0) continue;
+      for (bool a16 : {false, true}) {
+        TestCase t{std::format("{} {:02x} W{} address {} TS", vex ? "VEX" : "EVEX",
+                               op, int(w), a16 ? 16 : 32), "VSIB address size",
+                   {0x0f, 0x22, 0xc0}}; // mov cr0,eax
+        t.compat_mode = true;
+        t.enable_paging = true;
+        t.initial.rax = 0x80000019;
+        t.flags_mask = FL_DF; // MOV CR0 leaves arithmetic flags undefined.
+        if (a16) t.code.push_back(0x67);
+        if (vex) t.code.insert(t.code.end(), {0xc4, 0xe2, u8(w ? 0xe5 : 0x65)});
+        else t.code.insert(t.code.end(), {0x62, 0xf2, u8(w ? 0xfd : 0x7d), 0x49});
+        t.code.insert(t.code.end(), {op, 0x0c, 0x17});
+        t.expect_fault = true;
+        t.expected_vector = a16 && (op < 0xa0 || amd_host()) ? 6 : 7;
+        tests.push_back(std::move(t));
+      }
+    }
+  }
+}
+
 void add_avx_special_tests(std::vector<TestCase> &tests) {
   add_lzcnt_ifma_tests(tests);
+  add_vsib_ts_tests(tests);
   add_vector_operand_tests(tests);
   add_fixup_tests(tests);
   add_getmant_tests(tests);

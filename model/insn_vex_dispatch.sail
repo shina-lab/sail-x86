@@ -699,7 +699,7 @@ function vex_check_form(map, opcode, pfx) = {
     let modrm = vex_peek_modrm();
     if ~(vex_digit_valid(map, opcode, unsigned(modrm[5..3]))) then raise_UD();
     if map == 2 & 144 <= op & op <= 147 then {
-      if modrm[2..0] != 0b100 then raise_UD();
+      if modrm[2..0] != 0b100 | get_address_size(pfx) == 16 then raise_UD();
       let sib = peek_sib();
       let dst : simd_idx = unsigned(pfx.rex_r @ modrm[5..3]);
       let index : simd_idx = unsigned(pfx.rex_x @ sib[5..3]);
