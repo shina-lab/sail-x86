@@ -484,6 +484,75 @@ public:
   }
 };
 
+// CS.D=0. An immediate byte count can carry out of SP even if every
+// stack access fits. The monitor compares the saved ESP including bits
+// 31:16 after the target INT3 or a fault at the RET itself.
+static void add_return_tests(std::vector<Test> &ts) {
+  const bool amd = __builtin_cpu_is("amd");
+  for (bool vm86 : {false, true}) for (bool big : {false, true}) {
+    if (vm86 && big) continue;
+    for (bool far : {false, true}) for (bool wide : {false, true}) {
+      int n = wide ? 4 : 2;
+      auto add = [&](std::string name, int adjust, unsigned vector = 3, u16 sp = 0xff00,
+                     u32 ip = 0x400, int cs = -1, int length = 0) {
+        const auto tag = std::format("{} SS.B={} {}{} ", vm86 ? "vm86" : "protected16",
+                                     big, far ? "retf" : "ret", n * 8);
+        Test t{tag + name, {}};
+        if (!vm86) {
+          t.flags &= ~VM_FLAG;
+          t.vm86_frame = false;
+        }
+        t.vector = vector;
+        t.user_stack32 = big;
+        t.sp = big ? sp : 0x12340000 | sp;
+        if (wide) t.code.push_back(0x66);
+        t.code.push_back((far ? 0xca : 0xc2) + (adjust < 0));
+        if (adjust >= 0) t.code.insert(t.code.end(), {u8(adjust), u8(adjust >> 8)});
+        if (length) t.code.insert(t.code.begin(), length - t.code.size(), 0x67);
+        auto slot = [&](u16 pos, u32 val) {
+          Bytes bytes(n);
+          for (int i = 0; i < n; i++) bytes[i] = val >> (8 * i);
+          t.patches.push_back({VM_STACK + pos, std::move(bytes)});
+        };
+        slot(sp, ip);
+        if (far) slot(sp + n, cs >= 0 ? cs : vm86 ? VM_CODE >> 4 : 0x23);
+        t.patches.push_back({VM_CODE + 0x400, {0xcc}});
+        ts.push_back(std::move(t));
+      };
+      add("plain", -1);
+      add("imm carries", 0x200);
+      add("imm ffff", 0xffff);
+      add("last slot", -1, 3, -(far ? 2 : 1) * n);
+      // Intel reads only the low word in the final CS slot.
+      add("short frame", -1, far && wide && !amd ? 3 : 12, 1 - (far ? 2 : 1) * n);
+      add("15 bytes bad stack", 4, 12, 0xffff, 0x400, -1, 15);
+      add("16 bytes bad stack", 4, 13, 0xffff, 0x400, -1, 16);
+      if (far) {
+        add("selector wraps", -1, big ? 12 : 3, -n);
+        if (wide) {
+          add("two bytes of selector", -1, amd ? 12 : 3, -n - 2);
+          add("one byte of selector", -1, 12, -n - 1);
+        }
+      }
+      if (wide) add("past code limit", 8, 13, 0xff00, 0x10000);
+      if (far && !vm86) {
+        // Zen 4 reads outer SP/SS before rejecting a lower RPL.
+        const unsigned bad_rpl = big && amd ? 12 : 13;
+        add("null CS", 0x200, bad_rpl, 0xff00, 0x400, 0);
+        add("null CS no imm", -1, 13, 0xff00, 0x400, 0);
+        add("null CS exact end", -1, bad_rpl, -(2 * n), 0x400, 0);
+        add("null CS RPL3", 0x200, 13, 0xff00, 0x400, 3);
+        add("data CS RPL0", 0x200, bad_rpl, 0xff00, 0x400, 0x28);
+        if (bad_rpl == 13) ts.back().error = 0x28;
+        add("data CS RPL3", 0x200, 13, 0xff00, 0x400, 0x2b);
+        ts.back().error = 0x28;
+        add("data CS", -1, 13, 0xff00, 0x400, 0x2b);
+        ts.back().error = 0x28;
+      }
+    }
+  }
+}
+
 // CS.D=0. Use the last four bytes of SS to avoid relying on DS after
 // IRETD. The register and memory sources have the same initial bytes.
 static void add_compare_tests(std::vector<Test> &ts) {
@@ -1884,6 +1953,7 @@ static std::vector<Test> tests(bool model_only) {
   ts.push_back({"16-bit arithmetic", {0xb8,0xff,0x7f, 0x05,0x01,0x00}});
   ts.push_back({"32-bit arithmetic", {0x66,0xb8,0xff,0xff,0xff,0x7f, 0x66,0x40}});
   ts.push_back({"DS memory", {0xa1,0x00,0x01}});
+  add_return_tests(ts);
   add_compare_tests(ts);
   add_legacy_size_tests(ts, model_only);
   ts.push_back({"32-bit address/operand", {0x67,0x66,0xa1,0x00,0x01,0,0}});

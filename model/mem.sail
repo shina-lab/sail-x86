@@ -408,12 +408,6 @@ function check_canonical_range(seg, linear, access_size) = {
   }
 }
 
-// A non-canonical target faults on the transfer itself. A canonical
-// target that is unmapped faults on the subsequent instruction fetch.
-val check_branch_target : qword -> unit
-function check_branch_target(target) =
-  if cur_mode == LongMode & ~(is_canonical_linear(target)) then raise_GP0()
-
 // RIP-relative addresses use the final decode_pos. With 67h truncate
 // the sum to 32 bits and zero-extend it before adding a segment base
 // (SDM Vol. 2A §2.2.1.6, APM Vol. 1 §2.2.5.2).
@@ -502,16 +496,24 @@ function read_far_pointer(os, asz, m) = {
   (zero_extend(offset), selector)
 }
 
-// Pop a far pointer (selector:offset) from the stack.
-// Each element occupies a full operand-size slot, so the frame is 2*os bits.
-// This differs from read_far_pointer (compact os+16 layout for memory
-// operands) because CALL FAR pushes each element as a separate os-wide
-// push, and RETF pops them the same way.
+// RETF uses two operand-size slots. Both CPUs access the selector
+// first (observable in CR2 when both slots fault). Intel reads only
+// its low word, AMD reads the whole slot. The slot address wraps at
+// the stack address size independently of the operand size.
 val pop_far_pointer : forall 'os, 'os in {16, 32, 64}. int('os) -> (qword, word)
 function pop_far_pointer(os) = {
-  let offset = pop(os);
-  let selector = pop(os);
-  (zero_extend(offset), selector[15..0])
+  let sas = stack_addr_size();
+  let sp = v(sas, RSP);
+  let selector_sp : qword = zero_extend(sp + os / 8);
+  let selector : word = if vendor == Vendor_Intel then
+    read_mem(stack_linear(selector_sp, 2))
+  else {
+    let slot : bits('os) = read_mem(stack_linear(selector_sp, os / 8));
+    slot[15..0]
+  };
+  let offset : bits('os) = read_mem(stack_linear(zero_extend(sp), os / 8));
+  v(RSP) = sp + os / 4;
+  (zero_extend(offset), selector)
 }
 
 // =========================================================================

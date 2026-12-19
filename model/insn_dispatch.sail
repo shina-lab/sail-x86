@@ -861,7 +861,7 @@ function clear_outer_data_segments(rpl) = {
   }
 }
 
-// IRET and legacy RETF both validate the return selectors against
+// IRET and RETF both validate the return selectors against
 // the requested privilege level before committing the transfer.
 val validate_return_cs : word -> SegDescCache
 function validate_return_cs(cs) = {
@@ -890,6 +890,29 @@ function validate_return_ss(ss, rpl) = {
   if stack.seg_present == 0b0 then throw Fault(EXN_SS, ss_err);
   stack
 }
+
+// IRET and RETF check the popped offset against the destination CS.
+// In a return to compatibility mode Intel uses the low dword. Zen 4
+// checks the entire value, even for canonical addresses above 4 GiB.
+val return_code_target : (SegDescCache, qword) -> qword
+function return_code_target(code, ip) = {
+  let to_long = EFER[10] & code.seg_l;
+  let dest : qword = ip & (sign_extend(to_long) | 0x00000000FFFFFFFF);
+  let offset = if vendor == Vendor_AMD then ip else dest;
+  if ~(is_canonical_linear(dest)) |
+     (to_long == bitzero & unsigned(offset) > unsigned(code.seg_limit)) then raise_GP0();
+  dest
+}
+
+val return_stack_descriptor : (word, cpl_t, bit) -> SegDescCache
+function return_stack_descriptor(ss, rpl, to_long) =
+  if ss[15..2] == zeros() then {
+    // Intel also requires the null selector's RPL to match the new
+    // CPL. Zen 4 accepts all four null selectors at CPL 0.
+    if to_long == bitzero | rpl == 3 | (vendor == Vendor_Intel & unsigned(ss[1..0]) != rpl) then
+      raise_GP0();
+    {default_seg_desc_cache() with seg_dpl = rpl}
+  } else validate_return_ss(ss, rpl)
 
 // SDM Vol.2A IRET pp.3-491--498, APM Vol.3 IRET pp.403--411.
 // The starting code mode decides whether a same-level return also pops
@@ -933,23 +956,8 @@ function exec_iret(os) = {
   let to_long = EFER[10] & code.seg_l;
   let null_ss = ss[15..2] == zeros();
   var stack = {default_seg_desc_cache() with seg_dpl = rpl};
-  if pop_stack then {
-    if null_ss then {
-      // Intel also requires the null selector's RPL to match the new
-      // CPL. Zen 4 accepts all four null selectors at CPL 0.
-      if to_long == bitzero | rpl == 3 | (vendor == Vendor_Intel & unsigned(ss[1..0]) != rpl) then
-        raise_GP0()
-    } else {
-      stack = validate_return_ss(ss, rpl)
-    }
-  };
-  // Returning to compatibility mode, Intel checks the low dword
-  // against CS.limit. Zen 4 checks the full popped value, including
-  // canonical addresses above 4 GiB (APM Vol.3 IRET, p.404).
-  let dest : qword = ip & (sign_extend(to_long) | 0x00000000FFFFFFFF);
-  let offset = if vendor == Vendor_AMD then ip else dest;
-  if ~(is_canonical_linear(dest)) |
-     (to_long == bitzero & unsigned(offset) > unsigned(code.seg_limit)) then raise_GP0();
+  if pop_stack then stack = return_stack_descriptor(ss, rpl, to_long);
+  let dest = return_code_target(code, ip);
 
   // Complete both potentially faulting accessed-bit writes before
   // replacing the segment caches, CPL or flags.
@@ -974,117 +982,70 @@ function exec_iret(os) = {
   next_rip = Some(dest)
 }
 
-// Legacy protected-mode RETF. SDM Vol.2B RET, Protected Mode and
-// RETURN-TO-SAME/OUTER-PRIVILEGE-LEVEL, pp.4-571--4-575. In particular,
-// a not-present return CS must fault before its descriptor is installed.
-val exec_legacy_retf : ({16, 32}, option(word)) -> unit
-function exec_legacy_retf(os, maybe_imm) = {
+// The imm16 counts bytes on the stack being released. In particular
+// the carry from SP must not propagate to ESP[31:16] when SS.B=0.
+val release_return_bytes : word -> unit
+function release_return_bytes(count) = {
   let sas = stack_addr_size();
-  let old_sp : qword = zero_extend(v(sas, RSP));
-  let adjustment : word = match maybe_imm { Some(i) => i, None() => 0x0000 };
-  check_seg_limit(SS, old_sp, 2 * (os / 8));
-  let (ip, cs) = pop_far_pointer(os);
-  let code = validate_return_cs(cs);
-  let rpl : cpl_t = unsigned(cs[1..0]);
-  var accessed_code = code;
+  v(RSP) = v(sas, RSP) + zero_extend(count)
+}
 
-  if rpl > cur_cpl then {
-    check_seg_limit(SS, old_sp, 4 * (os / 8) + unsigned(adjustment));
-    v(sas, RSP) = v(sas, RSP) + zero_extend(adjustment);
-    let (sp, ss) = pop_far_pointer(os);
-    let stack = validate_return_ss(ss, rpl);
-    if unsigned(ip) > unsigned(code.seg_limit) then raise_GP0();
-    // All faulting checks precede architectural segment/CPL changes.
-    accessed_code = access_segment_descriptor(cs, code);
-    let accessed_stack = access_segment_descriptor(ss, stack);
+// RETF, SDM Vol. 2B pp. 4-571--579 and APM Vol. 3 pp. 313--316.
+// The caller and callee may have different stack address sizes.
+val exec_retf : (Prefixes, word) -> unit
+function exec_retf(pfx, adjustment) = {
+  let os = opsize(pfx);
+  let (ip, cs) = pop_far_pointer(os);
+  if cur_mode == RealMode | cur_mode == Virtual8086Mode then {
+    if unsigned(ip) > unsigned(SegCache[CS].seg_limit) then raise_GP0();
+    load_segment_register(CS, cs);
+    release_return_bytes(adjustment);
+    next_rip = Some(ip);
+    return ()
+  };
+
+  let rpl : cpl_t = unsigned(cs[1..0]);
+  let (accessed_code, dest) = if rpl == cur_cpl then {
+    let code = validate_return_cs(cs);
+    let target = return_code_target(code, ip);
+    let accessed = access_segment_descriptor(cs, code);
+    release_return_bytes(adjustment);
+    (accessed, target)
+  } else {
+    // AMD reads the outer stack whenever RPL differs, even when the
+    // selector will fail validation. Intel validates CS first.
+    let (code, sp, ss) = if vendor == Vendor_AMD then {
+      release_return_bytes(adjustment);
+      let (sp, ss) = pop_far_pointer(os);
+      (validate_return_cs(cs), sp, ss)
+    } else {
+      let code = validate_return_cs(cs);
+      release_return_bytes(adjustment);
+      let (sp, ss) = pop_far_pointer(os);
+      (code, sp, ss)
+    };
+    let to_long = EFER[10] & code.seg_l;
+    let stack = return_stack_descriptor(ss, rpl, to_long);
+    let target = return_code_target(code, ip);
+    // Finish both potentially faulting accessed-bit writes before
+    // changing any segment cache or the current privilege level.
+    let accessed = access_segment_descriptor(cs, code);
+    let accessed_stack = if ss[15..2] == zeros() then stack
+                         else access_segment_descriptor(ss, stack);
     write_segreg(SS, ss);
     SegCache[SS] = accessed_stack;
+    let sas : {16, 32, 64} = if to_long == bitone then 64
+                             else if stack.seg_db == bitone then 32 else 16;
+    v(RSP) = sp[sas - 1 .. 0] + zero_extend(adjustment);
     cur_cpl = rpl;
     clear_outer_data_segments(rpl);
-    let new_sas = stack_addr_size();
-    v(RSP) = sp[new_sas - 1 .. 0] + zero_extend(adjustment)
-  } else {
-    if unsigned(ip) > unsigned(code.seg_limit) then raise_GP0();
-    accessed_code = access_segment_descriptor(cs, code);
-    v(sas, RSP) = v(sas, RSP) + zero_extend(adjustment)
+    (accessed, target)
   };
   write_segreg(CS, cs);
   SegCache[CS] = accessed_code;
-  next_rip = Some(ip)
-}
-
-// RETF — Far return (opcodes CA, CB).
-// In 64-bit mode, default operand size is 32; REX.W makes it 64.
-// Same-privilege: pop RIP, CS.
-// Outer-privilege (RPL > CPL): also pop RSP, SS, then set CPL = RPL.
-// SDM Vol.2 RET — IA-32e Mode Operation.
-val exec_retf : (Prefixes, option(word)) -> unit
-function exec_retf(pfx, maybe_imm) = {
-  if cur_mode == ProtectedMode & EFER[10] == 0b0 then {
-    exec_legacy_retf(if opsize(pfx) == 32 then 32 else 16, maybe_imm);
-    return ()
-  };
-  // Operand size: in 64-bit mode, default is 32, REX.W → 64, 66h → 16.
-  // In non-64-bit mode, determined by CS.D and 66h prefix.
-  let os : {16, 32, 64} = if cur_mode == LongMode then {
-    if pfx.rex_w then 64
-    else if pfx.has_opsize then 16
-    else 32
-  } else {
-    opsize(pfx)
-  };
-
-  // Pop return RIP and CS as a single operation.
-  let (new_rip, new_cs) = pop_far_pointer(os);
-
-  // In protected/long mode, null CS selector is invalid.
-  // In real mode, CS=0x0000 is a valid segment (linear address 0).
-  let protected_return = cur_mode != RealMode & cur_mode != Virtual8086Mode;
-  if cur_mode == Virtual8086Mode & unsigned(new_rip) > 65535 then raise_GP0();
-  if protected_return & new_cs == 0x0000 then {
-    throw Fault(EXN_GP, 0x00000000)
-  };
-
-  let return_rpl : cpl_t = unsigned(new_cs[1..0]);
-
-  // RPL must not be less than current CPL (not applicable in real mode)
-  if protected_return & return_rpl < cur_cpl then {
-    throw Fault(EXN_GP, selector_error_code(new_cs))
-  };
-  check_branch_target(new_rip);
-
-  // In real mode, far return simply pops IP and CS — no privilege checks,
-  // no SS/RSP pop (SDM Vol.2B RET, "Real-address mode or virtual-8086 mode").
-  // In protected/long mode, check RPL for inter-privilege return.
-  if protected_return & return_rpl > cur_cpl then {
-    // Outer-privilege return (SDM Vol.2B RET — IA-32e Mode):
-    // First release callee's parameters (RSP += imm16), then pop outer RSP/SS.
-    match maybe_imm {
-      Some(imm) => v(RSP) = v(64, RSP) + zero_extend(imm),
-      None()    => (),
-    };
-    let (new_rsp, new_ss) = pop_far_pointer(os);
-    v(RSP) = new_rsp;
-    load_segment_register(SS, new_ss);
-  } else {
-    // Same-privilege (or real mode): adjust RSP for imm16 if present
-    match maybe_imm {
-      Some(imm) => v(RSP) = v(64, RSP) + zero_extend(imm),
-      None()    => (),
-    }
-  };
-
-  // Load new CS (selector + descriptor cache) and set CPL
-  load_segment_register(CS, new_cs);
-  // Update cur_mode: in IA-32e mode, CS.L determines 64-bit vs compatibility
-  if EFER[10] == 0b1 then {
-    set_mode(if SegCache[CS].seg_l == 0b1 then LongMode else CompatibilityMode)
-  };
-  // In real mode, CPL is always 0 (no privilege levels).
-  if protected_return then cur_cpl = return_rpl;
-
-  // Set RIP to return address
-  next_rip = Some(new_rip)
+  if EFER[10] == bitone then
+    set_mode(if accessed_code.seg_l == bitone then LongMode else CompatibilityMode);
+  next_rip = Some(dest)
 }
 
 val decode_execute : unit -> unit
@@ -1908,7 +1869,7 @@ function decode_execute() = {
         let os = opsize_forced64(pfx);
         // step() restores RSP if the popped target faults.
         branch_near(zero_extend(pop(os)));
-        v(64, RSP) = v(RSP) + zero_extend(imm)
+        release_return_bytes(imm)
       },
 
       // C3: RET near, at the operand size of a near branch
@@ -2050,8 +2011,8 @@ function decode_execute() = {
       // In 64-bit mode, default operand size for far RET is 32; REX.W makes it 64.
       // Same-privilege: pop RIP, CS only.
       // Outer-privilege (RPL of new CS > CPL): also pop RSP, SS. (SDM Vol.2 RET)
-      202 => exec_retf(pfx, Some(fetch(2))),
-      203 => exec_retf(pfx, None()),
+      202 => exec_retf(pfx, fetch(2)),
+      203 => exec_retf(pfx, 0x0000),
 
       // CC: INT 3 — trap (saved RIP points past the INT3 byte)
       // SDM: software interrupt, no error code pushed, gate DPL check applies.

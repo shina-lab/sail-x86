@@ -555,7 +555,108 @@ static void add_count_repeat_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// C2/C3 use the near-branch size. CA/CB pop an offset and a CS
+// selector in two operand-sized slots, with an optional outer stack.
+static void add_return_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, u64 rsp, std::vector<u8> frame,
+                   int fault = -1) {
+      tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name),
+                       .category = "RET frames", .code = std::move(code),
+                       .initial = {.rsp = rsp}, .init_data = std::move(frame),
+                       .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    for (bool far : {false, true}) for (bool imm : {false, true}) {
+      const u8 op = (far ? 0xca : 0xc2) + !imm;
+      auto name = std::format("{}{}", far ? "retf" : "ret", imm ? " imm" : "");
+      auto encode = [&](int width) {
+        std::vector<u8> code;
+        if (width == 2) code.push_back(0x66);
+        if (width == 8 && far) code.push_back(0x48);
+        code.push_back(op);
+        if (imm) code.insert(code.end(), {0xff,0xff});
+        return code;
+      };
+      for (int n : {2, 4, 8}) {
+        if ((compat && n == 8) || (!compat && !far && n == 4)) continue;
+        auto code = encode(n);
+        int slot = !far && !compat && !amd_host() ? 8 : n;
+        auto label = std::format("{} {} ", name, n * 8);
+        auto run = [&](std::string suffix, u64 target, u16 cs, int fault) {
+          std::vector<u8> frame(far ? 2 * slot : slot, 0xa5);
+          memcpy(frame.data(), &target, slot);
+          if (far) memcpy(frame.data() + slot, &cs, 2);
+          add(label + suffix, code, DATA_ADDR, frame, fault);
+        };
+        // The low 64 KiB are unmapped. A word target faults on the
+        // next fetch with the post-RET stack, even for an empty callee.
+        run("current segment", CODE_ADDR + code.size(), compat ? 0x48 : 8, slot == 2 ? 14 : -1);
+        if (far) {
+          run("null CS", CODE_ADDR, 0, 13);
+          run("data CS", CODE_ADDR, 0x10, 13);
+          run("TSS as CS", CODE_ADDR, 0x18, 13);
+          run("CPL mismatch", CODE_ADDR, 0x50, 13);
+          run("past GDT", CODE_ADDR, 0xfff8, 13);
+          if (slot != 2) run("change mode", CODE_ADDR + code.size(), compat ? 8 : 0x48, -1);
+          if (slot == 8)
+            run("compat high EIP", (1ULL << 32) + CODE_ADDR + code.size(), 0x48,
+                amd_host() ? 13 : -1);
+        }
+        if (slot == 8) run("noncanonical", 0x0100000000000000, 8, 13);
+        add(label + "missing offset", code, GUEST_MEM_SIZE - slot + 1, {}, 14);
+        if (far) add(label + "missing selector", code, GUEST_MEM_SIZE - slot - 1, {}, 14);
+      }
+      auto code = encode(compat ? 4 : 8);
+      code.insert(code.begin(), 15 - code.size(), 0x67);
+      add(name + " 15 bytes", code, GUEST_MEM_SIZE, {}, 14);
+      code.insert(code.begin(), 0x67);
+      add(name + " 16 bytes", code, GUEST_MEM_SIZE, {}, 13);
+      auto lock = encode(compat ? 4 : 8);
+      lock.insert(lock.begin(), 0xf0);
+      add(name + " LOCK", lock, GUEST_MEM_SIZE, {}, 6);
+      if (!far) continue;
+      for (int n : {4, 8}) {
+        if (compat && n == 8) continue;
+        // Select a ring-3 code segment. HLT at the target takes #GP
+        // after the transfer, exposing the final user stack pointer.
+        auto transfer = encode(n);
+        const int adjustment = imm ? 8 : 0;
+        if (imm) {
+          transfer[transfer.size() - 2] = adjustment;
+          transfer.back() = 0;
+        }
+        auto outer = [&](u16 ss) {
+          std::vector<u8> frame(4 * n + adjustment, 0xa5);
+          u64 target = CODE_ADDR + transfer.size();
+          u64 sp = DATA_ADDR + 0x200;
+          u16 cs = 0x53;
+          memcpy(frame.data(), &target, n);
+          memcpy(frame.data() + n, &cs, 2);
+          memcpy(frame.data() + 2 * n + adjustment, &sp, n);
+          memcpy(frame.data() + 3 * n + adjustment, &ss, 2);
+          add(std::format("{} {} outer SS={:x}", name, n * 8, ss), transfer,
+              DATA_ADDR, frame, 13);
+        };
+        outer(0x5b);
+        outer(0);
+        outer(0x10);
+        outer(0x53);
+
+        // Leave only the two selector bytes mapped in the last slot.
+        int size = 7 + 7 + transfer.size();
+        std::vector<u8> short_cs = {0xc7,0x04,0x24,u8(size),0,1,0,
+                                    0x66,0xc7,0x44,0x24,u8(n),u8(compat ? 0x48 : 8),0};
+        short_cs.insert(short_cs.end(), transfer.begin(), transfer.end());
+        add(std::format("{} {} selector ends at page", name, 8 * n),
+            short_cs, GUEST_MEM_SIZE - n - 2, {}, amd_host() ? 14 : -1);
+      }
+    }
+  }
+}
+
 void add_baseline_tests(std::vector<TestCase> &tests) {
+  add_return_tests(tests);
   add_pop_tests(tests);
   add_push_width_tests(tests);
   add_segment_stack_tests(tests);
