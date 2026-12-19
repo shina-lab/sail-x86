@@ -112,38 +112,43 @@ function ftw_abridged_to_full(ab) = {
 // selector.  Bytes 416-511 are neither written nor read.
 // -------------------------------------------------------------------------
 
-// A 16-bit FXSAVE/FXRSTOR effective address wraps at offset FFFFh.
-// Both Zen 4 and Emerald Rapids transfer the rest of the fields at
-// offset zero even in VM86. Keep the segment base separate until
-// after the addition. XSAVE/XRSTOR still pass their linear base.
+// With a 16- or 32-bit address size, FXSAVE and FXRSTOR wrap at
+// the effective address limit on both Zen 4 and Emerald Rapids.
+// Keep the segment base separate until after adding each field.
+// XSAVE and XRSTOR still pass a linear base.
 union LegacyArea = {
   LegacyLinear : qword,
-  Legacy16 : (dword, word),
+  LegacyOffset : (qword, qword, qword),
 }
 
 val legacy_at : (LegacyArea, int) -> qword
 function legacy_at(area, displacement) = match area {
   LegacyLinear(base) => base + displacement,
-  Legacy16(seg, offset) => {
-    let off : word = offset + displacement;
-    let linear : dword = seg + zero_extend(off);
-    zero_extend(linear)
+  LegacyOffset(seg, offset, mask) => {
+    let linear = seg + ((offset + displacement) & mask);
+    if cur_mode == LongMode then linear else zero_extend(linear[31..0])
   },
 }
 
 val fx_area : (MemRef, Prefixes, SegAccess) -> LegacyArea
 function fx_area(m, pfx, access) = {
-  if get_address_size(pfx) == 16 then {
-    let offset = m.addr[15..0];
-    let last = (bitzero @ offset) + 511;
-    // A wrapping image touches both endpoints. Since the allowed
-    // offsets form a single interval, that requires the whole 64 KiB.
-    let wraps : word = sign_extend(last[16]);
+  let asz = get_address_size(pfx);
+  if asz == 64 then LegacyLinear(seg_linear_at(m, 0, 512, access))
+  else {
+    let mask : qword = if asz == 16 then 0x000000000000FFFF else 0x00000000FFFFFFFF;
+    let offset = fixup_addr(m.addr) & mask;
+    let last = offset + 511;
+    // A wrapping image touches both endpoints. Since valid segment
+    // offsets form one interval, check the full range in that case.
+    let wraps : qword = sign_extend(last[asz]);
     let first = offset & ~(wraps);
-    let high = last[15..0] | wraps;
-    check_seg_access(m.seg, zero_extend(first), unsigned(high) - unsigned(first) + 1, access);
-    Legacy16(get_seg_base(m.seg)[31..0], offset)
-  } else LegacyLinear(seg_linear_at(m, 0, 512, access))
+    let high = (last | wraps) & mask;
+    let size = unsigned(high) - unsigned(first) + 1;
+    let seg = get_seg_base(m.seg);
+    check_seg_access(m.seg, first, size, access);
+    if cur_mode == LongMode then check_canonical_range(m.seg, seg + first, size);
+    LegacyOffset(seg, offset, mask)
+  }
 }
 
 // The x87 component: FCW, FSW, the abridged FTW, FOP, FIP and FDP, and

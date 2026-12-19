@@ -488,6 +488,47 @@ void add_xsave_tests(std::vector<TestCase> &tests) {
       }
     }
 
+    // In compatibility mode both endpoints are unmapped. The
+    // last-byte check wraps within the flat 32-bit data segment.
+    for (bool save : {true, false}) {
+      fx(save ? "fxsave [edi] at FFFFFFF0h" : "fxrstor [edi] at FFFFFFF0h",
+         save ? fxsave : fxrstor, {.rdi = 0xfffffff0}, {}, 14);
+      tests.back().compat_mode = true;
+      tests.back().enable_paging = true;
+    }
+
+    // With 67h and FSGSBASE, the first field is at DATA_ADDR and
+    // the last byte wraps to an unmapped negative linear address.
+    if (host_has(FSGSBASE)) {
+      for (bool save : {true, false}) {
+        for (bool wide : {false, true}) {
+          for (bool gs : {false, true}) {
+            for (bool rel : {false, true}) {
+              for (u32 mapped : {16, 288, 496}) {
+                u32 offset = 0U - mapped;
+                std::vector<u8> code{0xf3,0x48,0x0f,0xae,u8(gs ? 0xde : 0xd6),
+                                     u8(gs ? 0x65 : 0x64),0x67}; // wrfsbase or wrgsbase
+                if (wide) code.push_back(0x48);
+                code.insert(code.end(), {0x0f,0xae,u8((save ? 0 : 8) | (rel ? 5 : 7))});
+                if (rel) {
+                  u32 disp = offset - CODE_ADDR - code.size() - 4;
+                  for (int i = 0; i < 4; i++) code.push_back(u8(disp >> (8 * i)));
+                }
+                auto name = std::format("{}{} {}:[{}] {} bytes before 4 GiB",
+                                        save ? "fxsave" : "fxrstor", wide ? "64" : "",
+                                        gs ? "gs" : "fs", rel ? "eip+disp32" : "edi", mapped);
+                ArchState init;
+                init.rdi = offset;
+                init.rsi = DATA_ADDR - u64(offset);
+                fx(name, code, init, image(0x1f80), 14);
+                tests.back().enable_paging = true;
+              }
+            }
+          }
+        }
+      }
+    }
+
     // Bits 511:128 of the registers are inputs: FXRSTOR must keep them.
     ArchState s = {.rdi = DATA_ADDR};
     for (int i = 0; i < 16; i++)
