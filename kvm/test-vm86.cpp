@@ -843,6 +843,24 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       t.code.insert(t.code.end(), op.begin(), op.end());
       ts.push_back(std::move(t));
     };
+    // For MMX destinations copy both dwords to XMM3 for comparison.
+    for (bool pd : {false, true}) {
+      for (u8 opcode : {0x2a, 0x2c, 0x2d}) {
+        for (bool mem : {false, true}) {
+          std::string name = opcode == 0x2a ? (pd ? "cvtpi2pd" : "cvtpi2ps")
+                           : opcode == 0x2c ? (pd ? "cvttpd2pi" : "cvttps2pi")
+                                            : (pd ? "cvtpd2pi" : "cvtps2pi");
+          Bytes code;
+          if (opcode == 0x2a && !mem)
+            code = {0x0f, 0x6f, 0x15};  // movq mm2,[di]
+          if (pd) code.push_back(0x66);
+          code.insert(code.end(), {0x0f, opcode, u8(mem ? 5 : 0xc2)});
+          if (opcode != 0x2a)
+            code.insert(code.end(), {0xf3, 0x0f, 0xd6, 0xd8});  // movq2dq xmm3,mm0
+          add(name + (mem ? " [di]" : " reg"), code, true, false, mem || opcode == 0x2a);
+        }
+      }
+    }
     // Encode each form twice, once with register 2 and once with [DI].
     // In 32-bit addressing r/m=5 would consume an absolute disp32 instead.
     auto forms = [&](std::string name, u8 map, u8 pp, u8 op, bool w, bool scalar = false) {
