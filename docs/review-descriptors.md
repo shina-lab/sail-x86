@@ -129,6 +129,11 @@ the last eight bytes of the GDT. In 64-bit mode they require 16
 bytes, a zero upper type and a canonical new base at the supported
 linear width. For a truncated descriptor with P clear, LLDT on
 both and LTR on AMD report #NP. Intel LTR reports #GP first.
+If the table limit permits both halves but only the low half is
+mapped, 64-bit LTR on the Xeon reads the upper half before testing
+the low type or P. In that case #PF takes priority over #GP and
+#NP. On the Threadripper, and for LLDT on both, the low type and
+presence checks come first.
 See [SDM-126](intel-sdm-issues.md#sdm-126) and
 [SDM-129](intel-sdm-issues.md#sdm-129).
 
@@ -182,6 +187,7 @@ the differences against the old model before the respective fixes.
 | Segment base loads | 48 | 32 | 32 |
 | Descriptor breakpoints | 496 | 180 | 188 |
 | Segment verification | 224 | 32 | 32 |
+| Split system descriptors | 320 | 60 | 72 |
 
 The [16-bit guest tests](../kvm/test-vm86.cpp) add 92 cases.
 Twelve differences on each host came from the old treatment of

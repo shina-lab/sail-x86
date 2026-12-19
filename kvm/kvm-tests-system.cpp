@@ -817,6 +817,35 @@ void add_system_tests(std::vector<TestCase> &tests) {
     }
   }
 
+  // Put selector 18h in the last mapped eight bytes. The upper
+  // entry is inside the GDT limit but on a missing page. Entry 8
+  // is a valid accessed code segment for the exception handlers.
+  for (bool compat : {false, true}) for (u8 type : {2, 9, 11, 12, 18}) {
+    for (bool present : {false, true}) for (u8 sel : {0x18, 0x1B}) {
+      auto check = [&](const char *name, u8 opcode, u8 modrm, int fault) {
+        const u64 base = GUEST_MEM_SIZE - 32;
+        std::vector<u8> data(10);
+        data[0] = 39;
+        memcpy(data.data() + 2, &base, sizeof(base));
+        tests.push_back({.name = std::format("{} {} split type={:x} P={} RPL={}",
+                                             compat ? 32 : 64, name, type, present, sel & 3),
+                         .category = "Split system descriptors",
+                         .code = {0xC7,0x46,8,0xFF,0xFF,0,0, 0xC7,0x46,12,0,0x9B,0xAF,0,
+                                  0xC7,0x46,24,0x67,0,0,0, 0xC7,0x46,28,0,u8(type | (present << 7)),0,0,
+                                  0x0F,1,0x17, 0x0F,opcode,modrm},
+                         .initial = {.rbx = sel, .rsi = base, .rdi = DATA_ADDR},
+                         .init_data = std::move(data), .expect_fault = fault >= 0,
+                         .expected_vector = fault, .compat_mode = compat, .enable_paging = true});
+      };
+      bool pair = sel == 0x18 && (type == 2 || type == 9 || type == 11) && (!compat || amd_host());
+      check("lar", 2, 0xC3, pair || (sel == 0x18 && type == 12) ? 14 : -1);
+      check("lsl", 3, 0xC3, pair ? 14 : -1);
+      int valid = !present ? 11 : compat ? -1 : 14;
+      check("lldt", 0, 0xD3, type == 2 ? valid : 13);
+      check("ltr", 0, 0xDB, !compat && !amd_host() ? 14 : type == 9 ? valid : 13);
+    }
+  }
+
   // =====================================================================
   // LTR r/m16 (0F 00 /3) and STR (0F 00 /1)
   // =====================================================================

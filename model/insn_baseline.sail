@@ -120,6 +120,10 @@ function load_system_descriptor(sel, task) = {
   if sel[2] == bitone | ~(descriptor_bytes_in_bounds(sel, early_size)) then raise_GP(err);
   let addr = descriptor_address(sel);
   let raw = read_descriptor_entry(addr);
+  // On Intel, 64-bit LTR reads both halves before checking even
+  // the low type and P bit. A missing upper page takes priority.
+  let early_upper : qword =
+    if early_size == 16 then read_descriptor_entry(addr + 8) else zeros();
   let desc = parse_seg_descriptor(raw[31..0], raw[63..32]);
   let valid_type : bool = if task then
     desc.seg_type == 0x9 | (cur_mode == ProtectedMode & desc.seg_type == 0x1)
@@ -128,7 +132,8 @@ function load_system_descriptor(sel, task) = {
   if desc.seg_present == bitzero then throw Fault(EXN_NP, err);
   let base : qword = if cur_mode == LongMode then {
     if ~(descriptor_bytes_in_bounds(sel, 16)) then raise_GP(err);
-    let upper = read_descriptor_entry(addr + 8);
+    let upper =
+      if early_size == 16 then early_upper else read_descriptor_entry(addr + 8);
     let base = upper[31..0] @ desc.seg_base[31..0];
     if upper[44..40] != 0b00000 | ~(canonical_descriptor_base(base)) then raise_GP(err);
     base
