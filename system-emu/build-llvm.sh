@@ -21,7 +21,8 @@ echo "sailc: compiling model ..." >&2
     -o "$out/sail_x86_model" \
     "$here/model/x86.sail_project"
 echo "clang++: linking emulator ..." >&2
-clang++ -std=c++20 -O3 -march=native -Wno-unused-parameter \
+# libstdc++ enables the <bit> overloads for __uint128_t in GNU mode.
+clang++ -std=gnu++23 -O3 -march=native -Wno-unused-parameter \
     -I"$out" \
     -I"$sail_llvm/runtime/sail_llvm_rt/include" \
     -I"$here/system-emu" \
