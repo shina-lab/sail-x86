@@ -91,9 +91,10 @@ and [fast returns](../model/insn_baseline.sail) now clear the
 armed state once the return succeeds. The tests also check
 preservation on same-level and faulting far returns. On both
 hosts the previous model failed three system tests for the
-fast return, outer far return and IRET paths. Legacy MONITOR
-remains unavailable in the model. TSX behavior, concurrent
-stores and the timing of wake events are untested.
+fast return, outer far return and IRET paths. After the fix,
+all five targeted system tests passed on both hosts. Legacy
+MONITOR remains unavailable in the model. TSX behavior,
+concurrent stores and the timing of wake events are untested.
 
 ## URDMSR and UWRMSR
 
