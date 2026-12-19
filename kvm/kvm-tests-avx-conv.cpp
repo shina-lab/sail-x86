@@ -1,5 +1,6 @@
 #include "kvm-avx-encoder.h"
 #include "packed-conversions.h"
+#include "scalar-conversions.h"
 
 // SDM Vol. 2A pp. 3-208 to 3-256, excluding the MMX conversions.
 // VL describes the wider operand. A conversion can read half as many
@@ -321,7 +322,156 @@ static void add_packed_conversions(std::vector<TestCase> &tests) {
   }
 }
 
+static void add_scalar_evex_conversions(std::vector<TestCase> &tests) {
+  for (auto op : scalar_conversions) for (bool compat : {false, true}) {
+    for (int w = 0; w <= int(op.gpr()); ++w) {
+      bool wide = w && !compat;
+      int bytes = op.src ? op.src : (wide ? 8 : 4);
+      Evex e{.mm = op.map, .pp = op.pp, .W = op.w(w), .vvvv = op.dst ? 1 : 0,
+             .rm = 2, .opcode = op.opcode};
+      auto name = std::format("{} {} W={}", compat ? 32 : 64, op.name, int(e.W));
+      auto run = [&](std::string label, Evex enc, u64 value, u32 mxcsr = 0x1f80,
+                     int fault = -1, u64 addr = 0, u64 k1 = 1) {
+        auto code = addr ? enc.encode_rm_mem() : enc.encode_rr();
+        TestCase t{name + " " + label, "Scalar EVEX conversions", code};
+        t.compat_mode = compat;
+        t.initial.mxcsr = mxcsr;
+        t.initial.kregs[1] = k1;
+        t.initial.xmm[1] = xmm_from_u64(0x0123456789abcdef, 0xfedcba9876543210);
+        if (addr) {
+          t.enable_paging = true;
+          t.initial.rdi = addr;
+          if (addr == DATA_ADDR) {
+            t.init_data.resize(bytes);
+            memcpy(t.init_data.data(), &value, bytes);
+          }
+        } else if (op.src) {
+          t.initial.xmm[2] = xmm_from_u64(value, ~value);
+        } else {
+          t.initial.rdx = value;
+        }
+        t.expect_fault = fault >= 0;
+        t.expected_vector = fault;
+        tests.push_back(std::move(t));
+      };
+      // Positive 2.75 or a value requiring a rounding choice in FP16.
+      u64 x = op.src == 2 ? 0x4180 : op.src == 4 ? 0x40300001 :
+              op.src == 8 ? 0x4006000000000001 : 0x8000000001000801;
+      run("reg", e, x);
+      // LLIG still reserves L'L=11 without embedded rounding or SAE
+      // (APM Vol. 4 §3.2.4). Check both operands with that setting.
+      for (int ll : {1, 2, 3}) {
+        Evex lig = e;
+        lig.LL = ll;
+        run(std::format("LL={}", ll), lig, x, 0x1f80, ll == 3 ? 6 : -1);
+        if (ll == 3) run("reserved LL memory", lig, x, 0x1f80, 6, GUEST_MEM_SIZE);
+      }
+      run("ZMM state disabled", e, x, 0x1f80, 6, GUEST_MEM_SIZE);
+      tests.back().xcr0_override = 7;
+      if (!compat) {
+        run("TS before page fault", e, x, 0x1f80, 7, GUEST_MEM_SIZE);
+        auto &t = tests.back();
+        t.initial.r11 = 0x80000019;
+        // MOV CR0,R11 then CMP ECX,ECX defines arithmetic flags.
+        t.code.insert(t.code.begin(), {0x41,0x0f,0x22,0xc3, 0x39,0xc9});
+      }
+      if (op.map == 1 && op.pp == 2 && op.opcode == 0x79 && wide) {
+        // SDM p. 5-99 also mentions VEX.W1. Only EVEX is assigned.
+        run("VEX.W1", e, x, 0x1f80, 6);
+        tests.back().code = Vex{.pp = 2, .W = true, .rm = 2, .opcode = 0x79}.encode_rr();
+      }
+      // An offset of one in compressed disp8 advances by just
+      // the encoded scalar input width, even for widening ops.
+      run("disp8", e, x, 0x1f80, -1, DATA_ADDR);
+      tests.back().initial.rdi -= bytes;
+      tests.back().code.back() = 0x47;
+      tests.back().code.push_back(1);
+      run("memory", e, x, 0x1f80, -1, DATA_ADDR);
+      run("page end", e, x, 0x1f80, -1, GUEST_MEM_SIZE - bytes);
+      run("split page", e, x, 0x1f80, 14, GUEST_MEM_SIZE - bytes + 1);
+      Evex bad = e;
+      bad.b = true;
+      run("reserved b memory", bad, x, 0x1f80, 6, GUEST_MEM_SIZE);
+      if (op.gpr()) {
+        bad = e;
+        bad.aaa = 1;
+        run("reserved aaa", bad, x, 0x1f80, 6, GUEST_MEM_SIZE);
+      }
+      if (!op.dst) {
+        bad = e;
+        bad.vvvv = 1;
+        run("reserved vvvv", bad, x, 0x1f80, 6, GUEST_MEM_SIZE);
+      }
+      // Use opposite MXCSR rounding, sticky ZE and all traps enabled.
+      for (int rc = 0; rc < 4; ++rc) {
+        Evex sae = e;
+        sae.b = true;
+        sae.LL = rc;
+        run(std::format("embedded LL={}", rc), sae, x, 4 | ((rc ^ 3) << 13));
+        run(std::format("mxcsr rc={}", rc), e, x, 0x1f80 | (rc << 13));
+      }
+      if (op.src) {
+        u64 snan = bytes == 2 ? 0x7c01 : bytes == 4 ? 0x7f800001 : 0x7ff0000000000001;
+        run("sNaN", e, snan);
+        run("unmasked invalid", e, snan, 0x1f00, 19);
+        run("OSXMMEXCPT clear", e, snan, 0x1f00, 6);
+        tests.back().cr4_override = guest_cr4() & ~(1ULL << 10);
+        run("denormal", e, 1);
+        run("denormal DAZ FTZ", e, 1, 0x9fc0);
+        Evex sae = e;
+        sae.b = true;
+        run("SAE sNaN", sae, snan, 4);
+        if (op.dst == 2) {
+          // 2^-24 is the least positive subnormal FP16 and 2^-25
+          // is exactly halfway from zero. FP16 output ignores FTZ.
+          u64 tiny = bytes == 4 ? 0x33800000 : 0x3e70000000000000;
+          u64 half = bytes == 4 ? 0x33000000 : 0x3e60000000000000;
+          u64 large = bytes == 4 ? 0x47800000 : 0x40f0000000000000;
+          run("exact FTZ", e, tiny, 0x9f80);
+          run("underflow tie", e, half);
+          run("unmasked underflow", e, half, 0x1780, 19);
+          run("unmasked overflow", e, large, 0x1b80, 19);
+        }
+        if (!op.gpr()) run("unmasked denormal", e, 1, 0x1e80, 19);
+        if (!op.gpr()) {
+          // Only k1[0] predicates the low result and its exceptions.
+          for (bool z : {false, true}) {
+            Evex m = e;
+            m.aaa = 1;
+            m.z = z;
+            auto label = std::string(z ? "zero " : "merge ");
+            run(label + "inactive sNaN", m, snan, 0x1f00, -1, 0, 2);
+            run(label + "inactive page", m, x, 0x1f80, -1, GUEST_MEM_SIZE, 2);
+            run(label + "active split", m, x, 0x1f80, 14, GUEST_MEM_SIZE - bytes + 1);
+          }
+        }
+        if (!op.dst) {
+          u64 negative = bytes == 2 ? 0xba00 : bytes == 4 ? 0xbf400000 : 0xbfe8000000000000;
+          run("negative fraction", e, negative);
+          run("negative fraction toward zero", e, negative, 0x7f80);
+          run("unmasked precision", e, x, 0x0f80, 19);
+          if (bytes != 2) {
+            u64 sign = bytes == 4 ? (wide ? 0x5f000000 : 0x4f000000)
+                                  : (wide ? 0x43e0000000000000 : 0x41e0000000000000);
+            u64 limit = sign + (1ULL << (bytes == 4 ? 23 : 52));
+            run("unsigned sign bit", e, sign);
+            run("last below limit", e, limit - 1);
+            run("unsigned overflow", e, limit);
+          }
+        }
+      } else if (op.dst == 2) {
+        run("largest finite", e, 65504);
+        run("overflow tie", e, 65520);
+        run("unmasked overflow", e, 65536, 0x1b80, 19);
+      } else if (wide || op.dst == 4) {
+        run("unmasked precision", e, x, 0x0f80, 19);
+      }
+    }
+  }
+}
+
 void add_avx_conv_tests(std::vector<TestCase> &tests) {
+  add_scalar_evex_conversions(tests);
   std::string cat = "AVX conv";
   add_conversion_forms(tests);
   add_packed_conversions(tests);
