@@ -1,4 +1,4 @@
-#include "kvm-harness.h"
+#include "kvm-avx-encoder.h"
 #include <cpuid.h>
 
 // SDM Vol. 2A pp. 3-157 through 3-162. CMOVcc always reads its source,
@@ -2309,6 +2309,102 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
     // reg=xmm1(1), rm=xmm0(0): ModRM = mod=11, reg=001, rm=000 → 0xC8
     if (host_has(feature::AVX))
       add_xmm("vmovq xmm0,xmm1 (VEX D6)", {0xC5, 0xF9, 0xD6, 0xC8}, s, 0x3);
+  }
+
+  // SDM Vol. 2A pp. 3-513 to 3-531. Use k0 as an ordinary operand.
+  // Keep distinct inputs in k1 and k2 and check the full destination
+  // after a narrow write, including when the destination aliases k1.
+  for (bool compat : {false, true}) {
+    ArchState src;
+    src.rflags |= FL_ARITH;
+    src.kregs[0] = 0xFACEFEEDBEEF6789;
+    src.kregs[1] = 0xF123ABCD807FF0E3;
+    src.kregs[2] = 0x8F02A349C4A081B5;
+    src.rdx = 0xABCDEFFF1234FEDC;
+    auto emit = [&](std::string name, std::vector<u8> bytes, ArchState s,
+                    u64 addr = 0, int fault = -1) {
+      TestCase tc{std::format("{} {}", compat ? 32 : 64, name), "Opmask forms", bytes, s};
+      tc.compat_mode = compat;
+      if (addr) {
+        tc.initial.rdi = addr;
+        tc.enable_paging = true;
+        tc.init_data = {0x11, 0x84, 0x37, 0xCB, 0xDA, 0x65, 0x44, 0xA8, 0xAA};
+      }
+      tc.expect_fault = fault >= 0;
+      tc.expected_vector = fault;
+      tests.push_back(std::move(tc));
+    };
+
+    struct Width { char suffix; int bits, pp; bool w; };
+    for (Width x : {Width{'B', 8, 1, false}, {'W', 16, 0, false},
+                    {'D', 32, 1, true}, {'Q', 64, 0, true}}) {
+      struct Op { const char *name; u8 opcode; };
+      for (Op op : {Op{"KADD", 0x4A}, {"KAND", 0x41}, {"KANDN", 0x42},
+                    {"KOR", 0x45}, {"KXNOR", 0x46}, {"KXOR", 0x47}}) {
+        Vex v{.pp = x.pp, .W = x.w, .L = true, .vvvv = 1, .rm = 2, .opcode = op.opcode};
+        auto name = std::format("{}{}", op.name, x.suffix);
+        emit(name + " k0,k1,k2", v.encode_rr(), src);
+        v.reg = 1;
+        emit(name + " k1,k1,k2", v.encode_rr(), src);
+        emit(name + " memory #UD", v.encode_rm_mem(), src, GUEST_MEM_SIZE, 6);
+      }
+      Vex v{.pp = x.pp, .W = x.w, .reg = 1, .rm = 2, .opcode = 0x44};
+      emit(std::format("KNOT{} k1,k2", x.suffix), v.encode_rr(), src);
+
+      // Set and clear both flags using only low bits. Keep high bits
+      // set outside the operand width so that a full-width test fails.
+      u64 mask = ~0ULL >> (64 - x.bits);
+      for (Op op : {Op{"KTEST", 0x99}, {"KORTEST", 0x98}}) {
+        v.opcode = op.opcode;
+        for (auto [a, b] : {std::pair<u64, u64>{0, 0}, {1, 1}, {1, 2},
+                            {1, 3}, {3, 1}, {1, mask ^ 1}}) {
+          ArchState s = src;
+          s.kregs[1] = a | ~mask;
+          s.kregs[2] = b | ~mask;
+          emit(std::format("{}{} {:#x},{:#x}", op.name, x.suffix, a, b), v.encode_rr(), s);
+        }
+      }
+      for (bool left : {false, true}) {
+        Vex shift{.mm = 3, .pp = 1, .W = !x.pp, .reg = 1, .rm = 2,
+                  .opcode = u8((left ? 0x32 : 0x30) + x.w)};
+        for (int count : {0, 1, x.bits - 1, x.bits, x.bits + 1, 255})
+          emit(std::format("KSHIFT{}{} {}", left ? 'L' : 'R', x.suffix, count),
+               shift.encode_rr_imm(count), src);
+      }
+
+      auto move = std::format("KMOV{}", x.suffix);
+      v.opcode = 0x90;
+      emit(move + " k1,k2", v.encode_rr(), src);
+      for (u8 opcode : {0x90, 0x91}) {
+        v.opcode = opcode;
+        auto name = move + (opcode == 0x90 ? " load" : " store");
+        auto code = v.encode_rm_mem();
+        u64 last = GUEST_MEM_SIZE - x.bits / 8;
+        emit(name, code, src, DATA_ADDR + 1);
+        emit(name + " page end", code, src, last);
+        emit(name + " over page", code, src, last + 1, 14);
+      }
+      emit(move + " 91 register #UD", v.encode_rr(), src, 0, 6);
+      // The F2 encodings use W for the GPR width. Compatibility
+      // mode W1 on both vendors is covered in kvm-tests-compat-avx.
+      if (compat && x.bits == 64) continue;
+      if (x.w) v.pp = 3;
+      v.W = x.bits == 64;
+      v.opcode = 0x92;
+      emit(move + " from GPR", v.encode_rr(), src);
+      v.opcode = 0x93;
+      emit(move + " to GPR", v.encode_rr(), src);
+      emit(move + " 93 memory #UD", v.encode_rm_mem(), src, GUEST_MEM_SIZE, 6);
+    }
+
+    Vex unpack{.pp = 1, .L = true, .vvvv = 1, .rm = 2, .opcode = 0x4B};
+    emit("KUNPCKBW", unpack.encode_rr(), src);
+    unpack.pp = 0;
+    emit("KUNPCKWD", unpack.encode_rr(), src);
+    unpack.W = true;
+    emit("KUNPCKDQ", unpack.encode_rr(), src);
+    unpack.pp = 1;
+    emit("KUNPCK reserved W1 66", unpack.encode_rr(), src, 0, 6);
   }
 
   cat = "K-register ops";
