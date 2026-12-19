@@ -3483,10 +3483,12 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     // The AMD host implements AVX-512 without FP16. Its protected-mode
     // results should be #UD even though the vector state is enabled.
     if (avx512) {
-      bool fp16 = model_only || (leaf(7).edx & bit_AVX512FP16);
       struct Op { const char *name; u8 map, p1, op; bool scalar; };
       const Op ops[] = {
         {"vaddph", 5, 0x74, 0x58, false}, {"vaddsh", 5, 0x76, 0x58, true},
+        {"vmaxph", 5, 0x74, 0x5f, false}, {"vmaxsh", 5, 0x76, 0x5f, true},
+        {"vminph", 5, 0x74, 0x5d, false}, {"vminsh", 5, 0x76, 0x5d, true},
+        {"vmulph", 5, 0x74, 0x59, false}, {"vmulsh", 5, 0x76, 0x59, true},
         {"vcmpph", 3, 0x74, 0xc2, false}, {"vcmpsh", 3, 0x76, 0xc2, true},
         {"vcomish", 5, 0x7c, 0x2f, true},
         {"vdivph", 5, 0x74, 0x5e, false}, {"vdivsh", 5, 0x76, 0x5e, true},
@@ -3507,6 +3509,29 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
               code, false, true, mem);
           ts.back().has_avx512_fp16 = fp16;
           if (!fp16) ts.back().vector = 6;
+        }
+      }
+      // VMOVSH has two register encodings. VMOVW ignores W. Select
+      // xmm2 as the low source on stores, and DI for the memory forms.
+      for (bool word : {false, true}) for (bool store : {false, true}) {
+        for (int w = 0; w <= word; w++) for (int pos : {0, 0xFFFE, 0xFFFF}) {
+          bool mem = pos != 0;
+          u8 p1 = word ? u8(0x7D | (w << 7)) : mem ? 0x7E : 0x76;
+          u8 op = word ? (store ? 0x7E : 0x6E) : (store ? 0x11 : 0x10);
+          u8 rm = store ? (mem ? 0x15 : 0xD0) : (mem ? 0x05 : 0xC2);
+          Bytes code{0x62, 0xF5, p1, 8, op, rm};
+          auto name = std::format("{} {:02x} W={} pos={:x}", word ? "vmovw" : "vmovsh", op, w, pos);
+          add(name, code, false, !word && !mem, mem, {0xBF, u8(pos), u8(pos >> 8)}, pos);
+          auto &t = ts.back();
+          t.has_avx512_fp16 = fp16;
+          if (!fp16) t.vector = 6;
+          else if (!vm86 && pos == 0xFFFF) t.vector = 13;
+          if (word && !store) t.simd_reads = 0; // EDX or m16 only
+          if (!vm86 && store && mem) {
+            t.simd_reads = 4;
+            t.code[0] = 0x16; // push ss; pop ds for writable memory
+            t.patches[0].first = VM_STACK + pos;
+          }
         }
       }
     }
