@@ -199,20 +199,53 @@ It covered both WRMSRNS forms, immediate RDMSR, the two MSR list
 operations and both PKRU operations. All 600 AMD and 872 Intel
 differences involved MAP7. All 4,648 now match on each guest.
 
+### Reserved VEX maps
+
 Additional probes varied the fields of `C4 E7 7A F6 C3` followed
 by four FF bytes. One swept all 256 opcode bytes and left room
 for two through six bytes starting at C4 before the 15-byte
-limit. All MAP7 comparisons matched. The remaining differences
-below concern fetch faults versus #UD outside MAP7. For example,
-after `C4 E0`, Xeon can reject the encoding immediately while
-Sail tries to fetch the third byte.
+limit. All MAP7 comparisons matched. Elsewhere the same probes
+exposed fetch faults versus #UD. For example, after `C4 E0`
+Xeon rejects the encoding immediately while Sail used to fetch
+the third byte.
 
-| Boundary comparison | Trials per guest | AMD differences | Intel differences |
+The follow-up covered VEX maps 0 and 4–31 excluding MAP7.
+Zen 4 fetches the opcode and addressing bytes, except for the
+REX case above. On Xeon the two low bits of the map determine
+the length rule. The table describes observed fetches before
+#UD. The decoder never executes an instruction from these maps.
+
+| Low bits | Xeon fetch behavior |
+| --- | --- |
+| 00 | Treat the map byte as an LES ModR/M and consume any SIB and displacement. |
+| 01 | Use the opcode to determine the remaining bytes as in the 0F map. |
+| 10 | Fetch the opcode, ModR/M and address bytes. |
+| 11 | Also fetch one byte after the addressing bytes. |
+
+On maps ending in 01, opcode 77 stops after the opcode and
+20–23 fetch one ModR/M byte even for a memory encoding. Opcodes
+80–8F take two bytes in 16-bit code and four in 32/64-bit code
+regardless of 66h or VEX.pp. Opcode 70 takes an imm8 after the
+addressing bytes. The [boundary tests](../kvm/kvm-tests-exception.cpp)
+caught 32 AMD and 44 Intel differences before the fix. Both
+guests now pass 124/124, plus 28/28 in the 16-bit regressions
+that originally caught 10 and 14 differences respectively.
+
+| Additional probe | Trials per guest | AMD before → after | Intel before → after |
 | --- | ---: | ---: | ---: |
-| REX before C4, varying second byte | 8,064 | 0 | 3,728 |
-| F6 on maps 0 and 4–31, including extension bits on MAP7 | 6,648 | 896 | 1,128 |
-| Prefixes, ModR/M and opcodes with six reserved maps for comparison | 9,404 | 360 | 456 |
-| All opcodes on maps 0, 5, 6 and 7 at the length limit | 10,240 | 1,536 | 2,042 |
+| REX before C4, varying second byte | 8,064 | 0 → 0 | 3,728 → 160 |
+| F6 on maps 0 and 4–31, including extension bits on MAP7 | 6,648 | 896 → 0 | 1,128 → 0 |
+| Prefixes, ModR/M and opcodes with six reserved maps for comparison | 9,404 | 360 → 0 | 456 → 0 |
+| All opcodes on maps 0, 5, 6 and 7 at the length limit | 10,240 | 1,536 → 0 | 2,042 → 0 |
+| Addressing, prefix and branch-width variations in 32/64-bit code | 10,920 | 3,572 → 0 | 2,950 → 0 |
+| SIB and disp32 on all 256 map 5 opcodes | 5,120 | 3,072 → 0 | 2,438 → 0 |
+
+The 160 remaining Intel differences all involve REX before C4
+on assigned maps 1, 2 and 3 (48, 48 and 64 comparisons).
+Sail raises #UD after the map byte while Xeon reaches the length
+limit and raises #GP. The extra CS limit comparisons matched
+3,840/3,840 in protected 16-bit and VM86 code on each guest.
+Those and the 28 regression cases also passed in model-only mode.
 
 ## WRPKRU
 
