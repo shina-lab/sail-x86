@@ -50,6 +50,13 @@ static void add_invalidate_tests(std::vector<TestCase> &tests) {
       descriptor(type, 0, 0x0000800000000000, type == 0 && !host_has(feature::LA57) ? 13 : -1);
       descriptor(type, 0, 0x0100000000000000, type == 0 ? 13 : -1);
     }
+    // SDM Vol. 3A §5.10.1. PCIDE may be set in compatibility mode.
+    if (host_has(1, 0, CPUID_ECX, 17)) {
+      for (u64 type : {0, 1}) {
+        descriptor(type, 0xABC, 0);
+        tests.back().cr4_override = guest_cr4() | (1ULL << 17);
+      }
+    }
     descriptor(4, 0, 0, 13);
     descriptor(0x10000, 0, 0, 13);
     descriptor(0x100000002, 0, 0, compat ? -1 : 13);
