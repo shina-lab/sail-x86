@@ -71,6 +71,7 @@ struct Test {
   u32 error = 0;
   bool supervisor_data = false;
   bool allow_io = false;
+  bool alignment_mask = false;
   bool supervisor_ivt = false;
   u8 gate_type = 0xe;
   u8 gate_dpl = 3;
@@ -273,7 +274,7 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill, bool kvm_gues
   m.zsystem_state = x86::zSysRunning;
   m.zcur_mode = x86::zProtectedMode;
   m.zcur_cpl = 0;
-  m.zCR0 = 0x80000031;
+  m.zCR0 = 0x80000031 | (u32(t.alignment_mask) << 18);
   m.zCR2 = 0;
   m.zCR3 = PD;
   m.zCR4 = t.cr4;
@@ -490,7 +491,7 @@ public:
     memcpy(mem, img.data(), MEM_SIZE); // includes tables and accessed bits
     kvm_sregs s{};
     s.efer = t.star != 0;
-    s.cr0 = 0x80000031;
+    s.cr0 = 0x80000031 | (u32(t.alignment_mask) << 18);
     s.cr3 = PD;
     s.cr4 = t.cr4;
     s.apic_base = 0xfee00900;
@@ -5476,9 +5477,38 @@ static bool check_verw(const Test &t, const Result &r, Bytes mem, u32 fill, bool
   return ok;
 }
 
+// Compare the raw results separately. KVM emulates the I/O after
+// interception and may complete a transfer where Sail raises #AC.
+static void add_io_ac_tests(std::vector<Test> &ts) {
+  for (bool vm : {false, true}) for (bool input : {false, true})
+    for (int bytes : {1, 2, 4}) for (int pos : {1, 2, 4, 0xfff, 0x1001, 0xffff})
+      for (bool rep : {false, true}) for (bool ac : {false, true}) {
+        // Load DS and ES from SS, set DX, DI or SI, and CX=1. The
+        // transfer can cross a page boundary but never spans iterations.
+        Test t{std::format("{} {}{}{} offset={:x} AC={}", vm ? "vm86" : "protected16",
+                           rep ? "rep " : "", input ? "ins" : "outs", bytes * 8, pos, ac),
+               {0x16,0x1f,0x16,0x07, 0xba,0xe0,0, u8(input ? 0xbf : 0xbe),
+                u8(pos),u8(pos >> 8), 0xb9,1,0}};
+        if (bytes == 4) t.code.push_back(0x66);
+        if (rep) t.code.push_back(0xf3);
+        t.code.push_back((input ? 0x6c : 0x6e) + (bytes != 1));
+        t.flags = (vm ? VM_FLAG | 0x3000 : 0) | (u32(ac) << 18) | 2;
+        t.vm86_frame = vm;
+        t.allow_io = t.alignment_mask = true;
+        t.patches.push_back({PT + (VM_STACK / 4096 + 1) * 4, {0,0,0,0}});
+        if (pos + bytes > 0x10000) t.vector = 13;
+        else if (ac && pos % bytes) t.vector = 17;
+        else if (pos < 0x2000 && pos + bytes > 0x1000) {
+          t.vector = 14;
+          t.error = input ? 6 : 4;
+        }
+        ts.push_back(std::move(t));
+      }
+}
+
 int main(int argc, char **argv) {
-  bool model_only = false, check_reuse = false, gate_rf = false, verw = false, observations = false;
-  bool task_limit = false;
+  bool model_only = false, check_reuse = false, observations = false;
+  bool gate_rf = false, verw = false, io_ac = false, task_limit = false;
   unsigned slice = 0, slices = 1;
   for (int i = 1; i < argc; i++) {
     std::string arg = argv[i];
@@ -5496,15 +5526,17 @@ int main(int argc, char **argv) {
       task_limit = true;
     } else if (arg == "--check-task-limit") {
       observations = task_limit = true;
+    } else if (arg == "--io-ac") {
+      io_ac = true;
     } else if (arg == "--check-reuse") {
       check_reuse = true;
     } else if (!arg.starts_with("--slice=") ||
                sscanf(argv[i] + 8, "%u/%u", &slice, &slices) != 2 || slice >= slices) {
-      fprintf(stderr, "usage: %s [--model-only] [--gate-rf|--check-gate-rf|--verw|--check-verw|--task-limit|--check-task-limit] [--check-reuse] [--slice=K/N]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--model-only] [--gate-rf|--check-gate-rf|--verw|--check-verw|--task-limit|--check-task-limit|--io-ac] [--check-reuse] [--slice=K/N]\n", argv[0]);
       return 2;
     }
   }
-  if (gate_rf + verw + task_limit > 1 || (observations && model_only)) return 2;
+  if (gate_rf + verw + task_limit + io_ac > 1 || (observations && model_only)) return 2;
   if (!model_only && access("/dev/kvm", R_OK | W_OK)) return 77;
   std::optional<Kvm> guest;
   if (!model_only) guest.emplace();
@@ -5516,6 +5548,8 @@ int main(int argc, char **argv) {
     add_gate_tests(all, true);
   } else if (verw) {
     add_verw_tests(all);
+  } else if (io_ac) {
+    add_io_ac_tests(all);
   } else {
     all = tests(model_only);
     add_simd_tests(all, model_only);
@@ -5548,7 +5582,7 @@ int main(int argc, char **argv) {
       };
       check_env(m, model_writes, "model");
       bool error = t.vector == 10 || t.vector == 11 || t.vector == 12 ||
-                   t.vector == 13 || t.vector == 14;
+                   t.vector == 13 || t.vector == 14 || t.vector == 17;
       if ((t.gate_type & 8) && t.vm86_frame) {
         const u8 *frame = m.mem.data() + monitor_stack_addr(t, m) + (error ? 4 : 0);
         u32 saved_flags;
