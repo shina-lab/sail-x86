@@ -390,4 +390,140 @@ void add_avx_fma_tests(std::vector<TestCase> &tests) {
       }
     }
   }
+
+  // SDM Vol. 2C pp. 5-235, 248, 285 and 297. Keep the three logical
+  // arithmetic inputs distinct regardless of which one is overwritten.
+  for (bool compat : {false, true}) for (bool pd : {false, true}) {
+    int size = pd ? 8 : 4;
+    u64 sign = 1ULL << (8 * size - 1);
+    u64 one = pd ? 0x3FF0000000000000ULL : 0x3F800000;
+    u64 min_normal = pd ? 0x0010000000000000ULL : 0x00800000;
+    u64 inf = one * 2 + min_normal;
+    u64 snan = inf + 0x123, qnan = snan | (min_normal >> 1);
+    for (u8 op : {0x96, 0x97, 0xA6, 0xA7, 0xB6, 0xB7}) {
+      int order = op < 0xA0 ? 132 : op < 0xB0 ? 213 : 231;
+      int a = order == 132 ? 0 : 1, b = order == 213 ? 0 : 2;
+      int c = order == 132 ? 1 : order == 213 ? 2 : 0;
+      auto input = [&](ArchState &s, int i, u64 x, u64 y, u64 z) {
+        auto set = [&](int reg, u64 bits) {
+          if (pd) s.xmm[reg].set<u64>(i, bits);
+          else s.xmm[reg].set<u32>(i, bits);
+        };
+        set(a, x);
+        set(b, y);
+        set(c, z);
+      };
+      for (bool vex : {false, true}) for (int ll = 0; ll <= (vex ? 1 : 2); ++ll) {
+        if (vex && !host_has(feature::FMA)) continue;
+        if (!vex && (!host_has_avx512() || (ll < 2 && !host_has(feature::AVX512VL)))) continue;
+        Vex v{.mm=2, .pp=1, .W=pd, .L=bool(ll), .vvvv=1, .rm=2, .opcode=op};
+        Evex e{.mm=2, .pp=1, .W=pd, .LL=ll, .vvvv=1, .rm=2, .opcode=op};
+        auto rr = [&] { return vex ? v.encode_rr() : e.encode_rr(); };
+        auto mem = [&] { return vex ? v.encode_rm_mem() : e.encode_rm_mem(); };
+        auto label = std::format("{} VFM{}{}{} {}.{} ", compat ? 32 : 64,
+                                 op & 1 ? "SUBADD" : "ADDSUB", order, pd ? "PD" : "PS",
+                                 vex ? "VEX" : "EVEX", 128 << ll);
+        ArchState s;
+        s.rflags = 0x8D7;
+        s.mxcsr = 0x1F84;
+        for (int i = 0; i < 64 / size; ++i) for (int r = 0; r < 3; ++r) {
+          int value = (r + 1) * 10 + i;
+          if (pd) s.xmm[r].set<double>(i, value);
+          else s.xmm[r].set<float>(i, value);
+        }
+        auto add = [&](std::string desc, std::vector<u8> code, int fault = -1,
+                       u64 addr = DATA_ADDR, u64 mask = ~0ULL) -> TestCase & {
+          TestCase t{label + desc, "Alternating FMA", std::move(code), s};
+          t.compat_mode = compat;
+          t.enable_paging = true;
+          t.initial.rdi = addr;
+          t.initial.kregs[1] = mask;
+          t.init_data.resize(65);
+          memcpy(t.init_data.data() + (addr == DATA_ADDR + 1), s.xmm[2].q, 64);
+          t.expect_fault = fault >= 0;
+          t.expected_vector = fault;
+          return tests.emplace_back(std::move(t));
+        };
+        auto pair = [&](std::string desc, u64 x, u64 y, u64 z, u32 csr = 0x1F84,
+                        int fault = -1) -> TestCase & {
+          auto &t = add(desc, rr(), fault);
+          t.initial.mxcsr = csr;
+          for (int i : {0, 1}) input(t.initial, i, x, y, z);
+          return t;
+        };
+        add("registers", rr());
+        v.rm = e.rm = 0;
+        add("r/m aliases destination", rr());
+        v.rm = e.rm = 2;
+        v.vvvv = e.vvvv = 0;
+        add("vvvv aliases destination", rr());
+        v.vvvv = e.vvvv = 1;
+        int bytes = 16 << ll;
+        add("unaligned", mem(), -1, DATA_ADDR + 1);
+        add("last", mem(), -1, GUEST_MEM_SIZE - bytes);
+        add("crossing", mem(), 14, GUEST_MEM_SIZE - bytes + 1);
+        add("OSXSAVE clear", mem(), 6, GUEST_MEM_SIZE).cr4_override =
+            guest_cr4() & ~CR4_OSXSAVE;
+        add("missing state", mem(), 6, GUEST_MEM_SIZE).xcr0_override = vex ? 3 : 7;
+
+        // (1+u)(1-u) - 1 is exactly -u^2. Rounding the product before
+        // adding would yield zero on every lane.
+        auto &fused = add("fused cancellation", rr());
+        for (int i = 0; i < bytes / size; ++i)
+          input(fused.initial, i, one + 1, one - 2, ((i ^ op) & 1) ? sign | one : one);
+        pair("NaN priority", sign | qnan, snan, qnan + 1);
+        pair("addend NaN sign", one, one, sign | qnan);
+        pair("zero times infinity plus NaN", 0, inf, qnan);
+        pair("opposite infinities", inf, one, inf);
+        pair("DAZ FTZ", min_normal + 1, one - min_normal, 1, 0x9FC4);
+        pair("denormal", 1, one, one, 0x1E84, 19);
+        pair("invalid", snan, one, one, 0x1F04, 19);
+        pair("invalid OSXMMEXCPT clear", snan, one, one, 0x1F04, 6).cr4_override =
+            guest_cr4() & ~(1ULL << 10);
+        pair("precision", one + 1, one + 1, one, 0x0F84, 19);
+        pair("exact tiny", min_normal, one - min_normal, 0, 0x1784, 19);
+        pair("overflow", inf - 1, one + min_normal, 0, 0x1B84, 19);
+        for (int rc = 0; rc < 4; ++rc) {
+          pair(std::format("cancellation RC={}", rc), one, one, one, 0x1F84 | (rc << 13));
+          pair(std::format("rounding RC={}", rc), one + 1, one + 1, one, 0x1F84 | (rc << 13));
+        }
+        if (vex) continue;
+        if (!compat) {
+          e.vvvv = 17;
+          auto &ext = add("V' source", rr());
+          ext.initial.xmm[17] = s.xmm[0];
+          e.vvvv = 1;
+        }
+        if (ll == 2) {
+          e.LL = 3;
+          add("reserved length", mem(), 6, GUEST_MEM_SIZE);
+          e.LL = ll;
+        }
+        e.b = true;
+        add("broadcast", mem());
+        add("last broadcast", mem(), -1, GUEST_MEM_SIZE - size);
+        add("crossing broadcast", mem(), 14, GUEST_MEM_SIZE - size + 1);
+        if (ll == 2) {
+          for (e.LL = 0; e.LL < 4; ++e.LL) {
+            auto &t = pair(std::format("ER={}", e.LL), one + 1, one + 1, one, 0x0F04);
+            input(t.initial, 2, snan, one, one);
+          }
+          e.LL = ll;
+        }
+        e.aaa = 1;
+        add("suppress broadcast", mem(), -1, GUEST_MEM_SIZE, 0);
+        e.b = false;
+        add("last lane 0", mem(), -1, GUEST_MEM_SIZE - size, 1);
+        add("fault lane 1", mem(), 14, GUEST_MEM_SIZE - size, 2);
+        for (bool zero : {false, true}) {
+          e.z = zero;
+          auto &t = add(zero ? "zero" : "merge", rr(), -1, DATA_ADDR, 0xAAAA);
+          t.initial.mxcsr = 0x1F04;
+          input(t.initial, 0, snan, one, one);
+        }
+        e.aaa = 0;
+        add("zero without mask", mem(), 6, GUEST_MEM_SIZE);
+      }
+    }
+  }
 }
