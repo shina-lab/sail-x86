@@ -105,12 +105,47 @@ enabled.
   flags left undefined by MOV CR. The guest kept 108D7h and Sail
   produced 10002h. Commit `873326c` defines the arithmetic flags
   with CMP before the fault, retaining the full comparison.
+* At `f9a0035`, AMD passed 958/970 and Intel 993/993. The 20 AMD
+  differences were all in AF on [shifts that completed](review-shift.md#faulting-and-completing-variants).
+  At `05eaaf0` the harness distinguished a completing variant from
+  its faulting parent. All 970 AMD and 993 Intel tests passed,
+  including 700,582 and 726,332 KVM harness cases, respectively.
+  The 16-bit and VM86 KVM suites passed 17,766 on AMD and 17,770 on
+  Intel. Both hosts passed 17,770 model-only cases.
 
 The per-template variant generator can select a different starting
 instruction from the whole suite. For one such divergence, see the
 [MMX exception reproducer](review-minmax.md#separate-discrepancy-in-the-mmx-template).
 The [MONITOR tests](review-load.md#monitor) also record a difference
 between the default KVM behavior and the disabled feature in Sail.
+
+## Undefined outputs
+
+We compared the model changes since `3cf8497` with the manual rules.
+An observed bit pattern alone does not justify a constant in Sail.
+The C++ backend can choose a value for an undefined field. Check
+the defined bits, the extent of every write and all fault outcomes.
+
+* [SMSW](review-sldt.md#smsw) now leaves the top word of a non-64-bit
+  Intel dword result undefined again (`4fcefe4`). The APM specifies
+  that word on AMD. The Intel [LAR](review-descriptors.md) result
+  already had a fixed value in bits 19:16 at the start of the review.
+  Commit `0a6b8f1` leaves them undefined on a successful wide write.
+* The [x87 environment](review-x87-b.md#stack-environment-and-state)
+  changes had selected FFFFh for reserved words and concrete values
+  for parts of the pointer state. Commit `c393a3a` restores the
+  undefined fields. The FXSAVE address changes retain the previous
+  undefined padding and reserved bits.
+* [Segment PUSH](review-push.md) distinguishes two permitted store
+  widths. The distinction affects which addresses must be writable.
+  The [system call review](review-syscall.md#undefined-values-and-mode-changes)
+  accounts for the selector, RF and mode transition choices.
+* [BSF and BSR](review-scan.md) preserve the destination for a zero
+  source because software depends on it and the APM specifies it.
+  Intel retains a choice for the high half of a dword scan. The
+  pre-existing policies for unwritten GPR halves on entry to
+  compatibility mode and for x87 condition codes in
+  [x87_finish_cc](../model/insn_x87.sail) also predate this review.
 
 ## Independent properties
 
