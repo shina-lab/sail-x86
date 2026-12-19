@@ -374,7 +374,7 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-165 | `ORPD` | Reviewed | [ORPD and ORPS](review-pack.md#orpd-and-orps) |
 | 4-168 | `ORPS` | Reviewed | [ORPD and ORPS](review-pack.md#orpd-and-orps) |
 | 4-171 | `OUT` | Reviewed | [OUT](review-out.md#out) |
-| 4-173 | `OUTS/OUTSB/OUTSW/OUTSD` | Partial | [OUTS and SS override differences](review-out.md#outs) |
+| 4-173 | `OUTS/OUTSB/OUTSW/OUTSD` | Reviewed | [OUTS and KVM segment overrides](review-out.md#outs) |
 | 4-177 | `PABSB/PABSW/PABSD/PABSQ` | Reviewed | [PABS](review-pack.md#pabs) |
 | 4-183 | `PACKSSWB/PACKSSDW` | Reviewed | [PACK](review-pack.md#pack) |
 | 4-191 | `PACKUSDW` | Reviewed | [PACK](review-pack.md#pack) |
@@ -475,7 +475,7 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-558 | `RDSSPD/RDSSPQ` | Out of scope | [Shadow stacks disabled](review-rd.md#rdsspd-and-rdsspq) |
 | 4-559 | `RDTSC` | Reviewed | [TSC reads and virtualization](review-rd.md#rdtsc-and-rdtscp) |
 | 4-561 | `RDTSCP` | Reviewed | [TSC reads and virtualization](review-rd.md#rdtsc-and-rdtscp) |
-| 4-563 | `REP` | Partial | [REP and unresolved I/O differences](review-rep.md#rep) · [SDM-04](intel-sdm-issues.md#sdm-04) |
+| 4-563 | `REP` | Partial | [REP and the INS restart difference](review-rep.md#rep) · [SDM-04](intel-sdm-issues.md#sdm-04) |
 | 4-565 | `REPE/REPZ` | Reviewed | [REPE and REPNE](review-rep.md#repe-and-repne) · [SDM-04](intel-sdm-issues.md#sdm-04) |
 | 4-567 | `REPNE/REPNZ` | Reviewed | [REPE and REPNE](review-rep.md#repe-and-repne) · [SDM-04](intel-sdm-issues.md#sdm-04) |
 | 4-569 | `RET` | Reviewed | [RET across modes](review-ret.md) |
