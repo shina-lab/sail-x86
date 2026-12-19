@@ -224,6 +224,120 @@ static void add_binary_status_tests(std::vector<TestCase> &tests, u8 opcode) {
   }
 }
 
+// All masked cases have exact results, including merge and passthrough
+// elements. Only the unmasked non-power inputs of the 14-bit forms use
+// the relative error comparison.
+static void add_evex_reciprocals(std::vector<TestCase> &tests) {
+  for (int size : {2, 4, 8}) for (bool root : {false, true}) {
+    int bits = size * 8;
+    u64 sign = 1ULL << (bits - 1);
+    u64 tiny = 1ULL << (size == 2 ? 10 : size == 4 ? 23 : 52);
+    u64 inf = sign - tiny, one = (inf - tiny) / 2, four = one + 2 * tiny;
+    u64 snan = inf + 0x15, qnan = snan | (tiny >> 1);
+    auto put = [&](ZmmVal &z, int i, u64 x) { memcpy((u8 *)z.q + size * i, &x, size); };
+    for (bool scalar : {false, true}) for (bool compat : {false, true}) {
+      for (int ll = 0; ll <= (scalar ? 0 : 2); ++ll) {
+        Evex e{.mm=size == 2 ? 6 : 2, .pp=1, .W=size == 8, .LL=ll,
+               .vvvv=scalar ? 1 : 0, .rm=2, .opcode=u8(0x4C + 2 * root + scalar)};
+        int bytes = scalar ? size : 16 << ll;
+        auto label = std::format("{} V{}{}{}{} {} ", compat ? 32 : 64,
+                                 root ? "RSQRT" : "RCP", size == 2 ? "" : "14",
+                                 scalar ? 'S' : 'P', size == 2 ? 'H' : size == 4 ? 'S' : 'D',
+                                 128 << ll);
+        ArchState s;
+        s.rflags = 0x8D7;
+        s.mxcsr = 0x6008;
+        for (int i = 0; i < 64 / size; ++i) {
+          put(s.xmm[0], i, one + 0x20 + i);
+          put(s.xmm[1], i, sign | (one + i));
+          put(s.xmm[2], i, i % 2 ? 0 : four);
+        }
+        auto add = [&](std::string desc, std::vector<u8> code, int fault = -1,
+                       u64 addr = DATA_ADDR, u64 mask = ~0ULL) -> TestCase & {
+          TestCase t{label + desc, "EVEX reciprocal", std::move(code), s};
+          t.compat_mode = compat;
+          t.enable_paging = true;
+          t.initial.rdi = addr;
+          t.initial.kregs[1] = mask;
+          t.init_data.resize(65);
+          memcpy(t.init_data.data() + (addr == DATA_ADDR + 1), s.xmm[2].q, 64);
+          t.expect_fault = fault >= 0;
+          t.expected_vector = fault;
+          return tests.emplace_back(std::move(t));
+        };
+        auto load = [&](std::string desc, u64 addr, int fault = -1, u64 mask = ~0ULL) {
+          add(desc, e.encode_rm_mem(), fault, addr, mask);
+        };
+        for (u32 csr : {0x0008, 0x4048, 0xA008, 0xE048}) {
+          // The power-of-four subnormal distinguishes DAZ from the
+          // default result. An exact tiny reciprocal distinguishes FTZ.
+          u64 sub = root ? tiny / 4 : tiny / 2;
+          u64 boundary = root ? tiny : 2 * one;
+          for (u64 x : {u64(0), sign, inf, sign | inf, snan, sign | qnan,
+                        sign | four, sub, sign | sub, boundary, sign | boundary}) {
+            auto &t = add(std::format("input {:x} csr={:x}", x, csr), e.encode_rr());
+            t.initial.mxcsr = csr;
+            put(t.initial.xmm[2], 0, x);
+          }
+        }
+        if (size != 2) {
+          auto &t = add("non-power", e.encode_rr());
+          put(t.initial.xmm[2], 0, one + tiny + tiny / 2); // 3
+          t.approx_elem_bits = bits;
+          t.approx_result_bits = bits;
+          t.approx_rel_tol = RCP14_TOL;
+        }
+        load("unaligned", DATA_ADDR + 1);
+        load("last", GUEST_MEM_SIZE - bytes);
+        load("crossing", GUEST_MEM_SIZE - bytes + 1, 14);
+        if (scalar) {
+          if (!compat) {
+            e.vvvv = 17;
+            auto &t = add("V' passthrough", e.encode_rr());
+            t.initial.xmm[17] = s.xmm[0];
+            e.vvvv = 1;
+          }
+          e.b = true;
+          load("scalar b", GUEST_MEM_SIZE, 6);
+          e.b = false;
+          for (e.LL = 1; e.LL < 4; ++e.LL)
+            add(std::format("scalar LL={}", e.LL), e.encode_rr(), e.LL == 3 ? 6 : -1);
+          e.LL = 0;
+        } else {
+          e.vvvv = 1;
+          load("reserved vvvv", GUEST_MEM_SIZE, 6);
+          e.vvvv = 0;
+          if (ll == 2) {
+            e.LL = 3;
+            load("reserved length", GUEST_MEM_SIZE, 6);
+            e.LL = ll;
+          }
+          e.b = true;
+          add("register b", e.encode_rr(), amd_host() ? -1 : 6);
+          load("broadcast", DATA_ADDR);
+          load("last broadcast", GUEST_MEM_SIZE - size);
+          load("crossing broadcast", GUEST_MEM_SIZE - size + 1, 14);
+          e.aaa = 1;
+          load("inactive broadcast", GUEST_MEM_SIZE, -1, 0);
+        }
+        e.b = false;
+        e.aaa = 1;
+        if (!scalar) {
+          load("inactive tail", GUEST_MEM_SIZE - size, -1, 1);
+          load("active tail", GUEST_MEM_SIZE - size, 14, 2);
+        }
+        for (bool z : {false, true}) {
+          e.z = z;
+          add(z ? "zero" : "merge", e.encode_rr(), -1, DATA_ADDR, 0xAAAAAAAA);
+          load(z ? "inactive zero" : "inactive merge", GUEST_MEM_SIZE, -1, 0);
+        }
+        e.aaa = 0;
+        load("zero without mask", GUEST_MEM_SIZE, 6);
+      }
+    }
+  }
+}
+
 // RCP, RSQRT and ROUND take a single arithmetic input. Scalar VEX
 // forms copy the rest of XMM from vvvv, packed forms reserve vvvv.
 static void add_reciprocal_round_tests(std::vector<TestCase> &tests) {
@@ -666,6 +780,7 @@ void add_avx_fp_tests(std::vector<TestCase> &tests) {
   add_sqrt_status(tests);
   add_shuffle_controls(tests);
   add_reciprocal_round_tests(tests);
+  add_evex_reciprocals(tests);
   add_binary_status_tests(tests, 0x59); // MUL
   add_binary_status_tests(tests, 0x5c); // SUB
   // =====================================================================
