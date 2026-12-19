@@ -455,6 +455,57 @@ public:
   }
 };
 
+// CS.D=0. Use the last four bytes of SS to avoid relying on DS after
+// IRETD. The register and memory sources have the same initial bytes.
+static void add_compare_tests(std::vector<Test> &ts) {
+  for (bool vm86 : {true, false}) {
+    auto add = [&](std::string name, Bytes code, unsigned vector = 3) {
+      Test t{std::string(vm86 ? "vm86 " : "protected16 ") + name, std::move(code)};
+      if (!vm86) {
+        t.flags &= ~VM_FLAG;
+        t.vm86_frame = false;
+      }
+      t.patches.push_back({VM_STACK + 0xfffc, {0x80,0x7f,0xff,0x7f}});
+      t.vector = vector;
+      ts.push_back(std::move(t));
+    };
+    for (int bits : {8, 16, 32}) {
+      bool byte = bits == 8;
+      auto encode = [&](Bytes opcode, bool mem, int imm = 0) {
+        Bytes code = {0x66,0xb8,0x7f,0x80,0,0x80,     // mov eax,8000807fh
+                      0x66,0xb9,0x80,0x7f,0xff,0x7f}; // mov ecx,7fff7f80h
+        if (bits == 32) code.push_back(0x66);
+        if (mem) code.push_back(0x36);
+        code.insert(code.end(), opcode.begin(), opcode.end());
+        if (mem) code.insert(code.end(), {0xfc,0xff});
+        code.insert(code.end(), imm, 0x80);
+        return code;
+      };
+      add("cmp acc" + std::to_string(bits) + ",imm",
+          encode({u8(byte ? 0x3c : 0x3d)}, false, bits / 8));
+      for (bool mem : {false, true}) {
+        std::string rm = (mem ? "m" : "r") + std::to_string(bits);
+        u8 modrm = mem ? 0x06 : 0xc1; // SS:[fffch] or CL/CX/ECX
+        add("cmp acc," + rm, encode({u8(byte ? 0x3a : 0x3b), modrm}, mem));
+        add("cmp " + rm + ",acc", encode({u8(byte ? 0x38 : 0x39), modrm}, mem));
+        add("cmp " + rm + ",imm",
+            encode({u8(byte ? 0x80 : 0x81), u8(0x38 | modrm)}, mem, bits / 8));
+        add("cmp " + rm + (byte ? ",imm8 alias" : ",imm8"),
+            encode({u8(byte ? 0x82 : 0x83), u8(0x38 | modrm)}, mem, 1));
+        if (!byte)
+          for (int cc = 0; cc < 16; cc++)
+            add("cmov cc=" + std::to_string(cc) + " " + rm,
+                encode({0x0f, u8(0x40 + cc), modrm}, mem));
+      }
+    }
+    // Clear ZF. A false CMOVE still reads a word across the SS limit.
+    add("cmove false #SS", {0xb8,0,0, 0x3d,1,0, 0x36,0x0f,0x44,0x06,0xff,0xff}, 12);
+    add("cmp #SS", {0x36,0x39,0x06,0xff,0xff}, 12);
+    add("lock cmp #UD", {0xf0,0x36,0x39,0x06,0xff,0xff}, 6);
+    add("cmpoxadd #UD", {0xc4,0xe2,0x71,0xe0,0x06,0,0}, 6);
+  }
+}
+
 // INT3 captures FLAGS in the monitor frame and the live state. Where an
 // instruction leaves flags undefined, clear just those bits in the guest
 // before INT3. Both complete frames and all registers are still compared.
@@ -810,6 +861,7 @@ static std::vector<Test> tests(bool model_only) {
   ts.push_back({"16-bit arithmetic", {0xb8,0xff,0x7f, 0x05,0x01,0x00}});
   ts.push_back({"32-bit arithmetic", {0x66,0xb8,0xff,0xff,0xff,0x7f, 0x66,0x40}});
   ts.push_back({"DS memory", {0xa1,0x00,0x01}});
+  add_compare_tests(ts);
   ts.push_back({"32-bit address/operand", {0x67,0x66,0xa1,0x00,0x01,0,0}});
   ts.push_back({"null data segment", {0xb8,0,0, 0x8e,0xd8, 0xa1,0,0}});
   ts.push_back({"segment low bits are address bits", {0xb8,0x07,0x50, 0x8e,0xd8, 0xa1,0x90,0}});
