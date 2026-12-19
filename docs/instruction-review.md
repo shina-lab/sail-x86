@@ -880,36 +880,36 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 
 | Page | Instruction | Review | Evidence or remaining work |
 | --- | --- | --- | --- |
-| 7-7 | `GETSEC[CAPABILITIES]` | Pending |  |
-| 7-10 | `GETSEC[ENTERACCS]` | Pending |  |
-| 7-18 | `GETSEC[EXITAC]` | Pending |  |
-| 7-22 | `GETSEC[SENTER]` | Pending |  |
-| 7-31 | `GETSEC[SEXIT]` | Pending |  |
-| 7-34 | `GETSEC[PARAMETERS]` | Pending |  |
-| 7-38 | `GETSEC[SMCTRL]` | Pending |  |
-| 7-41 | `GETSEC[WAKEUP]` | Pending |  |
+| 7-7 | `GETSEC[CAPABILITIES]` | Out of scope | [SMX disabled](review-phi.md#smx-disabled) |
+| 7-10 | `GETSEC[ENTERACCS]` | Out of scope | [SMX disabled](review-phi.md#smx-disabled) |
+| 7-18 | `GETSEC[EXITAC]` | Out of scope | [SMX disabled](review-phi.md#smx-disabled) |
+| 7-22 | `GETSEC[SENTER]` | Out of scope | [SMX disabled](review-phi.md#smx-disabled) |
+| 7-31 | `GETSEC[SEXIT]` | Out of scope | [SMX disabled](review-phi.md#smx-disabled) |
+| 7-34 | `GETSEC[PARAMETERS]` | Out of scope | [SMX disabled](review-phi.md#smx-disabled) |
+| 7-38 | `GETSEC[SMCTRL]` | Out of scope | [SMX disabled](review-phi.md#smx-disabled) |
+| 7-41 | `GETSEC[WAKEUP]` | Out of scope | [SMX disabled](review-phi.md#smx-disabled) |
 
 ## Chapter 8 · Xeon Phi (19)
 
 | Page | Instruction | Review | Evidence or remaining work |
 | --- | --- | --- | --- |
-| 8-2 | `PREFETCHWT1` | Pending |  |
-| 8-4 | `V4FMADDPS/V4FNMADDPS` | Pending |  |
-| 8-6 | `V4FMADDSS/V4FNMADDSS` | Pending |  |
-| 8-8 | `VEXP2PD` | Pending |  |
-| 8-10 | `VEXP2PS` | Pending |  |
-| 8-12 | `VGATHERPF0DPS/VGATHERPF0QPS/VGATHERPF0DPD/VGATHERPF0QPD` | Pending |  |
-| 8-14 | `VGATHERPF1DPS/VGATHERPF1QPS/VGATHERPF1DPD/VGATHERPF1QPD` | Pending |  |
-| 8-16 | `VP4DPWSSDS` | Pending |  |
-| 8-18 | `VP4DPWSSD` | Pending |  |
-| 8-20 | `VRCP28PD` | Pending |  |
-| 8-22 | `VRCP28SD` | Pending |  |
-| 8-24 | `VRCP28PS` | Pending |  |
-| 8-26 | `VRCP28SS` | Pending |  |
-| 8-28 | `VRSQRT28PD` | Pending |  |
-| 8-30 | `VRSQRT28SD` | Pending |  |
-| 8-32 | `VRSQRT28PS` | Pending |  |
-| 8-34 | `VRSQRT28SS` | Pending |  |
+| 8-2 | `PREFETCHWT1` | Reviewed | [PREFETCHWT1](review-phi.md#prefetchwt1) |
+| 8-4 | `V4FMADDPS/V4FNMADDPS` | Out of scope | [Knights Mill extensions disabled](review-phi.md#knights-mill-instructions) |
+| 8-6 | `V4FMADDSS/V4FNMADDSS` | Out of scope | [Knights Mill extensions disabled](review-phi.md#knights-mill-instructions) |
+| 8-8 | `VEXP2PD` | Reviewed | [AVX512ER model checks](review-phi.md#avx512er) |
+| 8-10 | `VEXP2PS` | Reviewed | [AVX512ER model checks](review-phi.md#avx512er) |
+| 8-12 | `VGATHERPF0DPS/VGATHERPF0QPS/VGATHERPF0DPD/VGATHERPF0QPD` | Reviewed | [Gather prefetch](review-phi.md#gather-prefetch) |
+| 8-14 | `VGATHERPF1DPS/VGATHERPF1QPS/VGATHERPF1DPD/VGATHERPF1QPD` | Reviewed | [Gather prefetch](review-phi.md#gather-prefetch) |
+| 8-16 | `VP4DPWSSDS` | Out of scope | [Knights Mill extensions disabled](review-phi.md#knights-mill-instructions) |
+| 8-18 | `VP4DPWSSD` | Out of scope | [Knights Mill extensions disabled](review-phi.md#knights-mill-instructions) |
+| 8-20 | `VRCP28PD` | Reviewed | [AVX512ER model checks](review-phi.md#avx512er) |
+| 8-22 | `VRCP28SD` | Reviewed | [AVX512ER model checks](review-phi.md#avx512er) |
+| 8-24 | `VRCP28PS` | Reviewed | [AVX512ER model checks](review-phi.md#avx512er) |
+| 8-26 | `VRCP28SS` | Reviewed | [AVX512ER model checks](review-phi.md#avx512er) |
+| 8-28 | `VRSQRT28PD` | Reviewed | [AVX512ER model checks](review-phi.md#avx512er) |
+| 8-30 | `VRSQRT28SD` | Reviewed | [AVX512ER model checks](review-phi.md#avx512er) |
+| 8-32 | `VRSQRT28PS` | Reviewed | [AVX512ER model checks](review-phi.md#avx512er) |
+| 8-34 | `VRSQRT28SS` | Reviewed | [AVX512ER model checks](review-phi.md#avx512er) |
 | 8-36 | `VSCATTERPF0DPS/VSCATTERPF0QPS/VSCATTERPF0DPD/VSCATTERPF0QPD` | Reviewed | [Scatter prefetch and feature checks](review-scatter.md) |
 | 8-38 | `VSCATTERPF1DPS/VSCATTERPF1QPS/VSCATTERPF1DPD/VSCATTERPF1QPD` | Reviewed | [Scatter prefetch and feature checks](review-scatter.md) |
 
