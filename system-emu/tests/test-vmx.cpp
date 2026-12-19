@@ -897,7 +897,7 @@ TEST(invalidation_exits) {
       vmcs.zprimary_proc_controls = 0;
       length = sizeof(invd);
       reason = 13;
-    } else {
+    } else if (variant == 7 || variant == 8) {
       // INVLPG reports the linear address, even for a noncanonical
       // operand. With 67h the address truncates before segment addition.
       const u8 invlpg[] = {0x67,0x0F,0x01,0x3F};
