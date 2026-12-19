@@ -24,11 +24,12 @@ The APM has no matching LDTILECFG or LOADIWKEY entries.
   sticky exception flag does not deliver an exception until a
   subsequent operation reports it again. See [SDM-118](intel-sdm-issues.md#sdm-118).
 * Both legacy instructions require CR4.OSFXSR=1 and CR0.EM=0.
-  VEX requires CR4.OSXSAVE=1,
-  XCR0[2:1]=11b and encoded vvvv=1111b. TS raises #NM before a data
-  read. [CR0 tests](../kvm/kvm-tests-cr0.cpp) also cover the Zen 4
-  exception to Table 2-22. VLDMXCSR on this CPU checks EM like
-  LDMXCSR. The Xeon checks TS alone for VLDMXCSR.
+  Both VEX forms require CR4.OSXSAVE=1 and encoded vvvv=1111b.
+  VLDDQU requires XCR0[2:1]=11b. The Xeon applies that check to
+  VLDMXCSR as well. Zen 4 executes [VLDMXCSR and VSTMXCSR](review-st.md)
+  even with XCR0=1. TS raises #NM before a data read. [CR0 tests](../kvm/kvm-tests-cr0.cpp)
+  also cover the Zen 4 exception to Table 2-22. VLDMXCSR on this
+  CPU checks EM like LDMXCSR. The Xeon ignores EM for VLDMXCSR.
 
 The [SIMD loads tests](../kvm/kvm-tests-misc.cpp) include a split
 cache line, the last mapped byte, #PF one byte beyond it and #UD

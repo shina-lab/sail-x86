@@ -23,7 +23,8 @@ arithmetic flags undefined.
   according to CPUID. Reloading a built-in profile used to retain the
   guest setting. The v1 initializer, shared by every profile, now clears
   it. The system test checks CPUID and both CLAC and STAC after reset.
-  F2 and F3 select disabled FRED instructions on Intel. AMD ignores them.
+  Intel rejects 66h. F2 and F3 select disabled FRED instructions on
+  Intel. Zen 4 ignores all three prefixes on [CLAC and STAC](review-st.md).
   Supervisor page-access enforcement by CR4.SMAP is outside the model.
 * **CLI** (3-148–149, APM pp. 383–384). [FAh](../model/vm86.sail)
   clears IF in real mode or when CPL ≤ IOPL. Otherwise, at CPL 3 it
