@@ -715,6 +715,75 @@ static void add_legacy_size_tests(std::vector<Test> &ts, bool model_only) {
             op == 0xab ? 13 : 3);
       }
     }
+    // SHL/SAL, SHR, the /6 alias and SAR. Distinguish implicit
+    // one, CL (masked to one) and imm8 (masked to zero) by giving
+    // CL a different value for the implicit and immediate forms.
+    for (int bits : {8, 16, 32}) for (int digit : {4, 5, 6, 7}) {
+      for (u8 base : {0xd0, 0xd2, 0xc0}) for (bool mem : {false, true}) {
+        Bytes code{0x66,0xb8,0x81,0x80,0x23,0x91, 0xb9,u8(base == 0xd2 ? 33 : 2),0};
+        if (mem) code.push_back(0x36);
+        if (bits == 32) code.push_back(0x66);
+        u8 op = base + (bits != 8);
+        code.insert(code.end(), {op, u8((digit << 3) | (mem ? 6 : 0xc0))});
+        if (mem) code.insert(code.end(), {0xfc,0xff});
+        if (base == 0xc0) code.push_back(32);
+        auto &t = add(std::format("scalar shift {:02x} /{} {} {}", op, digit, bits,
+                                  mem ? "ss:[fffc]" : "reg"), std::move(code));
+        if (mem) t.patches.push_back({VM_STACK + 0xfffc, {0x81,0x80,0x23,0x91}});
+        if (base != 0xc0) clear_undefined_flags(t, 0x10);
+      }
+    }
+    // SHLD/SHRD shift in DX or EDX. A count of 16 replaces a
+    // whole word and still defines CF. CL supplies a one-bit shift.
+    for (u8 op : {0xa4, 0xa5, 0xac, 0xad}) for (bool wide : {false, true}) {
+      for (bool mem : {false, true}) {
+        Bytes code{0x66,0xb8,0x81,0x80,0x23,0x91, 0x66,0xba,0x67,0x45,0xab,0x89,
+                   0xb9,33,0};
+        if (mem) code.push_back(0x36);
+        if (wide) code.push_back(0x66);
+        code.insert(code.end(), {0x0f, op, u8(mem ? 0x16 : 0xd0)});
+        if (mem) code.insert(code.end(), {0xfc,0xff});
+        if (!(op & 1)) code.push_back(16);
+        auto &t = add(std::format("scalar shift 0f {:02x} {} {}", op, wide ? 32 : 16,
+                                  mem ? "ss:[fffc]" : "reg"), std::move(code));
+        if (mem) t.patches.push_back({VM_STACK + 0xfffc, {0x81,0x80,0x23,0x91}});
+        clear_undefined_flags(t, op & 1 ? 0x10 : 0x810);
+      }
+    }
+    // Even a zero effective count writes the destination. SS:ffff
+    // cannot hold a word and protected-mode CS is read-only.
+    for (int digit : {4, 5, 6, 7}) {
+      u8 m = (digit << 3) | 6;
+      add(std::format("scalar shift /{} past SS", digit), {0x36,0xc1,m,0xff,0xff,32}, 12);
+      if (!vm86)
+        add(std::format("scalar shift /{} read-only", digit), {0x2e,0xc1,m,0,4,32}, 13);
+    }
+    for (u8 op : {0xa4, 0xac}) {
+      add(std::format("scalar shift {:02x} past SS", op), {0x36,0x0f,op,0x16,0xff,0xff,32}, 12);
+      if (!vm86)
+        add(std::format("scalar shift {:02x} read-only", op), {0x2e,0x0f,op,0x16,0,4,32}, 13);
+    }
+
+    // BMI2 shifts use a dword and the low five count bits in
+    // protected 16-bit code for both W values. VM86 rejects VEX.
+    if (model_only || (leaf(7).ebx & bit_BMI2)) {
+      for (u8 pp : {1, 2, 3}) for (bool w : {false, true}) {
+        for (int delta : {-1, 0, 1}) {
+          Bytes code{0x66,0xb9,33,0,0xff,0xff, 0x66,0xba,0x67,0x45,0xab,0x89};
+          bool mem = delta >= 0;
+          if (mem) code.push_back(0x36);
+          code.insert(code.end(), {0xc4,0xe2,u8((w ? 0xf0 : 0x70) | pp),0xf7,
+                                   u8(mem ? 6 : 0xc2)});
+          if (mem) code.insert(code.end(), {u8(0xfc + delta),0xff});
+          auto &t = add(std::format("scalar shift {} W{} {}",
+                                    pp == 1 ? "shlx" : pp == 2 ? "sarx" : "shrx",
+                                    int(w), !mem ? "edx" : delta ? "ss:[fffd]" : "ss:[fffc]"),
+                        std::move(code), vm86 ? 6 : delta == 1 ? 12 : 3);
+          if (mem) t.patches.push_back({VM_STACK + 0xfffc, {0x67,0x45,0xab,0x89}});
+        }
+      }
+    }
+
     // 66h permits a target beyond FFFFh. With just 67h the target
     // wraps even though the counter is ECX.
     add("loop o32 beyond CS #GP", {0xb9,2,0, 0x66,0xe2,0x10}, 13).ip = 0xfff0;
