@@ -58,7 +58,7 @@ claiming coverage of the documented F3 encoding.
 ## KVM snapshot
 
 The inputs come from the same `kvm_harness` binary on a Ryzen Threadripper
-7980X and a Xeon Platinum 8562Y+ at `039cbaf7`.
+7980X and a Xeon Platinum 8562Y+ at `a8d3f046`.
 The listings contain the template cases that passed host filtering
 under both register fills, followed by the generated variants. They
 exclude the separate VM86 runner. The final listings matched the
@@ -66,8 +66,8 @@ exclude the separate VM86 runner. The final listings matched the
 
 | Listing | Inputs | Forms mentioned | Normal single-instruction forms | Undecoded fault or variant inputs |
 | --- | ---: | ---: | ---: | ---: |
-| AMD | 946,778 | 4,446 | 3,391 | 228,486 |
-| Intel | 1,045,355 | 4,671 | 3,645 | 265,934 |
+| AMD | 946,996 | 4,446 | 3,391 | 228,590 |
+| Intel | 1,045,573 | 4,671 | 3,645 | 266,038 |
 
 The third numeric column counts keys with an R, M, B or P marker.
 Across both hosts 4,676 keys occur and 3,663 have such a marker.

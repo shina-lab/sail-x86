@@ -30,6 +30,40 @@ first occurrence of each topic in the [review order](instruction-review.md).
 | [VMX](review-vmx-extra.md) | 13 | 17 | Nested execution, optional state and complete entry and exit checks |
 | [TDX](review-extra-profiles.md#intel-extensions) | 1 | 4 | Seven KVM internal errors on Intel and no enabled SEAM transitions |
 
+## VEX instruction lengths
+
+The [reserved map and REX tests](review-wrmsr.md#rex-immediately-before-c4)
+passed 124 and 94 comparisons respectively on each machine. Both
+hosts also passed 28 new 16-bit comparisons. The additional 8,064
+REX cases and 26,112 opcode cases agreed on both machines, including
+the 160 Intel differences left after the reserved map fix. The
+changes concern C4. They leave C5 and EVEX unchanged.
+
+Before integration the complete suite passed at `111b1821` and
+`a1f15c0b`. The two main builds at `8819c5b2` and `a8d3f046` had
+byte-identical KVM listings to their respective staged builds on
+each host. The test names and counts matched as well. Repeating
+`time ctest -j128` at `a8d3f046` took 27.98 s on AMD and 26.79 s on
+Intel. Both machines passed all tests. Four of the five
+[raw comparisons](#raw-differential-results-at-039cbaf7) reproduced
+the same counts. The Xeon [deadline probe](review-wait.md#guest-deadline-discrepancy)
+had three CF differences in 16 cases. Ten more runs gave three
+differences twice and four differences eight times. All 38 were
+at +150,000 ticks with guest limits 0 or 200,000. KVM set CF and
+Sail cleared it. All ten runs returned 1.
+
+All 18 index tests passed. The additional inputs caused no changes
+to the form markers.
+
+At `8819c5b2` we ran `kvm/kvm_vm86 --check-reuse --slice=N/64`
+for every N from 0 through 63. Before processing undefined fields,
+all 35,512 AMD and 35,612 Intel results agreed with a fresh VM,
+including the saved frames, application memory, x87 and SIMD state.
+This extra run took 149 s and 81 s respectively with 14 workers.
+CTest runs one sample of this check. It still compares the entire
+16-bit suite against the model, with 35,660 model-only checks per
+host in addition to the KVM comparisons.
+
 ## Control transfers, MSRs and virtualization
 
 At `4b9eaf5b` and `039cbaf7` the totals remained 742 reviewed,
@@ -330,6 +364,8 @@ The suite grew between revisions. These are individual measurements.
 | `dd82f278` | 696/696 | 54.87 | 735/735 | 28.23 | 945,987 / 1,044,584 |
 | `4b9eaf5b` | 698/698 | 31.60 | 737/737 | 27.81 | 946,486 / 1,045,063 |
 | `039cbaf7` | 698/698 | 28.98 | 737/737 | 29.70 | 946,778 / 1,045,355 |
+| `8819c5b2` | 699/699 | 27.73 | 738/738 | 28.28 | 946,902 / 1,045,479 |
+| `a8d3f046` | 700/700 | 32.59 | 739/739 | 29.59 | 946,996 / 1,045,573 |
 
 At `3a9d2486` all 32 AMD KVM shards of the separate 16-bit runner
 hit their 300-second timeout. Only 24,704 passes were recorded.
@@ -411,6 +447,15 @@ The [index checks](../verify/instructions/README.md) passed all 17
 regressions, checked 4,227 SDM opcode rows and 1,163 APM instruction
 pages, and matched both host listings and the generated decoder.
 
+At `dd82f278` the repeated `time ctest -j128` run took 33.72 s on
+AMD and 27.70 s on Intel. Both runs agreed on all names and
+comparison counts. The KVM listings matched the registration and
+child totals. The legacy KVM monitor passed 35,260 cases on AMD
+and 35,360 on Intel. The model-only monitor passed 35,408 on each
+host. Both ran 176 basic checks, 39 VMX checks and eight SMM
+checks. The index check found five additional form markers per
+host, no lost markers and no unmapped normal input.
+
 ## Undefined outputs
 
 We compared the model changes since `3cf8497` with the manual rules.
@@ -447,6 +492,13 @@ the defined bits, the extent of every write and all fault outcomes.
 
 ## Independent properties
 
+At `111b1821` nine Sail and Z3 scripts in `proofs/`
+passed 68 properties. These covered arithmetic (20), BF16 rounding
+(1), FP classification (3), masked memory (22), memory types (1),
+permutation and expansion (13), population counts (3), VRANGE (2)
+and the x87 environment (3). These checks cover the expressions
+and inputs in the scripts. The instruction fetch tests run separately.
+
 Running `sail --smt --smt-auto --smt-auto-solver z3` on the
 [BCD](../proofs/prop_bcd.sail), [sign extension](../proofs/prop_cwd.sail),
 [scalar compare-exchange](../proofs/prop_cmpxchg.sail) and
@@ -463,12 +515,3 @@ at `fd9cfbf` passed all 76 properties. The
 passed all 20 ADD, SUB, ADC, SBB and CMP properties. See the
 [addition](review-add.md#independent-arithmetic-proof) and
 [subtraction](review-sub.md) records for their assumptions.
-
-At `dd82f278` the repeated `time ctest -j128` run took 33.72 s on
-AMD and 27.70 s on Intel. Both runs agreed on all names and
-comparison counts. The KVM listings matched the registration and
-child totals. The legacy KVM monitor passed 35,260 cases on AMD
-and 35,360 on Intel. The model-only monitor passed 35,408 on each
-host. Both ran 176 basic checks, 39 VMX checks and eight SMM
-checks. The index check found five additional form markers per
-host, no lost markers and no unmapped normal input.
