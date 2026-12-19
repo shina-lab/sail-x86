@@ -93,8 +93,10 @@ static void init_model(x86::Model &model, u64 ram_size = 4 * 1024 * 1024) {
   // TSS RSP0 at offset 4
   model.phys_mem.write64(TSS_BASE + 4, STACK_ADDR);
 
-  model.zGDTR_base = 0;
-  model.zGDTR_limit = 0;
+  // Every IA-32e gate below names the long code segment at selector 8.
+  model.zGDTR_base = 0x6000;
+  model.zGDTR_limit = 15;
+  model.phys_mem.write64(0x6008, 0x00af9b000000ffff);
   model.zKERNEL_GS_BASE = 0;
 
   // Clear flags
@@ -212,12 +214,7 @@ TEST(gp_fault_delivery_with_error_code) {
   // Set up IDT gate for #GP (vector 13)
   write_idt_gate(model.phys_mem, IDT_BASE, 13, handler_addr, 0x08, 0, 0x0E, 0, true);
 
-  // UD2 → triggers #UD, not #GP. Let's use a simpler approach.
-  // INT 13 from ring 0 triggers #GP if gate DPL < CPL... no, we're CPL 0.
-  // Actually, let's just do an INT 0x80 without an IDT entry for vector 0x80.
-  // That will cause #GP because the gate is not present.
-
-  // Don't set up vector 0x80 gate → #GP on INT 0x80
+  // A zero gate fails the type check before its present bit is tested.
   u8 code[] = {
     0xCD, 0x80,  // int 0x80
     0xF4,        // hlt (should not reach)
@@ -232,7 +229,7 @@ TEST(gp_fault_delivery_with_error_code) {
   u64 err_code  = model.phys_mem.read64(rsp);          // error code
   u64 frame_rip = model.phys_mem.read64(rsp + 8);      // RIP
 
-  // Error code for #GP from INT with not-present gate: vector*8 + 2
+  // Error code for #GP from INT with invalid gate: vector*8 + 2
   // Vector 0x80 = 128, so error code = 128*8 + 2 = 1026
   ASSERT_EQ(err_code, 128UL * 8 + 2);
   // Faulting RIP should be the INT instruction
@@ -479,24 +476,57 @@ TEST(int_n_saved_rip) {
   model.model_fini();
 }
 
+TEST(long_int_conforming_target) {
+  // A conforming ring-0 code segment need not switch away from CPL 3.
+  x86::Model model;
+  init_model(model);
+  model.phys_mem.write64(0x1000, 0x2007);
+  model.phys_mem.write64(0x2000, 0x3007);
+  model.phys_mem.write64(0x3000, 0x87);
+  model.phys_mem.write64(0x6008, 0x00af9e000000ffff);
+  model.zcur_cpl = 3;
+  model.zSegReg.data[x86::SEG_CS] = 0x23;
+  model.zSegReg.data[x86::SEG_SS] = 0x2b;
+  model.zGPR.data[4] = STACK_ADDR - 0x100;
+  write_idt_gate(model.phys_mem, IDT_BASE, 3, 0x7000, 8, 0, 0xe, 3, true);
+  const u8 code[] = {0xcc};
+  ASSERT_EQ(run_code(model, code, sizeof(code), 1), RUN_OK);
+  ASSERT_EQ(model.zRIP, 0x7000UL);
+  ASSERT_EQ(model.zcur_cpl, 3);
+  ASSERT_EQ(model.zSegReg.data[x86::SEG_CS], 0xbUL);
+  ASSERT_EQ(model.zSegReg.data[x86::SEG_SS], 0x2bUL);
+  ASSERT_EQ(model.zGPR.data[4], STACK_ADDR - 0x100 - 40);
+  ASSERT_EQ(model.phys_mem.read8(0x600d), 0x9fU);  // accessed bit
+  model.model_fini();
+}
+
+TEST(long_int_short_tss) {
+  x86::Model model;
+  init_model(model);
+  model.zTR = 0x18;
+  model.zTR_limit = 0x2a;  // IST1 spans bytes 24h to 2Bh
+  write_idt_gate(model.phys_mem, IDT_BASE, 3, 0x7000, 8, 1, 0xe, 0, true);
+  write_idt_gate(model.phys_mem, IDT_BASE, 10, 0x7200, 8, 0, 0xe, 0, true);
+  const u8 code[] = {0xcc};
+  ASSERT_EQ(run_code(model, code, sizeof(code), 1), RUN_OK);
+  ASSERT_EQ(model.zRIP, 0x7200UL);
+  ASSERT_EQ(model.phys_mem.read64(STACK_ADDR - 48), 0x18UL);
+  ASSERT_EQ(model.phys_mem.read64(STACK_ADDR - 40), CODE_ADDR);
+  model.model_fini();
+}
+
 TEST(triple_fault) {
-  // No IDT gates set up at all. A fault should cascade:
-  //   #DE → deliver_exception(#DE) → gate not present → deliver_exception(#GP)
-  //   → gate not present → deliver_exception(#GP) ...
-  // Wait, our current logic: not-present gate for non-DF vector → #GP.
-  // But the #GP gate is also not present → another #GP → infinite loop!
-  //
-  // We need the double-fault escalation. For now, test that a missing
-  // gate causes #GP delivery to be attempted (which also fails), eventually
-  // hitting #DF, then triple fault.
-  //
-  // Actually, the current code only checks for EXN_DF for triple fault.
-  // The cascade is: #DE not present → #GP, #GP not present → #GP again → ...
-  // This is an infinite loop. The proper behavior per SDM is:
-  //   - Contributory exception during delivery of another contributory → #DF
-  //   But we don't implement that yet. Skip this test for now.
-  //
-  // TODO: Implement proper double-fault escalation per SDM Table 7-3.
+  // No valid gates. #DE and then #GP are contributory, so delivery
+  // escalates to #DF. Its own failure is reported as a terminal #MC.
+  x86::Model model;
+  init_model(model);
+  model.zGPR.data[1] = 0;
+  const u8 code[] = {0xf7,0xf1};  // div ecx
+  ASSERT_EQ(run_code(model, code, sizeof(code), 1), RUN_FAULTED);
+  ASSERT_EQ(model.zfault_vector, model.zEXN_MC);
+  ASSERT_EQ(model.zexception_depth, 0);
+  ASSERT_EQ(model.zGPR.data[4], STACK_ADDR);
+  model.model_fini();
 }
 
 // =========================================================================
@@ -815,6 +845,8 @@ static void init_model_real(x86::Model &model, u64 ram_size = 1024 * 1024) {
   model.zsystem_mode = true;
   model.zcur_mode = x86::zRealMode;
   model.zcur_cpl = 0;
+  model.zIDTR_base = 0;
+  model.zIDTR_limit = 0x3ff;
 
   // CR0: no PE, no PG
   model.zCR0 = 0;
@@ -1179,6 +1211,8 @@ int main() {
   run_test_int3_software_interrupt();
   run_test_int_n_no_error_code_for_gp_vector();
   run_test_int_n_saved_rip();
+  run_test_long_int_conforming_target();
+  run_test_long_int_short_tss();
   run_test_triple_fault();
 
   // Protected mode (32-bit) exception delivery

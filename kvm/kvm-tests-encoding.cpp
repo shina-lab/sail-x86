@@ -123,6 +123,53 @@ static void add_bit_string_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// Use the actual guest IDT and its handler to compare the saved frame.
+static void add_interrupt_tests(std::vector<TestCase> &tests) {
+  using Bytes = std::vector<u8>;
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, Bytes code, int fault, ArchState s = {}, Bytes data = {}) {
+      tests.push_back({.name = (compat ? "compat " : "long ") + name, .category = "Interrupt transfers",
+                       .code = code, .initial = s, .init_data = data, .expect_fault = fault >= 0,
+                       .expected_vector = fault, .compat_mode = compat, .enable_paging = true,
+                       .system_mode = true});
+    };
+    add("int3", {0xcc}, 3);
+    add("int 3", {0xcd, 3}, 3);
+    add("int1", {0xf1}, 1);
+    add("int 1", {0xcd, 1}, 1);
+    add("into OF=0", {0xce}, compat ? -1 : 6, {.rflags = initial_flags(FL_OF, 0)});
+    add("into OF=1", {0xce}, compat ? 4 : 6, {.rflags = initial_flags(FL_OF, FL_OF)});
+    for (u8 op : {0xcc, 0xcd, 0xce, 0xf1})
+      add(std::format("lock {:x}", op), {0xf0, op, 3}, 6);
+
+    add("int past IDT", {0xcd, 0x80}, 13);
+    // Leave the last byte of IDT[31] outside an otherwise valid table.
+    add("int 31 past IDTR limit", {0x0f,0x01,0x1f, 0xcd,31}, 13, {.rdi = DATA_ADDR},
+        {0xfe,1, 0,0x90,1,0,0,0,0,0});
+    // Change a single field in IDT[3]. Its handler and each handler
+    // for the resulting fault use the common IST stack.
+    auto gate = [&](std::string name, u8 field, u8 value, int fault) {
+      add("int3 " + name, {0xc6, 0x47, field, value, 0xcc}, fault,
+          {.rdi = IDT_ADDR + 3 * 16});
+    };
+    gate("absent gate", 5, 0x0e, 11);
+    gate("invalid gate", 5, 0x86, 13);
+    gate("S=1", 5, 0x9e, 13);
+    gate("reserved low byte", 12, 1, 3);
+    // The entire high dword is ignored (APM Vol.2 Figure 4-24).
+    gate("reserved upper byte", 13, 1, 3);
+    add("int1 absent gate", {0xc6, 0x47, 5, 0x0e, 0xf1}, 11, {.rdi = IDT_ADDR + 16});
+    add("int 0 invalid gate", {0xc6, 0x47, 5, 0x86, 0xcd, 0}, 13, {.rdi = IDT_ADDR});
+    gate("CS null", 2, 0, 13);
+    gate("CS data", 2, 0x10, 13);
+    gate("CS compat", 2, 0x48, 13);
+    gate("CS user", 2, 0x53, 13);
+    gate("CS outside GDT", 2, 0x60, 13);
+    gate("CS high index", 3, 1, 13);  // 0108h, preserve the high byte in #GP
+    gate("non-canonical RIP", 11, 0x40, 13);
+  }
+}
+
 // A CALL saves the address after the whole instruction. When the target
 // is unmapped the fetch faults there, after the return address is saved.
 static void add_call_tests(std::vector<TestCase> &tests) {
@@ -242,6 +289,7 @@ static void add_call_tests(std::vector<TestCase> &tests) {
 }
 
 void add_encoding_tests(std::vector<TestCase> &tests) {
+  add_interrupt_tests(tests);
   add_call_tests(tests);
   std::string cat;
   add_bit_string_tests(tests);

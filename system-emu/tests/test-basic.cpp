@@ -1969,7 +1969,7 @@ static void init_model_16(x86::Model &model, u64 ram_size = 4 * 1024 * 1024) {
   model.zGDTR_base = 0;
   model.zGDTR_limit = 0;
   model.zIDTR_base = 0;
-  model.zIDTR_limit = 0;
+  model.zIDTR_limit = 0x3ff;
   model.zKERNEL_GS_BASE = 0;
 }
 
@@ -3474,6 +3474,22 @@ TEST(real_mode_iret_with_nt) {
   }
 }
 
+TEST(real_mode_int_limit) {
+  x86::Model model;
+  init_model_16(model);
+  model.zsystem_mode = true;
+  model.zGPR.data[4] = 0x8000;
+  model.zIDTR_base = 0x1000;
+  model.zIDTR_limit = 0x21 * 4 + 2;  // last byte of INT 21h is outside
+  model.phys_mem.write32(0x1000 + 13 * 4, 0x600);
+  const u8 code[] = {0xCD, 0x21};
+  ASSERT_EQ(run_code(model, 0x2000, code, sizeof(code), 1), RUN_OK);
+  ASSERT_EQ(model.zRIP, 0x600UL);
+  ASSERT_EQ(model.zGPR.data[4], 0x7FFAUL);
+  ASSERT_EQ(model.phys_mem.read16(0x7FFA), 0x2000U);  // retry INT
+  model.model_fini();
+}
+
 TEST(real_mode_int_iret_preserves_regs) {
   // INT+IRET round-trip in real mode should return to the instruction
   // after INT with the same CS:IP and FLAGS (except IF/TF cleared by INT).
@@ -3481,9 +3497,11 @@ TEST(real_mode_int_iret_preserves_regs) {
   init_model_16(model);
   model.zsystem_mode = true;
 
-  // IVT entry for INT 0x21 → handler at 0x0600
-  model.phys_mem.write16(0x21 * 4, 0x0600);
-  model.phys_mem.write16(0x21 * 4 + 2, 0x0000);
+  // Relocate the IVT and put the selected vector at its limit.
+  model.zIDTR_base = 0x1000;
+  model.zIDTR_limit = 0x21 * 4 + 3;
+  model.phys_mem.write16(0x1000 + 0x21 * 4, 0x0600);
+  model.phys_mem.write16(0x1000 + 0x21 * 4 + 2, 0x0000);
 
   // Handler: mov bx, 0xBEEF; iret
   u8 handler[] = { 0xBB, 0xEF, 0xBE, 0xCF };
@@ -4690,6 +4708,7 @@ int main() {
   run_test_x87_pending_exception();
   run_test_x87_save_restore_large_memory_operand();
   run_test_real_mode_iret_with_nt();
+  run_test_real_mode_int_limit();
   run_test_real_mode_int_iret_preserves_regs();
   run_test_protected_mode_iret_same_privilege();
   run_test_iret_respects_original_privilege_for_flags();

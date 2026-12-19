@@ -1408,7 +1408,9 @@ ArchState run_sail(const TestCase &tc, MemPages *pages_out, FaultInfo *fault_out
   write_system_tables(nullptr);
   model.zGDTR_base = GDT_ADDR;
   model.zGDTR_limit = 12 * 8 - 1;
+  model.zTR = 0x18;
   model.zTR_base = TSS_ADDR;
+  model.zTR_limit = 103;
 
   // Initialize x87 FPU to default state (CW=0x037F, etc.)
   model.zx87_init(UNIT);

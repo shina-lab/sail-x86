@@ -2,9 +2,9 @@
 //
 // In system mode, faults are delivered through the IDT:
 //   1. Read 16-byte gate descriptor from IDTR_base + vector * 16
-//   2. Read RSP0 from TSS if privilege change (ring 3 → ring 0)
+//   2. Read the TSS stack pointer for an IST or privilege change
 //   3. Push interrupt frame: SS, RSP, RFLAGS, CS, RIP [, error code]
-//   4. Set RIP to gate handler, CS to gate selector, CPL to 0
+//   4. Install the handler CS, RIP and CPL
 //   5. If interrupt gate (not trap gate), clear IF
 //
 // Double-fault escalation follows SDM Vol.3 Table 7-5:
@@ -24,6 +24,7 @@ struct IDTGate = {
   gate_type    : bits(4),      // 0xE = interrupt gate, 0xF = trap gate
   gate_dpl     : range(0, 3),  // gate DPL
   gate_present : bool,
+  gate_s       : bit,        // must be zero for a system descriptor
 }
 
 // Classify an exception vector for double-fault escalation.
@@ -86,25 +87,8 @@ function read_idt_gate(vec) = {
     gate_type = gtype,
     gate_dpl = dpl,
     gate_present = present,
+    gate_s = lo[44],
   }
-}
-
-// Read RSP0 from the TSS (for privilege-level changes).
-// Implicit supervisor access (SDM Vol.3A §4.6): bypasses U/S regardless of CPL.
-val read_tss_rsp0 : unit -> qword
-function read_tss_rsp0() = {
-  // RSP0 is at offset 4 in the 64-bit TSS.
-  // TR_base is a linear (virtual) address set by LTR.
-  read_mem_implicit(TR_base + 4)
-}
-
-// Read IST entry from the TSS.  Same implicit-access rule as RSP0.
-val read_tss_ist : range(0, 7) -> qword
-function read_tss_ist(ist_idx) = {
-  // IST1 is at offset 36 (0x24) in the 64-bit TSS, each entry is 8 bytes.
-  // TR_base is a linear (virtual) address.
-  let offset : qword = to_bits(64, 36 + (ist_idx - 1) * 8);
-  read_mem_implicit(TR_base + offset)
 }
 
 // Check if an exception vector has an error code.
@@ -151,6 +135,7 @@ function read_idt_gate_32(vec) = {
     gate_type = gtype,
     gate_dpl = dpl,
     gate_present = present,
+    gate_s = hi[12],
   }
 }
 
@@ -177,13 +162,14 @@ function deliver_exception_vm86(vec, err_code, kind) = {
   let idt_err : dword = to_bits(32, vec * 8 + 2) | ext;
   if vec * 8 + 7 > unsigned(IDTR_limit) then raise_GP(idt_err);
   let gate = read_idt_gate_32(vec);
-  if gate.gate_type != 0x6 & gate.gate_type != 0x7 &
-     gate.gate_type != 0xE & gate.gate_type != 0xF then raise_GP(idt_err);
+  if gate.gate_s == bitone | (gate.gate_type != 0x6 & gate.gate_type != 0x7 &
+     gate.gate_type != 0xE & gate.gate_type != 0xF) then raise_GP(idt_err);
   if kind == EV_SoftwareInt & gate.gate_dpl < 3 then raise_GP(idt_err);
   if ~(gate.gate_present) then throw Fault(EXN_NP, idt_err);
 
   let cs_err = selector_error_code(gate.gate_sel) | ext;
   if gate.gate_sel[15..2] == zeros() then raise_GP(ext);
+  if ~(descriptor_in_bounds(gate.gate_sel)) then raise_GP(cs_err);
   let code_desc = read_descriptor(gate.gate_sel);
   if code_desc.seg_s == bitzero | code_desc.seg_type[3] == bitzero |
      code_desc.seg_type[2] == bitone | code_desc.seg_dpl != 0 then raise_GP(cs_err);
@@ -292,21 +278,24 @@ function deliver_exception_inner_32(vec, err_code, kind) = {
   let old_esp : dword = v(RSP);
   let old_ss = read_segreg(SS);
   let old_cpl = cur_cpl;
-  let idt_err : dword = to_bits(32, vec * 8 + 2);
+  let ext : dword = if kind == EV_SoftwareInt then 0x00000000 else 0x00000001;
+  let idt_err : dword = to_bits(32, vec * 8 + 2) | ext;
   if vec * 8 + 7 > unsigned(IDTR_limit) then throw Fault(EXN_GP, idt_err);
   let gate = read_idt_gate_32(vec);
-  if gate.gate_type != 0x6 & gate.gate_type != 0x7 &
-     gate.gate_type != 0xE & gate.gate_type != 0xF then throw Fault(EXN_GP, idt_err);
+  if gate.gate_s == bitone | (gate.gate_type != 0x6 & gate.gate_type != 0x7 &
+     gate.gate_type != 0xE & gate.gate_type != 0xF) then throw Fault(EXN_GP, idt_err);
   if kind == EV_SoftwareInt & gate.gate_dpl < old_cpl then throw Fault(EXN_GP, idt_err);
   if ~(gate.gate_present) then throw Fault(EXN_NP, idt_err);
-  if gate.gate_sel[15..2] == zeros() then raise_GP0();
+  let cs_err = selector_error_code(gate.gate_sel) | ext;
+  if gate.gate_sel[15..2] == zeros() then raise_GP(ext);
+  if ~(descriptor_in_bounds(gate.gate_sel)) then raise_GP(cs_err);
   let target = read_descriptor(gate.gate_sel);
   if target.seg_s == 0b0 | target.seg_type[3] == 0b0 | target.seg_dpl > old_cpl then
-    raise_GP(selector_error_code(gate.gate_sel));
-  if target.seg_present == 0b0 then throw Fault(EXN_NP, selector_error_code(gate.gate_sel));
+    raise_GP(cs_err);
+  if target.seg_present == 0b0 then throw Fault(EXN_NP, cs_err);
   let width : {16, 32} = if gate.gate_type[3] == 0b1 then 32 else 16;
   let offset : qword = zero_extend(gate.gate_offset[width - 1 .. 0]);
-  if unsigned(offset) > unsigned(target.seg_limit) then raise_GP0();
+  if unsigned(offset) > unsigned(target.seg_limit) then raise_GP(ext);
   let inward : bool = target.seg_type[2] == 0b0 & target.seg_dpl < old_cpl;
   let level : cpl_t = if inward then target.seg_dpl else old_cpl;
   var stack_desc = SegCache[SS];
@@ -357,7 +346,7 @@ function deliver_exception_inner_32(vec, err_code, kind) = {
 }
 
 // Real mode interrupt delivery via IVT (SDM Vol.3A §7.9).
-// IVT is at physical address 0, 256 × 4-byte entries (IP:CS, little-endian).
+// IDTR addresses a table of 4-byte entries (IP:CS, little-endian).
 // Pushes FLAGS, CS, IP (16-bit each). Clears IF and TF.
 // No error codes, no privilege checks.
 val deliver_exception_real : (exception_vector) -> unit
@@ -371,7 +360,8 @@ function deliver_exception_real(vec) = {
   let old_flags : word = read_rflags()[15..0];
 
   // Read IVT entry: 2 bytes IP at vec*4, 2 bytes CS at vec*4+2
-  let ivt_addr : qword = to_bits(64, vec * 4);
+  if vec * 4 + 3 > unsigned(IDTR_limit) then raise_GP0();
+  let ivt_addr : qword = IDTR_base + to_bits(64, vec * 4);
   let new_ip : word = phys_read(ivt_addr);
   let new_cs : word = phys_read(ivt_addr + 2);
 
@@ -423,38 +413,39 @@ function deliver_exception_inner(vec, err_code, kind) = {
   let old_ss  : word  = read_segreg(SS);
   let old_cpl : cpl_t = cur_cpl;
 
-  // Switch to supervisor mode immediately. All exception delivery memory
-  // accesses (IDT gate read, TSS read, stack push) are implicit supervisor-
-  // level accesses, even when the faulting instruction ran at CPL 3.
-  // SDM Vol.3 §7.12.1: "the processor performs the following actions [in
-  // order]: ... reads the interrupt gate, reads the TSS, pushes the frame."
-  // All these accesses bypass U/S checks.
-  cur_cpl = 0;
-
+  // SDM Vol.2A INT, IA-32e-MODE and TRAP-OR-INTERRUPT-GATE.
+  // The IDT uses 16-byte entries, but an error code uses vector * 8.
+  // INT1 bypasses the DPL check and contributes EXT = 1.
+  let ext : dword = if kind == EV_SoftwareInt then 0x00000000 else 0x00000001;
+  let idt_err : dword = to_bits(32, vec * 8 + 2) | ext;
+  if vec * 16 + 15 > unsigned(IDTR_limit) then raise_GP(idt_err);
   let gate = read_idt_gate(vec);
-
-  // 1. Check gate present — #GP if not
-  if ~(gate.gate_present) then {
-    throw Fault(EXN_GP, to_bits(32, vec * 8 + 2))
+  if gate.gate_s == bitone | (gate.gate_type != 0xE & gate.gate_type != 0xF) then raise_GP(idt_err);
+  if kind == EV_SoftwareInt & gate.gate_dpl < old_cpl then raise_GP(idt_err);
+  if ~(gate.gate_present) then throw Fault(EXN_NP, idt_err);
+  let cs_err = selector_error_code(gate.gate_sel) | ext;
+  if gate.gate_sel[15..2] == zeros() then raise_GP(ext);
+  if ~(descriptor_in_bounds(gate.gate_sel)) then raise_GP(cs_err);
+  let target = read_descriptor(gate.gate_sel);
+  if target.seg_s == bitzero | target.seg_type[3] == bitzero |
+     target.seg_l == bitzero | target.seg_db == bitone |
+     target.seg_dpl > old_cpl then raise_GP(cs_err);
+  if target.seg_present == bitzero then throw Fault(EXN_NP, cs_err);
+  let inward = target.seg_type[2] == bitzero & target.seg_dpl < old_cpl;
+  let level : cpl_t = if inward then target.seg_dpl else old_cpl;
+  var new_rsp : qword = old_rsp;
+  if inward | gate.gate_ist != 0 then {
+    let offset = if gate.gate_ist == 0 then 4 + 8 * level else 28 + 8 * gate.gate_ist;
+    if offset + 7 > unsigned(TR_limit) then throw Fault(EXN_TS, selector_error_code(TR) | ext);
+    new_rsp = read_mem_implicit(TR_base + to_bits(64, offset))
   };
-
-  // 1b. Software interrupt DPL check: gate DPL must be >= CPL.
-  // SDM Vol.3 §6.12.1.3: "If the DPL of the interrupt gate is less than
-  // the CPL, a #GP(error_code) is generated."  This prevents ring-3 code
-  // from invoking ring-0 interrupt handlers via INT n/INT3.
-  // (INT1 bypasses this check — SDM says INT1 does not check DPL.)
-  if kind == EV_SoftwareInt & gate.gate_dpl < old_cpl then {
-    throw Fault(EXN_GP, to_bits(32, vec * 8 + 2))
-  };
-
-  // 2. Determine new stack
-  let privilege_change : bool = old_cpl != 0;
-  var new_rsp : qword = if gate.gate_ist != 0 then
-    read_tss_ist(gate.gate_ist)
-  else if privilege_change then
-    read_tss_rsp0()
-  else
-    old_rsp;
+  if ~(is_canonical_linear(new_rsp)) then throw Fault(EXN_SS, ext);
+  if ~(is_canonical_linear(gate.gate_offset)) then raise_GP(ext);
+  let code = access_segment_descriptor(gate.gate_sel, target);
+  // The IDT, GDT and TSS lookups above are implicit supervisor accesses.
+  // The stack write uses the destination CPL. Restore the old CPL on a
+  // nested fault so that the next gate sees the original context.
+  cur_cpl = level;
 
   // Align stack to 16 bytes (architecturally required in IA-32e mode,
   // SDM Vol.3 §7.14.2).
@@ -477,22 +468,13 @@ function deliver_exception_inner(vec, err_code, kind) = {
   // 6. Update RSP
   v(RSP) = new_rsp;
 
-  // 7. Set SS to NULL selector with RPL = new CPL on privilege change
-  //    or IST switch (SDM Vol.3 §7.14.4).
-  if privilege_change | gate.gate_ist != 0 then {
-    write_segreg(SS, 0x0000)
+  if inward | gate.gate_ist != 0 then {
+    write_segreg(SS, to_bits(16, level));
+    SegCache[SS] = {default_seg_desc_cache() with seg_dpl = level}
   };
-
-  // 8. Load new CS (simplified: just set the selector, don't load full descriptor)
-  write_segreg(CS, gate.gate_sel);
-
-  // In IA-32e mode, all IDT gates reference 64-bit code segments.
-  // Exception delivery always switches to 64-bit mode (SDM Vol.3 §12.17).
+  write_segreg(CS, (gate.gate_sel & 0xFFFC) | to_bits(16, level));
+  SegCache[CS] = code;
   cur_mode = LongMode;
-  SegCache[CS].seg_l = 0b1;
-  SegCache[CS].seg_db = 0b0;
-
-  // 9. Set new RIP to handler address
   RIP = gate.gate_offset;
 
   // 10. If interrupt gate (type 0xE), clear IF
@@ -554,7 +536,8 @@ function deliver_exception(vec, err_code, kind) = {
     }
   };
 
-  let second_class = classify_exception(vec);
+  // INT n is a software event even if n names a contributory fault.
+  let second_class = if kind == EV_Exception then classify_exception(vec) else EC_Benign;
 
   // === Double-fault escalation (SDM Vol.3 Table 7-5) ===
   if exception_depth >= 2 then {
@@ -591,10 +574,17 @@ function deliver_exception(vec, err_code, kind) = {
   };
 
   // Attempt delivery — catch faults and re-enter with escalation
+  let saved_cpl = cur_cpl;
+  // A fault delivering INT1 saves the address past F1 on the Xeon,
+  // but that of F1 on Zen 4. Other #DB events have no INT1 override.
+  let icebp = vendor == Vendor_Intel & kind == EV_Exception & vec == EXN_DB;
+  let retry_ip = if icebp then sw_return_rip else None();
   try {
     deliver_exception_inner(vec, err_code, kind)
   } catch {
     Fault(vec2, err2) => {
+      cur_cpl = saved_cpl;
+      sw_return_rip = retry_ip;
       // Fault during delivery — re-enter with escalation logic (always an exception)
       deliver_exception(vec2, err2, EV_Exception);
       return ()
