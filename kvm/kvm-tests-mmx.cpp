@@ -1,6 +1,56 @@
 #include "kvm-harness.h"
 
+// MASKMOVQ and (V)MASKMOVDQU implicitly store at DS:(E/R)DI. A
+// crossing store can fault even when the mask selects no bytes on
+// the next page. Compare CR2 and the entire last mapped page.
+static void add_maskmov_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    auto form = [&](const char *op, std::vector<u8> code, int bytes) {
+      auto test = [&](u64 addr, unsigned mask, std::string label, int fault = -1) {
+        TestCase tc{std::format("{} {} {} mask={:#x}", compat ? 32 : 64,
+                                op, label, mask), "MASKMOV bounds", code};
+        tc.compat_mode = compat;
+        tc.enable_paging = true;
+        tc.initial.rdi = addr;
+        tc.init_data.assign(64, 0xCC);
+        ZmmVal src = xmm_from_u64(0x1122334455667788, 0x99AABBCCDDEEFF01);
+        ZmmVal select{};
+        for (int i = 0; i < bytes; i++)
+          select.set<u8>(i, (mask >> i) & 1 ? 0x80 : 0x7F);
+        if (bytes == 8) {
+          // Load mm0 and mm1 and leave the x87 state observable.
+          tc.initial.rsi = DATA_ADDR;
+          memcpy(tc.init_data.data(), src.q, 8);
+          memcpy(tc.init_data.data() + 8, select.q, 8);
+          tc.code.insert(tc.code.begin(), {0x0F,0x6F,0x06, 0x0F,0x6F,0x4E,8});
+        } else {
+          tc.initial.xmm[0] = src;
+          tc.initial.xmm[1] = select;
+        }
+        tc.expect_fault = fault >= 0;
+        tc.expected_vector = fault;
+        tests.push_back(std::move(tc));
+      };
+      unsigned full = (1u << bytes) - 1;
+      for (unsigned mask : {0u, 1u, 1u << (bytes - 2), 1u << (bytes - 1), full, full & 0x5555u}) {
+        test(DATA_ADDR + 17, mask, "misaligned");
+        test(GUEST_MEM_SIZE - bytes, mask, "page end");
+        for (int left : {0, 1, bytes / 2, bytes - 1})
+          test(GUEST_MEM_SIZE - left, mask, std::format("{} bytes mapped", left), 14);
+      }
+      // Only the register ModR/M form can encode the byte mask.
+      code.back() = 7;
+      test(GUEST_MEM_SIZE, full, "memory mask", 6);
+    };
+    form("MASKMOVQ", {0x0F, 0xF7, 0xC1}, 8);
+    form("MASKMOVDQU", {0x66, 0x0F, 0xF7, 0xC1}, 16);
+    if (host_has(feature::AVX))
+      form("VMASKMOVDQU", {0xC5, 0xF9, 0xF7, 0xC1}, 16);
+  }
+}
+
 void add_mmx_tests(std::vector<TestCase> &tests) {
+  add_maskmov_tests(tests);
   std::string cat;
 
   // MMX results are read back to GPRs via REX.W 0F 7E (MOVQ r64, mm).
