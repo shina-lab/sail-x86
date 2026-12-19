@@ -30,6 +30,32 @@ Count the separate `kvm_vm86_*` results independently. The
 inputs, expected faults, variants and instructions inside sequences.
 It does not count the separate protected 16-bit and VM86 runner.
 
+## Scope of the first combined run through EXTRACTPS
+
+The code at `2e1fb2d` includes the model at `b34165b` and the
+additional test templates. The binaries built from this code gave the
+following results. All counts include both initial register fills
+where applicable.
+
+| Host | CTest passed / registered | KVM harness passed | Protected 16-bit and VM86 KVM passed |
+| --- | ---: | ---: | ---: |
+| AMD | 733 / 733 | 473,534 | 3,418 |
+| Intel | 758 / 758 | 500,564 | 3,418 |
+
+Each host also passed 3,418 model-only inputs in the 16-bit runner.
+The harness reported 12 VP2INTERSECT inputs unavailable on both hosts
+and 3,104 FP16 inputs unavailable on AMD. These counts do not
+contribute to the table. The first 130 review entries cover 545 form
+keys. Later tests in the same suite do not establish review status.
+
+Both hosts passed the 488 addition inputs, 72 compatibility BOUND
+inputs, four CMOV transition inputs, 92 CMPS and 214 CMPXCHG operands,
+126 repeated comparison faults and 28 first-iteration addr32 faults.
+The [independent REP INS experiment](review-io.md#open-kvm-difference)
+gave 360 differences in 396 cases on each host. Those observations
+are separate from this suite. The comparison of I/O logs remains
+enabled.
+
 ## Integration history
 
 * At `2d77217` the initial integration passed 620/620 CTest tests on

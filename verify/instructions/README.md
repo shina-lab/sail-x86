@@ -51,17 +51,17 @@ claiming coverage of the documented F3 encoding.
 ## KVM snapshot
 
 The inputs come from the same `kvm_harness` binary on a Ryzen Threadripper
-7980X and a Xeon Platinum 8562Y+ at the model revision in `89e98a6`.
+7980X and a Xeon Platinum 8562Y+ at the model revision in `2e1fb2d`.
 The listings include both register fills, variants and cases that the
 host may lack the features to run. They exclude the separate VM86 runner.
 
 | Listing | Inputs | Forms mentioned | Normal single-instruction forms | Undecoded fault or variant inputs |
 | --- | ---: | ---: | ---: | ---: |
-| AMD | 423,045 | 3,407 | 2,626 | 78,797 |
-| Intel | 450,989 | 3,671 | 2,872 | 90,864 |
+| AMD | 473,534 | 3,545 | 2,777 | 89,087 |
+| Intel | 500,564 | 3,808 | 3,024 | 100,972 |
 
 The third numeric column counts keys with an R, M, B or P marker.
-Across both hosts 3,680 keys occur and 2,880 have such a marker.
+Across both hosts 3,814 keys occur and 3,033 have such a marker.
 The 19 raw keys include 17 AMD encodings and two IRET sequences that
 switch bitness. They separate the [AMD CLAC aliases](../../docs/review-enter.md#erets-and-eretu)
 in compatibility mode from the 64-bit FRED opcodes. An S marker only records membership in a linear
