@@ -40,7 +40,132 @@ static void add_minmax_edges(std::vector<TestCase> &tests, const TestCase &reg,
   }
 }
 
+// For each multiply, check both the old sticky flags and the contribution
+// from each active lane. Keep all arithmetic flags and ZMM bits observable.
+static void add_mul_status_tests(std::vector<TestCase> &tests) {
+  static constexpr const char *names[] = {"mulps", "mulpd", "mulss", "mulsd"};
+  static constexpr u8 prefix[] = {0, 0x66, 0xf3, 0xf2};
+  for (int pp = 0; pp < 4; pp++) {
+    bool dbl = pp & 1, scalar = pp >= 2;
+    u64 one = dbl ? 0x3ff0000000000000 : 0x3f800000;
+    u64 tiny = dbl ? 0x0010000000000000 : 0x00800000; // smallest normal
+    u64 inf = dbl ? 0x7ff0000000000000 : 0x7f800000;
+    u64 sign = dbl ? 1ULL << 63 : 1ULL << 31;
+    u64 half = one - tiny, two = one + tiny, factor = one + tiny / 2; // 1.5
+    auto put = [&](ZmmVal &v, int lane, u64 bits) {
+      if (dbl) v.set<u64>(lane, bits);
+      else v.set<u32>(lane, bits);
+    };
+    for (bool compat : {false, true}) {
+      auto add = [&](std::string desc, std::vector<u8> code, ArchState s, int vector = -1)
+          -> TestCase & {
+        auto name = std::format("{} {} {}", compat ? 32 : 64, names[pp], desc);
+        TestCase tc{name, "SIMD mul status", code, s};
+        tc.compat_mode = compat;
+        tc.expect_fault = vector != -1;
+        tc.expected_vector = vector;
+        return tests.emplace_back(std::move(tc));
+      };
+      Evex e{.pp = pp, .W = dbl, .LL = scalar ? 0 : 2, .aaa = 1,
+             .vvvv = 1, .rm = 2, .opcode = 0x59};
+      ArchState s;
+      for (int i = 0; i < (dbl ? 8 : 16); i++) {
+        put(s.xmm[1], i, one + i);
+        put(s.xmm[2], i, two);
+      }
+      put(s.xmm[1], 0, inf);
+      put(s.xmm[2], 0, 0);
+      s.kregs[1] = 1;
+      s.mxcsr = 0x1f05; // invalid unmasked, IE and ZE already sticky
+      auto invalid = [&](const char *encoding, std::vector<u8> code, ArchState state) {
+        add(std::string(encoding) + " repeated invalid", code, state, 19);
+        auto &tc = add(std::string(encoding) + " OSXMMEXCPT clear", code, state, 6);
+        tc.cr4_override = guest_cr4() & ~(1ULL << 10);
+      };
+      std::vector<u8> legacy = {0x0f,0x59,0xc2};
+      if (pp) legacy.insert(legacy.begin(), prefix[pp]);
+      ArchState old = s;
+      old.xmm[0] = s.xmm[1];
+      invalid("legacy", legacy, old);
+      if (host_has(feature::AVX)) {
+        Vex v{.pp = pp, .W = true, .L = !scalar, .vvvv = 1, .rm = 2, .opcode = 0x59};
+        invalid("VEX.W1", v.encode_rr(), s);
+      }
+      invalid("EVEX", e.encode_rr(), s);
+
+      // Mask off lane zero containing infinity times zero. With only
+      // mask bit 1 set a scalar access must also skip unmapped memory.
+      for (bool z : {false, true}) {
+        e.z = z;
+        s.kregs[1] = 2;
+        s.mxcsr = 0x1f04;
+        add(std::format("disabled invalid z={}", z), e.encode_rr(), s);
+        s.rdi = GUEST_MEM_SIZE;
+        s.kregs[1] = scalar ? 2 : 0;
+        add(std::format("disabled memory z={}", z), e.encode_rm_mem(), s).enable_paging = true;
+        s.kregs[1] = 1;
+        add(std::format("active memory z={}", z), e.encode_rm_mem(), s, 14).enable_paging = true;
+      }
+      e.z = false;
+      auto pair = [&](const char *desc, u64 a, u64 b, u32 mxcsr, bool trap) {
+        put(s.xmm[1], 0, a);
+        put(s.xmm[2], 0, b);
+        s.mxcsr = mxcsr;
+        add(desc, e.encode_rr(), s, trap ? 19 : -1);
+      };
+      pair("signaling NaN", inf + 1, one, 0x1f04, true);
+      pair("two quiet NaNs", inf + tiny / 2 + 1, inf + tiny / 2 + 2, 0x1f04, false);
+      pair("denormal", sign | 1, two, 0x1e84, true);
+      pair("denormal DAZ", sign | 1, two, 0x1ec4, false);
+      pair("overflow exact significand", inf - 1, two, 0x1b84, true);
+      pair("overflow inexact significand", inf - 1, one + 1, 0x1b84, true);
+      pair("tiny exact", tiny, half, 0x1784, true);
+      pair("tiny exact FTZ", tiny, half, 0x9784, true);
+      pair("tiny masked FTZ", tiny | sign, half, 0x9f84, false);
+      pair("tiny inexact", tiny + 1, half + 1, 0x1784, true);
+      pair("precision", one + 1, factor, 0x0f84, true);
+      if (!scalar) {
+        // With lane 1 enabled invalid suppresses the range flags of
+        // lane 0. With just lane 0 enabled report overflow instead.
+        put(s.xmm[1], 1, inf);
+        put(s.xmm[2], 1, 0);
+        for (u64 mask : {1, 3}) {
+          s.kregs[1] = mask;
+          pair(mask == 1 ? "overflow alone" : "overflow and invalid",
+               inf - 1, one + 1, 0x1b04, true);
+        }
+      }
+
+      // (1 + one ulp) * 1.5 is a tie. Use both signs, a different
+      // MXCSR.RC and unmasked precision to check all ER modes and SAE.
+      s.kregs[1] = 1;
+      s.mxcsr = 0x0f84;
+      e.b = true;
+      for (int rc = 0; rc < 4; rc++) {
+        e.LL = rc;
+        for (bool neg : {false, true}) {
+          put(s.xmm[1], 0, (one + 1) | (neg ? sign : 0));
+          put(s.xmm[2], 0, factor);
+          s.mxcsr = 0x0f84 | ((rc ^ 3) << 13);
+          add(std::format("SAE RC={} neg={}", rc, neg), e.encode_rr(), s);
+        }
+      }
+      if (!compat) {
+        e.b = false;
+        e.LL = scalar ? 0 : 2;
+        e.vvvv = 17;
+        s.mxcsr = 0x1f84;
+        s.xmm[17] = s.xmm[1];
+        put(s.xmm[17], 0, two);
+        put(s.xmm[17], 1, factor);
+        add("source 17", e.encode_rr(), s);
+      }
+    }
+  }
+}
+
 void add_avx_fp_tests(std::vector<TestCase> &tests) {
+  add_mul_status_tests(tests);
   // =====================================================================
   // Packed FP arithmetic — EVEX.0F map
   //
