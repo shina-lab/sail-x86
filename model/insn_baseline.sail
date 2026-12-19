@@ -1770,7 +1770,15 @@ function dispatch_2byte_gpr(op, pfx) = {
       let cc : cc_idx = op - 64;
       let os = opsize(pfx);
       let (reg, src) = fetch_modrm(pfx);
-      v(reg) = blend(v(os, reg), v(os, src), eval_cc(cc))
+      // SDM Vol. 2A p. 3-159 clears the high dword on a false
+      // 32-bit move whenever IA-32e is active. In compatibility mode
+      // a taken move still has the usual undefined high dword.
+      if cur_mode == CompatibilityMode & os == 32 then {
+        let kept : qword = zero_extend(v(32, reg));
+        v(reg) = blend(kept, gpr32_result(v(32, src)), eval_cc(cc))
+      } else {
+        v(reg) = blend(v(os, reg), v(os, src), eval_cc(cc))
+      }
     },
 
     // 0F 77: EMMS — set x87 tag word to all empty.  NP 0F 77 (SDM Vol.2A

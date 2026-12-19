@@ -10,6 +10,20 @@ static void add_compare_tests(std::vector<TestCase> &tests) {
   std::vector<u8> data(sizeof(b));
   memcpy(data.data(), &b, sizeof(b));
 
+  // SDM Vol. 2A p. 3-159 explicitly mentions IA-32e mode, including a
+  // false dword CMOV in a compatibility code segment. Start in 64-bit
+  // mode so that the result comparison includes all 64 bits of RAX.
+  constexpr u32 target = CODE_ADDR + 9;
+  for (bool word : {false, true}) {
+    TestCase tc = {word ? "cmove ax,cx false" : "cmove eax,ecx false", "Compare transition",
+                   {0x6A, 0x48, 0x68, u8(target), u8(target >> 8), u8(target >> 16),
+                    u8(target >> 24), 0x48, 0xCB},  // push 48h; push target; retfq
+                   {.rax = a, .rcx = b, .rsp = STACK_TOP, .rflags = initial_flags(FL_ZF, 0)}};
+    if (word) tc.code.push_back(0x66);
+    tc.code.insert(tc.code.end(), {0x0F, 0x44, 0xC1});
+    tests.push_back(std::move(tc));
+  }
+
   for (bool compat : {false, true}) {
     auto add = [&](std::string name, std::vector<u8> code, ArchState init,
                    int fault = -1, bool memory = false) {
