@@ -214,6 +214,7 @@ static void add_register_read_tests(std::vector<TestCase> &tests) {
           code.insert(code.end(), {0x0F,0x42,0xD9, 0xF8}); // CMOVC (R)BX or R11, (R)CX; CLC
           auto &t = add(std::format("{} {} ext={}", seed ? "rdseed" : "rdrand", bits, ext),
                         code, {.rbx = 0x1020304050607080, .rcx = 0, .r11 = 0x8070605040302010});
+          t.initial.rflags |= FL_DF; // Only the five non-carry arithmetic flags are cleared.
           t.category = "Hardware random";
         }
       }
