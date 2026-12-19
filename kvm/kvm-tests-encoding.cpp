@@ -1143,5 +1143,54 @@ void add_encoding_tests(std::vector<TestCase> &tests) {
       if (!compat) add(label + " #SS", code, {.rbp = bad}, 12);
     }
     add("lock leave", {0xF0, 0xC9}, {.rbp = GUEST_MEM_SIZE}, 6);
+
+    // SDM p. 3-565 and APM Vol. 3 §1.2.5. Check every listed
+    // instruction, the corresponding register encoding and a write
+    // fault. Keep each unaligned access within one cache line.
+    cat = "LOCK legality";
+    auto lock = [&](std::string name, std::vector<u8> opcode, int reg,
+                    u64 flags = FL_ALL, int imm = -1) {
+      auto encode = [&](u8 rm) {
+        std::vector<u8> code = {0xF0};
+        code.insert(code.end(), opcode.begin(), opcode.end());
+        code.push_back(u8((reg << 3) | rm));
+        if (imm >= 0) code.push_back(imm);
+        return code;
+      };
+      bool pair = opcode.back() == 0xC7;
+      ArchState s = {.rax = 3, .rbx = 9, .rcx = 5, .rdx = 4,
+                     .rdi = DATA_ADDR + (pair ? 0 : 1)};
+      add(name + " memory", encode(7), s, -1, flags).init_data =
+          {3,0xBB,0x66,0x77,0x88,0x99,0xAA,0xBB};
+      add(name + " register", encode(0xC7), s, 6);
+      s.rdi = GUEST_MEM_SIZE;
+      add(name + " write #PF", encode(7), s, 14);
+    };
+    constexpr const char *alu[] = {"add", "or", "adc", "sbb", "and", "sub", "xor"};
+    for (int i = 0; i < 7; i++) {
+      u64 flags = i == 1 || i == 4 || i == 6 ? FL_NO_AF : FL_ALL;
+      lock(alu[i], {u8(i * 8 + 1)}, 1, flags);
+      lock(std::string(alu[i]) + " imm8", {0x83}, i, flags, 0x80);
+      add(std::string(alu[i]) + " memory source", {0xF0, u8(i * 8 + 3), 0x0F},
+          {.rdi = GUEST_MEM_SIZE}, 6);
+    }
+    lock("inc", {0xFE}, 0);
+    lock("dec", {0xFF}, 1);
+    lock("not", {0xF6}, 2);
+    lock("neg", {0xF7}, 3);
+    lock("xchg", {0x87}, 1);
+    lock("xadd", {0x0F, 0xC0}, 1);
+    lock("cmpxchg", {0x0F, 0xB1}, 1);
+    lock("cmpxchg8b", {0x0F, 0xC7}, 1);
+    if (!compat && host_has(feature::CX16)) lock("cmpxchg16b", {0x48, 0x0F, 0xC7}, 1);
+    lock("bts", {0x0F, 0xAB}, 1, FL_CF_ZF);
+    lock("btr", {0x0F, 0xB3}, 1, FL_CF_ZF);
+    lock("btc", {0x0F, 0xBB}, 1, FL_CF_ZF);
+    for (int i = 5; i <= 7; i++)
+      lock(std::format("group8 /{}", i), {0x0F, 0xBA}, i, FL_CF_ZF, 5);
+    add("lock bt", {0xF0, 0x0F, 0xBA, 0x27, 5}, {.rdi = GUEST_MEM_SIZE}, 6);
+    add("lock test", {0xF0, 0xF6, 0x07, 1}, {.rdi = GUEST_MEM_SIZE}, 6);
+    add("lock call", {0xF0, 0xFF, 0x17}, {.rdi = GUEST_MEM_SIZE}, 6);
+    add("lock nop", {0xF0, 0x90}, {}, 6);
   }
 }
