@@ -9,6 +9,9 @@ headings. The [ISA checklist](x86-64-completeness-checklist.md) remains
 useful for shared behavior and earlier coverage. The pages below follow
 the contents where a printed footer is wrong.
 
+See the [integration results](review-runs.md) for the two CPU models,
+test commands, suite totals and independent property checks.
+
 ## Finding the forms of an instruction
 
 The [form index](instruction-forms.tsv) follows this list. Filter
@@ -62,136 +65,136 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 
 | Page | Instruction | Review | Evidence or remaining work |
 | --- | --- | --- | --- |
-| 3-1 | `AAA` | Pending |  |
-| 3-3 | `AAD` | Pending |  |
-| 3-5 | `AAM` | Pending |  |
-| 3-7 | `AAS` | Pending |  |
-| 3-9 | `ADC` | Pending |  |
-| 3-12 | `ADCX` | Pending |  |
-| 3-14 | `ADD` | Pending |  |
-| 3-16 | `ADDPD` | Pending |  |
-| 3-19 | `ADDPS` | Pending |  |
-| 3-22 | `ADDSD` | Pending |  |
-| 3-24 | `ADDSS` | Pending |  |
-| 3-26 | `ADDSUBPD` | Pending |  |
-| 3-28 | `ADDSUBPS` | Pending |  |
-| 3-31 | `ADOX` | Pending |  |
-| 3-33 | `AESDEC` | Pending |  |
-| 3-35 | `AESDEC128KL` | Pending |  |
-| 3-37 | `AESDEC256KL` | Pending |  |
-| 3-39 | `AESDECLAST` | Pending |  |
-| 3-41 | `AESDECWIDE128KL` | Pending |  |
-| 3-43 | `AESDECWIDE256KL` | Pending |  |
-| 3-45 | `AESENC` | Pending |  |
-| 3-47 | `AESENC128KL` | Pending |  |
-| 3-49 | `AESENC256KL` | Pending |  |
-| 3-51 | `AESENCLAST` | Pending |  |
-| 3-53 | `AESENCWIDE128KL` | Pending |  |
-| 3-55 | `AESENCWIDE256KL` | Pending |  |
-| 3-57 | `AESIMC` | Pending |  |
-| 3-58 | `AESKEYGENASSIST` | Pending |  |
-| 3-60 | `AND` | Pending |  |
-| 3-62 | `ANDN` | Pending |  |
-| 3-63 | `ANDNPD` | Pending |  |
-| 3-66 | `ANDNPS` | Pending |  |
-| 3-69 | `ANDPD` | Pending |  |
-| 3-72 | `ANDPS` | Pending |  |
-| 3-75 | `ARPL` | Pending |  |
-| 3-77 | `BEXTR` | Pending |  |
-| 3-78 | `BLENDPD` | Pending |  |
-| 3-80 | `BLENDPS` | Pending |  |
-| 3-82 | `BLENDVPD` | Pending |  |
-| 3-84 | `BLENDVPS` | Pending |  |
-| 3-87 | `BLSI` | Pending |  |
-| 3-88 | `BLSMSK` | Pending |  |
-| 3-89 | `BLSR` | Pending |  |
-| 3-90 | `BNDCL` | Pending |  |
-| 3-92 | `BNDCU/BNDCN` | Pending |  |
-| 3-94 | `BNDLDX` | Pending |  |
-| 3-97 | `BNDMK` | Pending |  |
-| 3-99 | `BNDMOV` | Pending |  |
-| 3-102 | `BNDSTX` | Pending |  |
-| 3-105 | `BOUND` | Pending |  |
-| 3-107 | `BSF` | Pending |  |
-| 3-109 | `BSR` | Pending |  |
-| 3-111 | `BSWAP` | Pending |  |
-| 3-112 | `BT` | Pending |  |
-| 3-114 | `BTC` | Pending |  |
-| 3-116 | `BTR` | Pending |  |
-| 3-118 | `BTS` | Pending |  |
-| 3-120 | `BZHI` | Pending |  |
-| 3-121 | `CALL` | Pending |  |
-| 3-138 | `CBW/CWDE/CDQE` | Pending |  |
-| 3-139 | `CLAC` | Pending |  |
-| 3-140 | `CLC` | Pending |  |
-| 3-141 | `CLD` | Pending |  |
-| 3-142 | `CLDEMOTE` | Pending |  |
-| 3-144 | `CLFLUSH` | Pending |  |
-| 3-146 | `CLFLUSHOPT` | Pending |  |
-| 3-148 | `CLI` | Pending |  |
-| 3-150 | `CLRSSBSY` | Pending |  |
-| 3-152 | `CLTS` | Pending |  |
-| 3-153 | `CLUI` | Pending |  |
-| 3-154 | `CLWB` | Pending |  |
-| 3-156 | `CMC` | Pending |  |
-| 3-157 | `CMOVcc` | Pending |  |
-| 3-161 | `CMP` | Pending |  |
-| 3-163 | `CMPccXADD` | Pending |  |
-| 3-168 | `CMPPD` | Pending |  |
-| 3-175 | `CMPPS` | Pending |  |
-| 3-181 | `CMPS/CMPSB/CMPSW/CMPSD/CMPSQ` | Pending |  |
-| 3-185 | `CMPSD` | Pending |  |
-| 3-189 | `CMPSS` | Pending |  |
-| 3-194 | `CMPXCHG` | Pending |  |
-| 3-196 | `CMPXCHG8B/CMPXCHG16B` | Pending |  |
-| 3-199 | `COMISD` | Pending |  |
-| 3-201 | `COMISS` | Pending |  |
-| 3-203 | `CPUID` | Pending |  |
-| 3-205 | `CRC32` | Pending |  |
-| 3-208 | `CVTDQ2PD` | Pending |  |
-| 3-211 | `CVTDQ2PS` | Pending |  |
-| 3-214 | `CVTPD2DQ` | Pending |  |
-| 3-218 | `CVTPD2PI` | Pending |  |
-| 3-219 | `CVTPD2PS` | Pending |  |
-| 3-223 | `CVTPI2PD` | Pending |  |
-| 3-224 | `CVTPI2PS` | Pending |  |
-| 3-225 | `CVTPS2DQ` | Pending |  |
-| 3-228 | `CVTPS2PD` | Pending |  |
-| 3-231 | `CVTPS2PI` | Pending |  |
-| 3-232 | `CVTSD2SI` | Pending |  |
-| 3-234 | `CVTSD2SS` | Pending |  |
-| 3-236 | `CVTSI2SD` | Pending |  |
-| 3-238 | `CVTSI2SS` | Pending |  |
-| 3-240 | `CVTSS2SD` | Pending |  |
-| 3-242 | `CVTSS2SI` | Pending |  |
-| 3-244 | `CVTTPD2DQ` | Pending |  |
-| 3-248 | `CVTTPD2PI` | Pending |  |
-| 3-249 | `CVTTPS2DQ` | Pending |  |
-| 3-252 | `CVTTPS2PI` | Pending |  |
-| 3-253 | `CVTTSD2SI` | Pending |  |
-| 3-255 | `CVTTSS2SI` | Pending |  |
-| 3-257 | `CWD/CDQ/CQO` | Pending |  |
-| 3-258 | `DAA` | Pending |  |
-| 3-260 | `DAS` | Pending |  |
-| 3-262 | `DEC` | Pending |  |
-| 3-264 | `DIV` | Pending |  |
-| 3-267 | `DIVPD` | Pending |  |
-| 3-270 | `DIVPS` | Pending |  |
-| 3-273 | `DIVSD` | Pending |  |
-| 3-275 | `DIVSS` | Pending |  |
-| 3-277 | `DPPD` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
-| 3-279 | `DPPS` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
-| 3-282 | `EMMS` | Pending |  |
-| 3-283 | `ENCODEKEY128` | Pending |  |
-| 3-285 | `ENCODEKEY256` | Pending |  |
-| 3-287 | `ENDBR32` | Pending |  |
-| 3-288 | `ENDBR64` | Pending |  |
-| 3-289 | `ENQCMD` | Pending |  |
-| 3-292 | `ENQCMDS` | Pending |  |
-| 3-295 | `ENTER` | Pending |  |
-| 3-298 | `ERETS` | Pending |  |
-| 3-301 | `ERETU` | Pending |  |
-| 3-305 | `EXTRACTPS` | Pending |  |
+| 3-1 | `AAA` | Reviewed | [ASCII adjustments](review-a.md#ascii-adjustments) |
+| 3-3 | `AAD` | Reviewed | [ASCII adjustments](review-a.md#ascii-adjustments) |
+| 3-5 | `AAM` | Reviewed | [ASCII adjustments](review-a.md#ascii-adjustments) |
+| 3-7 | `AAS` | Reviewed | [ASCII adjustments](review-a.md#ascii-adjustments) |
+| 3-9 | `ADC` | Reviewed | [Integer addition](review-add.md) |
+| 3-12 | `ADCX` | Reviewed | [Integer addition](review-add.md) |
+| 3-14 | `ADD` | Reviewed | [Integer addition](review-add.md) |
+| 3-16 | `ADDPD` | Reviewed | [SIMD addition](review-a.md#simd-addition) |
+| 3-19 | `ADDPS` | Reviewed | [SIMD addition](review-a.md#simd-addition) |
+| 3-22 | `ADDSD` | Reviewed | [SIMD addition](review-a.md#simd-addition) |
+| 3-24 | `ADDSS` | Reviewed | [SIMD addition](review-a.md#simd-addition) |
+| 3-26 | `ADDSUBPD` | Reviewed | [SIMD addition](review-a.md#simd-addition) |
+| 3-28 | `ADDSUBPS` | Reviewed | [SIMD addition](review-a.md#simd-addition) |
+| 3-31 | `ADOX` | Reviewed | [Integer addition](review-add.md) |
+| 3-33 | `AESDEC` | Reviewed | [AES](review-a.md#aes) |
+| 3-35 | `AESDEC128KL` | Out of scope | [Key Locker disabled](review-a.md#key-locker-scope) |
+| 3-37 | `AESDEC256KL` | Out of scope | [Key Locker disabled](review-a.md#key-locker-scope) |
+| 3-39 | `AESDECLAST` | Reviewed | [AES](review-a.md#aes) |
+| 3-41 | `AESDECWIDE128KL` | Out of scope | [Key Locker disabled](review-a.md#key-locker-scope) |
+| 3-43 | `AESDECWIDE256KL` | Out of scope | [Key Locker disabled](review-a.md#key-locker-scope) |
+| 3-45 | `AESENC` | Reviewed | [AES](review-a.md#aes) |
+| 3-47 | `AESENC128KL` | Out of scope | [Key Locker disabled](review-a.md#key-locker-scope) |
+| 3-49 | `AESENC256KL` | Out of scope | [Key Locker disabled](review-a.md#key-locker-scope) |
+| 3-51 | `AESENCLAST` | Reviewed | [AES](review-a.md#aes) |
+| 3-53 | `AESENCWIDE128KL` | Out of scope | [Key Locker disabled](review-a.md#key-locker-scope) |
+| 3-55 | `AESENCWIDE256KL` | Out of scope | [Key Locker disabled](review-a.md#key-locker-scope) |
+| 3-57 | `AESIMC` | Reviewed | [AES](review-a.md#aes) |
+| 3-58 | `AESKEYGENASSIST` | Reviewed | [AES](review-a.md#aes) |
+| 3-60 | `AND` | Reviewed | [Logical AND](review-a.md#logical-and) |
+| 3-62 | `ANDN` | Reviewed | [Logical AND](review-a.md#logical-and) |
+| 3-63 | `ANDNPD` | Reviewed | [Logical AND](review-a.md#logical-and) |
+| 3-66 | `ANDNPS` | Reviewed | [Logical AND](review-a.md#logical-and) |
+| 3-69 | `ANDPD` | Reviewed | [Logical AND](review-a.md#logical-and) |
+| 3-72 | `ANDPS` | Reviewed | [Logical AND](review-a.md#logical-and) |
+| 3-75 | `ARPL` | Reviewed | [ARPL](review-arpl.md#arpl) |
+| 3-77 | `BEXTR` | Reviewed | [BMI](review-bmi.md) |
+| 3-78 | `BLENDPD` | Reviewed | [Blends](review-blend.md) |
+| 3-80 | `BLENDPS` | Reviewed | [Blends](review-blend.md) |
+| 3-82 | `BLENDVPD` | Reviewed | [Blends](review-blend.md) |
+| 3-84 | `BLENDVPS` | Reviewed | [Blends](review-blend.md) |
+| 3-87 | `BLSI` | Reviewed | [BMI](review-bmi.md) |
+| 3-88 | `BLSMSK` | Reviewed | [BMI](review-bmi.md) |
+| 3-89 | `BLSR` | Reviewed | [BMI](review-bmi.md) |
+| 3-90 | `BNDCL` | Out of scope | [MPX disabled](review-arpl.md#mpx) |
+| 3-92 | `BNDCU/BNDCN` | Out of scope | [MPX disabled](review-arpl.md#mpx) |
+| 3-94 | `BNDLDX` | Out of scope | [MPX disabled](review-arpl.md#mpx) |
+| 3-97 | `BNDMK` | Out of scope | [MPX disabled](review-arpl.md#mpx) |
+| 3-99 | `BNDMOV` | Out of scope | [MPX disabled](review-arpl.md#mpx) |
+| 3-102 | `BNDSTX` | Out of scope | [MPX disabled](review-arpl.md#mpx) |
+| 3-105 | `BOUND` | Reviewed | [BOUND](review-arpl.md#bound) |
+| 3-107 | `BSF` | Reviewed | [Bit scan and byte swap](review-scan.md) |
+| 3-109 | `BSR` | Reviewed | [Bit scan and byte swap](review-scan.md) |
+| 3-111 | `BSWAP` | Reviewed | [Bit scan and byte swap](review-scan.md) |
+| 3-112 | `BT` | Reviewed | [Bit tests](review-bt.md) |
+| 3-114 | `BTC` | Reviewed | [Bit tests](review-bt.md) |
+| 3-116 | `BTR` | Reviewed | [Bit tests](review-bt.md) |
+| 3-118 | `BTS` | Reviewed | [Bit tests](review-bt.md) |
+| 3-120 | `BZHI` | Reviewed | [BMI](review-bmi.md) |
+| 3-121 | `CALL` | Partial | [CALL and gate limits](review-call.md) |
+| 3-138 | `CBW/CWDE/CDQE` | Reviewed | [Accumulator and flags](review-clear.md#accumulator-and-flags) |
+| 3-139 | `CLAC` | Reviewed | [Accumulator and flags](review-clear.md#accumulator-and-flags) |
+| 3-140 | `CLC` | Reviewed | [Accumulator and flags](review-clear.md#accumulator-and-flags) |
+| 3-141 | `CLD` | Reviewed | [Accumulator and flags](review-clear.md#accumulator-and-flags) |
+| 3-142 | `CLDEMOTE` | Reviewed | [Cache operations](review-clear.md#cache-operations) |
+| 3-144 | `CLFLUSH` | Reviewed | [Cache operations](review-clear.md#cache-operations) |
+| 3-146 | `CLFLUSHOPT` | Reviewed | [Cache operations](review-clear.md#cache-operations) |
+| 3-148 | `CLI` | Reviewed | [Accumulator and flags](review-clear.md#accumulator-and-flags) |
+| 3-150 | `CLRSSBSY` | Out of scope | [CET and UINTR disabled](review-clear.md#disabled-extensions) |
+| 3-152 | `CLTS` | Reviewed | [Accumulator and flags](review-clear.md#accumulator-and-flags) |
+| 3-153 | `CLUI` | Out of scope | [CET and UINTR disabled](review-clear.md#disabled-extensions) |
+| 3-154 | `CLWB` | Reviewed | [Cache operations](review-clear.md#cache-operations) |
+| 3-156 | `CMC` | Reviewed | [Accumulator and flags](review-clear.md#accumulator-and-flags) |
+| 3-157 | `CMOVcc` | Reviewed | [CMOVcc](review-cmov.md#cmovcc) |
+| 3-161 | `CMP` | Reviewed | [CMP](review-cmov.md#cmp) |
+| 3-163 | `CMPccXADD` | Partial | [CMPccXADD disabled](review-cmov.md#cmpccxadd) |
+| 3-168 | `CMPPD` | Reviewed | [FP comparisons](review-compare.md) |
+| 3-175 | `CMPPS` | Reviewed | [FP comparisons](review-compare.md) |
+| 3-181 | `CMPS/CMPSB/CMPSW/CMPSD/CMPSQ` | Reviewed | [Strings and compare-exchange](review-cmpx.md) |
+| 3-185 | `CMPSD` | Reviewed | [FP comparisons](review-compare.md) |
+| 3-189 | `CMPSS` | Reviewed | [FP comparisons](review-compare.md) |
+| 3-194 | `CMPXCHG` | Reviewed | [Strings and compare-exchange](review-cmpx.md) |
+| 3-196 | `CMPXCHG8B/CMPXCHG16B` | Reviewed | [Strings and compare-exchange](review-cmpx.md) |
+| 3-199 | `COMISD` | Reviewed | [FP comparisons](review-compare.md) |
+| 3-201 | `COMISS` | Reviewed | [FP comparisons](review-compare.md) |
+| 3-203 | `CPUID` | Partial | [CPUID profiles](review-cpuid.md) |
+| 3-205 | `CRC32` | Reviewed | [CRC32](review-cpuid.md) |
+| 3-208 | `CVTDQ2PD` | Reviewed | [Conversions](review-conversions.md) |
+| 3-211 | `CVTDQ2PS` | Reviewed | [Conversions](review-conversions.md) |
+| 3-214 | `CVTPD2DQ` | Reviewed | [Conversions](review-conversions.md) |
+| 3-218 | `CVTPD2PI` | Reviewed | [MMX conversions](review-cvtpi.md) |
+| 3-219 | `CVTPD2PS` | Reviewed | [Conversions](review-conversions.md) |
+| 3-223 | `CVTPI2PD` | Reviewed | [MMX conversions](review-cvtpi.md) |
+| 3-224 | `CVTPI2PS` | Reviewed | [MMX conversions](review-cvtpi.md) |
+| 3-225 | `CVTPS2DQ` | Reviewed | [Conversions](review-conversions.md) |
+| 3-228 | `CVTPS2PD` | Reviewed | [Conversions](review-conversions.md) |
+| 3-231 | `CVTPS2PI` | Reviewed | [MMX conversions](review-cvtpi.md) |
+| 3-232 | `CVTSD2SI` | Reviewed | [Conversions](review-conversions.md) |
+| 3-234 | `CVTSD2SS` | Reviewed | [Conversions](review-conversions.md) |
+| 3-236 | `CVTSI2SD` | Reviewed | [Conversions](review-conversions.md) |
+| 3-238 | `CVTSI2SS` | Reviewed | [Conversions](review-conversions.md) |
+| 3-240 | `CVTSS2SD` | Reviewed | [Conversions](review-conversions.md) |
+| 3-242 | `CVTSS2SI` | Reviewed | [Conversions](review-conversions.md) |
+| 3-244 | `CVTTPD2DQ` | Reviewed | [Conversions](review-conversions.md) |
+| 3-248 | `CVTTPD2PI` | Reviewed | [MMX conversions](review-cvtpi.md) |
+| 3-249 | `CVTTPS2DQ` | Reviewed | [Conversions](review-conversions.md) |
+| 3-252 | `CVTTPS2PI` | Reviewed | [MMX conversions](review-cvtpi.md) |
+| 3-253 | `CVTTSD2SI` | Reviewed | [Conversions](review-conversions.md) |
+| 3-255 | `CVTTSS2SI` | Reviewed | [Conversions](review-conversions.md) |
+| 3-257 | `CWD/CDQ/CQO` | Reviewed | [Integer and decimal arithmetic](review-div.md) |
+| 3-258 | `DAA` | Reviewed | [Integer and decimal arithmetic](review-div.md) |
+| 3-260 | `DAS` | Reviewed | [Integer and decimal arithmetic](review-div.md) |
+| 3-262 | `DEC` | Reviewed | [Integer and decimal arithmetic](review-div.md) |
+| 3-264 | `DIV` | Reviewed | [Integer and decimal arithmetic](review-div.md) |
+| 3-267 | `DIVPD` | Reviewed | [SIMD division and dot products](review-divfp.md) |
+| 3-270 | `DIVPS` | Reviewed | [SIMD division and dot products](review-divfp.md) |
+| 3-273 | `DIVSD` | Reviewed | [SIMD division and dot products](review-divfp.md) |
+| 3-275 | `DIVSS` | Reviewed | [SIMD division and dot products](review-divfp.md) |
+| 3-277 | `DPPD` | Reviewed | [SIMD division and dot products](review-divfp.md) |
+| 3-279 | `DPPS` | Reviewed | [SIMD division and dot products](review-divfp.md) |
+| 3-282 | `EMMS` | Reviewed | [EMMS](review-emms.md#emms) |
+| 3-283 | `ENCODEKEY128` | Out of scope | [Key Locker disabled](review-emms.md#encodekey-and-endbr) |
+| 3-285 | `ENCODEKEY256` | Out of scope | [Key Locker disabled](review-emms.md#encodekey-and-endbr) |
+| 3-287 | `ENDBR32` | Partial | [IBT disabled](review-emms.md#encodekey-and-endbr) |
+| 3-288 | `ENDBR64` | Partial | [IBT disabled](review-emms.md#encodekey-and-endbr) |
+| 3-289 | `ENQCMD` | Partial | [Enqueue to ordinary memory](review-emms.md#enqcmd-and-enqcmds) |
+| 3-292 | `ENQCMDS` | Partial | [Enqueue to ordinary memory](review-emms.md#enqcmd-and-enqcmds) |
+| 3-295 | `ENTER` | Reviewed | [ENTER](review-enter.md#enter) |
+| 3-298 | `ERETS` | Out of scope | [FRED disabled](review-enter.md#erets-and-eretu) |
+| 3-301 | `ERETU` | Out of scope | [FRED disabled](review-enter.md#erets-and-eretu) |
+| 3-305 | `EXTRACTPS` | Reviewed | [EXTRACTPS](review-enter.md#extractps) |
 | 3-307 | `F2XM1` | Pending |  |
 | 3-309 | `FABS` | Pending |  |
 | 3-311 | `FADD/FADDP/FIADD` | Pending |  |
