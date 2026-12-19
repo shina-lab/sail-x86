@@ -209,6 +209,72 @@ from the comparison counts above.
 | 80000001 | AMD identity, duplicated feature bits and unmodeled capabilities | Equal after correcting PAGE_1GB and guest SYSCALL |
 | 80000008 | Physical width 52 vs 39, topology and feature bits | Physical width 52 vs 39 and feature bits |
 
+### Control registers, capability MSRs and CMPccXADD
+
+SDM Vol. 3A §2.5 and APM Vol. 2 §3.1.3 describe the CR4 feature
+dependencies. The [profile helpers](../model/regs.sail) and MOV CR4
+now share the following mask in addition to baseline bits 10–0.
+
+| CR4 | CPUID feature |
+|---|---|
+| LA57, bit 12 | 7.0.ECX[16] |
+| VMXE, bit 13 | 1.ECX[5] |
+| FSGSBASE, bit 16 | 7.0.EBX[0] |
+| OSXSAVE, bit 18 | 1.ECX[26] permits the bit and 1.ECX[27] reports its value |
+| SMAP, bit 21 | 7.0.EBX[20] |
+
+Changing to v1 on a reused model left LA57, VMXE and SMAP set even
+after the CPU stopped reporting them. The [profile regression](../system-emu/tests/test-basic.cpp)
+previously read 213620h instead of 10620h. It also checks v2, where
+VMXE remains supported, and writes the selected CR4 back unchanged.
+
+The same mask supplies IA32_VMX_CR4_FIXED1 (489h). With VMX as the
+only optional CR4 feature, RDMSR previously returned FFFFFFFFh
+instead of 27FFh. SDM Vol. 3D §§A.7–A.8 and Vol. 3C §26.8 require
+consistent fixed bits. [VMXON](../model/insn_vmx.sail) checks them
+before reading its operand. [VM entry](../model/vmx.sail) checks
+the host before the guest, relaxing CR0.PE and CR0.PG only for an
+unrestricted guest. A 64-bit host also requires CR4.PAE.
+
+In the [VMX regression](../system-emu/tests/test-vmx.cpp), setting
+unadvertised PCIDE in host CR4 and SMXE in guest CR4 originally
+entered the guest. The host error now causes VMfailValid with
+instruction error 8. After correcting just the host, the guest error
+loads the host and records 80000021h with qualification zero
+(SDM Vol. 3C §§29.2.2, 29.2.4, 29.3.1.1 and 29.8). The test checks
+the guest and exit MSR store area remain intact, the host MSR load
+takes effect and a misaligned VMCS link yields qualification 4.
+These are Sail tests. They do not establish nested KVM behavior or
+complete VM-entry validation.
+
+Both hosts passed 176 basic and 41 VMX cases. A temporary probe on
+each host ran 3,044 CPUID queries and 898 related instructions across
+both vendor settings and all five levels. It tried each bit in a
+MOV CR4 source, checked the VMX mask where present and exercised
+RDMSR and WRMSR for 3Ah, E1h, 1C4h–1C5h, 480h, 486h–489h, D93h,
+DA0h and C0000103h. The checks included the initial FEATURE_CONTROL
+lock and the feature gates for WAITPKG, XFD, VMX, ENQCMD, XSAVES
+and RDTSCP or RDPID. CMPccXADD with an unmapped operand raised #PF
+when 7.1.EAX[7] was set and #UD otherwise. Among those five profiles,
+only the all-features profile sets it.
+
+Repeating the KVM comparisons above with the CMPccXADD cases gave
+264/264 matches on Threadripper and 290/290 on Xeon. Neither guest
+reported CMPccXADD. A separate full-register comparison of 7.1 and
+7.2, with both fills in 32-bit and 64-bit code, matched 8/8 on
+Threadripper and **0/8 on Xeon**. All eight Xeon differences remain
+visible. No guest feature bits or comparison masks changed.
+
+| Result | Xeon guest | Sail | Difference per SDM Vol. 1 Tables 21-22 and 21-27 |
+|---|---|---|---|
+| 7.1.EAX | 1C30h | 30h | Bits 12–10 report fast REP CMPSB/SCASB, STOSB and zero-length MOVSB. |
+| 7.2.EDX | 1Fh | 0 | Bits 4–0 report BHI_CTRL, DDPD_U, RRSBA_CTRL, IPRED_CTRL and PSFD. |
+
+The Xeon guest reports maximum subleaf 2 and the Sail profile stops
+at 1. Sail does not model the REP performance hints or those
+speculation controls. The platform MSR stub at 48h does not
+establish support for the controls.
+
 **Limits.** SDM Vol. 2A p. 3-203 and Vol. 1 §21.1.6 reserve results
 without a more specific rule. A reserved value need not be stable
 across processors. For example, 1E requires ECX = 0. With ECX = 1
