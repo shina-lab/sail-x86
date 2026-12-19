@@ -211,7 +211,7 @@ static u32 monitor_stack_addr(const Test &t, const Result &r) {
   return addr;
 }
 
-static Result run_model(const Test &t, const Bytes &mem, u32 fill) {
+static Result run_model(const Test &t, const Bytes &mem, u32 fill, bool kvm_guest) {
   x86::Model m;
   m.model_init();
   m.zinitializze_registers(UNIT);
@@ -223,6 +223,7 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill) {
   m.zx87_init(UNIT);
   // A fault on a near CALL target leaves a stack write only on Intel.
   m.zvendor = __builtin_cpu_is("amd") ? x86::zVendor_AMD : x86::zVendor_Intel;
+  m.zkvm_guest = kvm_guest;
   m.zsystem_mode = true;
   m.za20_enabled = true;
   m.zsystem_state = x86::zSysRunning;
@@ -1781,6 +1782,16 @@ static void add_wait_tests(std::vector<Test> &ts, bool model_only) {
       code.insert(code.end(), {0x36,0xf3,0x0f,0xae,0xf7});
       add(std::format("UMONITOR ss:a{} TSD={}", a32 ? 32 : 16, tsd), code, waitpkg ? 3 : 6);
       if (tsd) ts.back().cr4 |= 1u << 2;
+    }
+    // The SDM specifies byte-load checks. Keep the model-only
+    // checks for #GP and #SS. The Xeon KVM guest ignores the limit,
+    // just as it completes on an unmapped address in 64-bit mode.
+    for (bool ss : {false, true}) {
+      Bytes code{0x16,0x1f, 0x66,0xbf,0,0,1,0, // push ss; pop ds; mov edi,10000h
+                 0x67,u8(ss ? 0x36 : 0x3e),0xf3,0x0f,0xae,0xf7};
+      bool ignore_limit = !model_only && __builtin_cpu_is("intel");
+      add(ss ? "UMONITOR over SS" : "UMONITOR over DS", code,
+          !waitpkg ? 6 : ignore_limit ? 3 : ss ? 12 : 13);
     }
     for (bool read : {false, true}) {
       std::string name = read ? "URDMSR" : "UWRMSR";
@@ -3567,7 +3578,7 @@ int main(int argc, char **argv) {
     if (index++ % slices != slice) continue;
     for (u32 fill : {0U, ~0U}) {
       Bytes mem = image(t, fill);
-      Result m = run_model(t, mem, fill);
+      Result m = run_model(t, mem, fill, !model_only);
       bool ok = m.ip == HANDLERS + t.vector * 16 + 1;
       bool error = t.vector == 12 || t.vector == 13 || t.vector == 14;
       if ((t.gate_type & 8) && t.vm86_frame) {
