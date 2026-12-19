@@ -82,7 +82,64 @@ static void add_blend_forms(std::vector<TestCase> &tests) {
   }
 }
 
+// Only each element's sign bit matters. Inactive elements have all
+// their other bits set, active elements have just the sign bit set.
+static void add_vpmaskmov_tests(std::vector<TestCase> &tests) {
+  if (!host_has(feature::AVX2)) return;
+  for (int elem : {4, 8}) {
+    for (int bytes : {16, 32}) {
+      int lanes = bytes / elem;
+      int all = (1 << lanes) - 1;
+      for (bool store : {false, true}) {
+        Vex v{.mm = 2, .pp = 1, .W = elem == 8, .L = bytes == 32,
+              .reg = 2, .vvvv = 1, .rm = 3, .opcode = u8(store ? 0x8e : 0x8c)};
+        auto add = [&](std::string label, int mask, u64 addr, int fault = -1) -> TestCase & {
+          TestCase t;
+          t.category = "Integer mask move";
+          t.name = std::format("vpmaskmov{} {} {} {} mask={:#x}", elem == 4 ? 'd' : 'q',
+                               bytes * 8, store ? "store" : "load", label, mask);
+          t.code = v.encode_rm_mem();
+          t.enable_paging = true;
+          t.expected_vector = fault;
+          t.expect_fault = fault >= 0;
+          t.initial.rdi = addr;
+          t.init_data.resize(bytes + 1);
+          for (int i = 0; i <= bytes; i++) t.init_data[i] = 0x31 + 2 * i;
+          for (int i = 0; i < lanes; i++) {
+            bool active = (mask >> i) & 1;
+            if (elem == 4) t.initial.xmm[1].set<u32>(i, active ? 0x80000000 : 0x7fffffff);
+            else t.initial.xmm[1].set<u64>(i, active ? 1ULL << 63 : ~(1ULL << 63));
+          }
+          if (store)
+            for (int i = 0; i < bytes / 8; i++)
+              t.initial.xmm[2].q[i] = 0xfedcba9876543210ULL + i;
+          return tests.emplace_back(std::move(t));
+        };
+        for (int mask = 0; mask <= all; mask++)
+          add("unaligned", mask, DATA_ADDR + 1);
+        auto alias = v;
+        alias.reg = 1;
+        auto &a = add("alias", 0x55 & all, DATA_ADDR);
+        a.code = alias.encode_rm_mem();
+        a.compat_mode = true;
+        add("register", 0, DATA_ADDR, 6).code = v.encode_rr();
+        add("off", 0, GUEST_MEM_SIZE);
+        add("noncanonical off", 0, 0x0100000000000000);
+        add("noncanonical", 1, 0x0100000000000000, 13);
+        add("last", 1, GUEST_MEM_SIZE - elem).compat_mode = true;
+        add("split element", 1, GUEST_MEM_SIZE - elem + 1, 14);
+        add("cross", all, GUEST_MEM_SIZE - elem, 14);
+        int top = 1 << (lanes - 1);
+        add("sparse", top | 1, GUEST_MEM_SIZE - elem, 14);
+        add("first enabled", top, GUEST_MEM_SIZE, 14);
+        add("no YMM", 0, GUEST_MEM_SIZE, 6).xcr0_override = 3;
+      }
+    }
+  }
+}
+
 void add_avx_vex_only_tests(std::vector<TestCase> &tests) {
+  add_vpmaskmov_tests(tests);
   add_blend_forms(tests);
   std::string cat = "AVX VEX-only";
 
