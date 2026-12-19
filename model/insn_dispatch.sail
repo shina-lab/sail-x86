@@ -903,8 +903,13 @@ function clear_outer_data_segments(rpl) = {
       if read_segreg(seg)[15..2] == zeros() |
          (desc.seg_dpl < rpl &
           (desc.seg_type[3] == 0b0 | desc.seg_type[2] == 0b0)) then {
+        // IRET and far RET null the selector. In IA-32e mode
+        // the FS/GS base MSRs survive this implicit invalidation.
+        let keep_base = EFER[10] & bool_to_bit(seg == FS | seg == GS);
+        let base : qword = desc.seg_base & sign_extend(keep_base);
         write_segreg(seg, 0x0000);
-        SegCache[seg] = {default_seg_desc_cache() with seg_present = bitzero, seg_limit = zeros()}
+        SegCache[seg] = {default_seg_desc_cache() with seg_present = bitzero,
+                         seg_limit = zeros(), seg_base = base}
       }
     }
   }

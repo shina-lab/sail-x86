@@ -1584,6 +1584,31 @@ void add_system_tests(std::vector<TestCase> &tests) {
       tests.back().init_data = {1,2,3,4};
     }
 
+    // A return to ring 3 can clear the FS or GS selector. Its MSR
+    // base still participates in a user load. Cancel the entire
+    // 64-bit base with R8 so a truncated or lost base misses DATA_ADDR.
+    for (bool iret : {false, true}) for (bool gs : {false, true}) {
+      for (u64 selector : {0, 0x10, 0x5B}) {
+        const u64 base = 0x123400ABCDDC;
+        std::vector<u8> code = {
+          0x8E,u8(gs ? 0xEE : 0xE6), 0x0F,0x30,  // mov gs/fs,si; wrmsr
+          0x6A,0x5B, 0x57};                      // user SS, RSP
+        if (iret) code.insert(code.end(), {0x6A,2});
+        code.insert(code.end(), {0x6A,0x53, 0x53, 0x48,u8(iret ? 0xCF : 0xCB)});
+        code.resize(16, 0xF4);
+        code.insert(code.end(), {
+          0x8C,u8(gs ? 0xEB : 0xE3),             // mov ebx,gs/fs
+          u8(gs ? 0x65 : 0x64),0x41,0x8B,0,      // mov eax,gs/fs:[r8]
+          0x0F,0x0B});
+        sys(std::format("{} {} base with selector {:#x}", iret ? "iretq" : "retfq",
+                        gs ? "gs" : "fs", selector), code,
+            {.rax = u32(base), .rbx = CODE_ADDR + 16, .rcx = 0xC0000100U + gs,
+             .rdx = base >> 32, .rsi = selector, .rdi = STACK_TOP - 0x120,
+             .r8 = DATA_ADDR - base}, {}, 6);
+        tests.back().init_data = {1,2,3,4};
+      }
+    }
+
     // Give GS and KERNEL_GS_BASE distinct bases. Read the swapped
     // MSR and access the same GS offset before and after restoring GS.
     sys("swapgs twice with GS loads and kernel base readback",
