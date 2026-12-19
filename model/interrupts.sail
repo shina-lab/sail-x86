@@ -306,12 +306,8 @@ function deliver_exception_inner_32(vec, err_code, kind) = {
     stack_sel = new_ss;
     stack_sp = new_sp
   };
-  var frame : vector(35, dword) = [
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000
+  var frame : vector(6, dword) = [
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000
   ];
   let first : {0, 1} = if kind == EV_Exception & has_error_code(vec) then 1 else 0;
   frame[0] = err_code;
@@ -322,8 +318,8 @@ function deliver_exception_inner_32(vec, err_code, kind) = {
     frame[first + 3] = old_esp;
     frame[first + 4] = zero_extend(old_ss)
   };
-  let count : range(1, 35) = first + (if inward then 5 else 3);
-  let new_sp = write_legacy_frame(stack_desc, stack_sp, frame, count, width, level,
+  let count : range(3, 6) = first + (if inward then 5 else 3);
+  let new_sp = write_legacy_frame(stack_desc, stack_sp, frame, count, 0, width, level,
                                   if inward then selector_error_code(stack_sel) else 0x00000000);
   // Both hosts fault on a bad target offset after writing the frame
   // but before changing the segment registers, stack pointer or CPL.

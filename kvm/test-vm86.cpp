@@ -665,6 +665,44 @@ static void add_gate_tests(std::vector<Test> &ts, bool rf_probe) {
     for (unsigned n : {0U, frame - 1, frame}) add(n, 0xbb, true);
     add(frame, 0xfb, true); // same privilege
     add(frame, 0xbf, true); // conforming
+    if (!call) continue;
+
+    // Three slots distinguish copying in reverse order from first
+    // reading every argument. Exercise the maximum count as well.
+    for (bool big : {false, true}) for (unsigned count : {3, 31}) {
+      const unsigned total = (4 + count) * size;
+      const unsigned read_error = __builtin_cpu_is("amd") ? 0 : 4;
+      auto args = [&](const char *name, unsigned n, u32 sp, unsigned page, unsigned vector,
+                      unsigned error = 0, bool supervisor = false) {
+        add(n, 0xbb, false);
+        auto &t = ts.back();
+        t.name += std::format(" {} parameters SS.B={} {}", count, big, name);
+        t.vector = vector;
+        t.error = error;
+        t.user_stack32 = big;
+        t.sp = sp;
+        t.patches.push_back({GDT + 64 + 4, {u8(count)}});
+        if (page) {
+          Bytes pte(4);
+          if (supervisor) store<u32>(pte, 0, page * 4096 | 3);
+          t.patches.push_back({PT + page * 4, std::move(pte)});
+        }
+        for (unsigned i = 0; i < (count + 1) * size; ++i)
+          t.patches.push_back({VM_STACK + u16(sp + i), {u8(i + 1)}});
+        t.patches.push_back({0x41000, Bytes(total, 0x5a)});
+      };
+      u32 sp = 0x2000 - size;
+      args("all mapped", total, sp, 0, 3);
+      args("low page missing", total, sp, 0x31, 14, read_error);
+      args("high page missing", total, sp, 0x32, 14, read_error);
+      args("supervisor source", total, sp, 0x32, read_error ? 14 : 3,
+           read_error ? 5 : 0, true);
+      args("missing old and new stacks", 0, sp, 0x32, 14, 2);
+      args("only SS and SP fit", 2 * size, sp, 0x32, 14, read_error);
+      args("one parameter fits", 3 * size, sp, 0x31, 14, 2);
+      args("wrap between slots", total, 0x10000 - size, 0, big ? 12 : 3);
+      args("straddle the limit", total, 0xffff, 0, 12);
+    }
   }
 }
 

@@ -774,27 +774,47 @@ function validate_privilege_stack(sel, level) = {
 // Write a checked legacy transfer frame without changing segment registers.
 // Check the segment as a whole, then access each slot in push order.
 // A #PF records the first failing push and leaves earlier stores visible.
-val write_legacy_frame : (SegDescCache, qword, vector(35, dword), range(1, 35), {16, 32}, cpl_t, dword) -> qword
-function write_legacy_frame(desc, sp, frame, count, width, level, err) = {
+val write_legacy_frame : (SegDescCache, qword, vector(6, dword), range(2, 6), range(0, 31), {16, 32}, cpl_t, dword) -> qword
+function write_legacy_frame(desc, sp, frame, count, params, width, level, err) = {
   let sas : {16, 32} = if desc.seg_db == 0b1 then 32 else 16;
   // An empty stack can start at offset zero. Its first push wraps to
   // the top of the stack address range, as on a VM86 monitor stack.
   let offset = sp[sas - 1 .. 0];
   // Subtract at stack width before widening so zero denotes 2^sas.
   let top : range(1, 4294967296) = unsigned(offset - 1) + 1;
-  let size = count * (width / 8);
+  let size = (count + params) * (width / 8);
   let bottom = top - size;
   let expand_down : bool = desc.seg_type[2] == 0b1;
   if bottom < 0 | (expand_down & bottom <= unsigned(desc.seg_limit)) |
      (~(expand_down) & top - 1 > unsigned(desc.seg_limit)) then throw Fault(EXN_SS, err);
   let addr = desc.seg_base + to_bits(64, bottom);
   let old_cpl = cur_cpl;
+  let old_sas = stack_addr_size();
+  let caller_sp : qword = v(RSP);
   cur_cpl = level;
   try {
-    foreach (i from 0 to count - 1) {
+    // SDM Vol.3A §6.8.5. Save SS:SP before copying parameters.
+    // With no parameters this writes the ordinary interrupt frame
+    // or CALL frame in descending slot order.
+    foreach (i from 0 to count - 3) {
       let slot = count - 1 - i;
-      write_mem_linear(width, addr + to_bits(64, slot * (width / 8)), frame[slot][width - 1 .. 0])
-    }
+      let dest = addr + to_bits(64, (slot + params) * (width / 8));
+      write_mem_linear(width, dest, frame[slot][width - 1 .. 0])
+    };
+    foreach (i from 0 to params - 1) {
+      let slot = params - 1 - i;
+      let offset = caller_sp + to_bits(64, slot * (width / 8));
+      // The old SS still names the caller's stack. Zen 4 already
+      // uses the new CPL for paging (APM Vol.3 p.143). Xeon uses
+      // the caller's CPL until the read completes.
+      cur_cpl = if vendor == Vendor_Intel then old_cpl else level;
+      let src = stack_linear(zero_extend(offset[old_sas - 1 .. 0]), width / 8);
+      let param = read_mem_data(width, src);
+      cur_cpl = level;
+      write_mem_linear(width, addr + to_bits(64, (slot + 2) * (width / 8)), param)
+    };
+    write_mem_linear(width, addr + to_bits(64, width / 8), frame[1][width - 1 .. 0]);
+    write_mem_linear(width, addr, frame[0][width - 1 .. 0])
   } catch { e => { cur_cpl = old_cpl; throw e } };
   cur_cpl = old_cpl;
   to_bits(64, bottom)
@@ -812,12 +832,8 @@ function exec_legacy_call_gate(target_sel, target, offset, gate) = {
   var stack_sel = read_segreg(SS);
   var stack_sp = old_sp;
   let params : range(0, 31) = if inward then unsigned(gate[36..32]) else 0;
-  var frame : vector(35, dword) = [
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000
+  var frame : vector(6, dword) = [
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000
   ];
   frame[0] = decode_pos[31..0];
   frame[1] = zero_extend(read_segreg(CS));
@@ -826,17 +842,13 @@ function exec_legacy_call_gate(target_sel, target, offset, gate) = {
     stack_desc = validate_privilege_stack(new_ss, level);
     stack_sel = new_ss;
     stack_sp = new_sp;
-    foreach (i from 0 to params - 1) {
-      let src : MemRef = struct { seg = SS, addr = old_sp + to_bits(64, i * (width / 8)) };
-      frame[i + 2] = zero_extend(read_mem(width, src))
-    };
     // The gate width controls the saved slot. SS.B only selects the
     // address width used to fetch the parameters from the old stack.
-    frame[params + 2] = v(32, RSP);
-    frame[params + 3] = zero_extend(read_segreg(SS))
+    frame[2] = v(32, RSP);
+    frame[3] = zero_extend(read_segreg(SS))
   };
-  let count : range(1, 35) = if inward then params + 4 else 2;
-  let new_sp = write_legacy_frame(stack_desc, stack_sp, frame, count, width, level,
+  let count : {2, 4} = if inward then 4 else 2;
+  let new_sp = write_legacy_frame(stack_desc, stack_sp, frame, count, params, width, level,
                                   if inward then selector_error_code(stack_sel) else 0x00000000);
   // Both hosts fault on a bad target offset after writing the frame
   // but before changing the segment registers, stack pointer or CPL.
