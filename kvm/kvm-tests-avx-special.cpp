@@ -466,6 +466,58 @@ static void add_vector_operand_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// VPCOMPRESS stores a packed prefix. VPCONFLICT must read its
+// entire input even when no destination lane is enabled (E4NF).
+static void add_compress_conflict_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) for (int ll : {0, 1, 2}) {
+    for (int bytes : {1, 2, 4, 8}) for (bool conflict : {false, true}) {
+      if (conflict && bytes < 4) continue;
+      const int width = 16 << ll;
+      const u64 last = 1ULL << (width / bytes - 1);
+      Evex e{.mm = 2, .pp = 1, .W = bytes == 2 || bytes == 8, .LL = ll, .aaa = 1,
+             .reg = 2, .rm = 2, .opcode = u8(conflict ? 0xC4 : bytes < 4 ? 0x63 : 0x8B)};
+      const char suffix = bytes < 4 ? (bytes == 1 ? 'b' : 'w') : (bytes == 4 ? 'd' : 'q');
+      auto name = std::format("{} {}{} vl={}", compat ? 32 : 64,
+                              conflict ? "vpconflict" : "vpcompress", suffix, width * 8);
+      auto add = [&](std::string label, u64 k, u64 addr = 0, int fault = -1, bool disp = false) {
+        ArchState s{.rdi = addr};
+        s.kregs[1] = k;
+        for (int i = 0; i < 8; i++)
+          s.xmm[2].q[i] = 0x1020304050607080ULL + (conflict ? 0 : i);
+        auto code = addr ? e.encode_rm_mem() : e.encode_rr();
+        if (disp) {
+          code.back() |= 0x40;
+          code.push_back(1);
+        }
+        tests.push_back({.name = name + " " + label, .category = "VPCOMPRESS and VPCONFLICT",
+                         .code = std::move(code), .initial = s, .init_data = std::vector<u8>(128, 0xA5),
+                         .expect_fault = fault >= 0, .expected_vector = fault,
+                         .compat_mode = compat, .enable_paging = true});
+      };
+      // With only the last lane active, the earlier, masked-off
+      // inputs still participate in conflict detection.
+      add("in-place merge", last);
+      e.z = true;
+      add("in-place zero", last);
+      e.z = false;
+      if (conflict) {
+        add("empty mask", 0, GUEST_MEM_SIZE, 14);
+        add("missing last byte", 1, GUEST_MEM_SIZE - width + 1, 14);
+        e.b = true;
+        add("broadcast", last, GUEST_MEM_SIZE - bytes);
+        add("broadcast masked", 0, GUEST_MEM_SIZE, 14);
+      } else {
+        add("empty mask", 0, GUEST_MEM_SIZE);
+        add("packed last", last, GUEST_MEM_SIZE - bytes);
+        add("packed split", last | 1, GUEST_MEM_SIZE - bytes, 14);
+        add("disp8 one element", last | 1, DATA_ADDR, -1, true);
+        e.z = true;
+        add("reserved store z", 0, GUEST_MEM_SIZE, 6);
+      }
+    }
+  }
+}
+
 // Exercise each immediate predicate on raw IEEE encodings. Invalid and
 // denormal exceptions are unmasked, and a pre-existing flag must survive.
 static void add_fpclass_tests(std::vector<TestCase> &tests) {
@@ -1076,6 +1128,7 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
   add_getmant_tests(tests);
   add_fpclass_tests(tests);
   add_packed_dot_tests(tests);
+  add_compress_conflict_tests(tests);
   add_bf16_conversion_tests(tests);
   add_aes_operand_tests(tests);
   add_gfni_page_tests(tests);

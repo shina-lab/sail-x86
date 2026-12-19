@@ -213,7 +213,50 @@ static void add_fp_compare_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2C pp. 5-456–467. Read k1 as the writemask before
+// replacing it. The sign bit distinguishes the two comparison orders.
+static void add_vpcmp_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) for (int ll : {0, 1, 2}) {
+    for (int bytes : {1, 2, 4, 8}) for (bool uns : {false, true}) {
+      const int lanes = (16 << ll) / bytes;
+      const u64 last = 1ULL << (lanes - 1);
+      const u8 opcode = (bytes < 4 ? 0x3F : 0x1F) - uns;
+      Evex e{.mm = 3, .pp = 1, .W = bytes == 2 || bytes == 8, .LL = ll, .aaa = 1,
+             .reg = 1, .vvvv = 3, .rm = 2, .opcode = opcode};
+      const char suffix = bytes < 4 ? (bytes == 1 ? 'b' : 'w') : (bytes == 4 ? 'd' : 'q');
+      auto name = std::format("{} vpcmp{}{} vl={}", compat ? 32 : 64, uns ? "u" : "",
+                              suffix, 128 << ll);
+      auto add = [&](std::string label, u8 imm, u64 k, u64 addr = 0, int fault = -1) {
+        ArchState s{.rdi = addr};
+        s.kregs[1] = k;
+        for (int i = 0; i < 8; ++i) {
+          s.xmm[3].q[i] = 0x80000000FFFF007FULL;
+          s.xmm[2].q[i] = i % 2 ? 0x80000000FFFF007FULL : 0x7FFFFFFF00FF80FFULL;
+        }
+        auto code = addr ? e.encode_rm_mem_imm(imm) : e.encode_rr_imm(imm);
+        tests.push_back({.name = name + " " + label, .category = "VPCMP predicates",
+                         .code = std::move(code), .initial = s, .expect_fault = fault >= 0,
+                         .expected_vector = fault, .compat_mode = compat, .enable_paging = true});
+      };
+      for (u8 pred = 0; pred < 8; pred++)
+        add(std::format("predicate {}", pred), pred, 0xA553555355535553ULL | last);
+      // Constant false and true still require every enabled source.
+      add("false masked", 3, 0, GUEST_MEM_SIZE);
+      add("false fault", 3, last, GUEST_MEM_SIZE, 14);
+      add("true first only", 7, 1, GUEST_MEM_SIZE - bytes);
+      add("true split", 7, 2, GUEST_MEM_SIZE - bytes, 14);
+      if (bytes >= 4) {
+        e.b = true;
+        add("broadcast last", 1, last, GUEST_MEM_SIZE - bytes);
+        add("broadcast masked", 1, 0, GUEST_MEM_SIZE);
+        add("broadcast split", 1, last, GUEST_MEM_SIZE - bytes + 1, 14);
+      }
+    }
+  }
+}
+
 void add_avx_cmp_tests(std::vector<TestCase> &tests) {
+  add_vpcmp_tests(tests);
   add_fp_compare_tests(tests);
   std::string cat = "AVX cmp";
 
