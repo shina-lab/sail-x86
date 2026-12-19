@@ -1075,4 +1075,73 @@ void add_encoding_tests(std::vector<TestCase> &tests) {
                       FL_ALL, 0, false, {}, 2});
   }
 
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState state,
+                   int vector = -1, u64 flags = FL_ALL) -> TestCase & {
+      tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name), .category = cat,
+                       .code = std::move(code), .initial = state, .flags_mask = flags,
+                       .expect_fault = vector >= 0, .expected_vector = vector,
+                       .compat_mode = compat, .enable_paging = true});
+      return tests.back();
+    };
+    constexpr u64 bad = 0x0200000000000000; // noncanonical even with LA57
+
+    cat = "LAHF bits";
+    // All 32 assignments to SF, ZF, AF, PF and CF. The two fills vary OF.
+    constexpr u64 mask = FL_ARITH & ~FL_OF;
+    for (u64 f = mask;; f = (f - 1) & mask) {
+      add(std::format("lahf flags={:#x}", f), {0x9F}, {.rflags = initial_flags(mask, f)});
+      if (!f) break;
+    }
+    if (!compat) add("lahf with REX", {0x4F, 0x9F}, {.rax = 0x9182736455463728});
+    add("lock lahf", {0xF0, 0x9F}, {}, 6);
+
+    // SDM Tables 3-57 and 3-58. Compute offsets without applying
+    // segment bases, checking canonicality or accessing a data page.
+    cat = "LEA sizes";
+    for (int os : {16, 32, 64}) {
+      if (compat && os == 64) continue;
+      for (bool addr : {false, true}) {
+        int as = compat ? (addr ? 16 : 32) : (addr ? 32 : 64);
+        auto lea = [&](std::string name, std::initializer_list<u8> bytes, ArchState s) {
+          std::vector<u8> code;
+          if (addr) code.push_back(0x67);
+          if (os == 16) code.push_back(0x66);
+          if (os == 64) code.push_back(0x48);
+          code.push_back(0x8D);
+          code.insert(code.end(), bytes);
+          add(std::format("lea o{} a{} {}", os, as, name), std::move(code), s);
+        };
+        if (as == 16) {
+          for (u8 rm = 0; rm < 8; rm++)
+            lea(std::format("rm{} disp8", rm), {u8(0x40 | rm), 0xF0},
+                {.rbx = 0xFFFF8000, .rsi = 0x8802, .rdi = 3, .rbp = 0x7FFF});
+          lea("disp16", {0x06, 0xFA, 0xFF}, {});
+        } else {
+          lea("scaled", {0x44, 0x8B, 0xF0}, {.rbx = bad | 0xFFFFFFF0, .rcx = 0x1234});
+          lea("disp32", {0x05, 0x34, 0x12, 0xF0, 0xFF}, {});
+        }
+      }
+    }
+    if (!compat && host_has(feature::FSGSBASE))
+      add("wrfsbase rbx; lea rax,fs:[rdi]",
+          {0xF3, 0x48, 0x0F, 0xAE, 0xD3, 0x64, 0x48, 0x8D, 0x07},
+          {.rbx = DATA_ADDR, .rdi = 0x123});
+    add("lea register", {0x8D, 0xC1}, {}, 6);
+    add("lock lea", {0xF0, 0x8D, 0x07}, {.rdi = GUEST_MEM_SIZE}, 6);
+
+    cat = "LEAVE stack";
+    for (bool word : {false, true}) for (bool addr : {false, true}) {
+      std::vector<u8> code;
+      if (addr) code.push_back(0x67);
+      if (word) code.push_back(0x66);
+      code.push_back(0xC9);
+      int os = word ? 16 : compat ? 32 : 64;
+      auto label = std::format("leave o{} addr override={}", os, addr);
+      add(label, code, {.rbp = DATA_ADDR + 1}).init_data = {0,1,2,3,4,5,6,7,8};
+      add(label + " #PF", code, {.rbp = GUEST_MEM_SIZE - os / 8 + 1}, 14);
+      if (!compat) add(label + " #SS", code, {.rbp = bad}, 12);
+    }
+    add("lock leave", {0xF0, 0xC9}, {.rbp = GUEST_MEM_SIZE}, 6);
+  }
 }
