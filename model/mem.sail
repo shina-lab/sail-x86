@@ -436,9 +436,9 @@ function seg_linear_write(m, access_size) = seg_linear_at(m, 0, access_size, Seg
 function read_mem_ref(n, m) = read_mem_linear(seg_linear(m, n / 8), PT_Read)
 function write_mem_ref(n, m, v) = write_mem_linear(seg_linear_write(m, n / 8), v)
 
-// Outside 64-bit mode, the second bound of BOUND and the selector of
-// a far pointer have separate offsets. Wrap before adding the segment
-// base. A single field crossing the segment limit can still fault.
+// The second bound of BOUND and the selector of a far pointer have
+// separate offsets. Wrap before adding the segment base. A single
+// field crossing the segment limit can still fault.
 val next_mem_field : (MemRef, address_size, int) -> MemRef
 function next_mem_field(m, asz, bytes) = {
   let next : qword = m.addr + bytes;
@@ -465,14 +465,13 @@ function far_pointer_offset_size(os) = if os == 64 & vendor == Vendor_AMD then 3
 val read_far_pointer : forall 'os, 'os in {16, 32, 64}.
   (int('os), address_size, MemRef) -> (qword, word)
 function read_far_pointer(os, asz, m) = {
-  if cur_mode == LongMode then {
-    let d : bits('os + 16) = read_mem(m);
-    (zero_extend(d['os - 1 .. 0]), d['os + 15 .. 'os])
-  } else {
-    let offset : bits('os) = read_mem(m);
-    let selector : word = read_mem(next_mem_field(m, asz, os / 8));
-    (zero_extend(offset), selector)
-  }
+  // Resolve EIP/RIP-relative addressing once. Leaving the fixup
+  // pending would discard the selector displacement on the second read.
+  let first = {m with addr = fixup_addr(m.addr)};
+  rip_rel_pending = false;
+  let offset : bits('os) = read_mem(first);
+  let selector : word = read_mem(next_mem_field(first, asz, os / 8));
+  (zero_extend(offset), selector)
 }
 
 // Pop a far pointer (selector:offset) from the stack.

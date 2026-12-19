@@ -559,6 +559,51 @@ void add_encoding_tests(std::vector<TestCase> &tests) {
     add("lgs with REX.W", {0x48, 0x0f, 0xb5, 0x07, 0x8c, 0xeb}, {.rdi = DATA_ADDR}, ptr);
   }
 
+  // In 64-bit mode with 67h, the second field of a far pointer
+  // wraps at 4 GiB before adding FS.base. The offset lands at DATA_ADDR.
+  // The selector at FS:0 faults. A contiguous read would get selector 0.
+  if (host_has(feature::FSGSBASE)) {
+    struct Form {
+      const char *name;
+      u8 opcode;
+      u8 group;
+    };
+    const Form forms[] = {
+      {"lss", 0xb2, 0}, {"lfs", 0xb4, 0}, {"lgs", 0xb5, 0},
+      {"call", 0xff, 3}, {"jmp", 0xff, 5},
+    };
+    for (const Form &f : forms) {
+      for (int width : {16, 32, 64}) {
+        int bytes = width == 64 && amd_host() ? 4 : width / 8;
+        u64 offset = (1ULL << 32) - bytes;
+        for (bool relative : {false, true}) {
+          TestCase tc;
+          tc.category = "Far pointer wrap";
+          tc.name = std::format("{} {} fs:[{}] selector #PF", f.name, width,
+                                relative ? "eip+disp" : "edi");
+          tc.code = {0xf3, 0x48, 0x0f, 0xae, 0xd6, 0x64, 0x67}; // wrfsbase rsi; fs: 67h
+          if (width == 16) tc.code.push_back(0x66);
+          if (width == 64) tc.code.push_back(0x48);
+          if (!f.group) tc.code.push_back(0x0f);
+          tc.code.insert(tc.code.end(), {f.opcode, u8((f.group << 3) | (relative ? 5 : 7))});
+          tc.initial = {.rsi = DATA_ADDR - offset};
+          if (relative) {
+            u32 disp = offset - CODE_ADDR - tc.code.size() - 4;
+            for (int i = 0; i < 4; i++) tc.code.push_back(u8(disp >> (8 * i)));
+          } else {
+            tc.initial.rdi = offset;
+          }
+          tc.init_data.resize(10);
+          tc.flags_mask = FL_ALL;
+          tc.enable_paging = true;
+          tc.expect_fault = true;
+          tc.expected_vector = 14;
+          tests.push_back(std::move(tc));
+        }
+      }
+    }
+  }
+
   // =====================================================================
   // LZCNT / TZCNT — F3 mandatory prefix, all operand sizes, flag semantics
   // =====================================================================
