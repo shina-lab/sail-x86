@@ -150,3 +150,8 @@ the store preflight fix the integrated f9a0035 run passed
 STTILECFG cases. The 16-bit subset passed 60/60 on each processor
 with both builds. These runs preceded the separate row address
 regressions.
+
+With the row address fix and all 90 boundary regressions in
+0a867ac9, the integrated subset passed 68/68 on Threadripper and
+648/648 on Xeon. This includes all three memory instructions at
+the 4 GiB offset boundary and across the low canonical limit.
