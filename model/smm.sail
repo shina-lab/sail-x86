@@ -175,6 +175,7 @@ function deliver_smi() = {
 
   // CR4: cleared to zero
   CR4 = 0x0000000000000000;
+  pae_pdptes = None();
 
   // EFLAGS: set to 00000002H (reserved bit 1 always 1)
   write_rflags(0x0000000000000002);
@@ -257,9 +258,14 @@ function exec_rsm() = {
   // Restore control registers
   CR0 = smram_load64(0x7FF8);
   CR3 = smram_load64(0x7FF0);
-  pae_pdptes = None(); // Discard the previous address space’s PDPTEs.
   EFER = smram_load64(0x7FE0);
   CR4 = smram_load64(0x7E40);
+  // SDM Vol.3C §34.5.2 and Vol.3A §5.4.1. A return to Intel PAE
+  // needs four PDPTE registers even when the handler used a different
+  // paging mode. The Xeon guest observes the table at RSM.
+  pae_pdptes = if vendor == Vendor_Intel & CR0[31] == bitone &
+                  CR4[5] == bitone & EFER[10] == bitzero
+               then Some(read_pae_pdptes(CR3)) else None();
   // Discard any translations installed by a paged SMI handler.
   __tlb_flush();
 

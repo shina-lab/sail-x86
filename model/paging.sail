@@ -391,7 +391,7 @@ function pt_walk_32(linear, access) = {
 }
 
 // =========================================================================
-// PAE paging (SDM Vol.3A §4.4)
+// PAE paging (SDM Vol.3A §5.4)
 //
 // 3-level walk: CR3 → PDPT (4 × 64-bit entries) → PD → PT
 // Linear address split: [31:30]=PDPTE, [29:21]=PDE, [20:12]=PTE, [11:0]=offset
@@ -406,12 +406,17 @@ function pae_invalid_pdpte(entry) =
   entry[0] == bitone & (entry[2..1] != 0b00 | entry[8..5] != 0x0 |
                         entry[63..sizeof(MAXPHYADDR)] != zeros())
 
-// Intel loads a 32-byte-aligned table. Validate the entire candidate
-// before committing either the PDPTE registers or the control register.
+// Intel loads a 32-byte-aligned table on MOV CR and on return
+// from SMM to legacy PAE. Only the MOV can raise #GP here.
+val read_pae_pdptes : qword -> ymmword
+function read_pae_pdptes(cr3) = phys_read(cr3 & 0x00000000FFFFFFE0)
+
+// Validate the entire candidate before committing either the
+// PDPTE registers or the control register.
 // Modern AMD checks a PDPE on demand (APM Vol.2 §5.5).
 val load_pae_pdptes : qword -> unit
 function load_pae_pdptes(cr3) = {
-  let entries : ymmword = phys_read(cr3 & 0x00000000FFFFFFE0);
+  let entries = read_pae_pdptes(cr3);
   if pae_invalid_pdpte(entries[63..0]) | pae_invalid_pdpte(entries[127..64]) |
      pae_invalid_pdpte(entries[191..128]) | pae_invalid_pdpte(entries[255..192])
   then raise_GP0();
@@ -426,19 +431,10 @@ function pt_walk_pae(linear, access) = {
     None() => {
       let base = CR3 & 0x00000000FFFFFFE0;
       let addr = base | zero_extend(64, linear[31..30] @ 0b000);
-      let entry : qword = phys_read(addr);
-      if pae_invalid_pdpte(entry) then {
-        CR2 = linear;
-        throw Fault(EXN_PF, mk_pf_error(access, true, true))
-      };
-      entry
+      phys_read(addr)
     },
   };
-
-  if pdpte[0] == 0b0 then {
-    CR2 = linear;
-    throw Fault(EXN_PF, mk_pf_error(access, false, false))
-  };
+  check_page_entry(linear, access, pdpte[0], pae_invalid_pdpte(pdpte));
 
   // 2. PDE lookup: index = linear[29:21]
   let pd_base : qword = pdpte & 0x000FFFFFFFFFF000;

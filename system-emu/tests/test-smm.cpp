@@ -242,6 +242,52 @@ TEST(rsm_invalidates_translations) {
   }
 }
 
+// The handler changes PDPTE1. The interrupted program changes PDPTE2
+// after RSM. INVLPG discards any translation for that address without
+// reloading Intel's four PDPTE registers. A MOV to CR3 reloads them.
+TEST(rsm_reloads_pae_root) {
+  for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
+    x86::Model m;
+    init_model(m);
+    m.zvendor = vendor;
+    m.zcur_mode = x86::zProtectedMode;
+    m.zCR0 = 0x80000011;
+    m.zCR3 = 0x1000;
+    m.zCR4 = 0x20;
+    auto &cs = m.zSegCache.data[x86::SEG_CS];
+    cs.zseg_db = 1;
+    m.zSegCache.data[x86::SEG_DS].zseg_limit = 0xffffffff;
+    for (int i = 0; i < 4; i++) m.phys_mem.write64(0x1000 + 8 * i, 0x2001);
+    m.phys_mem.write64(0x2000, 0x83);
+    m.phys_mem.write64(0x4000, 0x200083);
+    m.phys_mem.write32(0x120, 0x1111);
+    m.phys_mem.write32(0x200120, 0x2222);
+
+    static const u8 handler[] = {
+      0x66,0xc7,0x06,8,0x10,1,0x40,0,0,     // mov dword [1008h],4001h
+      0x0f,0xaa,                            // rsm
+    };
+    m.phys_mem.write_bytes(SMBASE_DEFAULT + 0x8000, handler, sizeof(handler));
+    static const u8 code[] = {
+      0x0f,0x20,0xd8,0x0f,0x22,0xd8,         // read and reload CR3
+      0xe6,0xb2,                             // trigger SMI
+      0x8b,0x1d,0x20,1,0,0x40,               // mov ebx,[40000120h]
+      0xc7,0x05,0x10,0x10,0,0,1,0x40,0,0,   // mov dword [1010h],4001h
+      0x0f,0x01,0x3d,0x20,1,0,0x80,          // invlpg [80000120h]
+      0x8b,0x0d,0x20,1,0,0x80,               // mov ecx,[80000120h]
+      0x0f,0x22,0xd8,                        // mov cr3,eax
+      0x8b,0x15,0x20,1,0,0x80,               // mov edx,[80000120h]
+      0xf4,
+    };
+    ASSERT_EQ(run_code(m, code, sizeof(code)), RUN_HALTED);
+    ASSERT_EQ(m.zCR3, 0x1000);
+    ASSERT_EQ((u32)m.zGPR.data[3], 0x2222);
+    ASSERT_EQ((u32)m.zGPR.data[1], vendor == x86::zVendor_Intel ? 0x1111 : 0x2222);
+    ASSERT_EQ((u32)m.zGPR.data[2], 0x2222);
+    m.model_fini();
+  }
+}
+
 // SDM Vol. 3C Tables 34-3 and 34-4. Only the live handler state
 // is unspecified. Check the image and RSM without constraining it.
 TEST(rsm_restores_saved_gprs_and_dr6) {
@@ -412,6 +458,7 @@ int main() {
   run_test_smi_preserves_mp_and_clears_em();
   run_test_smi_invalidates_translations();
   run_test_rsm_invalidates_translations();
+  run_test_rsm_reloads_pae_root();
   run_test_rsm_restores_saved_gprs_and_dr6();
   run_test_rsm_restores_mode_and_hidden_descriptors();
   run_test_rsm_restores_virtual_8086_context();
