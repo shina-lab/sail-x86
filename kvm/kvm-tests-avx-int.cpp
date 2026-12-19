@@ -154,6 +154,28 @@ static void add_packed_arithmetic_tests(std::vector<TestCase> &tests) {
 
       add("reg", 0);
       add("mem", DATA_ADDR + (mmx ? 8 : 0));
+      if (std::string_view(op.name).starts_with("PSUB")) {
+        // Alternate MIN - MAX and MAX - MIN in every pair. Use
+        // destination = second source where three operands exist.
+        add("opposite endpoints", 0);
+        auto &t = tests.back();
+        ZmmVal lo{}, hi{};
+        for (int i = 0; i < bytes; i += op.element) {
+          u64 sign = 1ULL << (8 * op.element - 1);
+          u64 x = (i / op.element) % 2 ? sign - 1 : sign;
+          u64 y = ~x;
+          memcpy(reinterpret_cast<u8 *>(&lo) + i, &x, op.element);
+          memcpy(reinterpret_cast<u8 *>(&hi) + i, &y, op.element);
+        }
+        if (mmx) {
+          memcpy(t.init_data.data(), lo.q, 8);
+          memcpy(t.init_data.data() + 8, hi.q, 8);
+        } else {
+          t.initial.xmm[legacy ? 0 : 1] = lo;
+          t.initial.xmm[2] = hi;
+          if (!legacy) t.code.back() = 0xD2; // vpsub* reg2,reg1,reg2
+        }
+      }
       if (legacy) {
         if (mmx) add("cross page", GUEST_MEM_SIZE - 7, 14);
         else add("misaligned", DATA_ADDR + 1, 13);
