@@ -130,9 +130,98 @@ static void add_gfni_page_tests(std::vector<TestCase> &tests) {
   }
 }
 
+static void add_gfni_operand_tests(std::vector<TestCase> &tests) {
+  // SDM Table 3-52. With the identity matrix and imm8 = 0 each
+  // output byte is just the table entry, including F1h -> 23h.
+  if (host_has(feature::GFNI)) {
+    for (int first = 0; first < 256; first += 16) {
+      TestCase tc{std::format("gf2p8affineinvqb identity {:#x}", first),
+                  "GFNI operands", {0x66, 0x0F, 0x3A, 0xCF, 0xC2, 0}};
+      for (int i = 0; i < 16; ++i) tc.initial.xmm[0].set<u8>(i, first + i);
+      tc.initial.xmm[2].lo = tc.initial.xmm[2].hi = 0x0102040810204080;
+      tests.push_back(std::move(tc));
+    }
+  }
+
+  struct Op { const char *name; u8 map, opcode; };
+  constexpr Op ops[] = {{"gf2p8mulb", 2, 0xCF}, {"gf2p8affineqb", 3, 0xCE},
+                        {"gf2p8affineinvqb", 3, 0xCF}};
+  enum Encoding { Legacy, VEX, EVEX };
+  for (Op op : ops) for (bool compat : {false, true}) {
+    bool affine = op.map == 3;
+    auto form = [&](Encoding enc, int bytes, std::vector<u8> code) {
+      const char *kind = enc == Legacy ? "legacy" : enc == VEX ? "VEX" : "EVEX";
+      auto name = std::format("{} {}.{} {} ", compat ? 32 : 64, kind, bytes * 8, op.name);
+      TestCase base{name, "GFNI operands", code};
+      base.compat_mode = compat;
+      base.initial.mxcsr = 0x1F95;
+      for (int i = 0; i < bytes; ++i)
+        base.initial.xmm[enc == Legacy ? 0 : 1].set<u8>(i, 0xF1 - 7 * i);
+      auto emit = [&](TestCase tc, const char *label, int fault = -1) {
+        tc.name += label;
+        if (affine) tc.code.push_back(0xA9);
+        tc.expected_vector = fault;
+        tc.expect_fault = fault >= 0;
+        tests.push_back(std::move(tc));
+      };
+      TestCase reg = base;
+      for (int i = 0; i < bytes; ++i) reg.initial.xmm[2].set<u8>(i, 0x69 + 13 * i);
+      emit(reg, "register");
+      if (enc == Legacy) {
+        TestCase alias = base;
+        alias.code.back() = 0xC0;
+        emit(alias, "same register");
+      } else {
+        reg.code.back() = 0xD2; // write register 2 after reading it
+        if (enc == EVEX) {
+          reg.code[3] |= 1;
+          reg.initial.kregs[1] = 0x8201A4C253619875;
+          emit(reg, "merge into second source");
+          reg.code[3] |= 0x80;
+        }
+        emit(reg, "overwrite second source");
+      }
+      TestCase mem = base;
+      mem.code.back() = 7;
+      mem.initial.rdi = DATA_ADDR;
+      for (int i = 0; i <= bytes; ++i) mem.init_data.push_back(0x97 - 3 * i);
+      emit(mem, "memory");
+      if (enc == EVEX && affine) {
+        TestCase bc = mem;
+        bc.code[3] |= 0x10;
+        emit(bc, "qword broadcast");
+      }
+      ++mem.initial.rdi;
+      emit(mem, "misaligned", enc == Legacy ? 13 : -1);
+      if (enc == Legacy && (host_mxcsr_mask() & (1u << 17))) {
+        mem.initial.mxcsr |= 1u << 17;
+        emit(mem, "misaligned with MXCSR.MM");
+      }
+      mem.init_data.clear();
+      mem.enable_paging = true;
+      mem.initial.rdi = GUEST_MEM_SIZE - bytes;
+      emit(mem, "page end");
+      mem.initial.rdi += enc == Legacy ? bytes : 1;
+      emit(mem, "page fault", 14);
+    };
+    if (host_has(feature::GFNI)) {
+      form(Legacy, 16, {0x66, 0x0F, u8(affine ? 0x3A : 0x38), op.opcode, 0xC2});
+      if (host_has(feature::AVX)) for (bool wide : {false, true}) {
+        Vex v{.mm = op.map, .pp = 1, .W = affine, .L = wide, .vvvv = 1, .rm = 2, .opcode = op.opcode};
+        form(VEX, wide ? 32 : 16, v.encode_rr());
+      }
+    }
+    for (int ll = 0; ll < 3; ++ll) {
+      Evex e{.mm = op.map, .pp = 1, .W = affine, .LL = ll, .vvvv = 1, .rm = 2, .opcode = op.opcode};
+      form(EVEX, 16 << ll, e.encode_rr());
+    }
+  }
+}
+
 void add_avx_special_tests(std::vector<TestCase> &tests) {
   add_aes_operand_tests(tests);
   add_gfni_page_tests(tests);
+  add_gfni_operand_tests(tests);
   std::string cat = "AVX special";
 
   // VPMADD52 reads a qword for every selected accumulator.
