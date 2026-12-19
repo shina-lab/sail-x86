@@ -1104,11 +1104,18 @@ function decode_execute() = {
   let op : range(0, 255) = unsigned(opcode);
 
   if pfx.has_lock & ~(defer_lock_1byte(op)) then {
-    // Both hosts finish decoding an x87 escape before #UD, even
-    // when the LOCK prefix alone rules out every subopcode.
-    if 216 <= op & op <= 223 then {
-      let _ = fetch_modrm_raw(pfx);
-      ()
+    // Both hosts fetch the complete MOV, LEA or x87 encoding before
+    // rejecting LOCK, including when it accompanies an HLE hint.
+    // Fetch the addressing bytes or immediate without touching data.
+    match op {
+      n if (136 <= n & n <= 142) | (216 <= n & n <= 223) => {
+        let _ = fetch_modrm_raw(pfx);
+        ()
+      },
+      n if 160 <= n & n <= 163 => { let _ = fetch(get_address_size(pfx) / 8); () },
+      n if 176 <= n & n <= 183 => { let _ = fetch(1); () },
+      n if 184 <= n & n <= 191 => { let _ = fetch(opsize(pfx) / 8); () },
+      _ => (),
     };
     raise_UD()
   };

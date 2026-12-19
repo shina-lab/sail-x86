@@ -195,6 +195,14 @@ void add_exception_tests(std::vector<TestCase> &tests) {
       hint_op("XADD", {0x0f,0xc1,7});
       hint_op("XCHG", {0x87,0x0f});
       hint_op("XCHG", {0x87,0x0f}, FL_ALL, false);
+      // SDM p. 6-23 uses F2 F3 F0 and F3 F2 C6 as ordering examples.
+      // With HLE absent both orders keep the underlying operation.
+      u8 other = hint == 0xf2 ? 0xf3 : 0xf2;
+      hint_op("mixed LOCK ADD", {other,0xf0,0x01,7}, FL_ALL, false);
+      hint_op("mixed MOV", {other,0xc6,7,0x55}, FL_ALL, false);
+      add_fault(std::format("{} {:02x} LOCK XCHG registers", compat ? 32 : 64, hint),
+                {hint,0xf0,0x87,0xc1}, {}, 6);
+      tests.back().compat_mode = compat;
       if (hint == 0xf3) {
         hint_op("MOV byte", {0x88,0x0f}, FL_ALL, false);
         hint_op("MOV dword", {0x89,0x0f}, FL_ALL, false);
@@ -203,6 +211,20 @@ void add_exception_tests(std::vector<TestCase> &tests) {
       }
     }
   }
+
+  // F3 on MOV mem,reg may indicate XRELEASE. F0 remains illegal
+  // with either prefix order. Fetch the whole instruction before #UD.
+  cat = "HLE hints";
+  for (u8 op = 0x88; op <= 0x8e; ++op)
+    fetch_boundary(std::format("F3 LOCK {:02x} disp32", op), {0xf3,0xf0,op,0x84,7}, true);
+  fetch_boundary("LOCK F3 MOV missing ModRM", {0xf0,0xf3,0x89}, true);
+  fetch_boundary("F2 F3 LOCK MOV complete", {0xf2,0xf3,0xf0,0x89,7}, false);
+  fetch_boundary("LOCK MOV moffs64", {0xf0,0xa2,0,0,0,0,0,0}, true);
+  fetch_boundary("LOCK MOV moffs32", {0xf0,0x67,0xa1,0,0,0,0}, false);
+  fetch_boundary("LOCK MOV imm8", {0xf0,0xb0}, true);
+  fetch_boundary("LOCK MOV imm16", {0xf0,0x66,0xb8,0,0}, false);
+  fetch_boundary("LOCK MOV imm32", {0xf0,0xbf,0,0,0}, true);
+  fetch_boundary("LOCK MOV imm64", {0xf0,0x48,0xb8,0,0,0,0}, true);
 
   cat = "TSX fetch";
   fetch_boundary("LOCK XABORT", {0xf0,0xc6,0xf8}, true);
