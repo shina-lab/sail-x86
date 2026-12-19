@@ -787,6 +787,87 @@ TEST(vmxon_cr0_fixed_bits) {
   model.model_fini();
 }
 
+// SDM Vol. 3C §§28.1.3, 28.3 and Table 30-3. The real TS bit
+// starts set. A host-owned bit can match the requested value in
+// the read shadow without matching it in CR0.
+TEST(machine_status_exits) {
+  struct Case {
+    u8 mask, shadow;
+    u16 value;
+    bool exiting;
+    u8 low;
+  };
+  const Case lmsw[] = {
+    {0, 0, 0, false, 1},            // PE stays set
+    {8, 0, 2, false, 11},           // TS preserved, MP set
+    {1, 1, 0, false, 1},            // PE clear request ignored
+    {1, 0, 0x5a01, true, 9},        // setting host-owned PE
+    {8, 0, 0x5a08, true, 9},        // setting host-owned TS
+    {4, 4, 0x5a00, true, 9},        // clearing host-owned EM
+  };
+  const u8 launch[] = {0x0f,1,0xc2, 0xf4};
+  for (const auto &c : lmsw) for (bool mem : {false, true}) {
+    x86::Model model;
+    init_vmx_model(model);
+    const u8 guest[] = {0x0f,1,u8(mem ? 0x37 : 0xf0), 0x0f,0xa2};
+    setup_guest_vmcs(model, guest, sizeof(guest));
+    auto &vmcs = model.zvmcs;
+    vmcs.zguest_cr0 |= 8;
+    vmcs.zcr0_guest_host_mask = c.mask;
+    vmcs.zcr0_read_shadow = c.shadow;
+    model.zGPR.data[0] = c.value;
+    model.zGPR.data[7] = DATA_ADDR;
+    model.phys_mem.write16(DATA_ADDR, c.value);
+    ASSERT_EQ(run_code(model, CODE_ADDR, launch, sizeof(launch)), RUN_HALTED);
+    ASSERT_EQ(vmcs.zexit_reason, c.exiting ? 28U : 10U);
+    ASSERT_EQ(vmcs.zguest_rip, GUEST_CODE + (c.exiting ? 0 : 3));
+    ASSERT_EQ(vmcs.zguest_cr0 & 15, c.low);
+    if (c.exiting) {
+      ASSERT_EQ(vmcs.zexit_instr_length, 3U);
+      ASSERT_EQ(vmcs.zexit_qualification, (u64(c.value) << 16) | (mem ? 0x70 : 0x30));
+      if (mem) ASSERT_EQ(vmcs.zguest_linear_address, DATA_ADDR);
+    }
+    model.model_fini();
+  }
+  {
+    // An invalid source address faults before an operand-based exit.
+    x86::Model model;
+    init_vmx_model(model);
+    const u8 guest[] = {0x0f,1,0x37, 0x0f,0xa2};
+    setup_guest_vmcs(model, guest, sizeof(guest));
+    model.zvmcs.zcr0_guest_host_mask = 15;
+    model.zGPR.data[7] = 0x0100000000000000;
+    ASSERT_EQ(run_code(model, CODE_ADDR, launch, sizeof(launch)), RUN_FAULTED);
+    ASSERT_EQ(model.zfault_vector, 13L);
+    ASSERT_EQ(model.zRIP, GUEST_CODE);
+    model.model_fini();
+  }
+}
+
+TEST(clts_exits) {
+  const u8 launch[] = {0x0f,1,0xc2, 0xf4};
+  for (bool masked : {false, true}) for (bool shadow : {false, true}) {
+    x86::Model model;
+    init_vmx_model(model);
+    const u8 guest[] = {0x0f,6, 0x0f,0xa2}; // CLTS, CPUID
+    setup_guest_vmcs(model, guest, sizeof(guest));
+    auto &vmcs = model.zvmcs;
+    vmcs.zguest_cr0 |= 8;
+    vmcs.zcr0_guest_host_mask = masked ? 8 : 0;
+    vmcs.zcr0_read_shadow = shadow ? 8 : 0;
+    bool exiting = masked && shadow;
+    ASSERT_EQ(run_code(model, CODE_ADDR, launch, sizeof(launch)), RUN_HALTED);
+    ASSERT_EQ(vmcs.zexit_reason, exiting ? 28U : 10U);
+    ASSERT_EQ(vmcs.zguest_rip, GUEST_CODE + (exiting ? 0 : 2));
+    ASSERT_EQ(vmcs.zguest_cr0 & 8, masked ? 8U : 0U);
+    if (exiting) {
+      ASSERT_EQ(vmcs.zexit_instr_length, 2U);
+      ASSERT_EQ(vmcs.zexit_qualification, 0x20U);
+    }
+    model.model_fini();
+  }
+}
+
 // The VMCS owns only the masked bits of a guest read. Exercise
 // every SMSW width, including a bit that CR0 itself cannot hold.
 TEST(smsw_read_shadow) {
@@ -1293,6 +1374,8 @@ int main() {
   run_test_rdpmc_controls();
   run_test_rdtscp_controls();
   run_test_hlt_exit();
+  run_test_machine_status_exits();
+  run_test_clts_exits();
   run_test_smsw_read_shadow();
   run_test_pause_exiting();
   run_test_invalidation_exits();

@@ -1322,11 +1322,30 @@ function dispatch_2byte_gpr(op, pfx) = {
             6 => {
               if cur_cpl != 0 then raise_GP0();
               let msw : word = v(dest);
-              // LMSW sets low 4 bits of CR0; only PE (bit 0) is sticky
-              // (cannot clear PE once set). MP/EM/TS are freely assignable.
+              // SDM Vol. 3C §§28.1.1, 28.1.3 and 28.3. Operand faults
+              // precede a VM exit. PE participates only if being set.
+              let owned : bits(4) = if in_vmx_non_root then vmcs.cr0_guest_host_mask[3..0]
+                                    else zeros();
+              let requested : bits(4) = 0b111 @ msw[0];
+              let changed = msw[3..0] ^ vmcs.cr0_read_shadow[3..0];
+              if (changed & owned & requested) != 0x0 then {
+                // Table 30-3 records all 16 source bits, even for m16.
+                var qual : qword = 0x0000000000000030;
+                qual[31..16] = msw;
+                match dest {
+                  RM_reg(_) => (),
+                  RM_mem(m) => {
+                    qual[6] = bitone;
+                    vmcs.guest_linear_address = seg_linear(m, 2)
+                  }
+                };
+                vmcs.exit_instr_length = (decode_pos - insn_start)[31..0];
+                throw VMExit(VMEXIT_CR_ACCESS, qual)
+              };
+              // Host-owned bits are unchanged. PE cannot be cleared.
+              let keep = owned | ~(requested);
               var new_cr0 = CR0;
-              new_cr0[3..1] = msw[3..1];
-              new_cr0[0] = msw[0] | CR0[0];
+              new_cr0[3..0] = (CR0[3..0] & keep) | (msw[3..0] & ~(keep));
               CR0 = new_cr0;
               // SDM Vol.2A LMSW: setting PE enters protected mode. Retain
               // segment caches until reloaded (Vol.3A 12.9.1, step 9).
@@ -1395,7 +1414,14 @@ function dispatch_2byte_gpr(op, pfx) = {
     // 0F 06: CLTS — Clear TS flag in CR0 (requires CPL=0)
     6 => {
       if cur_cpl != 0 then raise_GP0();
-      CR0[3] = 0b0  // TS = bit 3
+      // With host-owned TS, CLTS either exits or leaves CR0
+      // unchanged (SDM Vol. 3C §28.3 and Table 30-3).
+      let owned = bool_to_bit(in_vmx_non_root) & vmcs.cr0_guest_host_mask[3];
+      if (owned & vmcs.cr0_read_shadow[3]) == bitone then {
+        vmcs.exit_instr_length = (decode_pos - insn_start)[31..0];
+        throw VMExit(VMEXIT_CR_ACCESS, 0x0000000000000020)
+      };
+      CR0[3] = CR0[3] & owned
     },
 
     // 0F 07: SYSRET (exec_sysret)
