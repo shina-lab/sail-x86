@@ -149,6 +149,16 @@ void add_cr0_tests(std::vector<TestCase> &tests) {
     add(cat, bits, "cvtpi2ps xmm0,mm1", {0x0F, 0x2A, 0xC1}, NM);
     add(cat, bits, "emms", {0x0F, 0x77}, NM);
 
+    // With OSFXSR clear both hosts prioritize #UD over #NM, even for
+    // CVTPS2PI with a memory source and no XMM operand (APM Vol.5 p.11).
+    // The MMX form of PINSRW still takes #NM. Both precede a data #PF.
+    add(cat, bits, "addps xmm0,[rsi] OSFXSR=0", {0x0F, 0x58, 0x06}, UD, unmapped);
+    tests.back().cr4_override = guest_cr4() & ~CR4_OSFXSR;
+    add(cat, bits, "cvtps2pi mm0,[rsi] OSFXSR=0", {0x0F, 0x2D, 0x06}, UD, unmapped);
+    tests.back().cr4_override = guest_cr4() & ~CR4_OSFXSR;
+    add(cat, bits, "pinsrw mm0,[rsi],0 OSFXSR=0", {0x0F, 0xC4, 0x06, 0}, NM, unmapped);
+    tests.back().cr4_override = guest_cr4() & ~CR4_OSFXSR;
+
     // x87, the control instructions included; WAIT only with MP.
     add(cat, bits, "fld1", {0xD9, 0xE8}, NM);
     add(cat, bits, "fld dword [rsi] (unmapped)", {0xD9, 0x06}, NM, unmapped);
