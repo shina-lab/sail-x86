@@ -43,6 +43,37 @@ void add_hint_tests(std::vector<TestCase> &tests) {
     tests.push_back(std::move(tc));
   };
 
+  // Without MPX, each form consumes its whole encoding as a NOP.
+  // A data access would fault on the unmapped base even after adding
+  // the SIB index and displacement. LOCK remains invalid.
+  cat = "MPX disabled";
+  for (bool compat : {false, true}) {
+    auto check = [&](const char *name, std::vector<u8> code, ArchState input = {}) {
+      std::string label = std::format("{} {}", compat ? 32 : 64, name);
+      tests.push_back({.name = label, .category = cat, .code = code, .initial = input,
+                       .compat_mode = compat, .enable_paging = true});
+      code.insert(code.begin(), 0xF0);
+      tests.push_back({.name = "lock " + label, .category = cat, .code = std::move(code),
+                       .expect_fault = true, .expected_vector = 6,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    ArchState mem = {.rdi = GUEST_MEM_SIZE};
+    ArchState mib = {.rcx = 7, .rdi = GUEST_MEM_SIZE};
+    check("bndcl bnd1,reg", {0xF3, 0x0F, 0x1A, 0xC8});
+    check("bndcl bnd1,[mem]", {0xF3, 0x0F, 0x1A, 0x0F}, mem);
+    check("bndcu bnd1,reg", {0xF2, 0x0F, 0x1A, 0xC8});
+    check("bndcu bnd1,[mem]", {0xF2, 0x0F, 0x1A, 0x0F}, mem);
+    check("bndcn bnd1,reg", {0xF2, 0x0F, 0x1B, 0xC8});
+    check("bndcn bnd1,[mem]", {0xF2, 0x0F, 0x1B, 0x0F}, mem);
+    check("bndldx bnd1,mib", {0x0F, 0x1A, 0x4C, 0x0F, 0x10}, mib);
+    check("bndmk bnd1,[mem]", {0xF3, 0x0F, 0x1B, 0x0F}, mem);
+    check("bndmov bnd1,bnd2", {0x66, 0x0F, 0x1A, 0xCA});
+    check("bndmov bnd1,[mem]", {0x66, 0x0F, 0x1A, 0x0F}, mem);
+    check("bndmov bnd2,bnd1", {0x66, 0x0F, 0x1B, 0xCA});
+    check("bndmov [mem],bnd1", {0x66, 0x0F, 0x1B, 0x0F}, mem);
+    check("bndstx mib,bnd1", {0x0F, 0x1B, 0x4C, 0x0F, 0x10}, mib);
+  }
+
   // =====================================================================
   // PREFETCHW m8 — 0F 0D /1 (SDM Vol.2B).  The other /r forms of 0F 0D
   // are reserved NOPs (SDM Vol.3B, "Reserved NOP"); the SDM lists no
