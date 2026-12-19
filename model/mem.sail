@@ -311,7 +311,14 @@ function selector_error_code(selector) = zero_extend(selector & 0xFFFC)
 // For expand-up segments: offset + size - 1 <= effective_limit.
 // For expand-down data segments: limit < offset, and the last byte must
 // not exceed FFFFH (B=0) or FFFFFFFFH (B=1), per SDM Vol.3A section 6.3.
-function check_seg_limit(seg, offset, access_size) = {
+// A cache operation can address execute-only code. A data read
+// requires readable code, and every store (including the read of a
+// read-modify-write instruction) requires writable data. Apply these
+// checks before paging (SDM Vol. 3A §6.3, APM Vol. 2 §4.5).
+enum SegAccess = { Seg_Address, Seg_Read, Seg_Write }
+
+val check_seg_access : (segreg_idx, qword, int, SegAccess) -> unit
+function check_seg_access(seg, offset, access_size, access) = {
   if cur_mode != LongMode then {
     let desc = SegCache[seg];
     let limit : dword = desc.seg_limit;
@@ -327,12 +334,21 @@ function check_seg_limit(seg, offset, access_size) = {
     } else {
       invalid = last > unsigned(limit)
     };
-    if invalid then {
+    let protected_seg = cur_mode == ProtectedMode | cur_mode == CompatibilityMode;
+    let code = desc.seg_type[3] == bitone;
+    let rw = desc.seg_type[1] == bitone;
+    let denied = desc.seg_present == bitzero | desc.seg_s == bitzero
+               | (access == Seg_Write & (code | ~(rw)))
+               | (access == Seg_Read & code & ~(rw));
+    if invalid | (protected_seg & denied) then {
       if seg == SS then throw Fault(EXN_SS, 0x00000000)
       else throw Fault(EXN_GP, 0x00000000)
     }
   }
 }
+
+function check_seg_limit(seg, offset, access_size) =
+  check_seg_access(seg, offset, access_size, Seg_Address)
 
 // =========================================================================
 // Segment-aware memory access (SDM Vol.3A §3.4)
@@ -392,11 +408,11 @@ function fixup_addr(addr) =
 //                     64-bit sum overflows past 4GB into unmapped
 //                     territory and every TLS load #PFs.
 //   Real/protected:   32-bit linear — same truncation.
-val seg_linear_at : (MemRef, int, int) -> qword
-function seg_linear_at(m, byte_offset, access_size) = {
+val seg_linear_at : (MemRef, int, int, SegAccess) -> qword
+function seg_linear_at(m, byte_offset, access_size, access) = {
   let base = fixup_addr(m.addr);
   let offset = base + byte_offset;
-  check_seg_limit(m.seg, offset, access_size);
+  check_seg_access(m.seg, offset, access_size, access);
   let linear : qword = offset + get_seg_base(m.seg);
   if cur_mode == LongMode then {
     check_canonical_range(m.seg, linear, access_size);
@@ -407,11 +423,14 @@ function seg_linear_at(m, byte_offset, access_size) = {
 }
 
 val seg_linear : (MemRef, int) -> qword
-function seg_linear(m, access_size) = seg_linear_at(m, 0, access_size)
+function seg_linear(m, access_size) = seg_linear_at(m, 0, access_size, Seg_Read)
+
+val seg_linear_write : (MemRef, int) -> qword
+function seg_linear_write(m, access_size) = seg_linear_at(m, 0, access_size, Seg_Write)
 
 // Segmented memory read/write via MemRef (n is in bits; seg_linear takes bytes).
 function read_mem_ref(n, m) = read_mem_linear(seg_linear(m, n / 8), PT_Read)
-function write_mem_ref(n, m, v) = write_mem_linear(seg_linear(m, n / 8), v)
+function write_mem_ref(n, m, v) = write_mem_linear(seg_linear_write(m, n / 8), v)
 
 // Read a far pointer (selector:offset) from memory.
 // Memory layout: [offset (os bits)][selector (16 bits)].
@@ -455,6 +474,14 @@ function read_descriptor(selector) = {
   parse_seg_descriptor(desc_lo, desc_hi)
 }
 
+// A null selector does not refer to GDT entry zero. Mark the cache
+// unusable even at offset zero, which would fit a zero limit.
+val load_null_segment : (segreg_idx, word) -> unit
+function load_null_segment(idx, selector) = {
+  write_segreg(idx, selector);
+  SegCache[idx] = {default_seg_desc_cache() with seg_present = bitzero, seg_limit = zeros()}
+}
+
 // Load SS, DS, ES, FS or GS on behalf of MOV Sreg, POP Sreg and the LxS
 // instructions, with the checks of the SDM's Operation sections (Vol.2B
 // MOV, "Loading a segment register while in protected mode results in
@@ -486,7 +513,7 @@ function load_data_segment_register(idx, selector) = {
     if idx == SS then {
       if null_selector then {
         if cur_mode == LongMode & cur_cpl < 3 then
-          load_segment_register(idx, selector)
+          load_null_segment(idx, selector)
         else
           raise_GP0()
       } else {
@@ -502,7 +529,7 @@ function load_data_segment_register(idx, selector) = {
         load_segment_register(idx, selector)
       }
     } else if null_selector then {
-      load_segment_register(idx, selector)
+      load_null_segment(idx, selector)
     } else {
       let desc = read_descriptor(selector);
       let data : bool = desc.seg_type[3] == 0b0;

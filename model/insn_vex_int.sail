@@ -542,13 +542,13 @@ function dispatch_vex_0f_int(op, pfx) = {
     match dest {
       XRM_mem(m) => {
         if pfx.vex_l then {
-          let a = seg_linear(m, 32);
+          let a = seg_linear_write(m, 32);
           if unsigned(a) % 32 != 0 then raise_GP0();
           let x : ymmword = read_simd(src);
           write_mem(128, a, x[127..0]);
           write_mem(128, a + 16, x[255..128])
         } else {
-          let a = seg_linear(m, 16);
+          let a = seg_linear_write(m, 16);
           if unsigned(a) % 16 != 0 then raise_GP0();
           write_mem(a, read_simd(128, src))
         }

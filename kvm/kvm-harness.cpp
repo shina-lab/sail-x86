@@ -1315,6 +1315,7 @@ ArchState run_sail(const TestCase &tc, MemPages *pages_out, FaultInfo *fault_out
     model.zSegCache.data[i].zseg_limit = 0xFFFFFFFF;
     model.zSegCache.data[i].zseg_present = 1;
     model.zSegCache.data[i].zseg_s = 1;
+    model.zSegCache.data[i].zseg_type = i == x86::SEG_CS ? 0xa : 0x2;
     model.zSegCache.data[i].zseg_g = 1;
     model.zSegCache.data[i].zseg_db = 1;
   }

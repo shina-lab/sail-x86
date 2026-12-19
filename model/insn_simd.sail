@@ -617,7 +617,7 @@ function simd_check_masked_addresses(m, mask, nbytes, elem_bytes) = {
     var k : qword = mask;
     while off < nbytes & k != zeros() do {
       if k[0] == bitone then {
-        let _ = seg_linear_at(m, off, elem_bytes);
+        let _ = seg_linear_at(m, off, elem_bytes, Seg_Address);
         ()
       };
       off = off + elem_bytes;
@@ -636,7 +636,7 @@ function simd_masked_load(vl, m, mask, eb) = {
   foreach (i from 0 to ('vl / 'eb - 1)) {
     if mask[i] == bitone then {
       let lo = i * 'eb;
-      let addr = seg_linear_at(m, lo / 8, 'eb / 8);
+      let addr = seg_linear_at(m, lo / 8, 'eb / 8, Seg_Read);
       result[(lo + 'eb - 1)..lo] = read_mem('eb, addr)
     }
   };
@@ -654,7 +654,7 @@ function simd_masked_store(m, data, mask, nbytes, elem_bytes) = {
     var k : qword = mask;
     while off < nbytes do {
       if k[0] == bitone then {
-        let addr = seg_linear_at(m, off, elem_bytes);
+        let addr = seg_linear_at(m, off, elem_bytes, Seg_Write);
         if pass == 0 then check_crossing_pages(addr, elem_bytes, PT_Write)
         else write_mem(8 * elem_bytes, addr, get_slice_int(8 * elem_bytes, unsigned(data), off * 8))
       };

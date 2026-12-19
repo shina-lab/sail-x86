@@ -317,7 +317,7 @@ function write_rm_val(os, rm, v) =
 // whether it accesses its memory operand; in the model it is an RMW like
 // any other count.
 val read_rmw_mem : forall 'n, 'n > 0. (implicit('n), MemRef) -> bits('n)
-function read_rmw_mem(n, m) = read_mem_linear(seg_linear(m, n / 8), PT_Write)
+function read_rmw_mem(n, m) = read_mem_linear(seg_linear_write(m, n / 8), PT_Write)
 
 val read_rmw : forall 'os, 'os in {8, 16, 32, 64}. (implicit('os), RM) -> bits('os)
 function read_rmw(os, rm) =

@@ -539,7 +539,7 @@ function es_dest64_paddr(pfx, reg, linear_aligned) = {
   let asz = get_address_size(pfx);
   let offset : qword = zero_extend(v(asz, reg));
   let dst : MemRef = struct { seg = ES, addr = offset };
-  let lin : qword = seg_linear(dst, 64);
+  let lin : qword = seg_linear_write(dst, 64);
   let aligned : bits(6) = if linear_aligned then lin[5..0] else offset[5..0];
   if aligned != 0b000000 then raise_GP0();
   note_data_access(lin, 64, true);
@@ -637,7 +637,7 @@ function exec_enqcmd(pfx, supervisor) = {
 // byte at m, and the translation of a read.
 val cache_line_access : MemRef -> unit
 function cache_line_access(m) = {
-  let _ = translate_addr(seg_linear(m, 1), PT_Read);
+  let _ = translate_addr(seg_linear_at(m, 0, 1, Seg_Address), PT_Read);
   ()
 }
 
@@ -1340,7 +1340,7 @@ function dispatch_2byte_gpr(op, pfx) = {
               match dest {
                 RM_mem(m) => {
                   if cur_cpl != 0 then raise_GP0();
-                  vmx_exit_if_invlpg(seg_linear(m, 1));
+                  vmx_exit_if_invlpg(seg_linear_at(m, 0, 1, Seg_Address));
                   __tlb_flush()
                 },
                 RM_reg(_) => raise_UD(),
@@ -1838,7 +1838,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         0 => match dest {
           RM_mem(m) => {
             check_alignment(m, 16);
-            exec_fxsave(seg_linear(m, 512), pfx.rex_w)
+            exec_fxsave(seg_linear_write(m, 512), pfx.rex_w)
           },
           _ => raise_UD(),
         },
@@ -1866,7 +1866,7 @@ function dispatch_2byte_gpr(op, pfx) = {
             check_xsave_enabled(true);
             check_cr0_ts();
             let mask : qword = v(32, RDX) @ v(32, RAX);
-            exec_xsave(xsave_area_base(m), mask, pfx.rex_w)
+            exec_xsave(xsave_area_base(m, Seg_Write), mask, pfx.rex_w)
           },
           RM_reg(_) => raise_UD(),
         },
@@ -1877,7 +1877,7 @@ function dispatch_2byte_gpr(op, pfx) = {
             check_xsave_enabled(true);
             check_cr0_ts();
             let mask : qword = v(32, RDX) @ v(32, RAX);
-            exec_xrstor(xsave_area_base(m), mask, pfx.rex_w)
+            exec_xrstor(xsave_area_base(m, Seg_Read), mask, pfx.rex_w)
           },
           RM_reg(_) => {
             // /5 mod=11: LFENCE
@@ -1897,7 +1897,7 @@ function dispatch_2byte_gpr(op, pfx) = {
               check_xsave_enabled(has_xsaveopt);
               check_cr0_ts();
               let mask : qword = v(32, RDX) @ v(32, RAX);
-              exec_xsaveopt(xsave_area_base(m), mask, pfx.rex_w)
+              exec_xsaveopt(xsave_area_base(m, Seg_Write), mask, pfx.rex_w)
             }
           },
           RM_reg(r) => match get_mandatory_prefix(pfx) {
@@ -2432,7 +2432,7 @@ function dispatch_2byte_gpr(op, pfx) = {
             check_cr0_ts();
             if cur_cpl != 0 then raise_GP0();
             let mask : qword = v(32, RDX) @ v(32, RAX);
-            exec_xrstors(xsave_area_base(m), mask, pfx.rex_w)
+            exec_xrstors(xsave_area_base(m, Seg_Read), mask, pfx.rex_w)
           },
           _ => raise_UD(),
         },
@@ -2442,7 +2442,7 @@ function dispatch_2byte_gpr(op, pfx) = {
             check_xsave_enabled(has_xsavec);
             check_cr0_ts();
             let mask : qword = v(32, RDX) @ v(32, RAX);
-            exec_xsavec(xsave_area_base(m), mask, pfx.rex_w)
+            exec_xsavec(xsave_area_base(m, Seg_Write), mask, pfx.rex_w)
           },
           _ => raise_UD(),
         },
@@ -2453,7 +2453,7 @@ function dispatch_2byte_gpr(op, pfx) = {
             check_cr0_ts();
             if cur_cpl != 0 then raise_GP0();
             let mask : qword = v(32, RDX) @ v(32, RAX);
-            exec_xsaves(xsave_area_base(m), mask, pfx.rex_w)
+            exec_xsaves(xsave_area_base(m, Seg_Write), mask, pfx.rex_w)
           },
           _ => raise_UD(),
         },
@@ -2520,7 +2520,7 @@ function dispatch_2byte_gpr(op, pfx) = {
           RM_mem(m) => {
             // /7 mem: VMPTRST — store current VMCS pointer
             vmx_exit_vmx_insn(VMEXIT_VMPTRST);
-            exec_vmptrst(seg_linear(m, 8))
+            exec_vmptrst(seg_linear_write(m, 8))
           },
         },
         _ => raise_UD(),

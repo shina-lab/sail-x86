@@ -1895,7 +1895,7 @@ function decode_execute() = {
         // memory when the check faults; in the model they do.
         let final_sp : bits('sas) = v(sas, RSP) - zero_extend(size);
         let m : MemRef = struct { seg = SS, addr = zero_extend(final_sp) };
-        check_crossing_pages(seg_linear(m, os / 8), os / 8, PT_Write);
+        check_crossing_pages(seg_linear_write(m, os / 8), os / 8, PT_Write);
         v(RBP) = frame_temp;
         v(RSP) = final_sp
       },
