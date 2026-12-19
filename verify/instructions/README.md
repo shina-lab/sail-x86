@@ -58,7 +58,7 @@ claiming coverage of the documented F3 encoding.
 ## KVM snapshot
 
 The inputs come from the same `kvm_harness` binary on a Ryzen Threadripper
-7980X and a Xeon Platinum 8562Y+ at `dd82f278`.
+7980X and a Xeon Platinum 8562Y+ at `039cbaf7`.
 The listings contain the template cases that passed host filtering
 under both register fills, followed by the generated variants. They
 exclude the separate VM86 runner. The final listings matched the
@@ -66,11 +66,19 @@ exclude the separate VM86 runner. The final listings matched the
 
 | Listing | Inputs | Forms mentioned | Normal single-instruction forms | Undecoded fault or variant inputs |
 | --- | ---: | ---: | ---: | ---: |
-| AMD | 945,987 | 4,440 | 3,391 | 228,121 |
-| Intel | 1,044,584 | 4,665 | 3,645 | 265,585 |
+| AMD | 946,778 | 4,446 | 3,391 | 228,486 |
+| Intel | 1,045,355 | 4,671 | 3,645 | 265,934 |
 
 The third numeric column counts keys with an R, M, B or P marker.
-Across both hosts 4,670 keys occur and 3,663 have such a marker.
+Across both hosts 4,676 keys occur and 3,663 have such a marker.
+Six SDM keys that iced-x86 cannot decode have a separate
+[length and field check](cases.py). These cover the four immediate
+[map 7 forms](../../docs/intel-sdm-issues.md#sdm-832) and the
+register forms of [URDMSR and UWRMSR](../../docs/review-wait.md#urdmsr-and-uwrmsr).
+All six have 64F markers on both hosts. The two register forms
+also occur in 64? variants. These inputs supply no evidence for
+execution with the feature enabled.
+
 The 399 raw keys include 397 AMD encodings and two IRET sequences that
 switch bitness. The 360 AMD register forms with EVEX.b set are listed
 separately for [comparisons](../../docs/review-pcmp.md),
