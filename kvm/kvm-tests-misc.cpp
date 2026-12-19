@@ -101,8 +101,39 @@ static void add_compare_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2A Table 2-31. Without CMPCCXADD, #UD must precede a
+// memory fault. The instruction is also invalid in compatibility mode.
+// A host that implements the extension must expose the gap in Sail.
+static void add_cmpccxadd_tests(std::vector<TestCase> &tests) {
+  bool supported = host_has(7, 1, CPUID_EAX, 7);
+  for (bool compat : {false, true}) {
+    for (unsigned cc = 0; cc < 16; cc++) {
+      for (bool wide : {false, true}) {
+        // VEX.128.66.0F38.W0/W1 E0+cc [rdi], (e/r)ax, (e/r)cx
+        TestCase tc;
+        tc.name = std::format("cmpccxadd cc={:x} m{} mode{}", cc, wide ? 64 : 32,
+                              compat ? 32 : 64);
+        tc.category = "CMPccXADD";
+        tc.code = {0xC4, 0xE2, u8(wide ? 0xF1 : 0x71), u8(0xE0 + cc), 0x07};
+        tc.compat_mode = compat;
+        tc.enable_paging = true;
+        if (compat || !supported) {
+          tc.initial.rdi = GUEST_MEM_SIZE;
+          tc.expect_fault = true;
+          tc.expected_vector = 6;
+        } else {
+          tc.initial = {.rax = 2, .rcx = 7, .rdi = DATA_ADDR};
+          tc.init_data = {1, 0, 0, 0, 0, 0, 0, 0};
+        }
+        tests.push_back(std::move(tc));
+      }
+    }
+  }
+}
+
 void add_misc_instruction_tests(std::vector<TestCase> &tests) {
   add_compare_tests(tests);
+  add_cmpccxadd_tests(tests);
   std::string cat;
 
   auto add = [&](const std::string &name, std::vector<u8> code, ArchState init,
