@@ -48,6 +48,18 @@ class IndexTests(unittest.TestCase):
             self.assertEqual(form, 'R')
             self.assertEqual(row['Instruction'].split()[0], key.split('_')[1])
 
+    def test_count_only_f2_forms(self):
+        indexed = check.read_index()[0]
+        repeated = [code for code, row in indexed.items()
+                    if row['Review'] == '4-563' and code.startswith('REP_')]
+        self.assertEqual(len(repeated), 18)
+        for code in repeated:
+            f3 = indexed[code]
+            f2 = indexed[code.replace('REP_', 'REPNE_')]
+            self.assertEqual(f2['Opcode'], f3['Opcode'].replace('F3 ', 'F2 '))
+            self.assertEqual(f2['Modes'], f3['Modes'])
+            self.assertEqual(f2['Rows'], '-')
+
     def test_clac_aliases(self):
         indexed = check.read_index()[0]
         for prefix, opcode in [('F2', 'ERETS'), ('F3', 'ERETU')]:

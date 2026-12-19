@@ -1,6 +1,6 @@
 # Repetition, scans and stores
 
-The [index](instruction-forms.tsv) assigns 47 forms to five headings
+The [index](instruction-forms.tsv) assigns 60 forms to five headings
 in Intel SDM 093 Vol. 2B. AMD APM 4.11 Vol. 3 §1.2.6, Tables 1-6
 through 1-8 (pp. 12–14, PDF 1341–1343), covers the prefixes even
 where the APM column in the index is blank.
@@ -12,7 +12,7 @@ where the APM column in the index is blank.
 | 4-563 | 8–11 | F3 A4/A5 [MOVS](review-extend.md#movs) | 1, 2, 4, 8 | 4 |
 | 4-563 | 12–14 | F3 6E/6F [OUTS](review-out.md#outs) | 1, 2, 4 | 3 |
 | 4-563 | 15–18 | F3 AA/AB STOS | 1, 2, 4, 8 | 4 |
-| 4-563 | no rows | F2 6C/AC/A4/6E/AA | 1 | 5 |
+| 4-563 | no rows | F2 on the same five operations | as above | 18 |
 | 4-565 | 1–4, 5–8 | F3 A6/A7 [CMPS](review-cmpx.md#cmps), AE/AF SCAS | 1, 2, 4, 8 each | 8 |
 | 4-567 | 1–4, 5–8 | F2 A6/A7 CMPS, AE/AF SCAS | 1, 2, 4, 8 each | 8 |
 | 4-616 | 1–4, 5–8 | AE/AF SCAS | 1, 2, 4, 8 | 4 |
@@ -24,8 +24,8 @@ where the APM column in the index is blank.
 F3. [String dispatch](../model/insn_dispatch.sail) selects repetition
 by count alone for INS, LODS, MOVS, OUTS and STOS. The manuals list
 F3 for these. On both KVM hosts F2 also repeats them, even with ZF
-initially set. This covers the five additional indexed bytes and the
-wider counterparts as an observed extension. See
+initially set. The index records all 18 widths as observed
+extensions under 4-563. See
 [SDM-275](intel-sdm-issues.md#sdm-275).
 
 Address size selects CX, ECX or RCX and the same width of the source

@@ -37,7 +37,7 @@ updating a review.
   [iced-x86 1.21.0](https://pypi.org/project/iced-x86/1.21.0/)
   ([license](iced-LICENSE.txt)). It also records separate prefixes,
   REP strings, GETSEC leaves, additional SDM and APM entries, and raw
-  inputs that require vendor or mode context. The 5,066 keys include
+  inputs that require vendor or mode context. The 5,079 keys include
   historical encodings and features outside the model. Use the stable
   **Code** key when citing results. The row position can change.
 
