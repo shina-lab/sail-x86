@@ -79,9 +79,9 @@ have no matching entry. Even a zero mask cannot make them execute.
   cover the reserved index 1 and indices above the last leaf.
 * **TDX** (4 forms). [SDM Vol. 2D Table A-6](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=176)
   assigns 66 0F 01 CC–CF to TDCALL, SEAMRET, SEAMOPS and SEAMCALL.
-  Group 7 rejects all four register encodings. The model has no
-  trust domain or SEAM state. Intel KVM did not deliver a guest
-  result for two of these opcodes, as detailed below.
+  [The direct model checks](#tdx-without-seam) cover all four
+  encodings without SEAM. The earlier Intel KVM runs left seven
+  outcomes unresolved, as detailed below.
 * **RAO-INT** (8 forms). The index assigns 0F 38 FC with NP, 66,
   F3 or F2 to AADD, AAND, AXOR or AOR, with a dword or REX.W qword
   memory destination. [SDM revision 093 Table A-4](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=172)
@@ -89,6 +89,46 @@ have no matching entry. Even a zero mask cannot make them execute.
   [0F 38 dispatcher](../model/insn_dispatch.sail) rejects these
   bytes for both memory and register ModR/M, including an unmapped
   destination. No remote atomic operation was exercised.
+
+### TDX without SEAM
+
+[SDM Vol. 3C §35.5, p. 35-6](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=250)
+requires #UD for all four instructions on processors without SEAM.
+Section 35.4.1 on the [preceding page](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=249)
+requires IA32_MTRRCAP[15] on processors supporting SEAM. The
+[system](../system-emu/x86-externals.cpp) and
+[user-mode](../usermode-emu/x86-externals.cpp) models both return
+508h at MSR FEh, leaving this bit clear.
+
+* TDCALL (CC) is listed for 16-, 32- and 64-bit code. SEAMCALL (CF)
+  requires 64-bit mode. On a processor with SEAM these can cause
+  VM exits 77 and 76 respectively in VMX non-root operation at
+  CPL 0 ([pp. 35-7–9](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=251)).
+  The absence of SEAM takes precedence over those exits and over
+  the CPL check. SEAMRET (CD) and SEAMOPS (CE) require SEAM root
+  operation, which the model cannot enter.
+* All four bytes select mod=11 and /1 in [Group 7](../model/insn_baseline.sail).
+  The SIDT fallback requires memory and rejects these register forms
+  before touching the IDT limit or base. No new opcode dispatch was
+  needed.
+
+The [SEAM test](../system-emu/tests/test-vmx.cpp) checks the capability
+bit and steps all four encodings at CPL 0 and 3 in both VMX root and
+non-root state. It checks #UD, the original RIP and RAX, saved flags
+with RF set and unchanged VMX state. All 16 cases passed on both hosts.
+
+A separate [one-step probe](../system-emu/tests/test-basic.cpp) ran
+outside VMX with both vendor settings. It covered real mode, virtual
+8086 mode, 16- and 32-bit protected and compatibility code and
+64-bit code. The probe selected CPL 0 and 3 where applicable, both
+values of RAX[63], and zero, one, eleven or twelve extra address-size
+prefixes. The 16-byte cases gave #GP(0) and the shorter cases gave
+#UD. Checks of the fault vector, RIP, all GPRs, flags and CPL passed
+768/768 times on each host.
+
+Both runs used only the Sail model at `0db7b6e6`. The earlier Intel
+KVM exits remain unresolved. Enabled SEAM transitions and module
+operations are outside the profile.
 
 ## Historical and vendor encodings
 
@@ -130,9 +170,10 @@ collisions with modern decoding only.
 
 ## Evidence and limits
 
-Focused probes used the generated model at `921ed118`. Counts refer
-to temporary inputs. The main CTest suite and its filtering are
-unchanged by this review.
+The first pass used the generated model at `921ed118`. The counts
+below refer to its temporary inputs. The later TDX check above adds
+a direct model regression to the existing VMX test. Neither pass
+changes KVM filtering.
 
 * The [system fixture](../system-emu/tests/test-basic.cpp) passed
   1,384 one-step cases and 42 CPUID checks. Both vendor settings ran

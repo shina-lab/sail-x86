@@ -1836,6 +1836,35 @@ TEST(invept_operands) {
   m.model_fini();
 }
 
+// SDM Vol. 3C §§35.4.1 and 35.5. With no SEAM support, even
+// TDCALL and SEAMCALL in VMX non-root operation give #UD.
+TEST(seam_unavailable) {
+  x86::Model m;
+  init_vmx_model(m);
+  m.zGPR.data[1] = 0xfe;  // IA32_MTRRCAP.SEAMRR
+  ASSERT_EQ(run_one(m, {0x0f,0x32}), RUN_OK);
+  ASSERT_EQ(m.zGPR.data[0] & (1UL << 15), 0UL);
+  for (int p : {0x1000,0x2000,0x3000})
+    m.phys_mem.write64(p, m.phys_mem.read64(p) | 4);  // allow CPL 3 fetches
+  for (bool guest : {false, true}) for (int cpl : {0, 3}) {
+    m.zin_vmx_root = !guest;
+    m.zin_vmx_non_root = guest;
+    m.zcur_cpl = cpl;
+    for (u8 op : {0xcc,0xcd,0xce,0xcf}) {  // TDCALL, SEAMRET, SEAMOPS, SEAMCALL
+      m.zGPR.data[0] = 0x80000000000000abUL;
+      m.zwrite_rflags(0xcd7);
+      ASSERT_EQ(run_one(m, {0x66,0x0f,0x01,op}), RUN_FAULTED);
+      ASSERT_EQ(m.zfault_vector, 6);
+      ASSERT_EQ(m.zRIP, CODE_ADDR);
+      ASSERT_EQ(m.zread_rflags(UNIT), 0x10cd7UL);  // RF set on fault
+      ASSERT_EQ(m.zGPR.data[0], 0x80000000000000abUL);
+      ASSERT_EQ(m.zin_vmx_root, !guest);
+      ASSERT_EQ(m.zin_vmx_non_root, guest);
+    }
+  }
+  m.model_fini();
+}
+
 TEST(vmx_unsupported_forms) {
   for (int i = 0; i < 4; i++) {
     x86::Model m;
@@ -1943,6 +1972,7 @@ int main() {
   run_test_vmcs_np_prefix();
   run_test_vmx_guest_intercepts();
   run_test_invept_operands();
+  run_test_seam_unavailable();
   run_test_vmx_unsupported_forms();
   run_test_vmcs_profile_fields();
   run_test_vmcs_unsupported_fields();
