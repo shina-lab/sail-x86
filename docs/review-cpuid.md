@@ -60,7 +60,8 @@ the checks below are source comparisons unless a test is named.
   describe palette 1, eight 1024-byte tiles with 16 rows of 64 bytes.
   1E.0 reports TMUL limits of 16 and 64 (Tables 21-67–69).
 * 80000000 reports 80000008 as maximum. 80000001 covers LAHF, LZCNT,
-  optional AMD SSE extensions, PREFETCHW, SYSCALL, NX and long mode.
+  optional AMD SSE extensions, PREFETCHW, SYSCALL, NX, RDTSCP and
+  long mode.
   On the Xeon, native 32-bit and 64-bit probes differ only in EDX[11].
   The Threadripper keeps that bit set in both modes. Sail always set
   the bit before this review. It now follows the vendor and execution
@@ -71,10 +72,62 @@ the checks below are source comparisons unless a test is named.
   advertises invariant TSC and 80000008 reports 39 physical and
   48 or 57 linear address bits, plus AMD's optional RstrFpErrPtrs bit.
 
-**Remaining work.** The feature audit is partial. FSGSBASE, INVPCID
-and RDTSCP have execution paths despite clear 7.0.EBX[0,10] and
-80000001.EDX[27]. Check them with their instruction reviews. APIC
-and maximum-leaf values do not track the control MSRs in Table 21-2.
+### Feature checks and execution
+
+Both hosts reported CPUID.7.0.EBX[0] and 80000001.EDX[27]. Native
+Linux probes read FS and GS, wrote their original values back and
+read two increasing timestamps. The virtual CPU had both instructions
+at every feature level but omitted both bits. The [user-mode tests](../test/cpuid-test.c)
+now check the bits, write and restore GS and run RDTSCP at CPL 3 on
+v1 through v4. This preserves the previous availability of the
+instructions. The [KVM harness](../kvm/kvm-harness.cpp) sets each
+feature according to the host and guest. INVPCID separately follows
+7.0.EBX[10] and is enabled in the full profile.
+
+* **RDFSBASE, RDGSBASE, WRFSBASE and WRGSBASE.** F3 0F AE /0–3
+  require a register, 64-bit code, hardware support and CR4.FSGSBASE.
+  REX.W transfers 64 bits. The default transfers 32 and clears the
+  upper half of the destination in either direction. No flags change.
+  See SDM Vol. 2B pp. 4-542–543, Vol. 2D pp. 6-6–7, APM Vol. 3
+  pp. 306 and 367 and [SDM-147](intel-sdm-issues.md#sdm-147).
+  The old code allowed all four operations in compatibility mode.
+  It also accepted noncanonical writes. In [FSGSBASE](../kvm/kvm-tests-misc.cpp)
+  both hosts raised #UD for those compatibility cases and #GP for
+  writes of 1 shifted left by 47 or 56. The check uses the active
+  paging width even on the Xeon with LA57 support (SDM Vol. 3A
+  §4.5.3). The tests include mixed-width transfers, memory encodings,
+  LOCK and CR4.FSGSBASE clear. A system test also checks the segment
+  base after faults. The [Linux ELF loader](../usermode-emu/x86-elf.cpp)
+  now reports user access in AT_HWCAP2 bit 1. It previously copied
+  a fixed CPUID.1.ECX value, advertising unrelated capabilities.
+* **RDTSCP.** 0F 01 F9 reads TSC into EDX:EAX and TSC_AUX into ECX
+  regardless of operand size, clears the upper halves and preserves
+  flags (SDM Vol. 2B pp. 4-561–562 and APM Vol. 3 pp. 445–446).
+  Missing support or LOCK gives #UD. CR4.TSD gives #GP above CPL 0.
+  [System TSC](../kvm/kvm-tests-system.cpp) compares TSC_AUX, all
+  three upper halves and flags with and without 66 and TSD. The
+  clocks differ, so the [system test](../system-emu/tests/test-basic.cpp)
+  separately checks all 64 timestamp bits against the simulated clock.
+  It also checks #UD before #GP. In VMX non-root mode, disabling the
+  secondary RDTSCP control causes #UD on both RDTSCP and RDPID.
+  Only RDTSCP exits on the primary RDTSC-exiting control. The old
+  code treated the secondary enable itself as an exit request.
+  The [VMX tests](../system-emu/tests/test-vmx.cpp) cover both
+  instructions across the eight combinations of the activate,
+  enable and exit bits (SDM Vol. 3C §§28.1 and 28.3). They do not
+  cover TSC offsetting or scaling.
+
+The [16-bit tests](../kvm/test-vm86.cpp) run at CPL 3 in protected mode
+and VM86. With CR4.FSGSBASE set both CPUs still reported #UD for all
+four register forms. With CR4.TSD set, RDTSCP raised #GP and LOCK RDTSCP
+raised #UD. All 24 cases matched on both hosts after the mode fix.
+The [64-bit and compatibility tests](../kvm/kvm-tests-misc.cpp) for
+FSGSBASE passed all 56 cases on both hosts, including 16 mismatches
+reproduced with the old model.
+
+**Remaining work.** The feature audit is partial. APIC and maximum-leaf
+values do not track the control MSRs in Table 21-2. Direct MSR writes
+to FS.base and GS.base need a separate CPU canonicality check in WRMSR.
 Unimplemented leaves return zero, including out-of-range inputs for
 which §21.1.3 describes the highest basic leaf. Cache and topology
 data are synthetic. The tests make no claim of exact CPU identity or
