@@ -274,6 +274,15 @@ function exec_rep(prefix, op, os, asz, pfx) = {
   // pp. 4-566, 4-568). Zen 4 saves the flags of the last completed
   // comparison. A fault in the first iteration leaves them untouched.
   rep_keep_flags = vendor == Vendor_AMD & (op == STR_cmps | op == STR_scas);
+  // Emerald Rapids zero-extends these registers even on a zero
+  // count or a fault on the first access. Zen 4 leaves them alone.
+  let clear_high = vendor == Vendor_Intel & cur_mode == LongMode & asz == 32;
+  let port_io = op == STR_ins | op == STR_outs;
+  if clear_high & ~(port_io) then {
+    v(RCX) = v(32, RCX);
+    if op == STR_movs then v(RSI) = v(32, RSI);
+    if op == STR_movs | op == STR_stos then v(RDI) = v(32, RDI)
+  };
   while v(asz, RCX) != zeros() do {
     match op {
       STR_movs => exec_movs(os, asz, pfx),
@@ -304,16 +313,8 @@ function exec_rep(prefix, op, os, asz, pfx) = {
       return ()
     }
   };
-  // With addr32 and an initial ECX of zero, Emerald Rapids clears
-  // the high half of RCX, also RDI for STOS and both indices for MOVS.
-  // Zen 4 leaves all three alone. Do this on count exhaustion so a
-  // faulting first iteration cannot change the registers. After any
-  // successful iteration the 32-bit writes have already done this.
-  if vendor == Vendor_Intel & cur_mode == LongMode & asz == 32 then {
-    v(RCX) = v(32, RCX);
-    if op == STR_movs then v(RSI) = v(32, RSI);
-    if op == STR_movs | op == STR_stos then v(RDI) = v(32, RDI)
-  }
+  // INS and OUTS also zero-extend ECX on zero-count completion.
+  if clear_high & port_io then v(RCX) = v(32, RCX)
 }
 
 // =========================================================================

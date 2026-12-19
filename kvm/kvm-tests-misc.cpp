@@ -318,11 +318,54 @@ static void add_string_fault_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// A first-iteration fault distinguishes clearing the upper halves
+// before the loop from clearing them on a successful iteration.
+static void add_rep_addr32_fault_tests(std::vector<TestCase> &tests) {
+  constexpr u64 src = 0x2345678900000000, dst = 0x3456789A00000000;
+  for (u8 prefix : {0xF2, 0xF3}) {
+    for (u8 op : {0xA4, 0xA6, 0xAA, 0xAC, 0xAE, 0x6C, 0x6E}) {
+      TestCase t;
+      t.category = "REP addr32 first fault";
+      t.name = std::format("67 {:02x} {:02x} #PF", prefix, op);
+      t.code = {0x67, prefix, op};
+      t.initial.rcx = 0x1234567800000001;
+      switch (op) {
+      case 0xA4: // MOVSB
+      case 0xA6: // CMPSB
+        t.initial.rsi = src | DATA_ADDR;
+        t.initial.rdi = dst | GUEST_MEM_SIZE;
+        break;
+      case 0xAA: // STOSB
+      case 0xAE: // SCASB
+        t.initial.rax = 1;
+        t.initial.rdi = dst | GUEST_MEM_SIZE;
+        break;
+      case 0xAC: // LODSB
+        t.initial.rsi = src | GUEST_MEM_SIZE;
+        break;
+      case 0x6C: // INSB
+        t.initial.rdx = 0x80;
+        t.initial.rdi = dst | GUEST_MEM_SIZE;
+        break;
+      case 0x6E: // OUTSB
+        t.initial.rdx = 0x80;
+        t.initial.rsi = src | GUEST_MEM_SIZE;
+        break;
+      }
+      t.enable_paging = true;
+      t.expect_fault = true;
+      t.expected_vector = 14;
+      tests.push_back(std::move(t));
+    }
+  }
+}
+
 void add_misc_instruction_tests(std::vector<TestCase> &tests) {
   add_compare_tests(tests);
   add_cmpccxadd_tests(tests);
   add_cmpxchg_tests(tests);
   add_string_fault_tests(tests);
+  add_rep_addr32_fault_tests(tests);
   std::string cat;
 
   auto add = [&](const std::string &name, std::vector<u8> code, ArchState init,
