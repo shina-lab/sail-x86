@@ -616,6 +616,36 @@ static void add_legacy_size_tests(std::vector<Test> &ts, bool model_only) {
       }
     }
 
+    for (int n : {2, 4}) {
+      // The stack wraps between POPA reads. A read straddling
+      // FFFFh faults, even for the discarded SP image.
+      Bytes all = n == 2 ? Bytes{0x61} : Bytes{0x66,0x61};
+      for (int left : {3 * n, 4 * n - 1}) {
+        auto &t = add(std::format("popa{} left {}", 8 * n, left), all, left % n ? 12 : 3);
+        t.sp = 0x12350000 - left;
+        t.patches.push_back({VM_STACK + 0xffc0, Bytes(64, 0x23)});
+        t.patches.push_back({VM_STACK, Bytes(64, 0x45)});
+      }
+      // Table 4-20 permits IF changes at CPL = IOPL. With CPL 3
+      // and IOPL 0 the protected-mode form preserves IF.
+      for (unsigned iopl : {0u, 3u}) {
+        Bytes flags = n == 2 ? Bytes{0x68,2,2,0x9d}
+                             : Bytes{0x66,0x68,2,2,0x24,0,0x66,0x9d};
+        auto &t = add(std::format("popf{} set IF iopl {}", 8 * n, iopl), flags,
+                      vm86 && iopl < 3 ? 13 : 3);
+        t.flags = (vm86 ? VM_FLAG : 0) | (iopl << 12) | 2;
+      }
+      if (model_only || (leaf(1).ecx & bit_POPCNT)) {
+        for (int left : {n, n - 1}) {
+          Bytes count{0x36,0xf3};
+          if (n == 4) count.push_back(0x66);
+          count.insert(count.end(), {0x0f,0xb8,6,u8(-left),0xff});
+          auto &t = add(std::format("popcnt{} left {}", 8 * n, left), count, left < n ? 12 : 3);
+          t.patches.push_back({VM_STACK + 0xfffc, {0x81,0x40,0xff,0x04}});
+        }
+      }
+    }
+
     for (bool addr : {false, true}) {
       for (int size : {1, 2, 4}) for (bool df : {false, true}) {
         Bytes code = {0x66,0xbe,0,4,0,0, 0x66,0xb9,2,0,0,0};

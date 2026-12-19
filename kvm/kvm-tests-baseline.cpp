@@ -332,14 +332,22 @@ static void add_pop_tests(std::vector<TestCase> &tests) {
           add(label + std::format("rex {:02x} modrm", rex), encode({rex, 0x8F, 0xC0}), s);
         }
         add(label + "67h esp", encode({0x67, 0x8F, 4, 0x24}), s);
+        add(label + "r12 base", encode({0x41, 0x8F, 4, 0x24}),
+            {.rsp = DATA_ADDR, .r12 = DATA_ADDR + 32});
         add(label + "noncanonical stack", encode({0x58}), {.rsp = 1ULL << 60}, 12);
         add(label + "noncanonical dest", encode({0x8F, 7}), {.rdi = 1ULL << 60, .rsp = DATA_ADDR}, 13);
       }
       add(label + "popa", encode({0x61}), s, compat ? -1 : 6);
       if (compat) {
         // Move the page boundary across each slot, including the SP image.
-        for (unsigned i = 0; i < 8; i++)
+        for (unsigned i = 0; i < 8; i++) {
           add(label + std::format("popa slot {}", i), encode({0x61}), {.rsp = GUEST_MEM_SIZE - n * i}, 14);
+          // A read breakpoint observes the discarded SP slot too.
+          ArchState trap = {.rsp = DATA_ADDR};
+          trap.dr[0] = DATA_ADDR + n * i;
+          trap.dr7 = 0x30401;
+          add(label + std::format("popa breakpoint {}", i), encode({0x61, 0x90}), trap, 1);
+        }
       }
       add(label + "lock popa", encode({0xF0, 0x61}), bad, 6);
       for (u64 value : {0ULL, 0xFFFFFFFFFFFFFEFFULL, 0x240200ULL}) {
@@ -348,6 +356,7 @@ static void add_pop_tests(std::vector<TestCase> &tests) {
         add(label + std::format("popf {:#x}", value), encode({0x9D}),
             {.rsp = DATA_ADDR, .rflags = initial_flags() | 0x240000}, -1, flags);
       }
+      add(label + "fs RPL exceeds DPL", encode({0x0F, 0xA1}), s, 13, {0x13, 0});
       add(label + "popf source fault", encode({0x9D}), bad, 14);
       add(label + "lock popf", encode({0xF0, 0x9D}), bad, 6);
     }
