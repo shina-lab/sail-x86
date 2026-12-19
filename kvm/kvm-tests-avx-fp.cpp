@@ -1,5 +1,45 @@
 #include "kvm-avx-encoder.h"
 
+// MIN and MAX select the second source for equal zeros or a NaN.
+// Even a QNaN signals invalid. A selected SNaN keeps its bit pattern.
+static void add_minmax_edges(std::vector<TestCase> &tests, const TestCase &reg,
+                             int elem, int width, bool legacy, bool scalar) {
+  const u64 sign = 1ULL << (8 * elem - 1);
+  const u64 one = elem == 8 ? 0x3FF0000000000000ULL : 0x3F800000;
+  const u64 snan = elem == 8 ? 0x7FF0000000000123ULL : 0x7F800123;
+  const u64 qnan = elem == 8 ? 0xFFF8000000000456ULL : 0xFFC00456;
+  auto edge = [&](const char *name, u64 a, u64 b, u32 mxcsr = 0x1F84, bool xm = false) {
+    TestCase tc = reg;
+    tc.name += std::format(" {}", name);
+    memcpy(tc.initial.xmm[legacy ? 0 : 1].q, &a, elem);
+    memcpy(tc.initial.xmm[2].q, &b, elem);
+    tc.initial.mxcsr = mxcsr;
+    tc.expect_fault = xm;
+    tc.expected_vector = xm ? 19 : -1;
+    tests.push_back(std::move(tc));
+  };
+  edge("+0,-0", 0, sign);
+  edge("-0,+0", sign, 0);
+  edge("QNaN,1", qnan, one);
+  edge("QNaN,SNaN", qnan, snan);
+  edge("1,QNaN #XM", one, qnan, 0x1F04, true);
+  edge("subnormal,0 #XM", 1, 0, 0x1E84, true);
+  edge("subnormal,0 DAZ", 1, 0, 0x1EC4);
+
+  if (reg.code.front() == 0x62) {
+    for (bool zero : {false, true}) {
+      edge(zero ? "inactive SNaN zero" : "inactive SNaN merge", one, snan, 0x1F04);
+      TestCase &tc = tests.back();
+      tc.code[3] |= zero ? 0x81 : 1; // k1
+      tc.initial.kregs[1] = 2;
+    }
+    if (scalar || width == 64) {
+      edge("SNaN SAE", one, snan, 0x1F04);
+      tests.back().code[3] |= 0x10; // EVEX.b
+    }
+  }
+}
+
 void add_avx_fp_tests(std::vector<TestCase> &tests) {
   // =====================================================================
   // Packed FP arithmetic — EVEX.0F map
@@ -294,9 +334,14 @@ void add_avx_fp_tests(std::vector<TestCase> &tests) {
     {"addsubpd", 1, 0xD0, 8, false}, {"addsubps", 3, 0xD0, 4, false},
     {"divpd", 1, 0x5E, 8, false}, {"divps", 0, 0x5E, 4, false},
     {"divsd", 3, 0x5E, 8, true},  {"divss", 2, 0x5E, 4, true},
+    {"maxpd", 1, 0x5F, 8, false}, {"maxps", 0, 0x5F, 4, false},
+    {"maxsd", 3, 0x5F, 8, true},  {"maxss", 2, 0x5F, 4, true},
+    {"minpd", 1, 0x5D, 8, false}, {"minps", 0, 0x5D, 4, false},
+    {"minsd", 3, 0x5D, 8, true},  {"minss", 2, 0x5D, 4, true},
   };
   for (const Binary &op : ops) {
-    cat = op.opcode == 0x5E ? "SIMD div forms" : "SIMD add forms";
+    bool minmax = op.opcode == 0x5D || op.opcode == 0x5F;
+    cat = minmax ? "SIMD minmax forms" : op.opcode == 0x5E ? "SIMD div forms" : "SIMD add forms";
     ArchState pool = op.element_bytes == 8 ? make_pd_state() : make_ps_state();
     for (bool compat : {false, true}) {
       auto form = [&](std::string encoding, std::vector<u8> code, int width,
@@ -315,6 +360,8 @@ void add_avx_fp_tests(std::vector<TestCase> &tests) {
         } else {
           TestCase reg = tc;
           memcpy(reg.initial.xmm[2].q, pool.xmm[2].q, bytes);
+          if (minmax)
+            add_minmax_edges(tests, reg, op.element_bytes, width, legacy, op.scalar);
           tests.push_back(std::move(reg));
         }
 
