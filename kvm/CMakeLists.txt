@@ -41,6 +41,15 @@ target_link_libraries(kvm_harness PRIVATE x86_model)
 target_compile_options(kvm_harness PRIVATE -Wno-missing-field-initializers -Wno-unused-parameter)
 add_dependencies(kvm_harness generated_sail_x86_model)
 
+# The independent REP INS fault experiment fails on both review hosts.
+# Use the same comparisons as kvm_harness. See docs/review-io.md.
+add_executable(kvm_rep_io_probe EXCLUDE_FROM_ALL
+  kvm-harness.cpp kvm-variants.cpp probe-rep-io.cpp)
+target_compile_definitions(kvm_rep_io_probe PRIVATE KVM_REP_IO_PROBE)
+target_link_libraries(kvm_rep_io_probe PRIVATE x86_model)
+target_compile_options(kvm_rep_io_probe PRIVATE -Wno-missing-field-initializers -Wno-unused-parameter)
+add_dependencies(kvm_rep_io_probe generated_sail_x86_model)
+
 # The harness writes its ctest entries after each link (write_ctest_file in
 # kvm-harness.cpp): one per category, in slices short enough for ctest -j.
 # ctest reads them through kvm-tests.cmake.  The cases are those of the

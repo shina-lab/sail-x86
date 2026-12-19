@@ -208,6 +208,13 @@ one slice, use `kvm_harness --category=NAME --slice=K/N`. A repeatable
 `--template=FILE` selects the source files needed by an ordinary category.
 A variant needs the complete set of templates.
 
+The independent [REP I/O fault experiment](../docs/review-io.md#open-kvm-difference)
+uses the same comparison with separate inputs. Build it with
+`cmake --build build --target kvm_rep_io_probe`. Running
+`build/kvm/kvm_rep_io_probe` reports the outstanding KVM differences
+on REP INS and exits with failure on both review hosts. Its counts
+are separate from CTest.
+
 CTest groups slices of a large template or a variant category into one
 entry. The parent builds the shared inputs once. Each child runs one
 slice with its own VM. The `--batch=N` argument limits the number of

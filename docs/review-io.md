@@ -97,21 +97,35 @@ paths fault on a write to 200000h with #PF error code 2.
 | F3 6C | 7 | 200000h | 7 | 1 | both 7, 200000h |
 | F3 66 6D | 3 | 1FFFFEh | 2 | 2 | KVM 3, 1FFFFEh and Sail 2, 200000h |
 
-To rerun these two probes, insert the following cases into
-`add_misc_instruction_tests`, rebuild the KVM harness and run it
-with `KVM_FILTERS='REP INS probe'`. The unmodified comparison
-reports failures.
+The [independent probe](../kvm/probe-rep-io.cpp) uses the normal
+differential harness and returns failure on any difference. The two
+commands after the build select the rows above with both register
+fills. Each gave two failures in two comparisons on each host with
+the model at `a7467429`.
 
-```cpp
-tests.push_back({.name = "first store", .category = "REP INS probe",
-                 .code = {0xF3, 0x6C},
-                 .initial = {.rcx = 7, .rdx = 0x80, .rdi = GUEST_MEM_SIZE},
-                 .expect_fault = true, .expected_vector = 14, .enable_paging = true});
-tests.push_back({.name = "second store", .category = "REP INS probe",
-                 .code = {0xF3, 0x66, 0x6D},
-                 .initial = {.rcx = 3, .rdx = 0x80, .rdi = GUEST_MEM_SIZE - 2},
-                 .expect_fault = true, .expected_vector = 14, .enable_paging = true});
+```sh
+cmake --build build --target kvm_rep_io_probe
+build/kvm/kvm_rep_io_probe --category='REP INS probe' --slice=0/198
+build/kvm/kvm_rep_io_probe --category='REP INS probe' --slice=33/198
 ```
+
+Running `build/kvm/kvm_rep_io_probe` without filters includes the
+[OUTS controls](review-out.md#outs) and automatic encoding variants.
+These are separate from the CTest counts. Results per host were
+identical on the Threadripper and the Xeon.
+
+| Category | Passed | Failed |
+| --- | ---: | ---: |
+| REP INS probe | 36 | 360 |
+| REP OUTS probe | 396 | 0 |
+| SS probe | 64 | 0 |
+| Segment order probe | 256 | 0 |
+| All generated variants | 1,158 | 16 |
+
+The additional 16 failures were all REP INS prefix variants at
+200000h. They differed in the port log. The harness still compares
+the complete log, registers, fault frames and all three memory
+pages. No failed comparison is counted as a pass.
 
 The full probe used both initial fills, all three element sizes,
 both guest modes and both directions. With count 7 it varied RDI
@@ -130,10 +144,45 @@ That last bound is the page offset for DF = 1 and 4096 minus the
 offset for DF = 0. A zero bound becomes one. The large-count probe
 observed exactly 1024, 512 and 256 reads at the three widths.
 
-For forward REP INS, KVM groups the destination write and advances
-the index and count after that write. A group spanning 200000h can
-therefore leave the registers at the start of the group. Sail
-performs one port read and one store per iteration. The harness
-retains the complete log and register comparison. The model keeps
-the per-element semantics while the guest-specific restart behavior
-remains unresolved.
+An instrumented run recorded `run->io.count` once per input exit.
+The batch formula predicted all 412 exits for the 396 REP INS
+cases on each host. For byte transfers starting in the mapped
+page, the first batch fits exactly and another input exit precedes
+the fault. For wider elements the offset bound can authorize more
+bytes than fit.
+
+### A stored word with the old count and index
+
+For F3 66 6D at RDI = 1FFFFEh, KVM requests two **words** with
+two **bytes** left in the page. Both KVM and Sail stored 8080h at
+1FFFFEh before the fault. The last four bytes were 00 00 80 80 on
+both sides, starting from a zeroed page. The saved RCX and RDI
+therefore differ even when memory and both port logs match.
+
+Three steps in Linux `50d05c7c76c9` explain the result.
+
+1. For DF clear, `pio_in_emulated` in `arch/x86/kvm/emulate.c`
+   creates one OP_MEM_STR destination for the whole batch.
+   `writeback` passes its byte length to `segmented_write`.
+2. `emulator_read_write` in `arch/x86/kvm/x86.c` splits the write
+   at the page boundary. It writes the first part before attempting
+   the second, which faults.
+3. The fault exits the writeback path in `emulate.c` before
+   `string_addr_inc` or the RCX decrement. KVM keeps the index and
+   count from the start of the batch.
+
+SDM Vol. 2A p. 3-465 and Vol. 2B p. 4-564 permit a port read
+without a corresponding store on a write fault. The latter page
+also places the index at the next element and the count after the
+last successful iteration. APM Vol. 3 p. 192 describes storing
+one element and then adjusting the index. Neither specifies
+Linux's read-ahead size. The [Sail loop](../model/insn_dispatch.sail)
+keeps per-element progress. The difference with KVM remains open.
+
+The [direct restart test](../system-emu/tests/test-basic.cpp)
+`rep_ins_restart` covers byte, word and dword transfers with a
+fault on the first or second store. It checks #PF(2), CR2, RIP,
+RCX, RDI and memory, maps the page and resumes at the saved RIP.
+A sentinel detects replay of an already completed store. All six
+cases passed on both hosts. This checks Sail against the restart
+rule independently of KVM. It does not measure physical port I/O.

@@ -2591,6 +2591,49 @@ TEST(rep_insb) {
   ASSERT_EQ(model.phys_mem.read32(0x200000), 0xFFFFFFFFUL);
 }
 
+// SDM Vol. 2B p. 4-564. After a fault, RCX and RDI describe only
+// unfinished transfers. KVM can instead restart a whole batch of reads
+// (docs/review-io.md). Check the architectural rule independently.
+TEST(rep_ins_restart) {
+  x86::Model m;
+  init_model(m);
+  constexpr u64 page = 0x200000;
+  for (unsigned bytes : {1, 2, 4}) for (unsigned done : {0, 1}) {
+    const u8 code[] = {0x66, 0xf3, u8(bytes == 1 ? 0x6c : 0x6d)};
+    const unsigned skip = bytes != 2;
+    m.zGPR.data[1] = 3;
+    m.zGPR.data[2] = 0xe000;  // empty bus, each byte reads as FFh
+    m.zGPR.data[7] = page - bytes * done;
+    m.zDF = 0;
+    m.phys_mem.write32(page - 4, 0);
+    m.phys_mem.write64(page, 0);
+    m.phys_mem.write64(0x3008, 0);
+    m.z__tlb_flush(UNIT);
+    ASSERT_EQ(run_code(m, 0x100000, code + skip, sizeof(code) - skip, 1), RUN_FAULTED);
+    ASSERT_EQ(m.zfault_vector, 14);
+    ASSERT_EQ(m.zfault_error_code, 2);
+    ASSERT_EQ(m.zCR2, page);
+    ASSERT_EQ(m.zRIP, 0x100000);
+    ASSERT_EQ(m.zGPR.data[1], 3 - done);
+    ASSERT_EQ(m.zGPR.data[7], page);
+    for (unsigned i = 1; i <= 4; i++)
+      ASSERT_EQ(m.phys_mem.read8(page - i), i <= bytes * done ? 0xff : 0);
+    ASSERT_EQ(m.phys_mem.read64(page), 0);
+
+    // Detect replay of the completed store after mapping the next page.
+    m.phys_mem.write32(page - 4, 0x12345678);
+    m.phys_mem.write64(0x3008, 0x200083);
+    m.z__tlb_flush(UNIT);
+    ASSERT_EQ(run_code(m, m.zRIP, code + skip, sizeof(code) - skip, 1), RUN_OK);
+    ASSERT_EQ(m.zGPR.data[1], 0);
+    ASSERT_EQ(m.zGPR.data[7], page + bytes * (3 - done));
+    ASSERT_EQ(m.phys_mem.read32(page - 4), 0x12345678);
+    for (unsigned i = 0; i < bytes * (3 - done); i++)
+      ASSERT_EQ(m.phys_mem.read8(page + i), 0xff);
+  }
+  m.model_fini();
+}
+
 TEST(rep_outsb) {
   // REP OUTSB: write 4 bytes from [RSI] to port 0x80
   x86::Model model;
@@ -5867,6 +5910,7 @@ int main() {
   run_test_outs_segment_order();
   run_test_outs_reads_only_operand_width();
   run_test_rep_insb();
+  run_test_rep_ins_restart();
   run_test_rep_outsb();
   run_test_rep_insd();
   run_test_insb_df_backward();

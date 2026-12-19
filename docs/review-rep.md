@@ -46,19 +46,21 @@ is true for a first fault on the non-I/O forms. See
 [SDM-04](intel-sdm-issues.md#sdm-04) and
 [SDM-44](intel-sdm-issues.md#sdm-44).
 
-**REP remains partial for two guest I/O differences.** Repeating
-the two [REP INS probes](review-io.md#open-kvm-difference) on each
-host gave four failures in four cases including both fills. Both
-paths took #PF(2) at 200000h. F3 6C logged seven KVM reads versus
-one Sail read. With F3 66 6D starting two bytes before that page,
-KVM saved RCX = 3 and RDI = 1FFFFEh. Sail had completed one store
-and saved RCX = 2 and RDI = 200000h. SDM p. 4-564 allows an input
-before a faulting write. The KVM batching behavior remains distinct
-from the per-element loop. The [SS override probe](review-out.md#ss-override-in-64-bit-mode)
-had eight failures in 64 cases on each CPU, four with REP. For 36h
-and a noncanonical OUTS source KVM took #SS(0) and Sail #GP(0).
-Unprefixed segment controls and ordinary string sources agreed.
-Neither probe establishes native port behavior.
+**REP remains partial for faulting INS.** With the model at
+`a7467429`, both hosts reproduced the same
+[360 differences in 396 REP INS comparisons](review-io.md#open-kvm-difference).
+The first-store byte example showed seven KVM port reads and one
+Sail read. In the second-store word example both sides stored
+8080h at 1FFFFEh and faulted on the write at 200000h. KVM kept
+RCX = 3 and RDI = 1FFFFEh. Sail saved RCX = 2 and RDI = 200000h,
+as required to resume after the completed word. The independent
+Sail restart test passed at all three widths on both hosts.
+
+The earlier [SS override difference](review-out.md#ss-override-in-64-bit-mode)
+for OUTS is resolved in the KVM profile. Both hosts passed all
+64 SS comparisons, 256 segment-order controls and 396 REP OUTS
+fault cases. Native port behavior without interception remains
+untested.
 
 ## REPE and REPNE
 

@@ -191,25 +191,13 @@ SDM Vol. 1 §3.3.7.1 and APM Vol. 3 §1.2.4 say to ignore 36h in
 keeps DS outside the KVM profile and the [system test](../system-emu/tests/test-basic.cpp)
 expects #GP. Native OUTS without interception remains untested.
 
-To reproduce with the A6b model, insert the following in
-`add_misc_instruction_tests`
-in a separate build and run with `KVM_FILTERS='SS probe'`.
-The ordinary comparison reports all eight differences.
-
-```cpp
-for (u8 op : {0x6E, 0x6F, 0xAC, 0xAD, 0xA4, 0xA5, 0xA6, 0xA7})
-  for (bool ss : {false, true}) for (bool rep : {false, true}) {
-    std::vector<u8> code;
-    if (ss) code.push_back(0x36);
-    if (rep) code.push_back(0xF3);
-    code.push_back(op);
-    tests.push_back({.name = std::format("ss={} rep={} op={:x}", ss, rep, op),
-                     .category = "SS probe", .code = code,
-                     .initial = {.rcx = 2, .rdx = 0x80,
-                                 .rsi = 0x0100000000000000, .rdi = DATA_ADDR},
-                     .expect_fault = true, .expected_vector = 13, .enable_paging = true});
-  }
-```
+With the model at `a7467429` both hosts passed all 64 comparisons
+in the [independent probe](../kvm/probe-rep-io.cpp), including
+the eight earlier failures. An intercepted OUTS with SS and a
+noncanonical source requires #SS(0) in the probe. Ordinary memory
+operations still require #GP(0). The direct system-model tests
+`outs_ignored_ss_override`, `outs_segment_order` and
+`outs_reads_only_operand_width` also passed on both hosts.
 
 ### Segment prefix order in 64-bit mode
 
@@ -248,6 +236,18 @@ compare the two orders, SS faults, and LODS controls. The
 [system tests](../system-emu/tests/test-basic.cpp) also exercise
 the normal model with KVM disabled. No comparison mask, fault
 policy or variant generator changed.
+
+The same model passed the 256 segment-order comparisons on each
+host and all 396 REP OUTS fault comparisons. The ordinary Port
+output category passed 130/130 with the regression cases added.
+These commands rerun the three independent groups.
+
+```sh
+cmake --build build --target kvm_rep_io_probe
+build/kvm/kvm_rep_io_probe --category='SS probe'
+build/kvm/kvm_rep_io_probe --category='Segment order probe'
+build/kvm/kvm_rep_io_probe --category='REP OUTS probe'
+```
 
 ## Test runs
 

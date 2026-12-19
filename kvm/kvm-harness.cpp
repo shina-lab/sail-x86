@@ -1660,6 +1660,10 @@ struct Template {
   const char *file;
   void (*add)(std::vector<TestCase> &);
 };
+#ifdef KVM_REP_IO_PROBE
+void add_rep_io_probes(std::vector<TestCase> &tests);
+static const Template TEMPLATES[] = {{"probe-rep-io.cpp", add_rep_io_probes}};
+#else
 static const Template TEMPLATES[] = {
   {"kvm-tests-baseline.cpp", add_baseline_tests},
   {"kvm-tests-sse.cpp", add_sse_tests},
@@ -1701,6 +1705,7 @@ static const Template TEMPLATES[] = {
   {"kvm-tests-avx-fp16.cpp", add_avx_fp16_tests},
   {"kvm-tests-amx.cpp", add_amx_tests},
 };
+#endif
 
 // The cases this run selects.  A prefix argument and KVM_FILTERS=
 // "prefix1;prefix2" (for bisecting interactions between tests) each select
