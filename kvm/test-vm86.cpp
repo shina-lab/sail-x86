@@ -1147,6 +1147,26 @@ static std::vector<Test> tests(bool model_only) {
   add_far_pointer_wrap_tests(ts);
   add_x87_tests(ts);
   ts.push_back({"nop", {0x90}});
+  // MOVNTI does not have a 16-bit data operand. Use four different
+  // bytes to make a partial store visible even without a fault.
+  for (bool vm86 : {false, true}) for (bool p66 : {false, true}) {
+    for (int end : {0x400, 0xfffc, 0xfffd}) {
+      Test t{std::string(vm86 ? "vm86 " : "protected16 ") + (p66 ? "66 " : "") +
+             "movnti [di],eax at " + std::to_string(end), {}};
+      if (!vm86) {
+        t.flags &= ~VM_FLAG;
+        t.vm86_frame = false;
+        t.code = {0x16, 0x1f}; // push ss; pop ds (writable)
+      }
+      t.code.insert(t.code.end(), {0xbf, u8(end), u8(end >> 8),
+                                    0x66, 0xb8, 0x12, 0x34, 0x56, 0x78});
+      if (p66) t.code.push_back(0x66);
+      t.code.insert(t.code.end(), {0x0f, 0xc3, 0x05});
+      if (p66) t.vector = 6;
+      else if (end == 0xfffd) t.vector = 13;
+      ts.push_back(std::move(t));
+    }
+  }
   // With MONITOR disabled, both 16-bit user contexts take #UD.
   // Keep the address valid and clear extensions and hints. For the
   // separate KVM behavior at CPL0 see docs/review-load.md.

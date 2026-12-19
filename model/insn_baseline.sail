@@ -2363,7 +2363,8 @@ function dispatch_2byte_gpr(op, pfx) = {
     // leaves it undefined.
     195 => {
       if get_mandatory_prefix(pfx) != MP_NONE then raise_UD();
-      let os = opsize(pfx);
+      // MOVNTI has no word form, even when CS.D is clear.
+      let os : {32, 64} = if pfx.rex_w then 64 else 32;
       let (reg, dest) = fetch_modrm(pfx);
       rm_mem(dest) = v(os, reg)
     },
