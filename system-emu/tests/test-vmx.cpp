@@ -911,6 +911,33 @@ TEST(mov_cr_shadow) {
   }
 }
 
+// CR3-load and CR3-store exiting are independent. A taken exit
+// identifies the general register and precedes a register write.
+TEST(mov_cr3_exits) {
+  const u8 launch[] = {0x0f,1,0xc2, 0xf4};
+  for (bool read : {true, false}) for (bool exiting : {true, false}) {
+    x86::Model model;
+    init_vmx_model(model);
+    const u8 guest[] = {0x41,0x0f,u8(read ? 0x20 : 0x22),0xda, 0x0f,0xa2}; // R10, CR3
+    setup_guest_vmcs(model, guest, sizeof(guest));
+    auto &vmcs = model.zvmcs;
+    vmcs.zprimary_proc_controls = 1U << (read == exiting ? 16 : 15);
+    const u64 original = vmcs.zguest_cr3;
+    const u64 other = original ^ 0x1000;
+    model.zGPR.data[10] = other;
+    ASSERT_EQ(run_code(model, CODE_ADDR, launch, sizeof(launch)), RUN_HALTED);
+    ASSERT_EQ(vmcs.zexit_reason, exiting ? 28U : 10U);
+    ASSERT_EQ(vmcs.zguest_rip, GUEST_CODE + (exiting ? 0 : 4));
+    ASSERT_EQ(vmcs.zguest_cr3, read || exiting ? original : other);
+    ASSERT_EQ(model.zGPR.data[10], read && !exiting ? original : other);
+    if (exiting) {
+      ASSERT_EQ(vmcs.zexit_instr_length, 4U);
+      ASSERT_EQ(vmcs.zexit_qualification, read ? 0xa13U : 0xa03U);
+    }
+    model.model_fini();
+  }
+}
+
 // The VMCS owns only the masked bits of a guest read. Exercise
 // every SMSW width, including a bit that CR0 itself cannot hold.
 TEST(smsw_read_shadow) {
@@ -1420,6 +1447,7 @@ int main() {
   run_test_machine_status_exits();
   run_test_clts_exits();
   run_test_mov_cr_shadow();
+  run_test_mov_cr3_exits();
   run_test_smsw_read_shadow();
   run_test_pause_exiting();
   run_test_invalidation_exits();

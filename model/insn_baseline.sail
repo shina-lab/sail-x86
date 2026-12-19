@@ -1455,6 +1455,13 @@ function dispatch_2byte_gpr(op, pfx) = {
     // REX.R extends reg field to access CR8
     32 => {
       let (cr_idx, rm_idx) = decode_mov_cr(pfx);
+      // CR3-store exiting intercepts a read before the destination
+      // changes (SDM Vol. 3C §28.1.3 and Table 30-3).
+      if in_vmx_non_root & cr_idx == 3 & vmcs.primary_proc_controls[16] == bitone then {
+        let qual : qword = zero_extend(to_bits(4, rm_idx) @ 0x13);
+        vmcs.exit_instr_length = (decode_pos - insn_start)[31..0];
+        throw VMExit(VMEXIT_CR_ACCESS, qual)
+      };
       let cr_val : qword = match vmx_cr_read_shadow(cr_idx) {
         Some(shadow_val) => shadow_val,
         None() => match cr_idx {
