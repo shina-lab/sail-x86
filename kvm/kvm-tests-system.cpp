@@ -543,6 +543,53 @@ void add_system_tests(std::vector<TestCase> &tests) {
     }
   }
 
+  // LLDT and LTR use 16-bit selectors independent of operand size.
+  // Test the cached selector and, for LTR, read back the busy bit.
+  for (bool compat : {false, true}) for (bool task : {false, true}) {
+    const std::string op = task ? "ltr" : "lldt";
+    auto load = [&](std::string name, int bits, bool mem, u8 sel, u8 access,
+                    u32 base_hi, u8 reserved, int fault = -1) {
+      TestCase t;
+      t.category = "System descriptor loads";
+      t.name = std::format("{} {}{} {} {}", compat ? 32 : 64, op, bits,
+                           mem ? "memory" : "register", name);
+      t.compat_mode = compat;
+      t.enable_paging = true;
+      t.expect_fault = fault >= 0;
+      t.expected_vector = fault;
+      t.initial.rsi = GDT_ADDR + (sel & 0xF8);
+      t.code = {0xC6,0x46,5,access, 0xC7,0x46,8,u8(base_hi),u8(base_hi >> 8),
+                u8(base_hi >> 16),u8(base_hi >> 24), 0xC6,0x46,13,reserved};
+      if (bits == 16) t.code.push_back(0x66);
+      if (bits == 64) t.code.push_back(0x48);
+      u8 modrm = (task ? 0x18 : 0x10) | (mem ? 0x07 : 0xC3);
+      t.code.insert(t.code.end(), {0x0F,0x00,modrm});
+      if (mem) t.init_data = {sel, 0};
+      else t.initial.rbx = 0xFEDCAB9800000000ULL | sel;
+      if (mem || !t.expect_fault) t.initial.rdi = DATA_ADDR;
+      if (!t.expect_fault)
+        t.code.insert(t.code.end(), {0x0F,0x00,u8(task ? 0x4F : 0x47),2, 0x8B,0x46,4});
+      tests.push_back(std::move(t));
+    };
+    const u8 access = task ? 0x89 : 0x82;
+    for (int bits : {16, 32, 64}) {
+      if (compat && bits == 64) continue;
+      for (bool mem : {false, true}) {
+        load("present", bits, mem, 0x18, access, 0, 0);
+        load("not present", bits, mem, 0x18, access & 0x7F, 0, 0, 11);
+        load("bad type", bits, mem, 0x18, 0x8B, 0, 0, 13);
+      }
+    }
+    load("reserved type", 32, false, 0x18, access, 0, 1, compat ? -1 : 13);
+    load("ignored bits", 32, false, 0x18, access, 0, 0xE0);
+    load("noncanonical", 32, false, 0x18, access, 0x01000000, 0, compat ? -1 : 13);
+    if (!compat && host_has(feature::LA57))
+      load("57-bit base", 32, false, 0x18, access, 0x00010000, 0);
+    load("last entry", 32, false, 0x58, access, 0, 0, compat ? -1 : 13);
+    load("last entry absent", 32, false, 0x58, access & 0x7F, 0, 0,
+         !compat && task && !amd_host() ? 13 : 11);
+  }
+
   // =====================================================================
   // LTR r/m16 (0F 00 /3) and STR (0F 00 /1)
   // =====================================================================

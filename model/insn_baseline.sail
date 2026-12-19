@@ -75,6 +75,61 @@ function query_descriptor_valid(sel, hi, lar) = {
   }
 }
 
+// A descriptor base is checked against the processor's supported
+// linear width. Both 57-bit hosts accept bases beyond 48 bits with
+// CR4.LA57 clear (APM Vol. 3 LGDT, LIDT, LLDT and LTR).
+val canonical_descriptor_base : qword -> bool
+function canonical_descriptor_base(base) =
+  if has_la57 then base[63..56] == zeros() | base[63..56] == ones()
+  else base[63..47] == zeros() | base[63..47] == ones()
+
+// LLDT and LTR load an eight-byte GDT entry in compatibility and
+// legacy modes (APM Vol. 3 pp. 417, 422). In 64-bit mode the upper
+// half supplies the rest of the base and must have a zero type.
+val load_system_descriptor : (word, bool) -> unit
+function load_system_descriptor(sel, task) = {
+  if sel[15..2] == zeros() then {
+    if task then raise_GP0();
+    LDTR = sel;
+    LDTR_valid = false;
+    return ()
+  };
+  let err = selector_error_code(sel);
+  // For a truncated, non-present entry, Emerald Rapids checks the
+  // entire TSS before P. Zen 4 checks P first, as does LLDT on both.
+  let early_size : {8, 16} =
+    if task & cur_mode == LongMode & vendor == Vendor_Intel then 16 else 8;
+  if sel[2] == bitone | ~(descriptor_bytes_in_bounds(sel, early_size)) then raise_GP(err);
+  let addr = descriptor_address(sel);
+  let raw : qword = read_mem_implicit(addr);
+  let desc = parse_seg_descriptor(raw[31..0], raw[63..32]);
+  let valid_type : bool = if task then
+    desc.seg_type == 0x9 | (cur_mode == ProtectedMode & desc.seg_type == 0x1)
+  else desc.seg_type == 0x2;
+  if desc.seg_s == bitone | ~(valid_type) then raise_GP(err);
+  if desc.seg_present == bitzero then throw Fault(EXN_NP, err);
+  let base : qword = if cur_mode == LongMode then {
+    if ~(descriptor_bytes_in_bounds(sel, 16)) then raise_GP(err);
+    let upper : qword = read_mem_implicit(addr + 8);
+    let base = upper[31..0] @ desc.seg_base[31..0];
+    if upper[44..40] != 0b00000 | ~(canonical_descriptor_base(base)) then raise_GP(err);
+    base
+  } else desc.seg_base;
+  if task then {
+    // Complete the busy-bit write before committing the task register.
+    write_mem_linear(addr + 4, raw[63..32] | 0x00000200);
+    TR = sel;
+    TR_base = base;
+    TR_limit = desc.seg_limit;
+    TR_type = desc.seg_type | 0x2
+  } else {
+    LDTR = sel;
+    LDTR_base = base;
+    LDTR_limit = desc.seg_limit;
+    LDTR_valid = true
+  }
+}
+
 // Privilege check for non-conforming segments: CPL ≤ DPL and RPL ≤ DPL.
 // Conforming code segments (S=1, type[3]=1, type[2]=1) bypass this check.
 val desc_privilege_ok : (dword, word) -> bool
@@ -990,84 +1045,11 @@ function dispatch_2byte_gpr(op, pfx) = {
           }
         },
 
-        // 0F 00 /2: LLDT r/m16 — Load LDT Register (requires CPL=0)
-        2 => {
+        // 0F 00 /2, /3: LLDT, LTR. The selector is always a word.
+        r if r == 2 | r == 3 => {
           if cur_cpl != 0 then raise_GP0();
           let src = modrm_rm(modrm, pfx);
-          let sel : word = v(src);
-          if sel[15..2] == zeros() then {
-            LDTR = sel;
-            LDTR_valid = false
-          } else {
-            let err = selector_error_code(sel);
-            let off : qword = zero_extend(sel & 0xFFF8);
-            let size : int = if EFER[10] == 0b1 then 16 else 8;
-            if sel[2] == 0b1 | unsigned(off) + size - 1 > unsigned(GDTR_limit) then raise_GP(err);
-            let lo : dword = read_mem_implicit(GDTR_base + off);
-            let hi : dword = read_mem_implicit(GDTR_base + off + 4);
-            let desc = parse_seg_descriptor(lo, hi);
-            if desc.seg_s == 0b1 | desc.seg_type != 0x2 then raise_GP(err);
-            if desc.seg_present == 0b0 then throw Fault(EXN_NP, err);
-            var base = desc.seg_base;
-            if EFER[10] == 0b1 then {
-              let upper : dword = read_mem_implicit(GDTR_base + off + 8);
-              base = upper @ base[31..0]
-            };
-            LDTR = sel;
-            LDTR_base = base;
-            LDTR_limit = desc.seg_limit;
-            LDTR_valid = true
-          }
-        },
-
-        // 0F 00 /3: LTR r/m16 — Load Task Register (SDM Vol.2A LTR)
-        3 => {
-          if cur_cpl != 0 then raise_GP0();
-          let src = modrm_rm(modrm, pfx);
-          let sel : word = v(src);
-          // Operation: a null selector is #GP(0); an LDT selector or an
-          // index beyond the GDT limit is #GP(selector), before the
-          // descriptor is read.  In 64-bit mode the TSS descriptor is
-          // 16 bytes.
-          if (sel & 0xFFFC) == zeros() then raise_GP0();
-          let err : dword = selector_error_code(sel);
-          if sel[2] == 0b1 then raise_GP(err);
-          let desc_off : qword = zero_extend(sel & 0xFFF8);
-          let desc_size : int = if cur_mode == LongMode then 16 else 8;
-          if unsigned(desc_off) + desc_size - 1 > unsigned(GDTR_limit) then raise_GP(err);
-          // Implicit supervisor reads of the descriptor.
-          let desc_addr : qword = GDTR_base + desc_off;
-          let desc_lo : dword = read_mem_implicit(desc_addr);
-          let desc_hi : dword = read_mem_implicit(desc_addr + 4);
-          // An available TSS is a system descriptor (S = 0) of type 1001B
-          // (32/64-bit) or, in protected mode only, 0001B (16-bit); a
-          // busy TSS or any other descriptor is #GP(selector), and a
-          // descriptor that is not present is #NP(selector).
-          let typ : bits(4) = desc_hi[11..8];
-          let available_tss : bool =
-            desc_hi[12] == 0b0 & (typ == 0x9 | (typ == 0x1 & cur_mode == ProtectedMode));
-          if ~(available_tss) then raise_GP(err);
-          if desc_hi[15] == 0b0 then throw Fault(EXN_NP, err);
-          // Base = desc[63:56] @ desc[39:32] @ desc[31:16], extended by the
-          // upper 8 bytes in 64-bit mode, whose type field must be zero.
-          var base : qword = zero_extend(desc_hi[31..24] @ desc_hi[7..0] @ desc_lo[31..16]);
-          if cur_mode == LongMode then {
-            let ext_lo : dword = read_mem_implicit(desc_addr + 8);
-            let ext_hi : dword = read_mem_implicit(desc_addr + 12);
-            if ext_hi[12..8] != 0b00000 then raise_GP(err);
-            base = ext_lo @ base[31..0]
-          };
-          // Limit = desc[51:48] @ desc[15:0] (with granularity)
-          let raw_limit : bits(20) = desc_hi[19..16] @ desc_lo[15..0];
-          let limit : dword = if desc_hi[23] == 0b1 then zero_extend(raw_limit) @ 0xFFF
-                              else zero_extend(raw_limit);
-          // TSSsegmentDescriptor(busy) := 1: type bit 1 of the descriptor in
-          // memory, then the task register itself.
-          write_mem_linear(desc_addr + 4, desc_hi | 0x00000200);
-          TR = sel;
-          TR_base = base;
-          TR_limit = limit;
-          TR_type = typ | 0x2
+          load_system_descriptor(v(src), reg_field == 3)
         },
 
         // 0F 00 /4: VERR r/m16 — Verify segment readable, set ZF
