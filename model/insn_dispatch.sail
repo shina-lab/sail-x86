@@ -631,7 +631,17 @@ function dispatch_opcode_2byte(opcode, pfx) = {
     };
     raise_UD()
   };
-  if pfx.has_lock & ~(defer_lock_2byte(op)) then raise_UD();
+  if pfx.has_lock & ~(defer_lock_2byte(op)) then {
+    // Group 7 (including XEND/XTEST) and the 0F 38 map (including
+    // WRSS/WRUSS) fetch ModR/M, SIB and displacement before #UD.
+    // No data access or privilege check precedes this LOCK fault.
+    if op == 1 | op == 56 then {
+      if op == 56 then { let _ = fetch(1); () };
+      let _ = fetch_modrm_raw(pfx);
+      ()
+    };
+    raise_UD()
+  };
   match op {
     // 0F 38: 3-byte escape (SSSE3/SSE4/AES-NI)
     56 => {
@@ -848,6 +858,7 @@ function defer_lock_1byte(op) = {
     143 => true,                                            // 8F: POP
     168 => true,                                            // A8: TEST AL, imm8
     169 => true,                                            // A9: TEST rAX, imm
+    op if 198 <= op & op <= 199 => true,                    // C6-C7: MOV, XABORT, XBEGIN
     op if 246 <= op & op <= 247 => true,                    // F6-F7: TEST/NOT/NEG/MUL/DIV
     op if 254 <= op & op <= 255 => true,                    // FE-FF: INC/DEC
     _ => false,
@@ -1982,23 +1993,24 @@ function decode_execute() = {
         let modrm = fetch(1);
         let dest = modrm_rm(modrm, pfx);
         let os = opsize(pfx);
+        let n : {1, 2, 4} = if op == 198 then 1 else if os == 16 then 2 else 4;
+        let imm : qword = sign_extend(fetch(n));
+        if pfx.has_lock then raise_UD();
         if modrm == 0xF8 then {
           if op == 198 then {
-            let _ = fetch(1);
             // XABORT is a NOP outside transactional execution.
             if ~(rtm_force_abort) then raise_UD()
           } else {
-            let disp : qword = sign_extend(fetch(if os == 16 then 2 else 4));
             if ~(rtm_force_abort) then raise_UD();
             // SDM Vol. 2D p. 6-29: even rel16 uses the full EIP or
             // RIP. Check the fallback target before writing EAX.
-            branch_near(relative_target(if cur_mode == LongMode then 64 else 32, disp));
+            branch_near(relative_target(if cur_mode == LongMode then 64 else 32, imm));
             v(RAX) = 0x0000000000000000
           }
         } else {
           if modrm[5..3] != 0b000 then raise_UD();
-          if op == 198 then v(dest) = fetch(1)
-          else v(dest) = sign_extend(os, fetch(if os == 16 then 2 else 4))
+          if op == 198 then v(dest) = imm[7..0]
+          else v(dest) = imm[os - 1 .. 0]
         }
       },
 
