@@ -1,7 +1,137 @@
 #include "kvm-avx-encoder.h"
 
+// SDM Vol. 2A pp. 3-208 to 3-256, excluding the MMX conversions.
+// VL describes the wider operand. A conversion can read half as many
+// bytes as it writes, and a scalar integer's width depends on the mode.
+static void add_conversion_forms(std::vector<TestCase> &tests) {
+  enum Type { DQ, PS, PD, SI, SS, SD };
+  struct Op { const char *name; u8 opcode, pp; Type from, to; };
+  constexpr Op ops[] = {
+    {"CVTDQ2PD",  0xE6, 2, DQ, PD}, {"CVTDQ2PS",  0x5B, 0, DQ, PS},
+    {"CVTPD2DQ",  0xE6, 3, PD, DQ}, {"CVTPD2PS",  0x5A, 1, PD, PS},
+    {"CVTPS2DQ",  0x5B, 1, PS, DQ}, {"CVTPS2PD",  0x5A, 0, PS, PD},
+    {"CVTSD2SI",  0x2D, 3, SD, SI}, {"CVTSD2SS",  0x5A, 3, SD, SS},
+    {"CVTSI2SD",  0x2A, 3, SI, SD}, {"CVTSI2SS",  0x2A, 2, SI, SS},
+    {"CVTSS2SD",  0x5A, 2, SS, SD}, {"CVTSS2SI",  0x2D, 2, SS, SI},
+    {"CVTTPD2DQ", 0xE6, 1, PD, DQ}, {"CVTTPS2DQ", 0x5B, 2, PS, DQ},
+    {"CVTTSD2SI", 0x2C, 3, SD, SI}, {"CVTTSS2SI", 0x2C, 2, SS, SI},
+  };
+  for (Op op : ops) {
+    bool scalar = op.from == SI || op.from == SS || op.from == SD;
+    bool gpr = op.from == SI || op.to == SI;
+    int vvvv = scalar && op.to != SI ? 1 : 0;
+    for (bool compat : {false, true}) {
+      for (int ll = 0; ll <= (scalar ? 0 : 2); ll++) {
+        for (int w = 0; w <= int(gpr); w++) {
+          // Outside 64-bit mode VEX.W1 and EVEX.W1 on a GPR form act as W0.
+          bool wide = w && !compat;
+          int elem = op.from == SI ? (wide ? 8 : 4) : (op.from == PD || op.from == SD ? 8 : 4);
+          int lanes = scalar ? 1 : (16 << ll) / (op.to == PD ? 8 : elem);
+          int bytes = elem * lanes;
+          // Signed values distinguish rounded from truncated results
+          // and require rounding in integer-to-float conversions.
+          ZmmVal src{};
+          for (int i = 0; i < lanes; ++i) {
+            if (op.from == SI || op.from == DQ) {
+              if (wide) src.q[i] = 0xC000000080000181;
+              else src.set<u32>(i, 0x80000181 + 0x01010101 * i);
+            } else if (elem == 8) {
+              src.set<double>(i, -2.750000111 + 7.5 * i);
+            } else {
+              src.set<float>(i, -2.75f + 7.5f * i);
+            }
+          }
+
+          auto form = [&](const char *kind, std::vector<u8> code, bool legacy = false) {
+            auto name = std::format("{} {} {} VL={}", compat ? 32 : 64, kind, op.name, 128 << ll);
+            if (gpr) name += std::format(" W={}", w);
+            TestCase tc{name + " register", "Conversion forms", code};
+            tc.compat_mode = compat;
+            if (!legacy && vvvv)
+              tc.initial.xmm[1] = xmm_from_u64(0x123456789ABCDEF0, 0xFEDCBA9876543210);
+
+            TestCase reg = tc;
+            if (op.from == SI) reg.initial.rdx = src.q[0];
+            else memcpy(reg.initial.xmm[2].q, src.q, bytes);
+            tests.push_back(reg);
+
+            // Register operands use /r with r/m=2. Change to [rdi]
+            // or [edi] and test the last possible mapped source.
+            tc.code.back() = 0x07;
+            tc.enable_paging = true;
+            auto mem = [&](const char *label, u64 addr, int fault = -1) {
+              TestCase m = tc;
+              m.name = name + " " + label;
+              m.initial.rdi = addr;
+              if (addr == DATA_ADDR) {
+                m.init_data.resize(bytes);
+                memcpy(m.init_data.data(), src.q, bytes);
+              }
+              m.expect_fault = fault >= 0;
+              m.expected_vector = fault;
+              tests.push_back(std::move(m));
+            };
+            mem("memory", DATA_ADDR);
+            mem("page end", GUEST_MEM_SIZE - bytes);
+            if (legacy && bytes == 16)
+              mem("misaligned", DATA_ADDR + 1, 13);
+            else
+              mem("crosses page", GUEST_MEM_SIZE - bytes + 1, 14);
+          };
+
+          if (!ll && !(w && compat)) {
+            static constexpr u8 prefix[] = {0, 0x66, 0xF3, 0xF2};
+            std::vector<u8> code;
+            if (op.pp) code.push_back(prefix[op.pp]);
+            if (wide) code.push_back(0x48);
+            code.insert(code.end(), {0x0F, op.opcode, 0xC2});
+            form("legacy", code, true);
+          }
+          if (ll < 2 && host_has(feature::AVX)) {
+            Vex v{.pp = op.pp, .W = bool(w), .L = bool(ll), .vvvv = vvvv, .rm = 2, .opcode = op.opcode};
+            form("VEX", v.encode_rr());
+          }
+          Evex e{.pp = op.pp, .W = gpr ? bool(w) : elem == 8, .LL = ll,
+                 .vvvv = vvvv, .rm = 2, .opcode = op.opcode};
+          form("EVEX", e.encode_rr());
+          if (!scalar) {
+            // A broadcast converts a single source element, even for
+            // the last result lane. A bit past that lane has no effect.
+            e.aaa = 1;
+            e.z = true;
+            TestCase tc{std::format("{} {} VL={} broadcast", compat ? 32 : 64, op.name, 128 << ll),
+                        "Conversion broadcasts", e.encode_rm_bcast()};
+            tc.compat_mode = compat;
+            tc.enable_paging = true;
+            tc.initial.kregs[1] = 1ULL << (lanes - 1);
+            tc.initial.rdi = DATA_ADDR;
+            tc.init_data.resize(elem);
+            memcpy(tc.init_data.data(), src.q, elem);
+            tests.push_back(tc);
+            tc.init_data.clear();
+            tc.initial.rdi = GUEST_MEM_SIZE - elem;
+            auto name = tc.name;
+            tc.name = name + " page end";
+            tests.push_back(tc);
+            tc.initial.rdi++;
+            tc.initial.kregs[1] <<= 1;
+            tc.name = name + " crosses page masked off";
+            tests.push_back(tc);
+            tc.initial.kregs[1] >>= 1;
+            tc.name = name + " crosses page last lane enabled";
+            tc.expect_fault = true;
+            tc.expected_vector = 14;
+            tests.push_back(tc);
+          }
+        }
+      }
+    }
+  }
+}
+
 void add_avx_conv_tests(std::vector<TestCase> &tests) {
   std::string cat = "AVX conv";
+  add_conversion_forms(tests);
 
   // Leave one input element mapped even when the result changes width.
   {
