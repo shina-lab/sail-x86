@@ -1647,9 +1647,9 @@ function dispatch_2byte_gpr(op, pfx) = {
     //     THEN EAX := counter[31:0]; EDX := ZeroExtend(counter[MSCB:32]);
     //     ELSE #GP(0);
     //   FI;
-    // No performance counters are modeled, so ECX always indicates an
-    // unsupported counter → unconditional #GP(0).
-    51 => raise_GP0(),
+    // No performance counters are modeled. Without interception
+    // every ECX selects an unsupported counter.
+    51 => { vmx_exit_if_rdpmc(); raise_GP0() },
 
     // 0F 34: SYSENTER (exec_sysenter)
     52 => exec_sysenter(),

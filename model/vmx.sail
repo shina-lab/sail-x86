@@ -773,6 +773,17 @@ function vmx_exit_descriptor(reason, modrm, pfx) = {
   throw VMExit(reason, disp)
 }
 
+// SDM Vol. 3C §§28.1.1, 28.1.3. The privilege check precedes
+// interception. The counter-index check follows interception.
+val vmx_exit_if_rdpmc : unit -> unit
+function vmx_exit_if_rdpmc() = {
+  if in_vmx_non_root & vmcs.primary_proc_controls[11] == bitone &
+     (cur_cpl == 0 | CR4[8] == bitone) then {
+    vmcs.exit_instr_length = (decode_pos - insn_start)[31..0];
+    throw VMExit(VMEXIT_RDPMC, zeros())
+  }
+}
+
 // RDTSC exit: primary_proc_controls bit 12 (SDM §25.1, Table 25-6)
 val vmx_exit_if_rdtsc : unit -> unit
 function vmx_exit_if_rdtsc() = {

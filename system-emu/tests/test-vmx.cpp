@@ -815,6 +815,35 @@ TEST(pause_exiting) {
   }
 }
 
+// With no performance counters an unintercepted read raises #GP.
+// A fault due to the counter index has lower priority than VM exit.
+TEST(rdpmc_controls) {
+  for (bool intercept : {false, true}) {
+    x86::Model model;
+    init_vmx_model(model);
+    const u8 guest[] = {0x0F,0x33};
+    setup_guest_vmcs(model, guest, sizeof(guest));
+    model.zvmcs.zprimary_proc_controls = u32(intercept) << 11;
+    model.zGPR.data[1] = 0x12345678;
+    model.zGPR.data[0] = model.zGPR.data[2] = ~0ULL;
+    const u8 launch[] = {0x0F,0x01,0xC2, 0xF4};
+    int result = run_code(model, CODE_ADDR, launch, sizeof(launch));
+    if (intercept) {
+      ASSERT_EQ(result, RUN_HALTED);
+      ASSERT_EQ(model.zvmcs.zexit_reason, 15U);
+      ASSERT_EQ(model.zvmcs.zexit_instr_length, 2);
+      ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE);
+    } else {
+      ASSERT_EQ(result, RUN_FAULTED);
+      ASSERT_EQ(model.zfault_vector, 13);
+      ASSERT_EQ(model.zRIP, GUEST_CODE);
+    }
+    ASSERT_EQ(model.zGPR.data[0], ~0ULL);
+    ASSERT_EQ(model.zGPR.data[2], ~0ULL);
+    model.model_fini();
+  }
+}
+
 // The secondary enable applies to both instructions. Only RDTSCP
 // can exit on the primary RDTSC-exiting control. CPUID after the
 // instruction distinguishes normal execution from an immediate exit.
@@ -1193,6 +1222,7 @@ int main() {
   run_test_msr_vmx_basic();
   run_test_vmxon_feature_control_locked();
   run_test_vmxon_cr0_fixed_bits();
+  run_test_rdpmc_controls();
   run_test_rdtscp_controls();
   run_test_hlt_exit();
   run_test_pause_exiting();
