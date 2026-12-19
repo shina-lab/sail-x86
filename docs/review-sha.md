@@ -92,3 +92,25 @@ the segment limit by one byte and is also unaligned. The
 with the same A7 libraries. It checks the CPUID bit and execution of
 each opcode with the feature enabled and disabled, including #UD
 when disabled.
+
+An independent run of the same 84 cases with CR4.OSXSAVE clear,
+CR4.OSFXSR set and XCR0 = 3 passed on both hosts and in the A7
+model-only check. This confirms that the AVX-specific conditions
+in the APM tables do not apply to these legacy instructions.
+
+## Verification after the alignment fix
+
+The updated Sail sources passed `sail --just-check --all-modules`.
+With the regenerated A10 model, harness and matching system headers
+(`f9a0035`), both hosts passed all focused checks.
+
+| Test | Ryzen | Xeon |
+| --- | ---: | ---: |
+| SHA operands | 1,438/1,438 | 1,410/1,410 |
+| SHA | 22/22 | 22/22 |
+| VM86 and protected 16-bit SHA | 84/84 | 84/84 |
+| packed_integer_extensions | Passed | Passed |
+
+The A10 model-only run also passed all 84 segment and register cases.
+The 56 AMD cases that previously differed now match KVM, including
+the fault vector when the final byte lies on the unmapped page.
