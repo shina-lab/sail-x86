@@ -569,6 +569,137 @@ static void add_fpclass_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol.2C pp.5-372–388. Preserve the raw sign and payload on NaNs.
+// The leading fraction bit alone exercises a subnormal whose exponent
+// after normalization is exactly zero before subtracting the bias.
+template <typename T>
+static void add_getexp_tests(std::vector<TestCase> &tests, const char *suffix,
+                             T sign, T inf, T one, T quiet) {
+  constexpr int bytes = sizeof(T);
+  T snan = sign | inf | 0x13;
+  const T values[] = {quiet, T(sign | (quiet - 1)), 1, T(sign | (2 * quiet - 1)),
+                      T(sign | inf | quiet | 0x15), snan, T(inf | 7), T(inf | sign),
+                      inf, sign, 0, T(one | sign), T(quiet * 2), T(inf - 1)};
+  for (bool compat : {false, true}) for (bool scalar : {false, true}) {
+    for (int ll = 0; ll <= (scalar ? 0 : 2); ll++) {
+      int n = scalar ? 1 : (16 << ll) / bytes;
+      Evex e;
+      e.mm = bytes == 2 ? 6 : 2;
+      e.W = bytes == 8;
+      e.pp = 1;
+      e.LL = ll;
+      e.opcode = scalar ? 0x43 : 0x42;
+      e.rm = 2;
+      e.vvvv = scalar;
+      auto label = std::format("VGETEXP{}{} {} mode{} ", scalar ? "S" : "P", suffix,
+                               128 << ll, compat ? 32 : 64);
+      ArchState s;
+      for (int i = 0; i < 64 / bytes; i++) {
+        s.xmm[1].set<T>(i, one + i + 1);
+        s.xmm[2].set<T>(i, one);
+      }
+      s.xmm[1].set<T>(0, snan); // unused low element of the scalar merge source
+      auto add = [&](std::string what, std::vector<u8> code, u32 mxcsr = 0x1F84,
+                     int vector = -1, u64 k = ~0ULL) -> TestCase & {
+        TestCase tc{label + what, "VGETEXP", std::move(code), s};
+        tc.compat_mode = compat;
+        tc.initial.mxcsr = mxcsr;
+        tc.initial.kregs[1] = k;
+        tc.enable_paging = true;
+        tc.expect_fault = vector >= 0;
+        tc.expected_vector = vector;
+        return tests.emplace_back(std::move(tc));
+      };
+      // On each width, exercise every special case in an active lane.
+      for (int start = 0; start < int(std::size(values)); start += n) {
+        for (int i = 0; i < n; i++)
+          s.xmm[2].set<T>(i, values[(start + i) % std::size(values)]);
+        for (u32 mxcsr : {0x1F84, 0xFFC4})
+          add(std::format("elements {} mxcsr={:04x}", start, mxcsr), e.encode_rr(), mxcsr);
+      }
+
+      e.aaa = 1;
+      s.xmm[2].set<T>(0, snan);
+      add("invalid unmasked", e.encode_rr(), 0x1F04, 19, 1);
+      add("invalid without OSXMMEXCPT", e.encode_rr(), 0x1F04, 6, 1).cr4_override =
+          guest_cr4() & ~(1ULL << 10);
+      s.xmm[2].set<T>(1, 1);
+      if (!scalar) add("SNaN and denormal unmasked", e.encode_rr(), 0x1E04, 19, 3);
+      add("inactive SNaN merge", e.encode_rr(), 0x1F04, -1, 2);
+      auto alias = e;
+      alias.reg = alias.rm;
+      add("dst = r/m", alias.encode_rr(), 0x1F84, -1, 1);
+      if (scalar) {
+        alias.reg = alias.vvvv;
+        add("dst = upper source", alias.encode_rr());
+      }
+      e.z = true;
+      add("inactive SNaN zero", e.encode_rr(), 0x1F04, -1, 0);
+      s.xmm[2].set<T>(0, 1);
+      add("denormal unmasked", e.encode_rr(), 0x1E84, 19, 1);
+      // DAZ applies to single and double precision, never to FP16.
+      add("denormal DAZ", e.encode_rr(), 0x1EC4, bytes == 2 ? 19 : -1, 1);
+      if (scalar || ll == 2) {
+        auto sae = e;
+        sae.b = true;
+        for (int l = 0; l < 4; l++) {
+          sae.LL = l;
+          add(std::format("SAE LL={}", l), sae.encode_rr(), 0x1E04);
+        }
+        TestCase &special = add("SAE SNaN", sae.encode_rr(), 0x1F04);
+        special.initial.xmm[2].set<T>(0, snan);
+      }
+
+      // Exercise disp8*N on an unaligned operand and suppression at
+      // both ends of the page, including a mask bit outside the VL.
+      for (bool broadcast : {false, true}) {
+        if (scalar && broadcast) continue;
+        auto src = e;
+        src.b = broadcast;
+        int size = broadcast ? bytes : n * bytes;
+        auto code = src.encode_rm_mem();
+        code.back() |= 0x40;
+        code.push_back(1);
+        auto &disp = add(broadcast ? "broadcast disp8" : "memory disp8", code);
+        disp.initial.rdi = DATA_ADDR + 1 - size;
+        disp.init_data.resize(1 + size);
+        memcpy(disp.init_data.data() + 1, s.xmm[2].q, size);
+        auto page = [&](int mapped, u64 mask, int vec) {
+          auto name = std::format("bcst={} mapped={} k={:x}", broadcast, mapped, mask);
+          add(name, src.encode_rm_mem(), 0x1F84, vec, mask).initial.rdi = GUEST_MEM_SIZE - mapped;
+        };
+        page(0, 1ULL << n, -1);
+        page(bytes, 1, -1);
+        page(size - 1, 1ULL << (n - 1), 14);
+        page(size, 1ULL << (n - 1), -1);
+      }
+      auto bad = e;
+      if (scalar) bad.b = true;
+      else bad.vvvv = 1;
+      add(scalar ? "memory b" : "reserved vvvv", bad.encode_rm_mem(), 0x1F84, 6)
+          .initial.rdi = GUEST_MEM_SIZE;
+      bad = e;
+      bad.LL = 3;
+      add("reserved LL", bad.encode_rr(), 0x1F84, 6);
+      bad = e;
+      bad.aaa = 0;
+      add("zeroing without mask", bad.encode_rr(), 0x1F84, 6);
+      if (!scalar) {
+        bad = e;
+        bad.vvvv = 16;
+        // Despite APM Vol.4 §3.2.4, Zen 4 ignores V' outside 64-bit mode.
+        add("reserved V'", bad.encode_rr(), 0x1F84, compat && amd_host() ? -1 : 6);
+      }
+      if (bytes == 2) {
+        bad = e;
+        bad.W = true;
+        add("FP16 W1", bad.encode_rr(), 0x1F84, 6);
+      }
+      add("disabled opmask state", e.encode_rr(), 0x1F84, 6).xcr0_override = 7;
+    }
+  }
+}
+
 // SDM Vol. 2C pp. 5-191–206 and APM Vol. 4 pp. 1024–1032.
 // The r/m input is a table, one nibble per class in its low dword.
 // In particular, only the vvvv input is subject to DAZ.
@@ -1391,6 +1522,11 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
   }
 
   // =====================================================================
+  add_getexp_tests<u16>(tests, "H", 0x8000, 0x7C00, 0x3C00, 0x0200);
+  add_getexp_tests<u32>(tests, "S", 0x80000000, 0x7F800000, 0x3F800000, 0x00400000);
+  add_getexp_tests<u64>(tests, "D", 0x8000000000000000, 0x7FF0000000000000,
+                        0x3FF0000000000000, 0x0008000000000000);
+
   // VGETEXPPS/PD: extract FP exponents
   // EVEX.66.0F38.W0 42 /r (VGETEXPPS)
   // EVEX.66.0F38.W1 42 /r (VGETEXPPD)

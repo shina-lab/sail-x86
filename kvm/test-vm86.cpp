@@ -3439,6 +3439,43 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       }
     }
 
+    // GETEXP reads one element for both the scalar and broadcast
+    // forms. Exercise each width at and just past the segment limit.
+    if (avx512) for (int elem : {2, 4, 8}) for (bool scalar : {false, true}) {
+      for (int ll = 0; ll < 3; ll++) {
+        if (!scalar && ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
+        auto label = std::format("VGETEXP{}{} LL={}", scalar ? "S" : "P",
+                                 elem == 2 ? "H" : elem == 4 ? "S" : "D", ll);
+        Bytes code{0x62, u8(elem == 2 ? 0xf6 : 0xf2),
+                   u8((elem == 8 ? 0x80 : 0) | (scalar ? 0x75 : 0x7d)),
+                   u8(8 | (ll << 5)), u8(scalar ? 0x43 : 0x42), 0xc2};
+        auto start = ts.size();
+        add(label + " reg", code, false, scalar, false);
+        if (!scalar) {
+          auto reserved = code;
+          reserved[3] &= ~8;
+          add(label + " reserved V'", reserved, false, false, false);
+          if (!__builtin_cpu_is("amd")) ts.back().vector = 6;
+        }
+        code.back() = 5;
+        for (bool broadcast : {false, true}) {
+          if (broadcast && scalar) continue;
+          if (broadcast) code[3] |= 0x10;
+          int bytes = broadcast || scalar ? elem : 16 << ll;
+          for (int over : {0, 1}) {
+            int pos = 65536 - bytes + over;
+            add(label + (broadcast ? " broadcast" : " memory") + (over ? " over" : " fits"),
+                code, false, scalar, true, {0xbf,u8(pos),0xff}, pos);
+            if (over && !vm86) ts.back().vector = 13;
+          }
+        }
+        if (elem == 2 && !fp16) for (size_t i = start; i < ts.size(); i++) {
+          ts[i].has_avx512_fp16 = false;
+          ts[i].vector = 6;
+        }
+      }
+    }
+
     // All three fences ignore ModRM.r/m, including in 16-bit code.
     for (int modrm = 0xe8; modrm <= 0xff; modrm++) {
       add("fence modrm=" + std::to_string(modrm), {0x0f, 0xae, u8(modrm)}, true, false, false);
