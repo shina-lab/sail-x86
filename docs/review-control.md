@@ -55,9 +55,70 @@ for INT through a legacy task gate and its selector error codes.
 
 On an absent gate for INT1 both hosts raised #NP(000Bh). The Xeon
 saved the IP following F1 and the Ryzen saved the IP of F1. The
-model retains the Intel return address during this nested delivery.
+model selects the return address by vendor during this nested delivery.
 See [SDM-93](intel-sdm-issues.md#sdm-93) and
 [SDM-94](intel-sdm-issues.md#sdm-94).
+
+### Real-mode flags
+
+[SDM Vol. 2A p. 3-470](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=588)
+clears AC. [APM Vol. 3 p. 195](https://kib.kiev.ua/x86docs/AMD/AMD64/40332-r4.11.pdf#page=1522)
+also clears RF. The real-mode path used to leave both flags live.
+A 16-bit IRET cannot restore AC, and a stale RF could suppress
+an execution breakpoint on the handler's first instruction.
+[The system tests](../system-emu/tests/test-basic.cpp) now check
+AC after INT 21h and IRET, and AC and RF on #GP entry when the
+vector exceeds the IVT limit.
+
+In separate real-mode KVM probes, both hosts entered handlers
+for CD 21, CC, F1, CE with OF set, and UD2 with AC clear. A
+breakpoint at the first instruction of the UD2 handler delivered
+#DB there, confirming that RF did not suppress the breakpoint.
+
+### VM86 handler checks
+
+The [monitor tests](../kvm/test-vm86.cpp) distinguish CC, CE and
+F1 from CD 03, CD 04 and CD 01 at IOPL 0 with the VME redirection
+bits clear. Only CD used the virtual IVT. With its bit set, CD 21
+at IOPL 0 raised #GP(0) even when the gate was absent. At IOPL 3
+that gate gave #NP(10Ah). A bad gate type or insufficient DPL
+precedes the gate presence check. See
+[SDM-843](intel-sdm-issues.md#sdm-843) and APM Vol. 2 Table 8-11.
+
+Two checks in the VME path incorrectly treated multiple accesses
+as one. [APM Vol. 3 p. 198](https://kib.kiev.ua/x86docs/AMD/AMD64/40332-r4.11.pdf#page=1525)
+reads the byte containing the redirection bit and pushes three
+words. For vector 21h, I/O-map base 28 selects byte zero of the
+TSS and base 27 gives #GP(0). SP = 2 or 4 wraps between pushes.
+SP = 3 or 5 gives #SS(0) after one or two stores. A fault restores
+ESP and leaves earlier stores intact. With SS = 0 and SP = 008Ah,
+the target came from the IVT before the frame overwrote it. See
+[SDM-844](intel-sdm-issues.md#sdm-844).
+
+After a valid gate, both CPUs reject a data target with #GP even
+when P = 0. For absent code that conforms or has DPL 1, Xeon
+raises #NP as in SDM p. 3-472. Zen 4 raises #GP, the fault listed
+for these VM86 targets on APM Vol. 3 p. 201. The exception table
+does not order the checks. The model uses the vendor profile for
+this priority. On the new stack and target
+cases the previous model differed in ten runs on AMD and fourteen
+on Intel. After the fixes the focused VME and VM86 INT cases
+passed 76/76 on each host, including both register fills, fresh
+versus reused VMs, and model-only checks. The interrupt and return
+encoding group passed 344/344, basic tests 180/180 and exception
+tests 28/28 per host.
+
+One difference remains for **present** but illegal VM86 targets.
+The model follows SDM p. 3-472 and raises #GP(30h) for selector
+33h before selecting a new stack. Zen 4 agrees. On the Xeon,
+a DPL 1 target with null SS1 gave #TS(0) and a DPL 2 target
+with absent SS2 gave #SS(38h). The Xeon set the accessed bit for
+both targets and for conforming DPL 0 and nonconforming DPL 3
+code. The latter two still gave #GP(30h). See
+[SDM-845](intel-sdm-issues.md#sdm-845). From the build directory,
+`kvm/kvm_vm86 --int-target` reports 0/8 mismatches on AMD and 8/8
+on Intel. The CTest `kvm_vm86_int_observations` checks both complete
+frames and the descriptor byte independently, passing 8/8 per host.
 
 ## IRET, IRETD and IRETQ
 
@@ -295,7 +356,7 @@ remain in place.
   passed 28/28 on each host. These include a conforming target,
   an undersized TSS and failure while delivering #DF.
 
-Real-mode evidence here comes from the system model. These tests
+The original real-mode tests use the system model. These tests
 do not implement or validate hardware task switches, FRED or CET.
 They leave some nested fault priorities and page crossings during
 a stack switch untested. No undefined arithmetic flag was masked
