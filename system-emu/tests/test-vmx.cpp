@@ -1380,6 +1380,45 @@ TEST(msr_bitmap) {
   model.model_fini();
 }
 
+// WRMSR uses the last two quarters of the bitmap. A read intercept
+// alone must allow the write. Address validation comes after VM exit.
+TEST(wrmsr_bitmap) {
+  for (u32 msr : {0x174u, 0xC0000081u, 0x1FFFu, 0xC0001FFFu, 0x2000u}) {
+    for (int mode : {0, 1, 2}) {
+      x86::Model m;
+      init_vmx_model(m);
+      const u8 code[] = {0x66,0x0F,0x30, 0x0F,0xA2}; // WRMSR then CPUID
+      setup_guest_vmcs(m, code, sizeof(code));
+      m.zvmcs.zprimary_proc_controls = mode ? 1U << 28 : 0;
+      m.zvmcs.zmsr_bitmap = MSR_BITMAP_ADDR;
+      auto *bitmap = m.phys_mem.ram_ptr() + MSR_BITMAP_ADDR;
+      memset(bitmap, 0, 4096);
+      u32 base = (mode == 2 ? 2048 : 0) + (msr >> 31 ? 1024 : 0);
+      if (mode) bitmap[base + ((msr & 0x1fff) >> 3)] |= 1 << (msr & 7);
+      m.z__wrmsr(msr, 0xABCD);
+      m.zGPR.data[0] = 0x1234;
+      m.zGPR.data[1] = 0x1234567800000000 | msr;
+      m.zGPR.data[2] = 0;
+      const u8 launch[] = {0x0F,0x01,0xC2, 0xF4};
+      int result = run_code(m, CODE_ADDR, launch, sizeof(launch));
+      bool intercept = mode != 1 || msr == 0x2000;
+      bool fault = !intercept && (msr == 0x1fff || msr == 0xc0001fff);
+      if (fault) {
+        ASSERT_EQ(result, RUN_FAULTED);
+        ASSERT_EQ(m.zfault_vector, 13);
+        ASSERT_EQ(m.zRIP, GUEST_CODE);
+      } else {
+        ASSERT_EQ(result, RUN_HALTED);
+        ASSERT_EQ(m.zvmcs.zexit_reason, intercept ? 32 : 10);
+        ASSERT_EQ(m.zvmcs.zexit_instr_length, intercept ? 3 : 2);
+        ASSERT_EQ(m.zvmcs.zguest_rip, GUEST_CODE + (intercept ? 0 : 3));
+      }
+      ASSERT_EQ(m.z__rdmsr(msr), intercept || fault ? 0xABCD : 0x1234);
+      m.model_fini();
+    }
+  }
+}
+
 // =========================================================================
 
 static void setup_vm86_guest(x86::Model &model) {
@@ -1486,6 +1525,7 @@ int main() {
   run_test_vmresume();
   run_test_tsc_offset();
   run_test_msr_bitmap();
+  run_test_wrmsr_bitmap();
   run_test_vm86_guest_entry_and_exit();
   run_test_vm86_guest_segment_checks();
   printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
