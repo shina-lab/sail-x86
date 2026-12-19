@@ -127,16 +127,57 @@ SF, PF and AF. The in-transaction result remains untested.
 
 ## XACQUIRE and XRELEASE
 
-SDM pp. 6-23–24, Vol. 1 §17.3.3. With HLE absent, F2 and F3
-leave the underlying operation in effect. The HLE hints tests
-cover both prefixes on 18 LOCK operations, implicit locking with
-memory XCHG, and XRELEASE on MOV opcodes 88, 89, C6 and C7.
-Each runs in compatibility and 64-bit mode with a valid destination
-and an unmapped one (#PF). Fault cases retain the full flag
-comparison. Successful logical operations exclude undefined AF.
-BTC, BTR and BTS compare CF, ZF and DF. The tests leave
-unspecified prefix combinations and active lock elision open.
+SDM pp. 6-23–26 and Vol. 1 §§17.2.1 and 17.3.1.1 specify the
+fallback with HLE absent. The [prefix scanner](../model/insn_prefixes.sail)
+records F0 separately and keeps the last F2 or F3. Thus F2 F3 F0
+leaves F3 and LOCK, and F3 F2 C6 selects F2. Neither processor
+advertised HLE. The ordinary ADD or MOV executes in both orders.
+The tests cannot establish elision or which hint an HLE engine
+would take. APM Vol. 3 Table 1-1 note 1 recommends only one lock
+or repeat modifier. Its §1.2.5 covers the underlying LOCK forms.
 See [SDM-722](intel-sdm-issues.md#sdm-722).
+
+The [HLE hints tests](../kvm/kvm-tests-exception.cpp) cover both
+prefixes on the 18 listed LOCK operations, implicit locking with
+memory XCHG and XRELEASE on MOV stores 88, 89, C6 and C7. Both
+32- and 64-bit callers use valid and unmapped destinations. A
+register XCHG with LOCK raises #UD. The
+[90h–97h aliases](../kvm/kvm-tests-hints.cpp) also exercise
+the [PAUSE and REX.B distinction](review-palign.md#pause).
+Fault comparisons retain all flags. Successful logical operations exclude undefined AF. BTC,
+BTR and BTS compare CF, ZF and DF.
+
+A complete F3 F0 89 store raises #UD even when its destination
+would fault. At a page end both CPUs instead gave #PF for a
+missing displacement byte. At byte 16 or beyond CS.limit they
+gave #GP(0). The [decoder](../model/insn_dispatch.sail) used to
+reject LOCK at the opcode. This affected 88h–8Eh (including LEA),
+A0h–A3h and B0h–BFh. The fix fetches the required encoding bytes
+without reading or writing the operand. The existing C6 and C7
+immediate checks already followed this order.
+
+The second pass compared both initial fills on each machine.
+The two host totals matched for each selection. The added probes
+varied the position of F0, both orders and repetitions of F2/F3,
+address and operand sizes, register aliases and memory faults.
+They included CMPXCHG16B as a [LOCK control](review-l.md#lock).
+Its behavior here does not establish eligibility for elision.
+
+| Selection per host | Before | After |
+| --- | ---: | ---: |
+| HLE hints, including the new boundary tests | 388/436 | 436/436 |
+| [16-bit and VM86 TSX group](../kvm/test-vm86.cpp) | 56/60 | 60/60 |
+| Separate ModR/M, SIB and displacement probes | 832/1,560 | 1,560/1,560 |
+| Separate moffs, immediate and prefix probes | 5,040/7,432 | 7,432/7,432 |
+| Separate 16-bit and VM86 boundary and operand probes | 752/1,328 | 1,328/1,328 |
+
+The 3,120 failures across the two long-mode probe sets were 1,460
+page faults and 1,660 length faults. All 576 additional 16-bit
+differences involved #GP. In each case the old model gave #UD.
+
+The isolated exception template including generated variants
+passed 6,502/6,502 on AMD and 5,970/5,970 on Intel. No active
+transaction, nesting, conflict or commit was tested.
 
 ## XRESLDTRK and XSUSLDTRK
 
