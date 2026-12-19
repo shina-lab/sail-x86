@@ -1,6 +1,126 @@
 #include "kvm-avx-encoder.h"
 #include "packed-shifts.h"
 #include "evex-bitops.h"
+#include "packed-bit-ops.h"
+
+// SDM Vol. 2C pp. 5-634–660. Include the old destination when testing
+// ternary logic and distinguish bitwise AND from testing each bit alone.
+static void add_packed_bit_tests(std::vector<TestCase> &tests) {
+  packed_bit_forms(host_has(feature::AVX2), host_has_avx512(), host_has(feature::AVX512VL),
+                   host_has(feature::AVX512BW), host_has(feature::AVX512_BITALG),
+      [&](const PackedBitForm &f) {
+    for (bool compat : {false, true}) {
+      const int n = f.bytes / f.elem;
+      const int bits = f.elem * 8;
+      const u64 sign = 1ULL << (bits - 1);
+      ArchState s;
+      s.rflags = 0xcd7;
+      s.mxcsr = 0x1fbf;
+      s.kregs[0] = ~0ULL;
+      auto set = [&](int reg, int i, u64 x) {
+        memcpy(reinterpret_cast<u8 *>(s.xmm[reg].q) + i * f.elem, &x, f.elem);
+      };
+      for (int i = 0; i < 8; i++) {
+        s.xmm[0].q[i] = 0xf0f0f0f0f0f0f0f0;
+        s.xmm[1].q[i] = 0xcccccccccccccccc;
+        s.xmm[2].q[i] = 0xaaaaaaaaaaaaaaaa;
+      }
+      if (f.shuffle()) {
+        for (int i = 0; i < 8; i++) {
+          s.xmm[1].q[i] = (i & 1 ? 1ULL << 63 : 1) | (1ULL << (i + 1));
+          s.xmm[2].q[i] = 0xffbf7f3f00c08040 | (u64(i + 1) << 24) |
+                          (u64((i ^ 1) + 1) << 16);
+        }
+      } else if (f.mask_dest()) {
+        for (int i = 0; i < n; i++) {
+          set(1, i, i & 1 ? sign : 1);
+          set(2, i, i & 2 ? sign : 1);
+        }
+      } else if (!f.ternary()) {
+        const u64 counts[] = {u64(bits), u64(bits - 1), 0, 1, sign, 0x100, ~0ULL, u64(bits + 1)};
+        for (int i = 0; i < n; i++) {
+          set(1, i, (i & 1 ? 0 : sign) | 3);
+          set(2, i, counts[i & 7]);
+        }
+      }
+      auto add = [&](std::string label, std::vector<u8> code, u64 addr = DATA_ADDR,
+                     int fault = -1, u64 mask = ~0ULL) -> TestCase & {
+        auto name = std::format("{} {} {}", compat ? 32 : 64, f.name, label);
+        const char *cat = f.mask_dest() ? "Packed bit masks" :
+                          f.ternary() ? "Ternary logic" : "Variable shifts";
+        TestCase t{name, cat, std::move(code), s};
+        t.compat_mode = compat;
+        t.enable_paging = true;
+        t.initial.rdi = addr;
+        t.initial.kregs[1] = mask;
+        t.init_data.resize(65);
+        memcpy(t.init_data.data() + (addr == DATA_ADDR + 1), s.xmm[2].q, 64);
+        t.expect_fault = fault >= 0;
+        t.expected_vector = fault;
+        return tests.emplace_back(std::move(t));
+      };
+      add("register", f.encode());
+      if (f.ternary()) {
+        // Every byte of F0h, CCh, AAh yields indices 0 through 7.
+        for (int i = 0; i < 8; ++i)
+          add(std::format("truth table bit {}", i), f.encode(-1, 0, 1 << i));
+      } else if (!f.mask_dest()) {
+        for (u64 count : {sign, u64(0x100), u64(~0ULL)}) {
+          auto &t = add(std::format("count={:#x}", count), f.encode());
+          for (int i = 0; i < n; i++)
+            memcpy(reinterpret_cast<u8 *>(t.initial.xmm[2].q) + i * f.elem, &count, f.elem);
+        }
+      }
+      add("unaligned", f.encode(7), DATA_ADDR + 1);
+      add("last", f.encode(7), GUEST_MEM_SIZE - f.bytes);
+      add("crossing", f.encode(7), GUEST_MEM_SIZE - f.bytes + 1, 14);
+      add("OSXSAVE clear", f.encode(7), GUEST_MEM_SIZE, 6).cr4_override = guest_cr4() & ~CR4_OSXSAVE;
+      if (!f.mask_dest()) {
+        add("dest = source 1", f.encode(-1, 1));
+        add("dest = source 2", f.encode(-1, 2));
+      }
+      if (!f.evex()) {
+        if (f.opcode == 0x46)
+          add("reserved W", f.encode(7), GUEST_MEM_SIZE, 6).code[2] |= 0x80;
+        continue;
+      }
+      add("incomplete XCR0", f.encode(7), GUEST_MEM_SIZE, 6).xcr0_override = 7;
+      auto disp = [&](bool b) {
+        auto code = f.encode(7);
+        if (b) code[3] |= 0x10;
+        code[5] |= 0x40;
+        code.insert(code.begin() + 6, 1);
+        int scale = b ? f.elem : f.bytes;
+        add(std::format("disp8 N={}", scale), code, DATA_ADDR - scale);
+      };
+      disp(false);
+      auto masked = [&](const char *label, u64 addr, u64 mask, int fault = -1, bool b = false) {
+        auto code = f.encode(7);
+        code[3] |= 1 | (b << 4);
+        add(label, code, addr, fault, mask);
+      };
+      masked("inactive", GUEST_MEM_SIZE, 0);
+      masked("first active", GUEST_MEM_SIZE - f.elem, 1);
+      masked("second active", GUEST_MEM_SIZE - f.elem, 2, 14);
+      if (f.elem > 1) masked("split active", GUEST_MEM_SIZE - f.elem + 1, 1, 14);
+      if (f.broadcast()) {
+        disp(true);
+        masked("broadcast", DATA_ADDR, 2, -1, true);
+        masked("broadcast last", GUEST_MEM_SIZE - f.elem, 2, -1, true);
+        masked("broadcast crossing", GUEST_MEM_SIZE - f.elem + 1, 2, 14, true);
+        masked("broadcast inactive", GUEST_MEM_SIZE, 0, -1, true);
+      } else {
+        masked("reserved b", GUEST_MEM_SIZE, 0, 6, true);
+      }
+      for (bool z : {false, true}) {
+        auto code = f.encode(-1, f.mask_dest() ? 1 : 0);
+        code[3] |= 1 | (z << 7);
+        add(z ? "z bit" : f.mask_dest() ? "k1{k1}" : "merge", code, DATA_ADDR,
+            z && f.mask_dest() ? 6 : -1, 0x5555555555555555);
+      }
+    }
+  });
+}
 
 static void add_packed_shifts(std::vector<TestCase> &tests) {
   ZmmVal data{};
@@ -206,6 +326,7 @@ static void add_evex_bitops(std::vector<TestCase> &tests) {
 void add_avx_shift_tests(std::vector<TestCase> &tests) {
   add_packed_shifts(tests);
   add_evex_bitops(tests);
+  add_packed_bit_tests(tests);
   std::string cat = "AVX shift";
 
   auto zmm_to_data = [](const ZmmVal &v) {

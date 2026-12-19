@@ -22,6 +22,7 @@
 #include "packed-shifts.h"
 #include "permute-forms.h"
 #include "evex-bitops.h"
+#include "packed-bit-ops.h"
 #include "scalar-conversions.h"
 #include <algorithm>
 #include <array>
@@ -3899,6 +3900,18 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         }
       }
     }
+    packed_bit_forms(avx && (ebx7 & bit_AVX2), avx512, ebx7 & bit_AVX512VL,
+                     ebx7 & bit_AVX512BW, model_only || (leaf(7).ecx & bit_AVX512BITALG),
+        [&](const PackedBitForm &f) {
+      for (int kind : {0, 1, 2}) {
+        if (kind == 2 && !f.broadcast()) continue;
+        auto code = f.encode(kind ? 5 : -1);
+        if (kind == 2) code[3] |= 0x10;
+        auto label = kind == 2 ? " broadcast" : kind ? " [di]" : " register";
+        add("packed bit " + f.name + label, code, false, true, kind != 0);
+        if (!vm86 && f.ternary()) ts.back().simd_reads |= 1;
+      }
+    });
 
     packed_shift_forms(avx, avx && (ebx7 & bit_AVX2), avx512,
                        ebx7 & bit_AVX512VL, ebx7 & bit_AVX512BW,
