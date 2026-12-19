@@ -866,7 +866,7 @@ static void add_x87_tests(std::vector<Test> &ts) {
     add("finit", {0xd9,0xe8, 0x9b,0xdb,0xe3});
     add("fninit", {0xd9,0xe8, 0xdb,0xe3});
 
-    for (u8 modrm : {0xc1,0xc9,0xf1,0xf9})
+    for (u8 modrm : {0xc1,0xc9,0xe1,0xe9,0xf1,0xf9})
       for (u8 op : {0xd8,0xdc,0xde}) operands(op, modrm);
     for (u8 modrm : {0xd1,0xd9}) operands(0xd8, modrm);
     operands(0xde, 0xd9);
@@ -879,7 +879,7 @@ static void add_x87_tests(std::vector<Test> &ts) {
     // [DI] with the default address size. Use -1.5 for m32fp/m64fp,
     // -65535 for m32int and +1 for m16int.
     for (u8 op : {0xd8,0xdc,0xda,0xde}) {
-      for (u8 reg : {0,1,2,3,6,7}) {
+      for (u8 reg = 0; reg < 8; reg++) {
         auto &t = operands(op, u8(reg * 8 + 5));
         Bytes src = op == 0xd8 ? Bytes{0,0,0xc0,0xbf} :
                     op == 0xdc ? Bytes{0,0,0,0,0,0,0xf8,0xbf} : Bytes{1,0,0xff,0xff};
@@ -942,6 +942,24 @@ static void add_x87_tests(std::vector<Test> &ts) {
         }
       }
     }
+
+    // Wait and no-wait control stores. Seed C1 and TOP before the
+    // store and compare the entire destination and live x87 state.
+    for (bool wait : {false, true}) {
+      for (auto [op, rm] : {std::pair{0xd9,0x3d}, {0xdd,0x3d}, {0xdf,0xe0}}) {
+        Bytes seq = {0xd9,0xe8,0xd9,0xe0,0xd9,0xe5}; // fld1; fchs; fxam
+        if (wait) seq.push_back(0x9b);
+        seq.insert(seq.end(), {u8(op),u8(rm)});
+        add(std::format("{}{:02x} {:02x}", wait ? "fwait " : "", op, rm), seq);
+      }
+    }
+    for (u8 op : {0xd9,0xdd})
+      for (u8 rm : {0x15,0x1d}) operands(op, rm);
+    operands(0xdb,0x3d);
+    for (u8 rm : {0xd1,0xd9,0xe1,0xe9}) operands(0xdd, rm);
+    operands(0xda,0xe9);
+    for (u8 rm : {0xc9,0xe4,0xe5,0xf1,0xf4}) operands(0xd9, rm);
+    add("fyl2xp1 with x=0", {0xd9,0xeb, 0xd9,0xee, 0xd9,0xf9});
   }
 }
 
