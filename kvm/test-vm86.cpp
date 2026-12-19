@@ -10,6 +10,7 @@
 #include "packed-arithmetic.h"
 #include "ne-convert.h"
 #include "fma3-forms.h"
+#include "packed-dot.h"
 #include "packed-conversions.h"
 #include "vector-moves.h"
 #include "packed-select.h"
@@ -83,6 +84,7 @@ struct Test {
   bool x87 = false;
   bool has_avx512_fp16 = true;
   bool has_avx512_vp2intersect = true;
+  bool has_avx_vnni = true;
   bool has_enqcmd = true;
   bool has_ptwrite = false;
   bool has_serialize = true;
@@ -234,6 +236,7 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill, bool kvm_gues
   x86::enable_all_features(m);
   m.zhas_avx512_fp16 = t.has_avx512_fp16;
   m.zhas_avx512_vp2intersect = t.has_avx512_vp2intersect;
+  m.zhas_avx_vnni = t.has_avx_vnni;
   m.zhas_enqcmd = t.has_enqcmd;
   m.zhas_ptwrite = t.has_ptwrite;
   m.zhas_serializze = t.has_serialize;
@@ -2972,6 +2975,27 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         }
       }
     }
+    // The read/write accumulator is an input even with a memory source.
+    if (avx) for (auto op : packed_dots) for (bool vex : {true, false}) {
+      bool vnni = model_only || (leaf(7, 1).eax & (1u << 4));
+      if (!op.vnni() && !model_only && (leaf(7, 1).edx & (1u << op.extension_bit()))) continue;
+      if (!vex && (!op.vnni() || !avx512 || (!model_only && !(leaf(7).ecx & (1u << 11))))) continue;
+      for (int ll = 0; ll <= (vex ? 1 : 2); ++ll) {
+        if (!vex && ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
+        for (bool mem : {false, true}) {
+          u8 rm = mem ? 5 : 0xc2;
+          Bytes code = vex ? Bytes{0xc4, 0xe2, u8(0x70 | (ll << 2) | op.pp), op.opcode, rm}
+                           : Bytes{0x62, 0xf2, 0x75, u8(8 | (ll << 5)), op.opcode, rm};
+          add(std::format("{} {}.{} {}", op.name, vex ? "VEX" : "EVEX", 128 << ll,
+                          mem ? "[di]" : "reg"), code, false, true, mem);
+          auto &t = ts.back();
+          t.has_avx_vnni = vnni;
+          if (!vm86) t.simd_reads |= 1;
+          if (vex && (!op.vnni() || !vnni)) t.vector = 6;
+        }
+      }
+    }
+
     // AVX_NE_CONVERT is absent from the model and both review hosts.
     // With VEX otherwise enabled, the unadvertised forms still #UD.
     if (avx && (model_only || !(leaf(7, 1).edx & (1u << 5)))) {
