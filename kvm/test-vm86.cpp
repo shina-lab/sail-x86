@@ -3269,6 +3269,34 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       }
     });
 
+    // VINSERT reads the whole source even with k1=0. The two
+    // initial fills supply empty and full masks respectively.
+    if (avx) for (bool integer : {false, true}) {
+      u8 op = integer ? 0x38 : 0x18;
+      std::string family = integer ? "vinserti" : "vinsertf";
+      auto insert = [&](std::string name, Bytes prefix, int n) {
+        auto code = prefix;
+        code.insert(code.end(), {0xc2, 0xfe});
+        add(family + name + " reg", code, false, true, false);
+        code[code.size() - 2] = 5; // [di]
+        for (int over : {0, 1}) {
+          int pos = 0x10000 - n + over;
+          add(family + name + (over ? " over limit" : " at limit"), code,
+              false, true, true, {0xbf, u8(pos), 0xff}, pos);
+          if (over && !vm86) ts.back().vector = 13;
+        }
+      };
+      if (!integer || (ebx7 & bit_AVX2)) insert("128", {0xc4, 0xe3, 0x75, op}, 16);
+      if (!avx512) continue;
+      for (int ll : {1, 2}) for (int n : {16, 32}) for (bool w : {false, true}) {
+        if (ll == 1 && (n == 32 || !(ebx7 & bit_AVX512VL))) continue;
+        if (w == (n == 16) && !(ebx7 & bit_AVX512DQ)) continue;
+        int elem = w ? 8 : 4;
+        insert(std::format("{}x{} VL={}", elem * 8, n / elem, 128 << ll),
+               {0x62, 0xf3, u8(w ? 0xf5 : 0x75), u8(9 | ll << 5), u8(op + (n == 32 ? 2 : 0))}, n);
+      }
+    }
+
     // Prefetch hints consume a 16-bit displacement or a 32-bit
     // address beyond the segment. Neither causes a data fault.
     for (u8 op : {0x0d, 0x18}) for (int hint = 0; hint < 8; hint++) {
@@ -3514,15 +3542,36 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
 
     // Protected-mode DS aliases readable code. Exercise both its #GP on
     // stores and successful writes to the data segment via SS.
-    auto check_store = [&] {
+    auto check_store = [&](u32 pos = 0x400) {
       if (vm86) return;
       Test writable = ts.back();
       ts.back().vector = 13;
       writable.name += " writable";
       writable.code[0] = 0x16; // push ss in place of push cs
-      writable.patches[0].first = VM_STACK + 0x400;
+      writable.patches[0].first = VM_STACK + pos;
       ts.push_back(std::move(writable));
     };
+    // The sign bits of the blend mask enable dwords 1,2,4,7
+    // or qwords 0,3. Disabled elements may cross the DS limit.
+    if (avx) for (u8 op : {0x2c, 0x2d, 0x2e, 0x2f}) for (bool wide : {false, true}) {
+      auto name = std::format("vmaskmovp{} {} VL={}", op & 1 ? "d" : "s",
+                              op < 0x2e ? "load" : "store", wide ? 256 : 128);
+      int used = wide ? 32 : (op & 1) ? 8 : 12;
+      for (int left : {used, used - 1, 1}) {
+        int pos = 0x10000 - left;
+        add(name + std::format(" left={}", left),
+            {0xc4, 0xe2, u8(wide ? 0x75 : 0x71), op, 5}, false, true, true,
+            {0xbf, u8(pos), 0xff}, pos);
+        if (vm86) continue;
+        auto &t = ts.back();
+        if (op >= 0x2e) t.simd_reads |= 1; // store XMM0 or YMM0
+        if (wide) t.xmm0_bytes = 32;
+        if (left != 1) t.blend_mask = 1; // otherwise all elements are positive
+        if (left == used - 1) t.vector = 13;
+        if (op >= 0x2e && left != 1) check_store(pos);
+      }
+    }
+
     vector_move_forms(avx, avx512, ebx7 & bit_AVX512VL, ebx7 & bit_AVX512BW,
                       ecx1 & bit_SSE3,
         [&](VectorMove m, std::string name, Bytes prefix, bool store, int ll, bool w) {
