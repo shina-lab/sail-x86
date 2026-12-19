@@ -76,7 +76,9 @@ ignores EVEX.b and Emerald Rapids raises #UD.
   and −0. Both CPUs returned 5 for immediate 02h with DAZ set.
   The model returned 4. All 520 and 780 encoding and memory
   cases respectively passed, including compressed displacements,
-  page boundaries and noncanonical addresses.
+  page boundaries and noncanonical addresses. With the DAZ fix
+  in `3a9d2486`, the same selections passed all 2,104 cases on
+  Zen 4 and all 2,980 on Emerald Rapids.
 - After the DAZ correction, `python3 proofs/check-fpclass.py`
   produced three unsatisfiable counterexample queries with Sail
   0.20.1 and Z3. The [check](../proofs/check-fpclass.py) specializes
