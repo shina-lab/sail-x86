@@ -1220,6 +1220,15 @@ static void set_model_profile(x86::Model &m) {
   m.zenable_features_v1(UNIT);  // every feature off
   m.zvendor = amd_host() ? x86::zVendor_AMD : x86::zVendor_Intel;
   m.zkvm_guest = true;
+  // Guest CPUID alone does not determine DR6 write semantics. On
+  // Emerald Rapids, clearing BLD in guest CPUID leaves DR6.BLD
+  // writable and DR6.RTM is writable even with host RTM hidden.
+  const auto features = host_cpuid(7, 0);
+  const bool emerald = !amd_host() && (host_cpuid(1, 0)[CPUID_EAX] & 0x0FFF0FF0) == 0x000C06F0;
+  const bool bld = features[CPUID_ECX] & (1u << 24);
+  const bool rtm = features[CPUID_EBX] & (1u << 11);
+  m.zdr6_writable_extra = (bld ? 0x800 : 0) | (rtm || emerald ? 0x10000 : 0);
+
   m.zhas_sse3 = host_has(SSE3);
   m.zhas_ssse3 = host_has(SSSE3);
   m.zhas_sse4_1 = host_has(SSE4_1);

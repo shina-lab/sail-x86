@@ -1618,22 +1618,24 @@ function dispatch_2byte_gpr(op, pfx) = {
     // 0F 23: MOV DRn, reg — Write debug register (requires CPL=0)
     // Same checks as the read.  In 64-bit mode a 1 in bits 63:32 of the
     // value for DR6 or DR7 is #GP(0) (§20.2.6); outside it the upper 32
-    // bits are filled with zeros.  DR6 keeps only its status bits (B0-B3,
-    // BD, BS, BT) over fixed reserved bits; DR7 keeps its enable and
+    // bits are filled with zeros. DR6 keeps B0–B3, BD, BS and BT, plus
+    // BLD and RTM where writable. DR7 keeps its enable and
     // condition fields, bit 10 reads as 1 and the other reserved bits as 0.
     35 => {
       let (dr_idx, rm_idx) = decode_mov_dr(pfx);
       let dr_val = read_system_gpr(rm_idx);
       let status_reg : bool = dr_idx >= 4;
       if status_reg & dr_val[63..32] != zeros() then raise_GP0();
+      let writable = 0x000000000000E00F | (dr6_writable_extra & 0x0000000000010800);
+      let status = (dr_val & writable) | (0x00000000FFFF0FF0 & ~(writable));
       match dr_idx {
         0 => DR0 = dr_val,
         1 => DR1 = dr_val,
         2 => DR2 = dr_val,
         3 => DR3 = dr_val,
-        4 => DR6 = (dr_val & 0x000000000000E00F) | 0x00000000FFFF0FF0,  // alias when CR4.DE=0
+        4 => DR6 = status,  // alias when CR4.DE=0
         5 => DR7 = (dr_val & 0x00000000FFFF2BFF) | 0x0000000000000400,  // alias when CR4.DE=0
-        6 => DR6 = (dr_val & 0x000000000000E00F) | 0x00000000FFFF0FF0,
+        6 => DR6 = status,
         7 => DR7 = (dr_val & 0x00000000FFFF2BFF) | 0x0000000000000400,
       };
       finish_system_register_move()

@@ -453,6 +453,20 @@ void add_exception_tests(std::vector<TestCase> &tests) {
     s.rax = 0x400;
     add_gd("general detect: mov dr7,rax with DR7.GD", {0x0F, 0x23, 0xF8, 0xF4}, s);
   }
+  // A DR6 read into a GPR observes BLD and RTM as well as the
+  // breakpoint status. Check each bit after writing through both
+  // aliases, including full-width reads in 64-bit mode.
+  for (bool compat : {false, true}) {
+    for (u8 dr : {4, 6}) {
+      for (u64 x : {0u, 0x800u, 0x10000u, 0x10800u, 0xFFFFFFFFu}) {
+        u8 write = 0xC0 | (dr << 3);
+        u8 read = 0xC1 | ((dr ^ 2) << 3);
+        tests.push_back({.name = std::format("{} mov dr{},{:#x} read dr{}", compat ? 32 : 64, dr, x, dr ^ 2),
+                         .category = "Move debug status", .code = {0x0F, 0x23, write, 0x0F, 0x21, read},
+                         .initial = {.rax = x}, .flags_mask = FL_NONE, .compat_mode = compat});
+      }
+    }
+  }
   // MOV to DR6/DR7 in 64-bit mode: a 1 in bits 63:32 is #GP(0) (§20.2.6);
   // otherwise the reserved bits read back as fixed values (compared in the
   // final state).

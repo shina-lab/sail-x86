@@ -639,6 +639,23 @@ TEST(cr0_decode_fault_priority) {
   model.model_fini();
 }
 
+TEST(dr6_writable_status) {
+  // Write DR6 through its alias DR4, then transfer DR6 to RCX.
+  const u8 code[] = {0x0F, 0x23, 0xE0, 0x0F, 0x21, 0xF1};
+  for (u64 extra : {0u, 0x800u, 0x10000u, 0x10800u}) {
+    x86::Model model;
+    init_model(model);
+    ASSERT_EQ(model.zdr6_writable_extra, 0);
+    model.zdr6_writable_extra = extra;
+    for (u64 x : {0u, 0xFFFFFFFFu}) {
+      model.zGPR.data[0] = x;
+      ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code), 2), RUN_OK);
+      ASSERT_EQ(model.zGPR.data[1], x ? 0xFFFFEFFF : (0xFFFF0FF0 & ~extra));
+    }
+    model.model_fini();
+  }
+}
+
 TEST(general_detect_fault) {
   struct Case { x86::zVendor vendor; bool guest; u64 rf; };
   const Case cases[] = {
@@ -4511,6 +4528,7 @@ int main() {
   run_test_mov_cr0_read_write();
   run_test_mov_cr_operand_size();
   run_test_cr0_decode_fault_priority();
+  run_test_dr6_writable_status();
   run_test_general_detect_fault();
   run_test_int1_trap();
   run_test_umonitor_byte_access();
