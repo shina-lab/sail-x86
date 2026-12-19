@@ -668,6 +668,52 @@ TEST(fp16_conversion_status) {
   model.model_fini();
 }
 
+// An ordinary page fault leaves the faulting element selected.
+// Restart with the failed page mapped and a sentinel at the first
+// destination so that replay of a completed store is observable.
+TEST(scatter_restart) {
+  x86::Model m;
+  init_model(m);
+  m.zCR4 |= (1ULL << 18) | (1ULL << 10);
+  m.zXCR0 = 0xe7;
+  m.zGPR.data[7] = 0x1fff00;
+  u32 data[16];
+  for (int i = 0; i < 16; i++) data[i] = 0x7f800001 + i;
+  x86::bytes_to_bits(&m.zZMM.data[1], reinterpret_cast<const u8 *>(data), 64, 512);
+  for (u8 op : {0xa0, 0xa1, 0xa2, 0xa3}) for (bool w : {false, true}) {
+    for (int ll : {0, 1, 2}) {
+      int n = (16 << ll) / (w || (op & 1) ? 8 : 4);
+      int i = n - 1;
+      u32 indices[16] = {};
+      indices[(op & 1) ? 2 * i : i] = 0x100;
+      x86::bytes_to_bits(&m.zZMM.data[2], reinterpret_cast<const u8 *>(indices), 64, 512);
+      m.zKREG.data[1] = (1ULL << i) | 1;
+      m.phys_mem.write64(0x1fff00, 0);
+      m.phys_mem.write64(0x200000, 0);
+      m.phys_mem.write64(0x3008, 0);
+      m.z__tlb_flush(UNIT);
+      const u8 code[] = {0x62,0xf2,u8(w ? 0xfd : 0x7d),u8(9 | ll << 5),op,0x0c,0x17};
+      ASSERT_EQ(run_code(m, 0x100000, code, sizeof(code), 1), RUN_FAULTED);
+      ASSERT_EQ(m.zfault_vector, 14);
+      ASSERT_EQ(m.zCR2, 0x200000);
+      ASSERT_EQ(m.zRIP, 0x100000);
+      ASSERT_EQ(m.zKREG.data[1], 1ULL << i);
+      ASSERT_EQ(m.phys_mem.read64(0x1fff00), w ? (u64(data[1]) << 32) | data[0] : data[0]);
+      ASSERT_EQ(m.phys_mem.read64(0x200000), 0);
+
+      m.phys_mem.write64(0x1fff00, 0x12345678);
+      m.phys_mem.write64(0x3008, 0x200083);
+      m.z__tlb_flush(UNIT);
+      ASSERT_EQ(run_code(m, m.zRIP, code, sizeof(code), 1), RUN_OK);
+      ASSERT_EQ(m.zRIP, 0x100000 + sizeof(code));
+      ASSERT_EQ(m.zKREG.data[1], 0);
+      ASSERT_EQ(m.phys_mem.read64(0x1fff00), 0x12345678);
+      ASSERT_EQ(m.phys_mem.read64(0x200000), w ? (u64(data[2 * i + 1]) << 32) | data[2 * i] : data[i]);
+    }
+  }
+  m.model_fini();
+}
+
 // The AMD test machine has no FP16. Check its modeled arithmetic
 // against explicit results, including the register form of EVEX.b.
 TEST(fp16_add_compare) {
@@ -5551,6 +5597,7 @@ int main() {
   run_test_vp2intersect();
   run_test_simd_unmasked_exceptions();
   run_test_fp16_conversion_status();
+  run_test_scatter_restart();
   run_test_fp16_add_compare();
   run_test_fp16_div_complex();
   run_test_fpclass_controls();
