@@ -284,26 +284,26 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 3-529 | `KUNPCKBW/KUNPCKWD/KUNPCKDQ` | Reviewed | [Opmask registers](review-mask.md#opmask-registers) |
 | 3-530 | `KXNORW/KXNORB/KXNORQ/KXNORD` | Reviewed | [Opmask registers](review-mask.md#opmask-registers) |
 | 3-531 | `KXORW/KXORB/KXORQ/KXORD` | Reviewed | [Opmask registers](review-mask.md#opmask-registers) |
-| 3-532 | `LAHF` | Pending |  |
-| 3-533 | `LAR` | Pending |  |
+| 3-532 | `LAHF` | Reviewed | [LAHF](review-l.md#lahf) |
+| 3-533 | `LAR` | Reviewed | [Descriptor queries](review-descriptors.md#lar-and-lsl) |
 | 3-537 | `LDDQU` | Reviewed | [SIMD loads](review-load.md#lddqu-and-ldmxcsr) |
 | 3-539 | `LDMXCSR` | Reviewed | [SIMD loads](review-load.md#lddqu-and-ldmxcsr) |
-| 3-540 | `LDS/LES/LFS/LGS/LSS` | Pending |  |
+| 3-540 | `LDS/LES/LFS/LGS/LSS` | Reviewed | [Far pointer loads](review-descriptors.md#lds-les-lfs-lgs-and-lss) |
 | 3-544 | `LDTILECFG` | Reviewed | [LDTILECFG](review-load.md#ldtilecfg) |
-| 3-547 | `LEA` | Pending |  |
-| 3-550 | `LEAVE` | Pending |  |
+| 3-547 | `LEA` | Reviewed | [LEA](review-l.md#lea) |
+| 3-550 | `LEAVE` | Reviewed | [LEAVE](review-l.md#leave) |
 | 3-552 | `LFENCE` | Reviewed | [Fences](review-load.md#lfence-mfence-and-fence-aliases) |
-| 3-553 | `LGDT/LIDT` | Pending |  |
-| 3-556 | `LKGS` | Pending |  |
-| 3-558 | `LLDT` | Pending |  |
-| 3-560 | `LMSW` | Pending |  |
+| 3-553 | `LGDT/LIDT` | Reviewed | [Descriptor tables](review-descriptors.md#lgdt-and-lidt) |
+| 3-556 | `LKGS` | Out of scope | [LKGS disabled](review-descriptors.md#lkgs) |
+| 3-558 | `LLDT` | Reviewed | [System segments](review-descriptors.md#lldt-and-ltr) |
+| 3-560 | `LMSW` | Reviewed | [LMSW](review-descriptors.md#lmsw) |
 | 3-562 | `LOADIWKEY` | Out of scope | [Key Locker disabled](review-load.md#loadiwkey) |
-| 3-565 | `LOCK` | Pending |  |
-| 3-567 | `LODS/LODSB/LODSW/LODSD/LODSQ` | Pending |  |
-| 3-570 | `LOOP/LOOPcc` | Pending |  |
-| 3-573 | `LSL` | Pending |  |
-| 3-576 | `LTR` | Pending |  |
-| 3-578 | `LZCNT` | Pending |  |
+| 3-565 | `LOCK` | Reviewed | [LOCK](review-l.md#lock) |
+| 3-567 | `LODS/LODSB/LODSW/LODSD/LODSQ` | Reviewed | [LODS](review-l.md#lods) |
+| 3-570 | `LOOP/LOOPcc` | Reviewed | [LOOP](review-l.md#loop) |
+| 3-573 | `LSL` | Reviewed | [Descriptor queries](review-descriptors.md#lar-and-lsl) |
+| 3-576 | `LTR` | Reviewed | [System segments](review-descriptors.md#lldt-and-ltr) |
+| 3-578 | `LZCNT` | Reviewed | [LZCNT](review-l.md#lzcnt) |
 
 ## Chapter 4 · M–U (253)
 
@@ -322,7 +322,7 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-24 | `MINSS` | Reviewed | [MASKMOV, MIN and MAX](review-minmax.md) |
 | 4-26 | `MONITOR` | Out of scope | [Disabled feature and KVM differences](review-load.md#monitor) |
 | 4-28 | `MOV (data transfer)` | Pending |  |
-| 4-32 | `MOV (control registers)` | Pending |  |
+| 4-32 | `MOV (control registers)` | Partial | [MOV control registers](review-l.md#mov-control-registers) |
 | 4-35 | `MOV (debug registers)` | Pending |  |
 | 4-37 | `MOVAPD` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
 | 4-41 | `MOVAPS` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
@@ -350,22 +350,22 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-98 | `MOVNTQ` | Pending |  |
 | 4-99 | `MOVQ` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
 | 4-102 | `MOVQ2DQ` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
-| 4-104 | `MOVS/MOVSB/MOVSW/MOVSD/MOVSQ` | Pending |  |
+| 4-104 | `MOVS/MOVSB/MOVSW/MOVSD/MOVSQ` | Reviewed | [MOVS](review-extend.md#movs) |
 | 4-108 | `MOVSD` | Pending |  |
 | 4-111 | `MOVSHDUP` | Pending |  |
 | 4-114 | `MOVSLDUP` | Pending |  |
 | 4-117 | `MOVSS` | Pending |  |
-| 4-120 | `MOVSX/MOVSXD` | Pending |  |
+| 4-120 | `MOVSX/MOVSXD` | Reviewed | [MOVSX and MOVSXD](review-extend.md#movsx-movsxd-and-movzx) |
 | 4-122 | `MOVUPD` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
 | 4-126 | `MOVUPS` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
-| 4-130 | `MOVZX` | Pending |  |
-| 4-132 | `MPSADBW` | Pending |  |
-| 4-140 | `MUL` | Pending |  |
+| 4-130 | `MOVZX` | Reviewed | [MOVZX](review-extend.md#movsx-movsxd-and-movzx) |
+| 4-132 | `MPSADBW` | Reviewed | [MPSADBW](review-extend.md#mpsadbw) |
+| 4-140 | `MUL` | Reviewed | [MUL](review-extend.md#mul-and-mulx) |
 | 4-142 | `MULPD` | Reviewed | [SIMD multiplication](review-simd-mul.md) |
 | 4-145 | `MULPS` | Reviewed | [SIMD multiplication](review-simd-mul.md) |
 | 4-148 | `MULSD` | Reviewed | [SIMD multiplication](review-simd-mul.md) |
 | 4-150 | `MULSS` | Reviewed | [SIMD multiplication](review-simd-mul.md) |
-| 4-152 | `MULX` | Pending |  |
+| 4-152 | `MULX` | Reviewed | [MULX](review-extend.md#mul-and-mulx) |
 | 4-154 | `MWAIT` | Pending |  |
 | 4-158 | `NEG` | Pending |  |
 | 4-160 | `NOP` | Pending |  |
@@ -404,15 +404,15 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-284 | `PEXT` | Pending |  |
 | 4-286 | `PEXTRB/PEXTRD/PEXTRQ` | Pending |  |
 | 4-289 | `PEXTRW` | Pending |  |
-| 4-292 | `PHADDSW` | Pending |  |
-| 4-294 | `PHADDW/PHADDD` | Pending |  |
-| 4-298 | `PHMINPOSUW` | Pending |  |
-| 4-300 | `PHSUBSW` | Pending |  |
-| 4-302 | `PHSUBW/PHSUBD` | Pending |  |
+| 4-292 | `PHADDSW` | Reviewed | [Integer reductions and multiply-add](review-phadd.md) |
+| 4-294 | `PHADDW/PHADDD` | Reviewed | [Integer reductions and multiply-add](review-phadd.md) |
+| 4-298 | `PHMINPOSUW` | Reviewed | [Integer reductions and multiply-add](review-phadd.md) |
+| 4-300 | `PHSUBSW` | Reviewed | [Integer reductions and multiply-add](review-phadd.md) |
+| 4-302 | `PHSUBW/PHSUBD` | Reviewed | [Integer reductions and multiply-add](review-phadd.md) |
 | 4-305 | `PINSRB/PINSRD/PINSRQ` | Pending |  |
 | 4-308 | `PINSRW` | Pending |  |
-| 4-310 | `PMADDUBSW` | Pending |  |
-| 4-313 | `PMADDWD` | Pending |  |
+| 4-310 | `PMADDUBSW` | Reviewed | [Integer reductions and multiply-add](review-phadd.md) |
+| 4-313 | `PMADDWD` | Reviewed | [Integer reductions and multiply-add](review-phadd.md) |
 | 4-316 | `PMAXSB/PMAXSW/PMAXSD/PMAXSQ` | Pending |  |
 | 4-323 | `PMAXUB/PMAXUW` | Pending |  |
 | 4-328 | `PMAXUD/PMAXUQ` | Pending |  |
