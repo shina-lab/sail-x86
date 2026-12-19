@@ -64,6 +64,7 @@ struct Test {
   u32 xcr0 = 0;
   u8 simd_reads = 0; // bit i selects a vector input
   u8 xmm0_bytes = 16;
+  int blend_mask = -1;
 
   u16 gdt_limit() const { return (flags & VM_FLAG) ? 31 : 55; }
 };
@@ -163,6 +164,14 @@ static Simd simd_inputs(const Test &t, u32 fill) {
     s.zmm[i].fill(fill);
     if (t.simd_reads & (1 << i))
       memcpy(s.zmm[i].data(), simd_operand(i).data(), i == 0 ? t.xmm0_bytes : 64);
+  }
+  if (t.blend_mask >= 0) {
+    // Supply both mask values for dword and qword selections.
+    auto &mask = s.zmm[t.blend_mask];
+    for (int i = 0; i < (t.blend_mask == 0 ? 16 : 32); i += 4) {
+      u32 bits = (0x96 >> (i / 4)) & 1 ? 0x80000000 : 0x7fffffff;
+      memcpy(mask.data() + i, &bits, 4);
+    }
   }
   return s;
 }
@@ -918,6 +927,32 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     forms("andnps", 1, 0, 0x55, false);
     forms("andpd", 1, 1, 0x54, true);
     forms("andps", 1, 0, 0x54, false);
+
+    // BLENDVPS/PD use XMM0 as both mask and destination here. In a
+    // 16-bit code segment the VEX /is4 byte BFh names mask register 3.
+    auto blend = [&](std::string name, u8 sse, u8 vex, bool variable) {
+      for (bool mem : {false, true}) {
+        u8 rm = mem ? 5 : 0xc2;
+        std::string suffix = mem ? " [di]" : " reg";
+        if (ecx1 & bit_SSE4_1) {
+          Bytes code = {0x66, 0x0f, u8(variable ? 0x38 : 0x3a), sse, rm};
+          if (!variable) code.push_back(0x95);
+          add("legacy " + name + suffix, code, true, true, mem);
+          if (variable) ts.back().blend_mask = 0;
+        }
+        if (avx) {
+          for (bool wide : {false, true}) {
+            Bytes code = {0xc4, 0xe3, u8(wide ? 0x75 : 0x71), vex, rm, u8(variable ? 0xbf : 0x95)};
+            add((wide ? "VEX.256 " : "VEX.128 ") + name + suffix, code, false, true, mem);
+            if (variable && !vm86) ts.back().blend_mask = 3;
+          }
+        }
+      }
+    };
+    blend("blendpd", 0x0d, 0x0d, false);
+    blend("blendps", 0x0c, 0x0c, false);
+    blend("blendvpd", 0x15, 0x4b, true);
+    blend("blendvps", 0x14, 0x4a, true);
 
     // Legacy scalar operations only check four or eight bytes against
     // the segment limit. With OSFXSR clear, #UD takes priority over #GP.
