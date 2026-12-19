@@ -104,6 +104,46 @@ static void add_packed_immediates(std::vector<TestCase> &tests) {
       tc.expected_vector = fault;
       tests.push_back(std::move(tc));
     };
+    // In every data width include unsigned maxima and an odd sum.
+    // A 16-bit average of FFFFh and FFFFh needs a 17-bit temporary.
+    for (u8 op : {0xdb,0xdf,0xe0,0xe3,0x0f}) {
+      bool align = op == 0x0f;
+      if (align && !host_has(feature::SSSE3)) continue;
+      std::string name = op == 0xdb ? "pand" : op == 0xdf ? "pandn" :
+                         op == 0xe0 ? "pavgb" : op == 0xe3 ? "pavgw" : "palignr";
+      const u64 a = 0xfffe8000ffffffffULL, b = 0xffff00010000ffffULL;
+      // MMX via MOVQ and MOVQ2DQ to observe the full result in XMM3.
+      std::vector<u8> mm{0x0f,0x6f,0x07,0x0f};
+      if (align) mm.push_back(0x3a);
+      mm.insert(mm.end(), {op,0x47,8});
+      if (align) mm.push_back(15);
+      mm.insert(mm.end(), {0xf3,0x0f,0xd6,0xd8,0x0f,0x77});
+      add("MMX " + name, mm, DATA_ADDR);
+      memcpy(tests.back().init_data.data(), &a, 8);
+      memcpy(tests.back().init_data.data() + 8, &b, 8);
+      if (align) continue;
+      auto pattern = [&](std::string kind, std::vector<u8> code) {
+        add(kind + name, code);
+        auto &init = tests.back().initial;
+        for (int i = 0; i < 8; i++) {
+          init.xmm[0].q[i] = init.xmm[1].q[i] = a - (u64(i) << 32);
+          init.xmm[2].q[i] = b;
+        }
+      };
+      pattern("legacy ", {0x66,0x0f,op,0xc2});
+      for (bool wide : {false,true}) {
+        if (!host_has(wide ? feature::AVX2 : feature::AVX)) continue;
+        Vex v{.pp = 1, .W = true, .L = wide, .vvvv = 1, .rm = 2, .opcode = op};
+        pattern(wide ? "VEX.256 v" : "VEX.128 v", v.encode_rr());
+      }
+      for (int ll = 0; ll < 3; ll++) {
+        for (bool w : {false,true}) {
+          if (w && op >= 0xe0) continue;
+          Evex e{.pp = 1, .W = w, .LL = ll, .vvvv = 1, .rm = 2, .opcode = op};
+          pattern(std::format("EVEX.{}.W{} v", 128 << ll, int(w)), e.encode_rr());
+        }
+      }
+    }
     auto immediates = [&](std::string name, u8 op, std::vector<u8> bytes) {
       auto check = [&](u8 imm, u64 addr = 0, int fault = -1) {
         auto code = bytes;
