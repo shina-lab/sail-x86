@@ -58,16 +58,22 @@ val xsave_compacted_place : (qword, range(0, 18)) -> qword
 function xsave_compacted_place(offset, i) =
   if xsave_comp_align[i] then (offset + 63) & 0xFFFFFFFFFFFFFFC0 else offset
 
-// The compacted-format size for the components of mask.
-val xsave_area_size_compacted : qword -> dword
-function xsave_area_size_compacted(mask) = {
+// Earlier slots consume space even if the transfer skips them.
+// Only the last requested slot determines the segment bound.
+val xsave_compacted_end : (qword, qword) -> dword
+function xsave_compacted_end(layout, requested) = {
   var offset : qword = to_bits(64, 576);
+  var limit : qword = offset;
   foreach (i from 2 to 18) {
     let last = xsave_compacted_place(offset, i) + xsave_comp_bytes(i);
-    offset = blend(offset, last, mask[i])
+    offset = blend(offset, last, layout[i]);
+    limit = blend(limit, offset, layout[i] & requested[i])
   };
-  offset[31..0]
+  limit[31..0]
 }
+
+val xsave_area_size_compacted : qword -> dword
+function xsave_area_size_compacted(mask) = xsave_compacted_end(mask, mask)
 
 // -------------------------------------------------------------------------
 // FTW conversion: full 16-bit tag word <-> abridged 8-bit tag word
@@ -162,12 +168,13 @@ function xsave_area_base(m, pfx, access) = {
 // A segment-limit fault on the extended region precedes all transfers,
 // including updates to legacy fields. Preserve component-by-component
 // paging and canonical-address checks in 64-bit mode.
-val check_xsave_segment : (LegacyArea, qword, bool) -> unit
-function check_xsave_segment(area, layout, compact) = match area {
+val check_xsave_segment : (LegacyArea, qword, qword, bool) -> unit
+function check_xsave_segment(area, layout, requested, compact) = match area {
   LegacyLinear(_) => (),
   LegacyOffset(seg, offset, mask, access) => {
     if cur_mode != LongMode then {
-      let size = if compact then xsave_area_size_compacted(layout) else xsave_area_size_standard(layout);
+      let size = if compact then xsave_compacted_end(layout, requested)
+                 else xsave_area_size_standard(requested);
       let _ = segmented_area(seg, offset, mask, unsigned(size), access);
       ()
     }
@@ -723,7 +730,7 @@ function xinuse_saved() = xinuse() & ~(XCR0 & IA32_XFD)
 val xsave_standard : (LegacyArea, qword, bool, bool) -> unit
 function xsave_standard(base, mask, w, opt) = {
   let rfbm : qword = mask & XCR0;
-  check_xsave_segment(base, rfbm, false);
+  check_xsave_segment(base, rfbm, rfbm, false);
   let used : qword = xinuse_saved();
   let save : qword = if opt then rfbm & used else rfbm;
 
@@ -770,7 +777,7 @@ function exec_xsaveopt(base, mask, w) = xsave_standard(base, mask, w, true)
 val exec_xsavec : (LegacyArea, qword, bool) -> unit
 function exec_xsavec(base, mask, w) = {
   let rfbm : qword = mask & XCR0;
-  check_xsave_segment(base, rfbm, true);
+  check_xsave_segment(base, rfbm, rfbm, true);
   var save : qword = rfbm & xinuse_saved();
   save[1] = save[1] | (rfbm[1] & is_ne(__stmxcsr(), 0x00001F80));
 
@@ -804,7 +811,7 @@ function exec_xsaves(base, mask, w) = exec_xsavec(base, mask, w)
 // Standard form XRSTOR
 val xrstor_standard : (LegacyArea, qword, qword, bool) -> unit
 function xrstor_standard(base, rfbm, xstate_bv, w) = {
-  check_xsave_segment(base, rfbm, false);
+  check_xsave_segment(base, rfbm, rfbm, false);
   let to_restore : qword = rfbm & xstate_bv;
   let to_init : qword = rfbm & ~(xstate_bv);
 
@@ -841,7 +848,11 @@ function xrstor_standard(base, rfbm, xstate_bv, w) = {
 // Compacted form XRSTOR
 val xrstor_compacted : (LegacyArea, qword, qword, qword, bool) -> unit
 function xrstor_compacted(base, rfbm, xstate_bv, xcomp_bv, w) = {
-  check_xsave_segment(base, xcomp_bv, true);
+  // For a requested slot in the compacted image, Emerald Rapids
+  // checks the segment limit even on initialization. Zen 4 checks
+  // the slot only when loading its contents (Vol.1 §13.13).
+  let requested = if vendor == Vendor_AMD then rfbm & xstate_bv else rfbm;
+  check_xsave_segment(base, xcomp_bv, requested, true);
   if rfbm[0] == bitone then {
     if xstate_bv[0] == bitone then xrstor_x87(base, w, false)
     else xinit_x87()
