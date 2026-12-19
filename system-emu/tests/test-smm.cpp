@@ -87,7 +87,9 @@ static int tests_failed = 0;
   static void run_test_##name() { \
     printf("  %-50s", #name); \
     fflush(stdout); \
+    auto before = tests_failed; \
     test_##name(); \
+    if (tests_failed != before) return; \
     printf("PASS\n"); \
     tests_passed++; \
   } \
