@@ -73,6 +73,87 @@ static void add_invalidate_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// RDMSR and RDTSC clear EAX and EDX's upper halves. Keep the halves
+// with BSWAP and MOV so all flags can be compared despite the two clocks.
+static void add_register_read_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState init = {},
+                   int vector = -1) -> TestCase & {
+      tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name),
+                       .category = "Register reads", .code = std::move(code),
+                       .initial = init, .expect_fault = vector >= 0, .expected_vector = vector,
+                       .compat_mode = compat, .enable_paging = true});
+      return tests.back();
+    };
+
+    for (u8 op : {0x31, 0x32, 0x33})
+      add(std::format("lock 0f {:02x}", op), {0xF0,0x0F,op}, {}, 6);
+    add("rdpmc bad counter PCE=1", {0x0F,0x33}, {.rcx = 0x12345678}, 13).cr4_override =
+        guest_cr4() | (1ULL << 8);
+    add("rdmsr EFER high RCX", {0x0F,0x32}, {.rcx = 0x12345678C0000080});
+    add("rdmsr STAR", {0x66,0x0F,0x32}, {.rcx = 0xC0000081}).msrs =
+        {{0xC0000081, 0x0043001000001234ULL}};
+    add("rdmsrlist unavailable", {0xF2,0x0F,0x01,0xC6},
+        {.rcx = 1, .rsi = GUEST_MEM_SIZE, .rdi = DATA_ADDR}, 6);
+    add("rdssp disabled", {0xF3,0x0F,0x1E,0xC8}, {.rax = 0xFEDCBA9876543210});
+    add("lock rdssp", {0xF0,0xF3,0x0F,0x1E,0xC8}, {}, 6);
+    if (host_has(feature::RDPID)) {
+      for (bool prefix : {false, true}) {
+        std::vector<u8> code = {0xF3,0x0F,0xC7,0xFB};
+        if (prefix) code.insert(code.begin(), 0x66);
+        auto &t = add(prefix ? "rdpid 66 TSD" : "rdpid TSD", code);
+        t.cr4_override = guest_cr4() | 4;
+        t.msrs = {{0xC0000103, 0xFEDCBA98}};
+      }
+      add("lock rdpid", {0xF0,0xF3,0x0F,0xC7,0xFB}, {}, 6);
+    }
+    if (!compat) {
+      add("rdmsr immediate unavailable", {0xC4,0xE7,0x7B,0xF6,0xC3,0x10,0,0,0}, {}, 6);
+      add("rdsspq disabled", {0xF3,0x49,0x0F,0x1E,0xC8}, {.r8 = 0xFEDCBA9876543210});
+      add("rdtsc upper halves and flags",
+          {0x66,0x0F,0x31, 0x48,0x0F,0xC8, 0x89,0xC0, 0x48,0x0F,0xCA, 0x89,0xD2});
+      if (host_has(feature::FSGSBASE)) {
+        for (bool gs : {false, true}) for (bool wide : {false, true}) {
+          const u8 ext = gs ? 8 : 0;
+          const auto name = std::format("rd{}base r9{}", gs ? "gs" : "fs", wide ? "" : "d");
+          // Set a high canonical address in the base, then read it to R9.
+          add(name, {0xF3,0x48,0x0F,0xAE,u8(0xD0 + ext),
+                     0xF3,u8(wide ? 0x49 : 0x41),0x0F,0xAE,u8(0xC1 + ext)},
+              {.rax = 0xFFFF800012345678});
+          add(name + " disabled", {0xF3,u8(wide ? 0x49 : 0x41),0x0F,0xAE,u8(0xC1 + ext)},
+              {}, 6).cr4_override = guest_cr4() & ~CR4_FSGSBASE;
+        }
+      }
+    }
+
+    // On success discard only the nondeterministic value. On failure
+    // compare the entire destination against the required zero. Preserve
+    // high bits for word writes and save the high dword before CMOVC.
+    for (bool seed : {false, true}) {
+      if (!host_has(seed ? feature::RDSEED : feature::RDRAND)) continue;
+      for (int bits : {16, 32, 64}) {
+        if (compat && bits == 64) continue;
+        for (bool ext : {false, true}) {
+          if (compat && ext) continue;
+          std::vector<u8> code;
+          if (bits == 16) code.push_back(0x66);
+          if (bits == 64 || ext) code.push_back(0x40 | (bits == 64 ? 8 : 0) | ext);
+          code.insert(code.end(), {0x0F,0xC7,u8(seed ? 0xFB : 0xF3)});
+          if (bits == 32 && !compat)
+            code.insert(code.end(), {u8(ext ? 0x4C : 0x48),0x89,0xDA, 0x48,0x0F,0xCA, 0x89,0xD2});
+          if (bits == 16) code.push_back(0x66);
+          if (bits == 64 || ext) code.push_back(0x40 | (bits == 64 ? 8 : 0) | (ext ? 4 : 0));
+          code.insert(code.end(), {0x0F,0x42,0xD9, 0xF8}); // CMOVC (R)BX or R11, (R)CX; CLC
+          auto &t = add(std::format("{} {} ext={}", seed ? "rdseed" : "rdrand", bits, ext),
+                        code, {.rbx = 0x1020304050607080, .rcx = 0, .r11 = 0x8070605040302010});
+          t.category = "Hardware random";
+        }
+      }
+      add(seed ? "lock rdseed" : "lock rdrand", {0xF0,0x0F,0xC7,u8(seed ? 0xFB : 0xF3)}, {}, 6);
+    }
+  }
+}
+
 // System and privileged instructions that the differential suite can observe
 // from CPL 0 in the guest: control-register moves and CLTS, RDTSC's zero
 // extension, RDPMC's #GP, SYSCALL and SYSRET and what CPL 3 reaches by
@@ -143,6 +224,7 @@ void add_system_tests(std::vector<TestCase> &tests) {
                        .initial = {.rax = 0, .rcx = ecx, .rdx = edx},
                        .expect_fault = true, .expected_vector = 6, .compat_mode = compat});
   add_system_store_tests(tests);
+  add_register_read_tests(tests);
   std::string cat;
 
   // SDM Vol. 2B pp. 4-271, 4-280–281. With PCONFIG absent from

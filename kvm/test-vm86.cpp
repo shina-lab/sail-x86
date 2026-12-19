@@ -870,6 +870,42 @@ static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
       ts.back().vector = 6;
     }
 
+    add("rdmsr at CPL 3", {0x66,0xb9,0x10,0,0,0, 0x0f,0x32});
+    ts.back().vector = 13;
+    add("rdmsrlist unavailable", {0xf2,0x0f,1,0xc6});
+    ts.back().vector = 6;
+    add("rdpkru disabled", {0x66,0x31,0xc9, 0x0f,1,0xee});
+    ts.back().vector = 6;
+    add("wrpkru disabled", {0x66,0x31,0xc9, 0x66,0x31,0xd2, 0x0f,1,0xef});
+    ts.back().vector = 6;
+    add("rdpmc with PCE clear", {0x66,0x31,0xc9, 0x0f,0x33});
+    ts.back().vector = 13;
+    add("rdtsc with TSD", {0x0f,0x31});
+    ts.back().cr4 = 4;
+    ts.back().vector = 13;
+    add("rdsspd disabled", {0xf3,0x0f,0x1e,0xc8});
+    if (model_only || (leaf(7).ecx & bit_RDPID)) {
+      // RDPID ignores CS.D, 66h and CR4.TSD. TSC_AUX defaults to zero.
+      for (bool prefix : {false, true}) {
+        Bytes code{0x66,0xbb,0xef,0xcd,0xab,0x89};
+        if (prefix) code.push_back(0x66);
+        code.insert(code.end(), {0xf3,0x0f,0xc7,0xfb});
+        add(prefix ? "rdpid 66 TSD" : "rdpid TSD", code);
+        ts.back().cr4 = 4;
+      }
+    }
+    for (bool seed : {false, true}) {
+      if (!model_only && !(seed ? leaf(7).ebx & bit_RDSEED : leaf(1).ecx & bit_RDRND)) continue;
+      for (bool dword : {false, true}) {
+        Bytes code{0x66,0xbb,1,2,3,4, 0x66,0xb9,0,0,0,0};
+        if (dword) code.push_back(0x66);
+        code.insert(code.end(), {0x0f,0xc7,u8(seed ? 0xfb : 0xf3)});
+        if (dword) code.push_back(0x66);
+        code.insert(code.end(), {0x0f,0x42,0xd9, 0xf8}); // CMOVC BX,CX or EBX,ECX then CLC
+        add(std::string(seed ? "rdseed" : "rdrand") + (dword ? "32" : "16"), code);
+      }
+    }
+
     // CPUID writes four dwords even with CS.D=0. The AVX state
     // component has the same layout on both guests.
     if (model_only || (leaf(1).ecx & bit_AVX))
