@@ -1675,6 +1675,19 @@ static std::vector<Test> tests(bool model_only) {
       emit(str, 0x6c, 0x6d);
       add("rep ins" + width, str);
       ts.back().allow_io = true;
+      Bytes out{0x66,0xb8,0x78,0x56,0x34,0x12};
+      emit(out, 0xe6, 0xe7);
+      out.push_back(0xe0);
+      add("out" + width + " imm8", out);
+      ts.back().allow_io = true;
+      Bytes outdx{0xba,0xe0,0, 0x66,0xb8,0x78,0x56,0x34,0x12};
+      emit(outdx, 0xee, 0xef);
+      add("out" + width + " dx", outdx);
+      ts.back().allow_io = true;
+      Bytes outs{0xba,0xe0,0, 0xbe,0,1, 0xb9,2,0, 0xf3};
+      emit(outs, 0x6e, 0x6f);
+      add("rep outs" + width, outs);
+      ts.back().allow_io = true;
     }
     add("cmpsw segment limit", {0xbe,0,1, 0xbf,0xff,0xff, 0xa7}, 13);
     for (bool equal : {false, true})
@@ -1696,7 +1709,17 @@ static std::vector<Test> tests(bool model_only) {
           {0xba,0xe7,0, 0xbf,0,2, u8(str ? 0x6d : 0xed)}, 13);
       ts.back().flags &= ~0x3000;
       ts.back().allow_io = true;
+      add(str ? "outsw bitmap crossing" : "out ax bitmap crossing",
+          {0xba,0xe7,0, 0xbe,0,1, u8(str ? 0x6f : 0xef)}, 13);
+      ts.back().flags &= ~0x3000;
+      ts.back().allow_io = true;
     }
+    add("outsw ss limit denied", {0xba,0xe0,0, 0xbe,0xff,0xff, 0x36,0x6f}, 13);
+    ts.back().flags &= ~0x3000;
+    add("outsw ds limit", {0xba,0xe0,0, 0xbe,0xff,0xff, 0x6f}, 13);
+    ts.back().allow_io = true;
+    add("outsw ss limit", {0xba,0xe0,0, 0xbe,0xff,0xff, 0x36,0x6f}, 12);
+    ts.back().allow_io = true;
   }
 
   Test pf{"user page protection", {0xa1,0,1}};

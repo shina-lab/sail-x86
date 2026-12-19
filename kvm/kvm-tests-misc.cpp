@@ -518,6 +518,69 @@ static void add_nop_forms(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2B pp. 4-171–176. A source fault prevents an OUTS port
+// write. After earlier successful iterations both the log and the
+// restart state must reflect exactly those iterations.
+static void add_port_output_tests(std::vector<TestCase> &tests) {
+  std::vector<u8> src(64);
+  for (int i = 0; i < src.size(); ++i) src[i] = 0xBD ^ (i * 17);
+  constexpr u64 dx = 0xABCDEF012345FF80;
+  constexpr u64 value = 0x1234567889ABCDEF;
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState init, int vector = -1) {
+      tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name),
+                       .category = "Port output", .code = std::move(code),
+                       .initial = init, .init_data = src,
+                       .expect_fault = vector >= 0, .expected_vector = vector,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    for (int bytes : {1, 2, 4}) {
+      auto encode = [&](u8 op) {
+        std::vector<u8> code;
+        if (bytes == 2) code.push_back(0x66);
+        code.push_back(op + (bytes != 1));
+        return code;
+      };
+      auto imm = encode(0xE6);
+      imm.push_back(0xFF);
+      add(std::format("out{} imm8", 8 * bytes), imm, {.rax = value, .rdx = dx});
+      add(std::format("out{} dx", 8 * bytes), encode(0xEE), {.rax = value, .rdx = dx});
+      auto str = encode(0x6E);
+      add(std::format("outs{}", 8 * bytes), str, {.rdx = dx, .rsi = DATA_ADDR + 1});
+      add(std::format("outs{} read fault", 8 * bytes), str, {.rdx = dx, .rsi = GUEST_MEM_SIZE}, 14);
+      str.insert(str.begin(), 0xF3);
+      for (bool down : {false, true}) {
+        ArchState init = {.rcx = 5, .rdx = dx, .rsi = DATA_ADDR + 32};
+        if (down) init.rflags |= FL_DF;
+        add(std::format("rep outs{} DF={}", 8 * bytes, down), str, init);
+      }
+      add(std::format("rep outs{} third read fault", 8 * bytes), str,
+          {.rcx = 5, .rdx = dx, .rsi = GUEST_MEM_SIZE - 2 * bytes}, 14);
+    }
+    add("lock out imm8,al", {0xF0, 0xE6, 0xFF}, {}, 6);
+    add("lock out dx,eax", {0xF0, 0xEF}, {}, 6);
+    add("lock outsw", {0xF0, 0x66, 0x6F}, {}, 6);
+    if (compat) {
+      add("addr16 rep outsb zero CX", {0x67, 0xF3, 0x6E},
+          {.rcx = 0x10000, .rdx = dx, .rsi = 0x10001});
+    } else {
+      add("rex.w out imm8,eax", {0x48, 0xE7, 0xFF}, {.rax = value});
+      add("rex.w out dx,eax", {0x48, 0xEF}, {.rax = value, .rdx = dx});
+      add("rex.w outsd", {0x48, 0x6F}, {.rdx = dx, .rsi = DATA_ADDR});
+      add("addr32 rep outsw", {0x67, 0xF3, 0x66, 0x6F},
+          {.rcx = 0x100000005, .rdx = dx, .rsi = 0x200000000 | DATA_ADDR});
+      constexpr u64 bad = 0x0100000000000000;
+      add("outsb noncanonical", {0x6E}, {.rdx = dx, .rsi = bad}, 13);
+      // KVM handles an SS override differently on OUTS and LODS.
+      // See docs/review-out.md for the separate OUTS #SS reproducer.
+      add("ss lodsb noncanonical", {0x36, 0xAC}, {.rsi = bad}, 13);
+      if (host_has(feature::FSGSBASE))
+        add("outsd from fs:[rsi]", {0xF3, 0x48, 0x0F, 0xAE, 0xD3, 0x64, 0x6F},
+            {.rbx = DATA_ADDR, .rdx = dx, .rsi = 3});
+    }
+  }
+}
+
 static void add_simd_load_tests(std::vector<TestCase> &tests) {
   for (bool compat : {false, true}) {
     auto emit = [&](TestCase tc, int fault = -1) {
@@ -638,6 +701,7 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
   add_string_fault_tests(tests);
   add_rep_addr32_fault_tests(tests);
   add_port_input_tests(tests);
+  add_port_output_tests(tests);
   add_nop_forms(tests);
   // Plain MWAIT at CPL 0 has a KVM compatibility quirk. LOCK still faults.
   for (bool compat : {false, true})
