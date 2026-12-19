@@ -52,6 +52,24 @@ shared loader previously applied the APM rule to both vendors.
 It now also requires RPL = CPL on Intel, as in SDM p. 4-31.
 The same helper serves LSS. Legacy POP SS has no 64-bit form.
 
+Two selector rules depend on the processor profile.
+
+* For 8Ch, SDM Vol. 2B p. 4-29 specifies zero extension on all
+  Intel 64 processors. It leaves bits 31:16 undefined on Quark
+  X1000, Pentium and earlier processors, outside this model.
+  APM Vol. 3 p. 240 explicitly extends to 32 or 64 bits. With
+  a dword destination in compatibility mode, bits 63:32 remain
+  undefined under the general register-write rule.
+* For a null load by 8Eh, APM Vol. 2 §4.5.1 p. 80 specifies a
+  zero base and limit if CPUID.80000021H:EAX[6] is set. It calls
+  both fields undefined when the bit is clear. The Threadripper
+  returned 00062FCFh natively and KVM_GET_SUPPORTED_CPUID
+  returned 18020367h. The guest setup leaves bit 6 set.
+  The [FS and GS readbacks](review-descriptors.md#lds-les-lfs-lgs-and-lss)
+  also found a zero base on the Xeon. The model implements the
+  clearing behavior, but its own extended CPUID range ends at
+  80000008h. The AMD case with bit 6 clear remains unmodeled.
+
 MOVBE requires CPUID.1:ECX[22] and a memory operand. The
 [byte swap](../model/branchless.sail) concatenates bytes in
 reverse order at the selected width, including the
@@ -105,6 +123,15 @@ DR7 normally keeps FFFF23FFh and forces bit 10 high.
 DR6 normally keeps E00Fh and forces FFFF0FF0h high. On success
 [the arithmetic flags](../model/rflags.sail) are undefined on
 Intel and preserved on AMD. Faults preserve them on both.
+
+The same rule applies to MOV CR. SDM Vol. 2B pp. 4-33 and 4-35
+leave OF, SF, ZF, AF, PF and CF undefined. All six remain Sail
+`undefined` for Intel even though the Xeon preserved them in the
+DR6 probe below. APM Vol. 3 pp. 426–428 lists no affected flags
+and explicitly clears the high dword of a 32-bit destination.
+[The GPR write](../model/insn_baseline.sail) takes that path on
+AMD. Intel uses the ordinary dword write outside 64-bit code and
+leaves bits 63:32 undefined.
 
 SDM Vol. 3B §20.2.3 specifies DR6.BLD (11) and DR6.RTM (16) as
 active low, fixed at one on processors lacking the corresponding
