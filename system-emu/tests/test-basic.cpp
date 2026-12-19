@@ -3068,6 +3068,74 @@ TEST(rep_insb) {
   ASSERT_EQ(model.phys_mem.read32(0x200000), 0xFFFFFFFFUL);
 }
 
+// SDM Vol. 2B pp. 4-30–31 and Vol. 3A Table 7-7. Use the memory
+// width even when the result or the encoded immediate has another size.
+TEST(mov_alignment) {
+  x86::Model m;
+  init_model(m);
+  m.phys_mem.write64(0x1000, 0x2007);
+  m.phys_mem.write64(0x2000, 0x3007);
+  m.phys_mem.write64(0x3000, 0x87);
+  m.phys_mem.write64(0x3008, 0x200087);
+  constexpr u64 am = 1ULL << 18;
+  constexpr u64 data = 0x887766554433ffff;
+  m.zcur_cpl = 3;
+  m.zCR0 |= am;
+  m.zAC_flag = 1;
+  m.zCR2 = 0x1234;
+  m.zSegReg.data[x86::SEG_ES] = 0x23;
+  auto run = [&](std::initializer_list<u8> code, u64 addr = 0x200001) {
+    m.zGPR.data[0] = 0x12345678;
+    m.zGPR.data[7] = addr;
+    return run_code(m, 0x100000, code.begin(), code.size(), 1) == RUN_FAULTED
+           ? int(m.zfault_vector) : -1;
+  };
+  m.phys_mem.write64(0x200001, data);
+  ASSERT_EQ(run({0x66,0x8b,7}), 17);
+  ASSERT_EQ(m.zfault_error_code, 0);
+  ASSERT_EQ(m.zRIP, 0x100000);
+  ASSERT_EQ(m.zGPR.data[0], 0x12345678);
+  ASSERT_EQ(run({0x89,7}, 0x200002), 17);
+  ASSERT_EQ(run({0x48,0xc7,7,1,2,3,4}, 0x200004), 17);
+  ASSERT_EQ(run({0x67,0x48,0xa1,1,0,0x20,0}), 17);
+  ASSERT_EQ(run({0x67,0x66,0xa3,1,0,0x20,0}), 17);
+  ASSERT_EQ(run({0x48,0x8c,7}), 17);
+  ASSERT_EQ(run({0x48,0x8e,7}), 17); // before validating FFFFh
+  ASSERT_EQ(m.zSegReg.data[x86::SEG_ES], 0x23);
+  ASSERT_EQ(run({0x48,0x0f,0x38,0xf0,7}, 0x200004), 17);
+  ASSERT_EQ(run({0x66,0x0f,0x38,0xf1,7}), 17);
+  ASSERT_EQ(m.phys_mem.read64(0x200001), data);
+  ASSERT_EQ(run({0x48,0x0f,0xbf,7}), 17);
+  ASSERT_EQ(run({0x48,0x0f,0xb7,7}), 17);
+  ASSERT_EQ(run({0x48,0x63,7}, 0x200002), 17);
+  ASSERT_EQ(run({0x48,0x63,7}, 0x200004), -1);
+  m.zvendor = x86::zVendor_AMD;
+  ASSERT_EQ(run({0x66,0x63,7}, 0x200002), 17);
+  m.zvendor = x86::zVendor_Intel;
+  ASSERT_EQ(run({0x66,0x63,7}, 0x200002), -1);
+  ASSERT_EQ(run({0x48,0x8c,7}, 0x200002), -1);
+  ASSERT_EQ(run({0x48,0x0f,0xb7,7}, 0x200002), -1);
+  ASSERT_EQ(run({0x8a,7}), -1);
+  ASSERT_EQ(run({0xf0,0x89,7}), 6);
+  ASSERT_EQ(run({0x8b,7}, 0x0100000000000001), 13);
+  ASSERT_EQ(run({0x89,7}, 0x3fffff), 17);
+  ASSERT_EQ(run({0x8b,7}, 0x400001), 17);
+  ASSERT_EQ(m.zCR2, 0x1234);
+  m.zSegCache.data[x86::SEG_FS].zseg_base = 1;
+  ASSERT_EQ(run({0x64,0x8b,7}, 0x200000), 17);
+  ASSERT_EQ(run({0x64,0x8b,7}, 0x200003), -1);
+  m.zAC_flag = 0;
+  ASSERT_EQ(run({0x89,7}, 0x3fffff), 14);
+  ASSERT_EQ(m.zCR2, 0x400000);
+  m.zAC_flag = 1;
+  m.zCR0 &= ~am;
+  ASSERT_EQ(run({0x8b,7}), -1);
+  m.zCR0 |= am;
+  m.zcur_cpl = 0;
+  ASSERT_EQ(run({0x89,7}), -1);
+  m.model_fini();
+}
+
 // SDM Vol. 2A pp. 3-465–466 and APM Vol. 3 pp. 193, 279.
 // KVM emulates intercepted string I/O, so check #AC directly.
 TEST(string_io_alignment) {
@@ -6732,6 +6800,7 @@ int main() {
   run_test_outs_segment_order();
   run_test_outs_reads_only_operand_width();
   run_test_rep_insb();
+  run_test_mov_alignment();
   run_test_string_io_alignment();
   run_test_rep_ins_restart();
   run_test_rep_outsb();

@@ -761,10 +761,11 @@ function dispatch_opcode_2byte(opcode, pfx) = {
           if mp == MP_F3 then raise_UD();
           if ~(has_movbe) then raise_UD();
           let os = opsize(pfx);
-          if op3 == 240 then {
-            v(os, reg) = bswap(rm_mem(os, rm))
-          } else {
-            rm_mem(rm) = bswap(v(os, reg))
+          match rm {
+            RM_reg(_) => raise_UD(),
+            RM_mem(m) =>
+              if op3 == 240 then v(os, reg) = bswap(read_mov_mem(os, m))
+              else write_mov_mem(m, bswap(v(os, reg))),
           }
         }
       } else if op3 == 249 & get_mandatory_prefix(pfx) == MP_NONE then {
@@ -1405,15 +1406,15 @@ function decode_execute() = {
         if cur_mode == LongMode then {
           let (reg, src) = fetch_modrm(pfx);
           if pfx.rex_w then {
-            v(reg) = sign_extend(64, v(32, src))
+            v(reg) = sign_extend(64, read_mov_rm(32, src))
           } else {
             let os = opsize(pfx);
             // With 66h, Zen 4 reads a dword and writes only a word.
             // Emerald Rapids reads a word (SDM Vol. 2B p. 4-120).
             if os == 16 & vendor == Vendor_AMD then
-              v(reg) = v(32, src)[15..0]
+              v(reg) = read_mov_rm(32, src)[15..0]
             else
-              v(reg) = v(os, src)
+              v(reg) = read_mov_rm(os, src)
           }
         } else if cur_mode == RealMode | cur_mode == Virtual8086Mode then {
           raise_UD()
@@ -1609,7 +1610,7 @@ function decode_execute() = {
       137 => {
         let os = opsize(pfx);
         let (reg, dest) = fetch_modrm(pfx);
-        v(dest) = v(os, reg)
+        write_mov_rm(dest, v(os, reg))
       },
 
       // 8A: MOV r8, r/m8
@@ -1622,7 +1623,7 @@ function decode_execute() = {
       139 => {
         let os = opsize(pfx);
         let (reg, src) = fetch_modrm(pfx);
-        v(reg) = v(os, src)
+        v(reg) = read_mov_rm(os, src)
       },
 
       // 8C: MOV r/m16, sreg
@@ -1636,7 +1637,7 @@ function decode_execute() = {
             let os = opsize(pfx);
             v(r) = zero_extend(os, read_segreg(seg))
           },
-          RM_mem(m) => v(m) = read_segreg(seg),
+          RM_mem(m) => write_mov_mem(m, read_segreg(seg)),
         }
       },
 
@@ -1657,7 +1658,7 @@ function decode_execute() = {
         assert(reg_field <= 5);
         let seg : segreg_idx = reg_field;
         if seg == CS then raise_UD();
-        load_data_segment_register(seg, v(src));
+        load_data_segment_register(seg, read_mov_rm(16, src));
         // Loading SS starts the one-instruction shadow that holds interrupts
         // and the single-step trap (SDM Vol.3A §7.8.3); LSS does not.
         if seg == SS then ss_shadow = 2
@@ -1805,7 +1806,7 @@ function decode_execute() = {
         let os = opsize(pfx);
         let moffs : qword = zero_extend(fetch(get_address_size(pfx) / 8));
         let addr : MemRef = struct { seg = resolve_seg(pfx, DS), addr = moffs };
-        v(RAX) = read_mem(os, addr)
+        v(RAX) = read_mov_mem(os, addr)
       },
 
       // A2: MOV moffs8, AL
@@ -1820,7 +1821,7 @@ function decode_execute() = {
         let os = opsize(pfx);
         let moffs : qword = zero_extend(fetch(get_address_size(pfx) / 8));
         let addr : MemRef = struct { seg = resolve_seg(pfx, DS), addr = moffs };
-        write_mem(addr, v(os, RAX))
+        write_mov_mem(addr, v(os, RAX))
       },
 
       // A4: MOVSB
@@ -2041,7 +2042,7 @@ function decode_execute() = {
         } else {
           if modrm[5..3] != 0b000 then raise_UD();
           if op == 198 then v(dest) = imm[7..0]
-          else v(dest) = imm[os - 1 .. 0]
+          else write_mov_rm(dest, imm[os - 1 .. 0])
         }
       },
 

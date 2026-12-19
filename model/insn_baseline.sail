@@ -2280,7 +2280,7 @@ function dispatch_2byte_gpr(op, pfx) = {
     183 => {
       let os = opsize(pfx);
       let (reg, src) = fetch_modrm(pfx);
-      v(reg) = zero_extend(os, v(16, src))
+      v(reg) = zero_extend(os, read_mov_rm(16, src))
     },
 
     // 0F BA: Group 8 — BT/BTS/BTR/BTC r/m, imm8
@@ -2413,7 +2413,7 @@ function dispatch_2byte_gpr(op, pfx) = {
     191 => {
       let os = opsize(pfx);
       let (reg, src) = fetch_modrm(pfx);
-      let sx : qword = sign_extend(v(16, src));
+      let sx : qword = sign_extend(read_mov_rm(16, src));
       v(reg) = sx[(os - 1) .. 0]
     },
 

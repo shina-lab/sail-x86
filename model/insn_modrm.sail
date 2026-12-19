@@ -493,3 +493,32 @@ function check_operand_ac(addr, mask) = {
   let ac = bool_to_bit(cur_cpl == 3) & CR0[18] & AC_flag;
   if (ac & is_nonzero(addr[3..0] & mask)) == bitone then throw Fault(EXN_AC, 0x00000000)
 }
+
+// MOV checks the width of the explicit memory operand. This can be
+// smaller than the register result, including for segment selectors
+// (SDM Vol. 2B pp. 4-28–31 and APM Vol. 3 pp. 240–242).
+val read_mov_mem : forall 'n, 'n in {16, 32, 64}. (implicit('n), MemRef) -> bits('n)
+function read_mov_mem(n, m) = {
+  let addr = seg_linear(m, n / 8);
+  check_operand_ac(addr, to_bits(4, n / 8 - 1));
+  read_mem_data(addr)
+}
+
+val write_mov_mem : forall 'n, 'n in {16, 32, 64}. (implicit('n), MemRef, bits('n)) -> unit
+function write_mov_mem(n, m, data) = {
+  let addr = seg_linear_write(m, n / 8);
+  check_operand_ac(addr, to_bits(4, n / 8 - 1));
+  write_mem_linear(addr, data)
+}
+
+val read_mov_rm : forall 'n, 'n in {16, 32, 64}. (implicit('n), RM) -> bits('n)
+function read_mov_rm(n, src) = match src {
+  RM_reg(r) => read_gpr_ref(r),
+  RM_mem(m) => read_mov_mem(m),
+}
+
+val write_mov_rm : forall 'n, 'n in {16, 32, 64}. (implicit('n), RM, bits('n)) -> unit
+function write_mov_rm(n, dst, data) = match dst {
+  RM_reg(r) => write_gpr_ref(r) = data,
+  RM_mem(m) => write_mov_mem(m, data),
+}
