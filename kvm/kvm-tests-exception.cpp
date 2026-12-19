@@ -103,6 +103,27 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   add_fault("lock mov rax,rbx (non-lockable → #UD)", {0xF0, 0x48, 0x89, 0xD8},
             {}, 6);
 
+  // No scalar shift or rotate accepts LOCK, even with a memory
+  // destination or a zero count. Exercise all three count encodings.
+  for (bool mem : {false, true}) {
+    ArchState s = {.rax = 0x81234567, .rbx = 0xABCD, .rcx = 1, .rdi = DATA_ADDR};
+    u8 rm = mem ? 0x07 : 0xC0;
+    for (u8 op : {0xC0, 0xC1, 0xD0, 0xD1, 0xD2, 0xD3}) {
+      for (int digit = 0; digit < 8; ++digit) {
+        std::vector<u8> code = {0xF0, op, u8(rm | (digit << 3))};
+        if (op == 0xC0 || op == 0xC1) code.push_back(0);
+        add_fault(std::format("lock {:02x} /{} {} #UD", op, digit, mem ? "mem" : "reg"),
+                  std::move(code), s, 6);
+      }
+    }
+    for (u8 op : {0xA4, 0xA5, 0xAC, 0xAD}) {
+      std::vector<u8> code = {0xF0, 0x0F, op, u8(rm | (3 << 3))};
+      if (op == 0xA4 || op == 0xAC) code.push_back(0);
+      add_fault(std::format("lock 0f {:02x} {} #UD", op, mem ? "mem" : "reg"),
+                std::move(code), s, 6);
+    }
+  }
+
   // LOCK NOP: F0 90 — NOP is not lockable, #UD
   add_fault("lock nop (non-lockable → #UD)", {0xF0, 0x90},
             {}, 6);
