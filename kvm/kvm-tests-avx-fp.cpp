@@ -375,7 +375,106 @@ static void add_reciprocal_round_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2B pp. 4-646–654. SHUFPS repeats the immediate in each
+// 128-bit lane. SHUFPD consumes a different pair of bits per lane.
+static void add_shuffle_controls(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) for (bool pd : {false, true}) {
+    int n = pd ? 8 : 4;
+    ArchState s;
+    for (int i = 0; i < 16; i++) {
+      s.xmm[0].set<u32>(i, 0x11110000 + i);
+      s.xmm[1].set<u32>(i, 0x22220000 + i);
+      s.xmm[2].set<u32>(i, 0x33330000 + i);
+    }
+    // Include SNaNs and denormals with all FP exceptions unmasked.
+    s.xmm[2].q[0] = 0x7FF000007F800123;
+    s.xmm[1].q[1] = 1;
+    s.mxcsr = 0;
+    auto add = [&](std::string desc, std::vector<u8> code, u64 addr = DATA_ADDR,
+                   int fault = -1, u64 mask = 0) {
+      auto name = std::format("{} SHUF{} {}", compat ? 32 : 64, pd ? "PD" : "PS", desc);
+      TestCase t{name, "SHUF controls", std::move(code), s};
+      t.compat_mode = compat;
+      t.enable_paging = true;
+      t.initial.rdi = addr;
+      t.initial.kregs[1] = mask;
+      t.expect_fault = fault >= 0;
+      t.expected_vector = fault;
+      t.init_data.resize(65);
+      memcpy(t.init_data.data(), s.xmm[2].q, 64);
+      tests.push_back(std::move(t));
+    };
+    auto legacy = [&](u8 rm, u8 imm) {
+      std::vector<u8> code = {0x0F,0xC6,rm,imm};
+      if (pd) code.insert(code.begin(), 0x66);
+      return code;
+    };
+    for (u8 imm : {0, 0x1B, 0x96, 0xE4, 0xFF}) {
+      add(std::format("legacy imm={:02x}", imm), legacy(0xC2, imm));
+      add(std::format("legacy mem imm={:02x}", imm), legacy(7, imm));
+    }
+    add("legacy unaligned", legacy(7, 0x96), DATA_ADDR + 1, 13);
+    add("legacy unmapped", legacy(7, 0x96), GUEST_MEM_SIZE, 14);
+    auto lock = legacy(7, 0x96);
+    lock.insert(lock.begin(), 0xF0);
+    add("legacy LOCK", lock, GUEST_MEM_SIZE, 6);
+
+    // Address generation must include the trailing immediate.
+    if (!compat) {
+      auto rip = [&](std::string name, std::vector<u8> code) {
+        code[code.size() - 2] = 5;
+        u32 disp = DATA_ADDR - (CODE_ADDR + code.size() + 4);
+        code.insert(code.end() - 1, {u8(disp),u8(disp >> 8),u8(disp >> 16),u8(disp >> 24)});
+        add(name + " RIP", code);
+      };
+      rip("legacy", legacy(7, 0xE4));
+      if (host_has(feature::AVX))
+        rip("VEX", Vex{.pp=pd, .L=true, .vvvv=1, .opcode=0xC6}.encode_rm_mem_imm(0xE4));
+      if (host_has(feature::AVX512F))
+        rip("EVEX", Evex{.pp=pd, .W=pd, .LL=2, .vvvv=1, .opcode=0xC6}.encode_rm_mem_imm(0xE4));
+    }
+
+    if (host_has(feature::AVX)) for (bool l : {false, true}) {
+      Vex v{.pp=pd, .L=l, .vvvv=1, .rm=2, .opcode=0xC6};
+      auto form = l ? "VEX256 " : "VEX128 ";
+      for (u8 imm : {0, 0x1B, 0x96, 0xE4, 0xFF})
+        add(std::format("{}imm={:02x}", form, imm), v.encode_rr_imm(imm));
+      add(std::string(form) + "mem", v.encode_rm_mem_imm(0x96), DATA_ADDR + 1);
+      add(std::string(form) + "crossing", v.encode_rm_mem_imm(0), GUEST_MEM_SIZE - (l ? 31 : 15), 14);
+      v.W = true;
+      v.reg = 2;
+      add(std::string(form) + "WIG alias", v.encode_rr_imm(0x96));
+    }
+
+    if (!host_has(feature::AVX512F)) continue;
+    for (int ll : {0, 1, 2}) {
+      if (ll < 2 && !host_has(feature::AVX512VL)) continue;
+      Evex e{.pp=pd, .W=pd, .LL=ll, .vvvv=1, .rm=2, .opcode=0xC6};
+      auto form = std::format("EVEX{} ", 128 << ll);
+      for (int imm = 0; imm < 256; imm++)
+        add(std::format("{}imm={:02x}", form, imm), e.encode_rr_imm(imm));
+      add(form + "mem", e.encode_rm_mem_imm(0x96), DATA_ADDR + 1);
+      add(form + "broadcast", e.encode_rm_bcast_imm(0x96));
+      e.aaa = 1;
+      add(form + "merge", e.encode_rr_imm(0x96), DATA_ADDR, -1, 0x5555);
+      e.z = true;
+      add(form + "zero", e.encode_rm_mem_imm(0x96), DATA_ADDR, -1, 0xAAAA);
+      // E4NF loads the operand even when no result element is active.
+      add(form + "zero mask", e.encode_rm_mem_imm(0), GUEST_MEM_SIZE, 14);
+      add(form + "first only", e.encode_rm_mem_imm(0), GUEST_MEM_SIZE - n, 14, 1);
+      add(form + "broadcast zero mask", e.encode_rm_bcast_imm(0), GUEST_MEM_SIZE, 14);
+      add(form + "broadcast last", e.encode_rm_bcast_imm(0x1B), GUEST_MEM_SIZE - n, -1, 0xAAAA);
+      e.b = true;
+      add(form + "register b", e.encode_rr_imm(0x96), DATA_ADDR, amd_host() ? -1 : 6, 0x5555);
+      e.b = false;
+      e.W = !pd;
+      add(form + "reserved W", e.encode_rm_mem_imm(0), GUEST_MEM_SIZE, 6);
+    }
+  }
+}
+
 void add_avx_fp_tests(std::vector<TestCase> &tests) {
+  add_shuffle_controls(tests);
   add_reciprocal_round_tests(tests);
   add_binary_status_tests(tests, 0x59); // MUL
   add_binary_status_tests(tests, 0x5c); // SUB
