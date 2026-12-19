@@ -1608,6 +1608,106 @@ As with [DEC](#sdm-56), the 64-bit mode restriction on INC r16
 and INC r32 concerns the short opcodes 40h–47h. FF /0 can still
 increment a word or dword register.
 
+<a name="sdm-93"></a>
+
+## INT selector error codes retain the high byte
+
+[Vol. 2A, INT, p. 3-469](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=587)
+defines the selector case of `error_code` with `num & FCH`. This
+drops bits 15–8 of the selector. With IDT[3] naming 0108h, beyond
+the GDT limit, INT3 produced #GP(0108h) in both long and compatibility
+mode on the Ryzen and Xeon.
+
+**Suggested correction.** Use `(num & FFFCH) | ext` when idt = 0.
+
+<a name="sdm-94"></a>
+
+## Which RIP is saved on a fault delivering INT1?
+
+[INT, p. 3-469](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=587)
+assigns EXT = 1 to a nested exception during INT1.
+[Page 3-471](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=589)
+specifies #NP for a gate with P clear. The restart address for this
+combination is less clear. With a valid 64-bit interrupt gate type
+and P = 0 in IDT[1], executing F1 at 10004h produced #NP(000Bh) in
+KVM on both hosts. The Xeon Platinum 8562Y+ saved 10005h. The Ryzen
+Threadripper 7980X saved 10004h. The same split occurred when the
+instruction executed in compatibility mode.
+
+**Clarification requested.** State which instruction pointer Intel
+saves on a fault while delivering the trap from INT1.
+
+<a name="sdm-95"></a>
+
+## IRET reports the selector of a non-present return stack
+
+The 64-bit exception table on
+[IRET, p. 3-498](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=616)
+groups a non-present return stack with #SS(0). With a writable
+DPL 0 stack descriptor at selector 0038h and only P clear, both CPUs
+produced #SS(0038h) on return to CPL 0. The starting mode was 64-bit
+and all three operand sizes gave the same result.
+
+**Suggested correction.** Give this case its own #SS(selector) entry.
+
+<a name="sdm-96"></a>
+
+## IRET within virtual-8086 mode with VME enabled
+
+[IRET, pp. 3-491–492](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=609)
+sends IOPL below 3 directly to #GP on a return within virtual-8086
+mode. With CR4.VME set and IOPL = 0, both KVM guests executed a
+16-bit IRET with stacked TF = 0, IF = 1 and VIP = 0. The image of IF
+updated VIF and actual IF was preserved. Setting VIP gave #GP in
+that case. A stacked TF or a 32-bit IRETD also gave #GP.
+
+**Suggested correction.** Account for CR4.VME in this path, including
+the virtual IF update and rejection conditions. Compare APM Vol. 3
+pp. 407–408 and the [monitor tests](../kvm/test-vm86.cpp).
+
+<a name="sdm-97"></a>
+
+## IRETD entering virtual-8086 mode truncates EIP
+
+The entry path on
+[IRET, p. 3-492](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=610)
+checks the return EIP against the CS limit. On both KVM hosts the
+CPL 0 monitor supplied EIP = 10000h and VM = 1. Both reached INT3
+at 2000h:0000h, consistent with the low-word assignment in APM
+Vol. 3 p. 409. The current protected-mode CS is flat. The new
+virtual-8086 CS has limit FFFFh.
+
+**Clarification requested.** Identify the limit used for the check
+and specify that entry loads a 16-bit IP.
+
+<a name="sdm-98"></a>
+
+## Jcc operation lacks the 64-bit target calculation
+
+[Jcc, p. 3-502](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=620)
+describes 64-bit RIP arithmetic, but the operation on
+[p. 3-503](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=621)
+uses only EIP and the CS limit. With ZF set, a JE at 10000h with
+disp32 = 80000000h faulted on the fetch at FFFFFFFF80010006h on
+both 64-bit hosts. In compatibility mode the fetch was at 80010006h.
+
+**Suggested correction.** Add a taken 64-bit path that adds the
+sign-extended displacement to the next RIP and checks canonicality.
+
+<a name="sdm-99"></a>
+
+## JMP near with a 16-bit target wraps before the CS limit check
+
+[JMP, p. 3-506](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=624)
+compares tempEIP against the limit before masking it to 16 bits.
+In 16-bit protected mode and virtual-8086 mode, both hosts executed
+`E9 FD 00` at FF00h with a CS limit of FFFFh. The sum of the next IP
+and displacement is 10000h. Both reached INT3 at offset zero.
+
+**Suggested correction.** Truncate the 16-bit near target before
+checking the limit, as in [Jcc, p. 3-503](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=621).
+See the [control transfer review](review-control.md).
+
 <a name="sdm-100"></a>
 
 ## VINSERTPS requires VEX.L = 0
