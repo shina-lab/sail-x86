@@ -696,7 +696,34 @@ struct KvmVm {
     cs.g = 1;
   }
 
-  // The VM's long-mode setup. False, with a message, if KVM rejects it.
+  // Reload the hidden state as well as the tables in guest memory.
+  // A preceding LGDT, LIDT, LLDT or LTR can leave an invalid table or
+  // stack for the next case's exception handler.
+  static void reset_descriptor_tables(struct kvm_sregs &sregs) {
+    sregs.gdt.base = GDT_ADDR;
+    sregs.gdt.limit = 12 * 8 - 1;
+
+    sregs.idt.base = IDT_ADDR;
+    sregs.idt.limit = 32 * 16 - 1;
+
+    // Task Register — needed for privilege-level changes (RSP0 from TSS)
+    sregs.tr = {};
+    sregs.tr.base = TSS_ADDR;
+    sregs.tr.limit = 103;
+    sregs.tr.selector = 0x18;
+    sregs.tr.type = 0xB;  // 64-bit TSS (busy)
+    sregs.tr.present = 1;
+    sregs.tr.s = 0;
+
+    // No LDT, as in the model (LDTR_valid = false): a selector with TI = 1
+    // is #GP.  The vCPU's reset LDTR is usable with base 0, and the guest
+    // read its descriptors from address 0.
+    sregs.ldt = {};
+    sregs.ldt.type = 0x2;
+    sregs.ldt.unusable = 1;
+  }
+
+  // The VM's long-mode setup.  False, with a message, if KVM rejects it.
   bool setup_long_mode() {
     memset(guest_mem, 0, GUEST_MEM_SIZE);
     // The guest cannot reach its page tables, below CODE_ADDR, so they are
@@ -714,12 +741,6 @@ struct KvmVm {
     sregs.cr4 = guest_cr4();
     sregs.efer = 0x500;      // LME + LMA
     sregs.cr3 = PML4_ADDR;
-
-    sregs.gdt.base = GDT_ADDR;
-    sregs.gdt.limit = 12 * 8 - 1;
-
-    sregs.idt.base = IDT_ADDR;
-    sregs.idt.limit = 32 * 16 - 1;
 
     reset_cs(sregs.cs, false);
 
@@ -741,21 +762,7 @@ struct KvmVm {
     setup_ds(sregs.gs);
     setup_ds(sregs.ss);
 
-    // Task Register — needed for privilege-level changes (RSP0 from TSS)
-    sregs.tr = {};
-    sregs.tr.base = TSS_ADDR;
-    sregs.tr.limit = 103;
-    sregs.tr.selector = 0x18;
-    sregs.tr.type = 0xB;  // 64-bit TSS (busy)
-    sregs.tr.present = 1;
-    sregs.tr.s = 0;
-
-    // No LDT, as in the model (LDTR_valid = false): a selector with TI = 1
-    // is #GP.  The vCPU's reset LDTR is usable with base 0, and the guest
-    // read its descriptors from address 0.
-    sregs.ldt = {};
-    sregs.ldt.type = 0x2;
-    sregs.ldt.unusable = 1;
+    reset_descriptor_tables(sregs);
 
     if (ioctl(vcpu_fd, KVM_SET_SREGS, &sregs) < 0) {
       perror("KVM_SET_SREGS");
@@ -790,6 +797,7 @@ struct KvmVm {
     struct kvm_sregs sregs_tmp;
     if (ioctl(vcpu_fd, KVM_GET_SREGS, &sregs_tmp) < 0)
       environment_error("KVM_GET_SREGS");
+    reset_descriptor_tables(sregs_tmp);
     sregs_tmp.cr0 = 0x80000011;  // PE + PG + ET, as in init and the model's start
     sregs_tmp.cr4 = guest_cr4();
     // TPR, as the model starts every run with it.  KVM on AMD also keeps a
