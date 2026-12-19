@@ -100,6 +100,10 @@ values and mapped and unmapped operands.
   combinations and eight IF/VIF/VIP inputs. All 3,584 results matched
   IF, VIF, VIP, #GP(0) and the one-instruction delay after including
   the pre-decode VME check in the reference.
+* After both fixes, the regenerated A10 model at `f9a0035` passed
+  all 92 Set flags and 294 Store MXCSR comparisons on each host.
+  These include the original differences and the paired instructions.
+  The register, flag and memory comparison rules are unchanged.
 
 Hardware checks sample CPL 0 and 3. They do not cover all access
 fault combinations, VMX intercepts, NMI or SMI timing. SMAP page
