@@ -91,8 +91,48 @@ static void add_aes_operand_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// The affine instructions are E4NF and still access the full operand
+// with an empty writemask. Only the multiply suppresses faults by byte.
+static void add_gfni_page_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) for (int ll = 0; ll < 3; ++ll) {
+    int bytes = 16 << ll;
+    auto check = [&](Evex e, const char *name, int mapped, u64 mask, bool fault) {
+      TestCase tc;
+      tc.category = "GFNI pages";
+      tc.name = std::format("{} EVEX.{} {}{} mapped={} k1={:#x}", compat ? 32 : 64,
+                            bytes * 8, name, e.b ? " broadcast" : "", mapped, mask);
+      tc.compat_mode = compat;
+      tc.code = e.mm == 2 ? e.encode_rm_mem() : e.encode_rm_mem_imm(0xE7);
+      tc.initial.rdi = GUEST_MEM_SIZE - mapped;
+      tc.initial.kregs[1] = mask;
+      for (int i = 0; i < bytes; ++i) tc.initial.xmm[1].set<u8>(i, 0xF1 - i);
+      tc.enable_paging = true;
+      tc.expect_fault = fault;
+      if (fault) tc.expected_vector = 14;
+      tests.push_back(std::move(tc));
+    };
+
+    Evex mul{.mm = 2, .pp = 1, .LL = ll, .aaa = 1, .z = true, .vvvv = 1, .opcode = 0xCF};
+    check(mul, "vgf2p8mulb", 0, 0, false);
+    check(mul, "vgf2p8mulb", 1, 1, false);
+    check(mul, "vgf2p8mulb", 1, 3, true);
+    u64 top = 1ULL << (bytes - 1);
+    check(mul, "vgf2p8mulb", bytes - 1, top - 1, false);
+    check(mul, "vgf2p8mulb", bytes - 1, top, true);
+
+    for (u8 op : {0xCE, 0xCF}) for (bool b : {false, true}) {
+      Evex e{.mm = 3, .pp = 1, .W = true, .LL = ll, .aaa = 1, .z = true,
+             .b = b, .vvvv = 1, .opcode = op};
+      const char *name = op == 0xCE ? "vgf2p8affineqb" : "vgf2p8affineinvqb";
+      check(e, name, b ? 8 : bytes, top, false);
+      check(e, name, (b ? 8 : bytes) - 1, 0, true);
+    }
+  }
+}
+
 void add_avx_special_tests(std::vector<TestCase> &tests) {
   add_aes_operand_tests(tests);
+  add_gfni_page_tests(tests);
   std::string cat = "AVX special";
 
   // VPMADD52 reads a qword for every selected accumulator.

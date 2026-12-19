@@ -481,9 +481,10 @@ function dispatch_evex_fma(op, pfx) = {
     let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
     let vl = evex_vl(pfx);
     let mask = evex_wmask(pfx, vl / 8);
-    match vl {
-      _ => evex_write(dst, mask, avx_gf2p8mulb(read_simd(vl, pfx.evex_vvvvv), evex_src(vl, src))),
-    }
+    // Type E4 suppresses faults byte by byte (SDM Vol. 2A p. 3-431,
+    // APM Vol. 4 p. 180). The affine instructions have type E4NF.
+    let b = evex_masked_src(vl, src, pfx, 8);
+    evex_write(dst, mask, avx_gf2p8mulb(read_simd(vl, pfx.evex_vvvvv), b))
   },
 
   // 0F38 DC-DF: VAESENC/VAESENCLAST/VAESDEC/VAESDECLAST (66) [VAES]
