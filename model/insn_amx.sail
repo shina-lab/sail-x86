@@ -9,7 +9,7 @@
 // SDM is tilecfg_palette != 0.
 
 // #UD conditions shared by the six AMX exception classes (SDM Vol.2
-// Table 1-67): the AMX_TILE feature, CR4.OSXSAVE, XCR0[18:17] = 11b and
+// Table 2-67): the AMX_TILE feature, CR4.OSXSAVE, XCR0[18:17] = 11b and
 // 64-bit mode (IA32_EFER.LMA = 1 and CS.L = 1).  LOCK, 66/F2/F3 and REX
 // before the VEX prefix are #UD in the VEX decoder.  Every encoding is
 // VEX.128 with W0, so VEX.L = 1 and VEX.W = 1 are #UD like the other
@@ -54,7 +54,7 @@ function amx_colsb(t) = {
   colsb
 }
 
-// The #NM of AMX-E3, E4 and E5 (SDM Vol.2 Table 1-67; Vol.1 §13.14): an
+// The #NM of AMX-E3, E4 and E5 (SDM Vol.2 Table 2-67; Vol.1 §13.14): an
 // instruction that accesses TILEDATA while XFD disables it.  LDTILECFG,
 // STTILECFG and TILERELEASE are exempt (they initialize or do not use it).
 // amx_zero_all_tiles and amx_init_tilecfg are in regs.sail, shared with
@@ -177,11 +177,11 @@ function amx_decode_sibmem(modrm, pfx) = {
    stride)
 }
 
-// The address of dword j of row r: row 0 plus r strides, truncated to 32
-// bits under a 67H prefix like every other effective address.
-val amx_row_dword : (MemRef, qword, range(0, 15), range(0, 15), Prefixes) -> MemRef
-function amx_row_dword(m, stride, r, j, pfx) = {
-  let ea : qword = get_slice_int(64, unsigned(m.addr) + r * unsigned(stride) + 4 * j, 0);
+// 67H truncates the effective address at the start of each row.
+// The bytes of that row remain contiguous across offset FFFFFFFFh.
+val amx_row_addr : (MemRef, qword, range(0, 15), Prefixes) -> MemRef
+function amx_row_addr(m, stride, r, pfx) = {
+  let ea : qword = get_slice_int(64, unsigned(m.addr) + r * unsigned(stride), 0);
   let ad_keep : qword = sign_extend(~(pfx.has_adsize));
   struct { seg = m.seg, addr = ea & (ad_keep | 0x00000000FFFFFFFF) }
 }
@@ -219,9 +219,10 @@ function exec_tileloadd(t, m, stride, pfx) = {
   };
   foreach (r from start to rows - 1) {
     tilecfg_start_row = to_bits(8, r);
+    let addr = seg_linear(amx_row_addr(m, stride, r, pfx), 4 * ndw);
     var row : zmmword = zeros();
     foreach (j from 0 to ndw - 1) {
-      row[(32 * j + 31) .. (32 * j)] = read_mem(32, amx_row_dword(m, stride, r, j, pfx))
+      row[(32 * j + 31) .. (32 * j)] = read_mem(32, addr + 4 * j)
     };
     TMM[16 * t + r] = row
   };
@@ -236,16 +237,13 @@ function exec_tilestored(t, m, stride, pfx) = {
   let (start, rows, ndw) = amx_check_load_store(t);
   foreach (r from start to rows - 1) {
     tilecfg_start_row = to_bits(8, r);
-    // A fault leaves the entire failing row unwritten on Xeon 8562Y+.
-    // Preflight its dwords using the same address-size wrapping as the
-    // stores. Earlier rows remain committed across a restart.
-    foreach (j from 0 to ndw - 1) {
-      let dst = amx_row_dword(m, stride, r, j, pfx);
-      check_crossing_pages(seg_linear_write(dst, 4), 4, PT_Write)
-    };
+    // Xeon 8562Y+ checks the entire row for canonicality before
+    // translating it. A fault leaves only earlier rows committed.
+    let addr = seg_linear_write(amx_row_addr(m, stride, r, pfx), 4 * ndw);
+    check_crossing_pages(addr, 4 * ndw, PT_Write);
     let row : zmmword = TMM[16 * t + r];
     foreach (j from 0 to ndw - 1) {
-      write_mem(amx_row_dword(m, stride, r, j, pfx), velem(32, row, j))
+      write_mem(addr + 4 * j, velem(32, row, j))
     }
   };
   tilecfg_start_row = 0x00

@@ -491,6 +491,40 @@ void add_amx_tests(std::vector<TestCase> &tests) {
       check("tilestored", 2);
     }
   }
+  // Check the whole row before paging. An unmapped first dword
+  // cannot hide a noncanonical last byte. With a32 and FS, a row
+  // spanning offset FFFFFFFFh is still one contiguous linear range.
+  {
+    Page p; p.cfg(tilecfg(1, 0, {64}, {1}));
+    fill_bytes(p.data, A_OFF, 1, 64, pat_a);
+    fill_bytes(p.data, C_OFF, 1, 64, pat_b);
+    auto check = [&](const char *name, int pp) {
+      for (int left : {1, 8, 60, 63, 64}) {
+        for (int base : {RBX, RBP}) {
+          ArchState r = base_regs;
+          r.rbp = r.rbx = (1ULL << 47) - left;
+          auto op = AmxEnc{.pp = pp, .opcode = 0x4b}.bytes(0x44, {sib(1, RCX, base), 0});
+          int vec = left == 64 ? 14 : (base == RBP ? 12 : 13);
+          add_fault(std::format("{} {} canonical bytes {}", name, base == RBP ? "ss" : "ds", left),
+                    cat({ldtilecfg_rdi(), tileloadd(0, RSI, RCX), op}), p, vec, amx_xcr0(), &r);
+          tests.back().enable_paging = true;
+        }
+        if (host_has(feature::FSGSBASE)) {
+          ArchState r = base_regs;
+          r.rbx = (1ULL << 32) - left;
+          r.rax = DATA_ADDR + C_OFF - r.rbx;
+          auto op = AmxEnc{.pp = pp, .opcode = 0x4b}.bytes(0x04, {sib(1, RCX, RBX)});
+          add(std::format("{} fs a32 bytes below 4GB {}", name, left),
+              cat({ldtilecfg_rdi(), tileloadd(0, RSI, RCX),
+                   {0xf3,0x48,0x0f,0xae,0xd0, 0x64,0x67}, op}), p, PAGE, &r); // wrfsbase rax
+          tests.back().enable_paging = true;
+        }
+      }
+    };
+    check("tileloadd", 3);
+    check("tileloaddt1", 1);
+    check("tilestored", 2);
+  }
   // Preserve complete rows on #PF. A fault within a row commits none of
   // its stores. Compare the last mapped page, TILECFG.start_row and TMM
   // for faults in the first, second and third row.
