@@ -77,6 +77,12 @@ both address and operand sizes, both fills, register, DS and SS
 destinations, offsets FFFE and FFFF and a locked SS form. The
 other four cases checked that STUI and STTILECFG raised #UD.
 
+With `0a867ac9` and the vendor-specific SMSW result, both hosts
+passed 406 tests matching the System store prefix, including 258
+in that category, 128 protected 16-bit and VM86 cases, and all
+148 real-mode cases. The real-mode comparison also excludes
+bits 31:16 on a completed Intel SMSW r32.
+
 ## VMX
 
 SDM Vol. 3C §§27.6.6, 28.1 and 28.3 and Table 30-3 specify
@@ -98,6 +104,14 @@ LMSW is ignored. A fault reading an LMSW operand precedes the
 conditional exit. The guest tests check the exit qualification,
 linear address for m16, fixed-bit faults and that MOV from CR3
 honors CR3-store exiting independently of CR3-load exiting.
+
+The first run with `0a867ac9` passed 27 of 28 VMX tests on each
+host. The non-exiting CR3 load installed an empty page table in
+the test, so the following CPUID fetch faulted. Sharing the PDPT
+between the original and alternate PML4 restored the mapping.
+All 28 tests then passed on both hosts, including an Intel
+compatibility-mode guest checking the defined bits of SMSW AX
+and SMSW EBX after the read shadow is applied.
 
 These VMX cases use Sail guests. Nested hardware execution,
 nonzero CR3-target counts and descriptor-table exiting are outside
