@@ -630,6 +630,66 @@ static void clear_undefined_flags(Test &t, u16 bits) {
       0x9d, 0x5d});                            // popf; pop bp
 }
 
+// A ModR/M address past the end of CS can fault even when the data
+// operand would be ignored. Use a second, missing page as well so
+// CR2 distinguishes the fetch fault from any data access.
+static void add_test_and_ud_tests(std::vector<Test> &ts, bool model_only) {
+  for (bool vm86 : {false, true}) {
+    auto add = [&](std::string name, Bytes code, unsigned vec = 3) -> Test & {
+      Test t{std::string(vm86 ? "vm86 " : "protected16 ") + "test/ud " + name,
+             std::move(code)};
+      if (!vm86) {
+        t.flags &= ~VM_FLAG;
+        t.vm86_frame = false;
+      }
+      t.vector = vec;
+      return ts.emplace_back(std::move(t));
+    };
+    for (int size : {1, 2, 4}) {
+      for (bool count : {false, true}) {
+        if (count && (size == 1 || (!model_only && !(leaf(7).ebx & 8)))) continue;
+        for (bool over : {false, true}) for (u32 value : {0u, 1u, 0x80008080u}) {
+          if (over && (size == 1 || value != 0)) continue;
+          u16 addr = 0x10000 - size + over;
+          Bytes code{0x66,0xb8,0x81,0x80,0,0x80,0x36}; // mov eax,80008081h; SS:
+          if (size == 4) code.push_back(0x66);
+          if (count) code.insert(code.end(), {0xf3,0x0f,0xbc});
+          else code.push_back(size == 1 ? 0x84 : 0x85);
+          code.insert(code.end(), {0x06,u8(addr),0xff});
+          auto name = std::format("{} {} x={:x} over={}", count ? "tzcnt" : "test",
+                                  size * 8, value, over);
+          auto &t = add(name, code, over ? 12 : 3);
+          Bytes data(size);
+          memcpy(data.data(), &value, size);
+          t.patches.push_back({VM_STACK + addr, data});
+          if (!over) clear_undefined_flags(t, count ? 0x894 : 0x10);
+        }
+      }
+    }
+    auto boundary = [&](std::string name, Bytes code, bool incomplete) {
+      for (bool page : {false, true}) {
+        auto &t = add(name + (page ? " page" : " limit"), code, incomplete ? (page ? 14 : 13) : 6);
+        t.ip = (page ? 0x1000 : 0x10000) - code.size();
+        if (page) {
+          t.patches.push_back({PT + ((VM_CODE >> 12) + 1) * 4, Bytes(4)});
+          if (incomplete) t.error = 4;
+        }
+      }
+    };
+    for (u8 op : {0xff, 0xb9}) {
+      std::string name = op == 0xff ? "ud0" : "ud1";
+      bool intel = !__builtin_cpu_is("amd");
+      boundary(name + " ModRM", {0x0f,op}, intel);
+      boundary(name + " disp16", {0x0f,op,0x06,0xff}, intel);
+      boundary(name + " SIB", {0x67,0x0f,op,0x04}, intel);
+      boundary(name + " invalid data", {0x36,0x0f,op,0x06,0xff,0xff}, false);
+    }
+    boundary("ud2", {0x0f,0x0b}, false);
+    boundary("LOCK TEST", {0xf0,0xf7,0x06,0x00,0x01,0xff}, true);
+    boundary("LOCK TZCNT", {0xf0,0xf3,0x0f,0xbc,0x06}, true);
+  }
+}
+
 // Operand, address and stack sizes are independent in 16-bit code.
 static void add_legacy_size_tests(std::vector<Test> &ts, bool model_only) {
   for (bool vm86 : {true, false}) {
@@ -2126,6 +2186,7 @@ static std::vector<Test> tests(bool model_only) {
   ts.push_back({"DS memory", {0xa1,0x00,0x01}});
   add_return_tests(ts);
   add_compare_tests(ts);
+  add_test_and_ud_tests(ts, model_only);
   add_legacy_size_tests(ts, model_only);
   ts.push_back({"32-bit address/operand", {0x67,0x66,0xa1,0x00,0x01,0,0}});
   ts.push_back({"null data segment", {0xb8,0,0, 0x8e,0xd8, 0xa1,0,0}});

@@ -705,7 +705,83 @@ static void add_return_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// Compare TEST results with the input registers and memory intact.
+// TZCNT sizes, source/destination overlap and zero input exercise
+// both defined flags. On a fault all flags must survive.
+static void add_test_and_count_tests(std::vector<TestCase> &tests) {
+  using Bytes = std::vector<u8>;
+  for (bool compat : {true, false}) for (int bytes : {1, 2, 4, 8}) {
+    if (compat && bytes == 8) continue;
+    bool byte = bytes == 1;
+    auto add = [&](std::string name, Bytes op, u64 x, u64 mask, int fault = -1,
+                   u64 ptr = DATA_ADDR) -> TestCase & {
+      if (bytes == 2) op.insert(op.begin(), 0x66);
+      if (bytes == 8) {
+        // REX follows all legacy prefixes.
+        op.insert(op.begin() + (op.front() == 0xf3), 0x48);
+      }
+      TestCase t{.name = std::format("{} {} {} x={:x}", compat ? 32 : 64, name, bytes * 8, x),
+                 .category = "TEST and TZCNT", .code = std::move(op),
+                 .initial = {.rax = x, .rcx = 0xfedcba9876543281ULL, .rdi = ptr},
+                 .flags_mask = fault >= 0 ? FL_ALL : mask,
+                 .expect_fault = fault >= 0, .expected_vector = fault,
+                 .compat_mode = compat, .enable_paging = true};
+      t.init_data.resize(8);
+      memcpy(t.init_data.data(), &x, 8);
+      return tests.emplace_back(std::move(t));
+    };
+    if (byte) {
+      // AH = 01h and SPL = 80h. REX selects the latter for byte code 4.
+      add("test ah,al", {0x84,0xc4}, 0x0180, FL_NO_AF).initial.rsp = DATA_ADDR + 0x80;
+      add("test al,ah", {0x84,0xe0}, 0x0180, FL_NO_AF).initial.rsp = DATA_ADDR + 0x80;
+      if (!compat) {
+        add("test spl,al", {0x40,0x84,0xc4}, 0x0180, FL_NO_AF).initial.rsp = DATA_ADDR + 0x80;
+        add("test al,spl", {0x40,0x84,0xe0}, 0x0180, FL_NO_AF).initial.rsp = DATA_ADDR + 0x80;
+      }
+    }
+    u8 test = byte ? 0x84 : 0x85;
+    u8 group = byte ? 0xf6 : 0xf7;
+    Bytes imm(bytes == 8 ? 4 : bytes);
+    imm.back() = 0x80;
+    auto immediate = [&](Bytes code) {
+      code.insert(code.end(), imm.begin(), imm.end());
+      return code;
+    };
+    for (u64 x : {0ULL, 1ULL, 0x81ULL, 1ULL << (8 * bytes - 1)}) {
+      add("test accumulator", immediate({u8(byte ? 0xa8 : 0xa9)}), x, FL_NO_AF);
+      for (bool mem : {false, true}) {
+        u8 rm = mem ? 0x07 : 0xc0;
+        std::string form = mem ? " memory" : " register";
+        add("test reg" + form, {test, u8(rm | 8)}, x, FL_NO_AF);
+        add("test imm" + form, immediate({group, rm}), x, FL_NO_AF);
+        if (!byte && host_has(feature::BMI1)) {
+          add("tzcnt" + form, {0xf3,0x0f,0xbc,u8(rm | 8)}, x, FL_CF | FL_ZF);
+          if (!mem) add("tzcnt self", {0xf3,0x0f,0xbc,0xc0}, x, FL_CF | FL_ZF);
+        }
+      }
+    }
+    // Both vendors also decode /1 as TEST. A final immediate must
+    // contribute to the next RIP for RIP-relative addressing.
+    add("test /1", immediate({group,0x0f}), ~0ULL, FL_NO_AF);
+    if (!compat) {
+      u32 disp = DATA_ADDR - (CODE_ADDR + 6 + imm.size() + (bytes == 2 || bytes == 8));
+      add("test RIP relative", immediate({group,5,u8(disp),u8(disp >> 8),0,0}),
+          ~0ULL, FL_NO_AF);
+    }
+    for (int fault : {13, 14}) {
+      if (compat && fault == 13) continue;
+      u64 ptr = fault == 14 ? GUEST_MEM_SIZE - bytes + 1 : 1ULL << 60;
+      auto name = std::format(" #{}", fault);
+      add("test reg" + name, {test,0x0f}, 0, FL_ALL, fault, ptr);
+      add("test imm" + name, immediate({group,0x07}), 0, FL_ALL, fault, ptr);
+      if (!byte && host_has(feature::BMI1))
+        add("tzcnt" + name, {0xf3,0x0f,0xbc,0x0f}, 0, FL_ALL, fault, ptr);
+    }
+  }
+}
+
 void add_baseline_tests(std::vector<TestCase> &tests) {
+  add_test_and_count_tests(tests);
   add_return_tests(tests);
   add_pop_tests(tests);
   add_push_width_tests(tests);

@@ -154,6 +154,24 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   add_fault("LOCK TZCNT invalid data address", {0xF0, 0xF3, 0x0F, 0xBC, 0x07},
             {.rdi = 1ULL << 60}, 6);
 
+  // Compatibility code installs up to four bytes with MOV [EDI],EAX.
+  auto compat_end = [&](const std::string &name, std::vector<u8> code, bool incomplete) {
+    assert(code.size() <= sizeof(u32));
+    u32 word = 0;
+    memcpy((u8 *)&word + sizeof(word) - code.size(), code.data(), code.size());
+    add_fault("32 " + name + " at page end", {0x89,0x07,0xff,0xe3},
+              {.rax = word, .rbx = GUEST_MEM_SIZE - code.size(), .rdi = GUEST_MEM_SIZE - 4},
+              incomplete ? 14 : 6);
+    tests.back().compat_mode = true;
+    tests.back().enable_paging = true;
+  };
+  compat_end("LOCK TEST", {0xf0,0xf7,0x00}, true);
+  compat_end("LOCK TZCNT", {0xf0,0xf3,0x0f,0xbc}, true);
+  cat = "UD fetch";
+  compat_end("UD0", {0x0f,0xff,0x04}, !amd_host());
+  compat_end("UD1", {0x0f,0xb9,0x05,0}, !amd_host());
+  compat_end("UD2", {0x0f,0x0b}, false);
+
   // ---- #UD (vector 6): Invalid opcode ----
   cat = "Exception #UD";
 
