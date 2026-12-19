@@ -81,16 +81,6 @@ val __put_fp_flags : bits(6) -> unit
 
 enum FPCompareResult = { FP_GT, FP_LT, FP_EQ, FP_UNORDERED }
 
-enum FPClass = {
-  FP_Unsupported,
-  FP_NaN,
-  FP_Normal,
-  FP_Infinity,
-  FP_Zero,
-  FP_Empty,
-  FP_Denormal
-}
-
 // =========================================================================
 // Single precision (f32)
 // =========================================================================
@@ -329,9 +319,6 @@ val __f80_log2_e : unit -> fp80
 val __f80_pi : unit -> fp80
 val __f80_log10_2 : unit -> fp80
 val __f80_ln_2 : unit -> fp80
-
-// Classification
-val __f80_classify : fp80 -> FPClass
 
 // Decomposition (used by FXTRACT)
 val __f80_extract_exponent : fp80 -> fp80

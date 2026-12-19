@@ -418,23 +418,21 @@ function dispatch_x87_d9(modrm, operand, pfx) = {
             // C1 is the sign bit whether the register is empty or full.
             229 => {
               let val80 : fp80 = x87_read_st(0);
-              var sw : word = x87_sw;
-              sw[9] = val80[79];  // C1 = sign bit
-              let tag : bits(2) = (x87_tw >> (2 * x87_physical(0)))[1..0];
-              if tag == 0b11 then {
-                sw[14] = 0b1; sw[10] = 0b0; sw[8] = 0b1
-              } else {
-                match __f80_classify(val80) {
-                  FP_Unsupported => { sw[14] = 0b0; sw[10] = 0b0; sw[8] = 0b0; },
-                  FP_NaN         => { sw[14] = 0b0; sw[10] = 0b0; sw[8] = 0b1;  },
-                  FP_Normal      => { sw[14] = 0b0; sw[10] = 0b1; sw[8] = 0b0; },
-                  FP_Infinity    => { sw[14] = 0b0; sw[10] = 0b1; sw[8] = 0b1;  },
-                  FP_Zero        => { sw[14] = 0b1; sw[10] = 0b0; sw[8] = 0b0; },
-                  FP_Empty       => { sw[14] = 0b1; sw[10] = 0b0; sw[8] = 0b1;  },
-                  FP_Denormal    => { sw[14] = 0b1; sw[10] = 0b1; sw[8] = 0b0; },
-                }
-              };
-              x87_sw = sw
+              // SDM Table 3-44. With nonzero exponent and J clear
+              // the format is unsupported, even at exponent 7FFFh.
+              // Every nonzero significand at exponent 0 is denormal
+              // for FXAM, including a pseudo-denormal (J set).
+              let empty = bool_to_bit(x87_is_empty(0));
+              let exp_zero = is_zero(val80[78..64]);
+              let exp_full = is_zero(~(val80[78..64]));
+              let j = val80[63];
+              let fraction = is_nonzero(val80[62..0]);
+              let denormal = exp_zero & (j | fraction);
+              let normal_or_inf = ~(exp_zero) & j & ~(exp_full & fraction);
+              x87_sw[14] = empty | exp_zero;
+              x87_sw[10] = ~(empty) & (denormal | normal_or_inf);
+              x87_sw[9] = val80[79];
+              x87_sw[8] = empty | (exp_full & j)
             },
             // FLD1
             232 => x87_load(__f80_one()),

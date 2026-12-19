@@ -81,6 +81,34 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
   const F80 five = {0xA000000000000000ull, 0x4001};
   const F80 seven = {0xE000000000000000ull, 0x4001};
 
+  // SDM Table 3-44. Use the raw 80-bit encoding to distinguish real and
+  // pseudo-denormals, the unsupported encodings with J=0, NaNs and
+  // infinities. Empty registers retain the sign of the old value.
+  for (bool compat : {false, true}) {
+    for (u16 sign : {0, 0x8000}) {
+      auto examine = [&](const char *kind, u16 exp, u64 m, bool empty = false) {
+        F80 x = {m, u16(exp | sign)};
+        auto name = std::format("{} fxam {} sign={}", compat ? 32 : 64, kind, sign >> 15);
+        auto tc = x87_case("x87 examine", name, x87_image(0x037F, 0x4700, {x}),
+                           empty ? std::vector<u8>{0xDD, 0xC0, 0xD9, 0xE5}
+                                 : std::vector<u8>{0xD9, 0xE5});
+        tc.compat_mode = compat;
+        tests.push_back(std::move(tc));
+      };
+      examine("zero", 0, 0);
+      examine("denormal", 0, 1);
+      examine("pseudo-denormal", 0, INT_BIT);
+      examine("normal", 1, INT_BIT);
+      examine("unnormal", 1, 1);
+      examine("pseudo-infinity", 0x7FFF, 0);
+      examine("pseudo-NaN", 0x7FFF, 1);
+      examine("infinity", 0x7FFF, INT_BIT);
+      examine("SNaN", 0x7FFF, INT_BIT | 1);
+      examine("QNaN", 0x7FFF, INT_BIT | (INT_BIT >> 1));
+      examine("empty", 0x3FFF, INT_BIT, true);
+    }
+  }
+
   // Even an exact subnormal result raises unmasked underflow on
   // FST(P). Check the destination and whether FSTP advances TOP.
   for (bool dbl : {false, true}) {

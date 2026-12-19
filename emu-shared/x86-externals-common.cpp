@@ -949,19 +949,6 @@ void Model::z__f80_to_bcd(lbits *rop, lbits a) {
 #undef X87_ARITH
 #undef X87_EVAL
 
-enum zFPClass Model::z__f80_classify(lbits a) {
-  long double val = lbits_to_f80(a);
-  int cl = std::fpclassify(val);
-  switch (cl) {
-    case FP_NAN: return zFP_NaN;
-    case FP_INFINITE: return zFP_Infinity;
-    case FP_ZERO: return zFP_Zero;
-    case FP_SUBNORMAL: return zFP_Denormal;
-    case FP_NORMAL: return zFP_Normal;
-    default: return zFP_Unsupported;
-  }
-}
-
 // =========================================================================
 // MXCSR
 // =========================================================================
