@@ -268,13 +268,18 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill, bool kvm_gues
   m.zCR2 = 0;
   m.zCR3 = PD;
   m.zCR4 = t.cr4;
-  if (t.x87) {
-    // Use the host's MXCSR_MASK for FXSAVE, as the long-mode harness does.
-    alignas(16) u8 image[512]{};
-    asm volatile("fxsave %0" : "=m"(image));
-    u32 mask;
-    memcpy(&mask, image + 28, 4);
+  if (t.x87 || t.xcr0) {
+    // FXSAVE and XSAVE both store the host's MXCSR_MASK in the image.
+    static const u32 mask = [] {
+      alignas(16) u8 image[512]{};
+      asm volatile("fxsave %0" : "=m"(image));
+      u32 mask;
+      memcpy(&mask, image + 28, 4);
+      return mask;
+    }();
     m.zMXCSR_MASK = mask;
+  }
+  if (t.x87) {
     unsigned a, b, c, d;
     __cpuid_count(7, 0, a, b, c, d);
     m.zhas_fdp_excptn_only = (b >> 6) & 1;
@@ -3025,6 +3030,42 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       t.code.insert(t.code.end(), op.begin(), op.end());
       ts.push_back(std::move(t));
     };
+    // 16-bit offsets wrap before adding the segment base. FE00h
+    // puts the header at offset zero. At FD80h the AVX component
+    // crosses the boundary after YMM3_H. Use SS as a writable DS.
+    if (avx) {
+      auto xstate_image = [&](std::string name, u16 pos, u8 op, u8 digit, bool addr32 = false) {
+        Test t{(vm86 ? "vm86 " : "protected16 ") + name,
+               {0x16,0x1f, 0x66,0xbf,u8(pos),u8(pos >> 8),0,0,  // push ss; pop ds; mov edi,pos
+                0x66,0xb8,6,0,0,0, 0x66,0x31,0xd2}};           // EDX:EAX selects SSE and AVX
+        if (addr32) {
+          t.code.push_back(0x67);
+          t.vector = 13;
+        }
+        t.code.insert(t.code.end(), {0x0f,op,u8(digit * 8 + (addr32 ? 7 : 5))});
+        if (!vm86) {
+          t.flags &= ~VM_FLAG;
+          t.vm86_frame = false;
+        }
+        t.cr4 = 0x40600;
+        t.xcr0 = 7;
+        t.simd_reads = 0xff;
+        t.xmm0_bytes = 32;
+        Bytes header(64);
+        if (digit == 5) header[0] = 6;
+        t.patches.push_back({VM_STACK + u16(pos + 512), header});
+        ts.push_back(std::move(t));
+      };
+      xstate_image("xsave [fd80h] wrap", 0xfd80, 0xae, 4);
+      xstate_image("xrstor [fe00h] wrap", 0xfe00, 0xae, 5);
+      if (model_only || (leaf(0xd, 1).eax & 2))
+        xstate_image("xsavec [ffc0h] wrap", 0xffc0, 0xc7, 4);
+      // With 32-bit addressing the AVX region exceeds the segment.
+      // #GP must leave the in-bounds SSE state and image untouched.
+      xstate_image("xsave [edi] beyond DS", 0xfd80, 0xae, 4, true);
+      xstate_image("xrstor [edi] beyond DS", 0xfd80, 0xae, 5, true);
+    }
+
     // SDM pp. 5-154–179. VEXTRACT reverses the ModRM operands.
     // Give its stores a writable DS and compare the whole memory image.
     auto vector_operand = [&](std::string name, Bytes code, int bytes,

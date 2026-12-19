@@ -32,18 +32,6 @@ val check_xsave_enabled : bool -> unit
 function check_xsave_enabled(ext) =
   if ~(has_xsave) | ~(ext) | CR4[18] == bitzero then raise_UD()
 
-// The legacy region and header take 576 bytes for the segment limit.
-// XSAVE and XRSTOR access the components separately, so in 64-bit mode
-// check only the base here.  A fault on an earlier component can come
-// before an access to the header.
-val xsave_area_base : (MemRef, SegAccess) -> qword
-function xsave_area_base(m, access) = {
-  let base = seg_linear_at(m, 0, if cur_mode == LongMode then 1 else 576, access);
-  // All six instructions require 64-byte linear alignment even for RFBM = 0.
-  if base[5..0] != 0b000000 then raise_GP0();
-  base
-}
-
 val xsave_std_offset : range(0, 18) -> int
 function xsave_std_offset(component) = unsigned(xsave_comp_offset[component])
 
@@ -116,43 +104,82 @@ function ftw_abridged_to_full(ab) = {
 // selector.  Bytes 416-511 are neither written nor read.
 // -------------------------------------------------------------------------
 
-// With a 16- or 32-bit address size, FXSAVE and FXRSTOR wrap at
-// the effective address limit on both Zen 4 and Emerald Rapids.
-// Keep the segment base separate until after adding each field.
-// XSAVE and XRSTOR still pass a linear base.
+// With a 16- or 32-bit address size the image wraps at the effective
+// address limit on both Zen 4 and Emerald Rapids. Keep the segment base
+// separate until after adding each field, including the XSAVE header.
 union LegacyArea = {
   LegacyLinear : qword,
-  LegacyOffset : (qword, qword, qword),
+  LegacyOffset : (segreg_idx, qword, qword, SegAccess),
 }
 
 val legacy_at : (LegacyArea, int) -> qword
 function legacy_at(area, displacement) = match area {
   LegacyLinear(base) => base + displacement,
-  LegacyOffset(seg, offset, mask) => {
-    let linear = seg + ((offset + displacement) & mask);
+  LegacyOffset(seg, offset, mask, _) => {
+    let linear = get_seg_base(seg) + ((offset + displacement) & mask);
     if cur_mode == LongMode then linear else zero_extend(linear[31..0])
   },
 }
 
-val fx_area : (MemRef, Prefixes, SegAccess) -> LegacyArea
-function fx_area(m, pfx, access) = {
+val segmented_area : (segreg_idx, qword, qword, int, SegAccess) -> LegacyArea
+function segmented_area(seg, offset, mask, bytes, access) = {
+  let last = offset + bytes - 1;
+  // A wrapping image touches both endpoints. Since valid segment
+  // offsets form one interval, check the full range in that case.
+  let wraps : qword = sign_extend(is_gt_u(last, mask));
+  let first = offset & ~(wraps);
+  let high = (last | wraps) & mask;
+  let size = unsigned(high) - unsigned(first) + 1;
+  check_seg_access(seg, first, size, access);
+  if cur_mode == LongMode then check_canonical_range(seg, get_seg_base(seg) + first, size);
+  LegacyOffset(seg, offset, mask, access)
+}
+
+val image_area : (MemRef, Prefixes, int, SegAccess) -> LegacyArea
+function image_area(m, pfx, bytes, access) = {
   let asz = get_address_size(pfx);
-  if asz == 64 then LegacyLinear(seg_linear_at(m, 0, 512, access))
+  if asz == 64 then LegacyLinear(seg_linear_at(m, 0, bytes, access))
   else {
     let mask : qword = if asz == 16 then 0x000000000000FFFF else 0x00000000FFFFFFFF;
-    let offset = fixup_addr(m.addr) & mask;
-    let last = offset + 511;
-    // A wrapping image touches both endpoints. Since valid segment
-    // offsets form one interval, check the full range in that case.
-    let wraps : qword = sign_extend(last[asz]);
-    let first = offset & ~(wraps);
-    let high = (last | wraps) & mask;
-    let size = unsigned(high) - unsigned(first) + 1;
-    let seg = get_seg_base(m.seg);
-    check_seg_access(m.seg, first, size, access);
-    if cur_mode == LongMode then check_canonical_range(m.seg, seg + first, size);
-    LegacyOffset(seg, offset, mask)
+    segmented_area(m.seg, fixup_addr(m.addr) & mask, mask, bytes, access)
   }
+}
+
+val fx_area : (MemRef, Prefixes, SegAccess) -> LegacyArea
+function fx_area(m, pfx, access) = image_area(m, pfx, 512, access)
+
+// The legacy region and header take 576 bytes for the segment limit.
+// In 64-bit mode check only the base here. A fault on an earlier
+// component can come before an access to the header.
+val xsave_area_base : (MemRef, Prefixes, SegAccess) -> LegacyArea
+function xsave_area_base(m, pfx, access) = {
+  let area = image_area(m, pfx, if cur_mode == LongMode then 1 else 576, access);
+  // All six instructions require 64-byte linear alignment even for RFBM = 0.
+  if legacy_at(area, 0)[5..0] != 0b000000 then raise_GP0();
+  area
+}
+
+// A segment-limit fault on the extended region precedes all transfers,
+// including updates to legacy fields. Preserve component-by-component
+// paging and canonical-address checks in 64-bit mode.
+val check_xsave_segment : (LegacyArea, qword, bool) -> unit
+function check_xsave_segment(area, layout, compact) = match area {
+  LegacyLinear(_) => (),
+  LegacyOffset(seg, offset, mask, access) => {
+    if cur_mode != LongMode then {
+      let size = if compact then xsave_area_size_compacted(layout) else xsave_area_size_standard(layout);
+      let _ = segmented_area(seg, offset, mask, unsigned(size), access);
+      ()
+    }
+  },
+}
+
+val component_area : (LegacyArea, int) -> LegacyArea
+function component_area(area, displacement) = match area {
+  LegacyLinear(base) => LegacyLinear(base + displacement),
+  LegacyOffset(seg, offset, mask, access) => {
+    LegacyOffset(seg, (offset + displacement) & mask, mask, access)
+  },
 }
 
 // The x87 component: FCW, FSW, the abridged FTW, FOP, FIP and FDP, and
@@ -349,53 +376,53 @@ function exec_fxrstor(base, w) = {
 // Save/restore at given address (used by both standard and compacted)
 // -------------------------------------------------------------------------
 
-val xsave_avx_at : qword -> unit
+val xsave_avx_at : LegacyArea -> unit
 function xsave_avx_at(addr) = {
   foreach (i from 0 to legacy_xmm_count() - 1) {
-    write_mem(128, addr + 16 * i, ZMM[i][255..128])
+    write_mem(128, legacy_at(addr, 16 * i), ZMM[i][255..128])
   }
 }
 
-val xsave_opmask_at : qword -> unit
+val xsave_opmask_at : LegacyArea -> unit
 function xsave_opmask_at(addr) = {
   foreach (i from 0 to 7) {
-    write_mem(addr + 8 * i, KREG[i])
+    write_mem(legacy_at(addr, 8 * i), KREG[i])
   }
 }
 
-val xsave_zmm_hi256_at : qword -> unit
+val xsave_zmm_hi256_at : LegacyArea -> unit
 function xsave_zmm_hi256_at(addr) = {
   foreach (i from 0 to legacy_xmm_count() - 1) {
-    write_mem(256, addr + 32 * i, ZMM[i][511..256])
+    write_mem(256, legacy_at(addr, 32 * i), ZMM[i][511..256])
   }
 }
 
-val xsave_hi16_zmm_at : qword -> unit
+val xsave_hi16_zmm_at : LegacyArea -> unit
 function xsave_hi16_zmm_at(addr) = {
   if cur_mode == LongMode then foreach (i from 0 to 15) {
-    write_mem(addr + 64 * i, ZMM[16 + i])
+    write_mem(legacy_at(addr, 64 * i), ZMM[16 + i])
   }
 }
 
-val xrstor_avx_at : qword -> unit
+val xrstor_avx_at : LegacyArea -> unit
 function xrstor_avx_at(addr) = {
   foreach (i from 0 to legacy_xmm_count() - 1) {
-    let upper : xmmword = read_mem(addr + 16 * i);
+    let upper : xmmword = read_mem(legacy_at(addr, 16 * i));
     ZMM[i] = ZMM[i][511..256] @ upper @ ZMM[i][127..0]
   }
 }
 
-val xrstor_opmask_at : qword -> unit
+val xrstor_opmask_at : LegacyArea -> unit
 function xrstor_opmask_at(addr) = {
   foreach (i from 0 to 7) {
-    KREG[i] = read_mem(addr + 8 * i)
+    KREG[i] = read_mem(legacy_at(addr, 8 * i))
   }
 }
 
-val xrstor_zmm_hi256_at : qword -> unit
+val xrstor_zmm_hi256_at : LegacyArea -> unit
 function xrstor_zmm_hi256_at(addr) = {
   foreach (i from 0 to legacy_xmm_count() - 1) {
-    let upper : ymmword = read_mem(addr + 32 * i);
+    let upper : ymmword = read_mem(legacy_at(addr, 32 * i));
     ZMM[i] = upper @ ZMM[i][255..0]
   }
 }
@@ -431,7 +458,7 @@ function raise_xfd_nm(i) = {
 // 8 KB whatever TILECFG says.
 // -------------------------------------------------------------------------
 
-val xsave_tilecfg_at : qword -> unit
+val xsave_tilecfg_at : LegacyArea -> unit
 function xsave_tilecfg_at(addr) = {
   var buf : bits(512) = zeros();
   buf[7..0] = tilecfg_palette;
@@ -440,22 +467,22 @@ function xsave_tilecfg_at(addr) = {
     buf[(16 * n + 143) .. (16 * n + 128)] = tilecfg_colsb[n];
     buf[(8 * n + 391) .. (8 * n + 384)] = tilecfg_rows[n]
   };
-  write_mem(addr, buf)
+  write_mem(legacy_at(addr, 0), buf)
 }
 
 // TILEDATA, or its initial configuration (zeros) under XFD.
-val xsave_tiledata_at : qword -> unit
+val xsave_tiledata_at : LegacyArea -> unit
 function xsave_tiledata_at(addr) = {
   foreach (i from 0 to 127) {
-    write_mem(addr + 64 * i, if xfd_enabled(18) then (zeros() : zmmword) else TMM[i])
+    write_mem(legacy_at(addr, 64 * i), if xfd_enabled(18) then (zeros() : zmmword) else TMM[i])
   }
 }
 
 // XRSTOR of TILECFG: an image LDTILECFG would reject (#GP) initializes the
 // register instead (TILES_CONFIGURED = 0), and TILEDATA is left alone.
-val xrstor_tilecfg_at : qword -> unit
+val xrstor_tilecfg_at : LegacyArea -> unit
 function xrstor_tilecfg_at(addr) = {
-  let buf : bits(512) = read_mem(addr);
+  let buf : bits(512) = read_mem(legacy_at(addr, 0));
   let palette : byte = buf[7..0];
   var error : bool = palette >_u 0x01;
   if palette != 0x00 then {
@@ -479,17 +506,17 @@ function xrstor_tilecfg_at(addr) = {
   }
 }
 
-val xrstor_tiledata_at : qword -> unit
+val xrstor_tiledata_at : LegacyArea -> unit
 function xrstor_tiledata_at(addr) = {
   foreach (i from 0 to 127) {
-    TMM[i] = read_mem(addr + 64 * i)
+    TMM[i] = read_mem(legacy_at(addr, 64 * i))
   }
 }
 
-val xrstor_hi16_zmm_at : qword -> unit
+val xrstor_hi16_zmm_at : LegacyArea -> unit
 function xrstor_hi16_zmm_at(addr) = {
   if cur_mode == LongMode then foreach (i from 0 to 15) {
-    ZMM[16 + i] = read_mem(addr + 64 * i)
+    ZMM[16 + i] = read_mem(legacy_at(addr, 64 * i))
   }
 }
 
@@ -497,29 +524,29 @@ function xrstor_hi16_zmm_at(addr) = {
 // Standard-format save/restore wrappers (base + CPUID.0DH.i:EBX)
 // -------------------------------------------------------------------------
 
-val xsave_avx : qword -> unit
-function xsave_avx(base) = xsave_avx_at(base + xsave_std_offset(2))
+val xsave_avx : LegacyArea -> unit
+function xsave_avx(base) = xsave_avx_at(component_area(base, xsave_std_offset(2)))
 
-val xsave_opmask : qword -> unit
-function xsave_opmask(base) = xsave_opmask_at(base + xsave_std_offset(5))
+val xsave_opmask : LegacyArea -> unit
+function xsave_opmask(base) = xsave_opmask_at(component_area(base, xsave_std_offset(5)))
 
-val xsave_zmm_hi256 : qword -> unit
-function xsave_zmm_hi256(base) = xsave_zmm_hi256_at(base + xsave_std_offset(6))
+val xsave_zmm_hi256 : LegacyArea -> unit
+function xsave_zmm_hi256(base) = xsave_zmm_hi256_at(component_area(base, xsave_std_offset(6)))
 
-val xsave_hi16_zmm : qword -> unit
-function xsave_hi16_zmm(base) = xsave_hi16_zmm_at(base + xsave_std_offset(7))
+val xsave_hi16_zmm : LegacyArea -> unit
+function xsave_hi16_zmm(base) = xsave_hi16_zmm_at(component_area(base, xsave_std_offset(7)))
 
-val xrstor_avx : qword -> unit
-function xrstor_avx(base) = xrstor_avx_at(base + xsave_std_offset(2))
+val xrstor_avx : LegacyArea -> unit
+function xrstor_avx(base) = xrstor_avx_at(component_area(base, xsave_std_offset(2)))
 
-val xrstor_opmask : qword -> unit
-function xrstor_opmask(base) = xrstor_opmask_at(base + xsave_std_offset(5))
+val xrstor_opmask : LegacyArea -> unit
+function xrstor_opmask(base) = xrstor_opmask_at(component_area(base, xsave_std_offset(5)))
 
-val xrstor_zmm_hi256 : qword -> unit
-function xrstor_zmm_hi256(base) = xrstor_zmm_hi256_at(base + xsave_std_offset(6))
+val xrstor_zmm_hi256 : LegacyArea -> unit
+function xrstor_zmm_hi256(base) = xrstor_zmm_hi256_at(component_area(base, xsave_std_offset(6)))
 
-val xrstor_hi16_zmm : qword -> unit
-function xrstor_hi16_zmm(base) = xrstor_hi16_zmm_at(base + xsave_std_offset(7))
+val xrstor_hi16_zmm : LegacyArea -> unit
+function xrstor_hi16_zmm(base) = xrstor_hi16_zmm_at(component_area(base, xsave_std_offset(7)))
 
 // -------------------------------------------------------------------------
 // Initialize state components to their default values (Section 13.6)
@@ -573,7 +600,7 @@ function xinit_hi16_zmm() = {
 
 // The extended-region components the model implements, by number: save
 // component i at addr, restore it from addr, and initialize it.
-val xsave_component_at : (range(0, 18), qword) -> unit
+val xsave_component_at : (range(0, 18), LegacyArea) -> unit
 function xsave_component_at(i, addr) = match i {
   2 => xsave_avx_at(addr),
   5 => xsave_opmask_at(addr),
@@ -584,7 +611,7 @@ function xsave_component_at(i, addr) = match i {
   _ => ()
 }
 
-val xrstor_component_at : (range(0, 18), qword) -> unit
+val xrstor_component_at : (range(0, 18), LegacyArea) -> unit
 function xrstor_component_at(i, addr) = match i {
   2 => xrstor_avx_at(addr),
   5 => xrstor_opmask_at(addr),
@@ -693,30 +720,31 @@ function xinuse_saved() = xinuse() & ~(XCR0 & IA32_XFD)
 // lack ("XMODIFIED[i] is always 1", §13.6).
 // =========================================================================
 
-val xsave_standard : (qword, qword, bool, bool) -> unit
+val xsave_standard : (LegacyArea, qword, bool, bool) -> unit
 function xsave_standard(base, mask, w, opt) = {
   let rfbm : qword = mask & XCR0;
+  check_xsave_segment(base, rfbm, false);
   let used : qword = xinuse_saved();
   let save : qword = if opt then rfbm & used else rfbm;
 
-  if save[0] == bitone then xsave_x87(LegacyLinear(base), w, false);
-  if save[1] == bitone then xsave_sse(LegacyLinear(base))
-  else if rfbm[1] == bitone | rfbm[2] == bitone then xsave_mxcsr(LegacyLinear(base));
+  if save[0] == bitone then xsave_x87(base, w, false);
+  if save[1] == bitone then xsave_sse(base)
+  else if rfbm[1] == bitone | rfbm[2] == bitone then xsave_mxcsr(base);
   if save[2] == bitone then xsave_avx(base);
   if save[5] == bitone then xsave_opmask(base);
   if save[6] == bitone then xsave_zmm_hi256(base);
   if save[7] == bitone then xsave_hi16_zmm(base);
-  if save[17] == bitone then xsave_tilecfg_at(base + xsave_std_offset(17));
-  if save[18] == bitone then xsave_tiledata_at(base + xsave_std_offset(18));
+  if save[17] == bitone then xsave_tilecfg_at(component_area(base, xsave_std_offset(17)));
+  if save[18] == bitone then xsave_tiledata_at(component_area(base, xsave_std_offset(18)));
 
-  let old_bv : qword = read_mem(base + 512);
-  write_mem(base + 512, (old_bv & ~(rfbm)) | (used & rfbm))
+  let old_bv : qword = read_mem(legacy_at(base, 512));
+  write_mem(legacy_at(base, 512), (old_bv & ~(rfbm)) | (used & rfbm))
 }
 
-val exec_xsave : (qword, qword, bool) -> unit
+val exec_xsave : (LegacyArea, qword, bool) -> unit
 function exec_xsave(base, mask, w) = xsave_standard(base, mask, w, false)
 
-val exec_xsaveopt : (qword, qword, bool) -> unit
+val exec_xsaveopt : (LegacyArea, qword, bool) -> unit
 function exec_xsaveopt(base, mask, w) = xsave_standard(base, mask, w, true)
 
 // =========================================================================
@@ -739,27 +767,28 @@ function exec_xsaveopt(base, mask, w) = xsave_standard(base, mask, w, true)
 // (xinuse_saved).
 // =========================================================================
 
-val exec_xsavec : (qword, qword, bool) -> unit
+val exec_xsavec : (LegacyArea, qword, bool) -> unit
 function exec_xsavec(base, mask, w) = {
   let rfbm : qword = mask & XCR0;
+  check_xsave_segment(base, rfbm, true);
   var save : qword = rfbm & xinuse_saved();
   save[1] = save[1] | (rfbm[1] & is_ne(__stmxcsr(), 0x00001F80));
 
   // Save legacy region (same offsets as standard format)
-  if save[0] == bitone then xsave_x87(LegacyLinear(base), w, false);
-  if save[1] == bitone then xsave_sse(LegacyLinear(base));
+  if save[0] == bitone then xsave_x87(base, w, false);
+  if save[1] == bitone then xsave_sse(base);
 
   var offset : qword = to_bits(64, 576);
   foreach (i from 2 to 18) {
     if rfbm[i] == bitone then {
       offset = xsave_compacted_place(offset, i);
-      if save[i] == bitone then xsave_component_at(i, base + offset);
+      if save[i] == bitone then xsave_component_at(i, component_area(base, unsigned(offset)));
       offset = offset + xsave_comp_bytes(i)
     }
   };
 
-  write_mem(base + 512, save);                       // XSTATE_BV
-  write_mem(base + 520, rfbm | 0x8000000000000000)   // XCOMP_BV
+  write_mem(legacy_at(base, 512), save);                       // XSTATE_BV
+  write_mem(legacy_at(base, 520), rfbm | 0x8000000000000000)   // XCOMP_BV
 }
 
 // =========================================================================
@@ -769,23 +798,24 @@ function exec_xsavec(base, mask, w) = {
 // Requires CPL = 0.  We don't model IA32_XSS (= 0).
 // =========================================================================
 
-val exec_xsaves : (qword, qword, bool) -> unit
+val exec_xsaves : (LegacyArea, qword, bool) -> unit
 function exec_xsaves(base, mask, w) = exec_xsavec(base, mask, w)
 
 // Standard form XRSTOR
-val xrstor_standard : (qword, qword, qword, bool) -> unit
+val xrstor_standard : (LegacyArea, qword, qword, bool) -> unit
 function xrstor_standard(base, rfbm, xstate_bv, w) = {
+  check_xsave_segment(base, rfbm, false);
   let to_restore : qword = rfbm & xstate_bv;
   let to_init : qword = rfbm & ~(xstate_bv);
 
-  if to_restore[0] == bitone then xrstor_x87(LegacyLinear(base), w, false);
+  if to_restore[0] == bitone then xrstor_x87(base, w, false);
   if to_init[0] == bitone then xinit_x87();
 
   // The standard form loads MXCSR from the image for RFBM[1] or RFBM[2],
   // whatever XSTATE_BV says, and the SSE component then loads or
   // initializes only the XMM registers (SDM Vol.2B XRSTOR, Operation).
-  if rfbm[1] == bitone | rfbm[2] == bitone then xrstor_mxcsr(LegacyLinear(base));
-  if to_restore[1] == bitone then xrstor_xmm(LegacyLinear(base));
+  if rfbm[1] == bitone | rfbm[2] == bitone then xrstor_mxcsr(base);
+  if to_restore[1] == bitone then xrstor_xmm(base);
   if to_init[1] == bitone then xinit_xmm();
 
   if to_restore[2] == bitone then xrstor_avx(base);
@@ -800,24 +830,25 @@ function xrstor_standard(base, rfbm, xstate_bv, w) = {
   if to_restore[7] == bitone then xrstor_hi16_zmm(base);
   if to_init[7] == bitone then xinit_hi16_zmm();
 
-  if to_restore[17] == bitone then xrstor_tilecfg_at(base + xsave_std_offset(17));
+  if to_restore[17] == bitone then xrstor_tilecfg_at(component_area(base, xsave_std_offset(17)));
   if to_init[17] == bitone then amx_init_tilecfg();
 
-  if to_restore[18] == bitone then xrstor_tiledata_at(base + xsave_std_offset(18));
+  if to_restore[18] == bitone then xrstor_tiledata_at(component_area(base, xsave_std_offset(18)));
   if to_init[18] == bitone then amx_zero_all_tiles();
   XSTATE_RESTORED = (XSTATE_RESTORED & ~(rfbm)) | to_restore
 }
 
 // Compacted form XRSTOR
-val xrstor_compacted : (qword, qword, qword, qword, bool) -> unit
+val xrstor_compacted : (LegacyArea, qword, qword, qword, bool) -> unit
 function xrstor_compacted(base, rfbm, xstate_bv, xcomp_bv, w) = {
+  check_xsave_segment(base, xcomp_bv, true);
   if rfbm[0] == bitone then {
-    if xstate_bv[0] == bitone then xrstor_x87(LegacyLinear(base), w, false)
+    if xstate_bv[0] == bitone then xrstor_x87(base, w, false)
     else xinit_x87()
   };
 
   if rfbm[1] == bitone then {
-    if xstate_bv[1] == bitone then xrstor_sse(LegacyLinear(base))
+    if xstate_bv[1] == bitone then xrstor_sse(base)
     else xinit_sse()
   };
 
@@ -828,7 +859,7 @@ function xrstor_compacted(base, rfbm, xstate_bv, xcomp_bv, w) = {
   foreach (i from 2 to 18) {
     if xcomp_bv[i] == bitone then offset = xsave_compacted_place(offset, i);
     if rfbm[i] == bitone then {
-      if xstate_bv[i] == bitone then xrstor_component_at(i, base + offset)
+      if xstate_bv[i] == bitone then xrstor_component_at(i, component_area(base, unsigned(offset)))
       else xinit_component(i)
     };
     if xcomp_bv[i] == bitone then offset = offset + xsave_comp_bytes(i)
@@ -853,12 +884,12 @@ function xrstor_check_xfd(rfbm, xstate_bv) =
 //   If XSTATE_BV[i]=0: initialize to default
 // =========================================================================
 
-val exec_xrstor : (qword, qword, bool) -> unit
+val exec_xrstor : (LegacyArea, qword, bool) -> unit
 function exec_xrstor(base, mask, w) = {
   let rfbm : qword = mask & XCR0;
 
-  let xstate_bv : qword = read_mem(base + 512);
-  let xcomp_bv : qword = read_mem(base + 520);
+  let xstate_bv : qword = read_mem(legacy_at(base, 512));
+  let xcomp_bv : qword = read_mem(legacy_at(base, 520));
 
   if xcomp_bv[63] == bitone then {
     // Compacted form (Section 13.8.2), #GP(0) "If bit 63 of the XCOMP_BV
@@ -867,19 +898,19 @@ function exec_xrstor(base, mask, w) = {
     if (xcomp_bv & 0x7FFFFFFFFFFFFFFF & ~(XCR0)) != zeros() then raise_GP0();
     if (xstate_bv & ~(xcomp_bv & 0x7FFFFFFFFFFFFFFF)) != zeros() then raise_GP0();
     foreach (i from 0 to 5) {
-      if read_mem(64, base + 528 + 8 * i) != zeros() then raise_GP0()
+      if read_mem(64, legacy_at(base, 528 + 8 * i)) != zeros() then raise_GP0()
     };
     // The compacted form loads MXCSR with the SSE component.
-    if rfbm[1] == bitone & xstate_bv[1] == bitone then check_image_mxcsr(LegacyLinear(base));
+    if rfbm[1] == bitone & xstate_bv[1] == bitone then check_image_mxcsr(base);
     xrstor_check_xfd(rfbm, xstate_bv);
     xrstor_compacted(base, rfbm, xstate_bv, xcomp_bv, w)
   } else {
     // Standard form (Section 13.8.1)
     if (xstate_bv & ~(XCR0)) != zeros() then raise_GP0();
     // SDM Vol.2D XRSTOR p.6-52 checks header bytes 23:8 in standard form.
-    if (xcomp_bv | read_mem(64, base + 528)) != zeros() then raise_GP0();
+    if (xcomp_bv | read_mem(64, legacy_at(base, 528))) != zeros() then raise_GP0();
     // The standard form loads MXCSR for RFBM[1] or RFBM[2] (xrstor_standard).
-    if rfbm[1] == bitone | rfbm[2] == bitone then check_image_mxcsr(LegacyLinear(base));
+    if rfbm[1] == bitone | rfbm[2] == bitone then check_image_mxcsr(base);
     xrstor_check_xfd(rfbm, xstate_bv);
     xrstor_standard(base, rfbm, xstate_bv, w)
   }
@@ -892,21 +923,21 @@ function exec_xrstor(base, mask, w) = {
 // Requires CPL = 0 and XCOMP_BV[63] = 1.
 // =========================================================================
 
-val exec_xrstors : (qword, qword, bool) -> unit
+val exec_xrstors : (LegacyArea, qword, bool) -> unit
 function exec_xrstors(base, mask, w) = {
   let rfbm : qword = mask & XCR0;
 
-  let xstate_bv : qword = read_mem(base + 512);
-  let xcomp_bv : qword = read_mem(base + 520);
+  let xstate_bv : qword = read_mem(legacy_at(base, 512));
+  let xcomp_bv : qword = read_mem(legacy_at(base, 520));
 
   // XRSTORS requires compacted format
   if xcomp_bv[63] == bitzero then raise_GP0();
   if (xcomp_bv & 0x7FFFFFFFFFFFFFFF & ~(XCR0)) != zeros() then raise_GP0();
   if (xstate_bv & ~(xcomp_bv & 0x7FFFFFFFFFFFFFFF)) != zeros() then raise_GP0();
   foreach (i from 0 to 5) {
-    if read_mem(64, base + 528 + 8 * i) != zeros() then raise_GP0()
+    if read_mem(64, legacy_at(base, 528 + 8 * i)) != zeros() then raise_GP0()
   };
-  if rfbm[1] == bitone & xstate_bv[1] == bitone then check_image_mxcsr(LegacyLinear(base));
+  if rfbm[1] == bitone & xstate_bv[1] == bitone then check_image_mxcsr(base);
   xrstor_check_xfd(rfbm, xstate_bv);
   xrstor_compacted(base, rfbm, xstate_bv, xcomp_bv, w)
 }
