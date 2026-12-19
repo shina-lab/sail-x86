@@ -542,9 +542,68 @@ static std::vector<u8> encode_unary(u8 op8, u8 op, int digit, int sz, int reg) {
   return code;
 }
 
-// SDM Vol. 2A pp. 3-9, 3-14. Try both ModR/M directions and every
-// encoded immediate size. The sign bit of each immediate is set.
-static void test_addition_forms(std::vector<TestCase> &tests, bool compat, int width) {
+// Group 3 uses ModR/M.reg as an opcode extension. REX.B extends the
+// register operand. REX.R alone leaves it unchanged.
+static void test_neg_not_or_edges(std::vector<TestCase> &tests, bool compat) {
+  auto add = [&](std::string name, std::vector<u8> code, ArchState init, int vector = -1,
+                 std::vector<u8> data = {}) {
+    tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name),
+                     .category = "NEG and NOT",
+                     .code = std::move(code), .initial = init,
+                     .init_data = std::move(data),
+                     .expect_fault = vector >= 0, .expected_vector = vector,
+                     .compat_mode = compat, .enable_paging = true});
+  };
+  constexpr u64 a = 0x0123456789ABCDEF;
+  for (int digit : {2, 3}) {
+    std::string op = digit == 2 ? "not " : "neg ";
+    u8 ext = digit << 3;
+    for (int bits : {8, 16, 32, 64}) {
+      if (compat && bits == 64) continue;
+      auto code = encode_unary(0xF6, 0xF7, digit, bits, 7);
+      code.back() &= 0x3F; // [RDI]
+      for (u64 x : {u64(0), u64(1) << (bits - 1), a}) {
+        std::vector<u8> data(sizeof(x));
+        memcpy(data.data(), &x, sizeof(x));
+        auto name = std::format("m{} {:x}", bits, x);
+        add(op + name, code, {.rdi = DATA_ADDR}, -1, data);
+        auto locked = code;
+        locked.insert(locked.begin(), 0xF0);
+        add("lock " + op + name, locked, {.rdi = DATA_ADDR}, -1, data);
+      }
+      add(op + std::format("m{} write fault", bits), code,
+          {.rdi = GUEST_MEM_SIZE - (bits / 8 - 1)}, 14);
+    }
+    add(op + "dh", {0xF6, u8(ext | 0xC6)}, {.rdx = a});
+    add("lock " + op + "eax", {0xF0, 0xF7, u8(ext | 0xC0)}, {}, 6);
+    if (!compat) {
+      add(op + "sil", {0x40, 0xF6, u8(ext | 0xC6)}, {.rsi = a});
+      for (u8 rex : {0x41, 0x44})
+        add(op + (rex == 0x41 ? "r9d" : "ecx with REX.R"),
+            {rex, 0xF7, u8(ext | 0xC1)}, {.rcx = a, .r9 = 0x80000000});
+    }
+  }
+  auto add_or = [&](std::string name, std::vector<u8> code, ArchState init, int vector = -1) {
+    add(std::move(name), std::move(code), init, vector);
+    tests.back().category = "OR forms";
+    if (vector < 0) tests.back().flags_mask = FL_NO_AF;
+  };
+  add_or("or dh,bh", {0x0A, 0xF7}, {.rbx = a, .rdx = 0x1200});
+  add_or("or m32,0 write fault", {0x83, 0x0F, 0}, {.rdi = GUEST_MEM_SIZE - 1}, 14);
+  add_or("or eax,m32 read fault", {0x0B, 0x07}, {.rax = ~u64(0), .rdi = GUEST_MEM_SIZE}, 14);
+  add_or("lock or eax,ecx", {0xF0, 0x09, 0xC8}, {}, 6);
+  add_or("lock or eax,m32", {0xF0, 0x0B, 0x07}, {.rdi = GUEST_MEM_SIZE}, 6);
+  if (!compat) {
+    add_or("or sil,dil", {0x40, 0x0A, 0xF7}, {.rsi = 0x10, .rdi = a});
+    add_or("or r9d,imm8", {0x41, 0x83, 0xC9, 0x80}, {.rcx = 2, .r9 = a});
+    add_or("or ecx,imm8 with REX.R", {0x44, 0x83, 0xC9, 0x80}, {.rcx = 2, .r9 = a});
+    add_or("or 82 /1 in long mode", {0x82, 0xC8, 0x80}, {}, 6);
+  }
+}
+
+// SDM Vol. 2A pp. 3-9, 3-14 and Vol. 2B p. 4-163. Try both
+// ModR/M directions and all immediate sizes with the sign bit set.
+static void test_addition_and_or_forms(std::vector<TestCase> &tests, bool compat, int width) {
   int mode = compat ? 32 : 64;
   constexpr u64 a = 0xFEDCBA987FFFFF7FULL;
   constexpr u64 b = 0x0123456780000080ULL;
@@ -560,8 +619,9 @@ static void test_addition_forms(std::vector<TestCase> &tests, bool compat, int w
       tc.initial.rcx = b;
     }
   };
-  for (bool adc : {false, true}) {
-    u8 base = adc ? 0x10 : 0;  // Also the Group 1 extension shifted left by 3.
+  // The base is also the Group 1 extension shifted left by three.
+  for (u8 base : {0x00, 0x10, 0x08}) {
+    const char *name = base == 0 ? "add" : base == 0x10 ? "adc" : "or";
     u8 op = base + (width != 8);
     auto emit = [&](std::vector<u8> code, ArchState input, bool mem, int imm_bytes = 0) {
       u8 opcode = code.front();
@@ -571,12 +631,13 @@ static void test_addition_forms(std::vector<TestCase> &tests, bool compat, int w
         code.push_back(0x91A2B3C4U >> (8 * i));
 
       TestCase tc;
-      tc.category = "Addition forms";
+      tc.category = base == 0x08 ? "OR forms" : "Addition forms";
+      tc.flags_mask = base == 0x08 ? FL_NO_AF : FL_ALL;
       tc.name = std::format("{} mode={} width={} opcode={:02x} {}",
-                            adc ? "adc" : "add", mode, width, opcode, mem ? "mem" : "reg");
+                            name, mode, width, opcode, mem ? "mem" : "reg");
       tc.code = std::move(code);
       tc.initial = input;
-      if (adc) tc.initial.rflags = initial_flags(FL_CF, FL_CF);
+      if (base == 0x10) tc.initial.rflags = initial_flags(FL_CF, FL_CF);
       init_operands(tc, mem, opcode == op + 4);
       tests.push_back(tc);
       if (mem && opcode != op + 2) {  // Only a memory destination accepts LOCK.
@@ -982,7 +1043,8 @@ void add_systematic_tests(std::vector<TestCase> &tests) {
 
   for (bool compat : {false, true}) {
     for (int width : sizes)
-      if (!compat || width != 64) test_addition_forms(tests, compat, width);
+      if (!compat || width != 64) test_addition_and_or_forms(tests, compat, width);
     test_addition_edges(tests, compat);
+    test_neg_not_or_edges(tests, compat);
   }
 }

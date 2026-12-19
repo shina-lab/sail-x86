@@ -743,6 +743,21 @@ static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
       ts.back().vector = 6;
     }
 
+    // MWAIT is unavailable even with all hint and extension bits clear.
+    add("mwait", {0x66,0x31,0xc0, 0x66,0x31,0xc9, 0x0f,1,0xc9});
+    ts.back().vector = 6;
+    add("nop ss:[ffffh]", {0x36,0x0f,0x1f,6,0xff,0xff});
+    add("nop ss:[10000h]", {0x36,0x67,0x66,0x0f,0x1f,5,0,0,1,0});
+    add("neg ax signed minimum", {0xb8,0,0x80, 0xf7,0xd8});
+    add("not eax", {0x66,0xb8,1,2,3,4, 0x66,0xf7,0xd0});
+    add("or ax,-128", {0xb8,1,0, 0x83,0xc8,0x80}, 0x10);
+    for (u8 op : {0x16, 0x1e}) {
+      add(op == 0x16 ? "not ss:[ffffh]" : "neg ss:[ffffh]", {0x36,0xf7,op,0xff,0xff});
+      ts.back().vector = 12;
+    }
+    add("or ss:[ffffh],0", {0x36,0x83,0x0e,0xff,0xff,0});
+    ts.back().vector = 12;
+
     // AX adjustments can carry or borrow across bit 7. Only CF and AF
     // are defined for AAA/AAS and only SF, ZF and PF for AAD/AAM.
     add("aaa", {0xb8,0xfa,0x4a, 0x37}, 0x8c4);

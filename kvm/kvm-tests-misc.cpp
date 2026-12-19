@@ -482,6 +482,42 @@ static void add_port_input_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2B p. 4-160 and APM Vol. 3 p. 272. Even o32 90 preserves
+// the high half of RAX. A memory NOP consumes all addressing bytes
+// without checking the address.
+static void add_nop_forms(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, int vector = -1) {
+      tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name),
+                       .category = "NOP forms", .code = std::move(code),
+                       .initial = {.rax = 0xFEDCBA9876543210, .rdi = GUEST_MEM_SIZE,
+                                   .r8 = 0x0123456789ABCDEF},
+                       .expect_fault = vector >= 0, .expected_vector = vector,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    for (int bits : {16, 32, 64}) {
+      if (compat && bits == 64) continue;
+      auto emit = [&](const char *name, std::vector<u8> code) {
+        if (bits == 16) code.insert(code.begin(), 0x66);
+        if (bits == 64) code.insert(code.begin(), 0x48);
+        add(std::format("nop{} {}", bits, name), code);
+      };
+      emit("short", {0x90});
+      emit("register", {0x0F, 0x1F, 0xC0});
+      emit("unmapped", {0x0F, 0x1F, 0x07});
+      emit("SIB disp32", {0x0F, 0x1F, 0x84, 0, 0x0F, 0x0B, 0xCC, 0xCC});
+    }
+    add("nop disp8", {0x0F, 0x1F, 0x47, 0xCC});
+    add("lock nop", {0xF0, 0x90}, 6);
+    add("lock nop memory", {0xF0, 0x0F, 0x1F, 0x07}, 6);
+    if (!compat) {
+      add("nop noncanonical", {0x0F, 0x1F, 0x00});
+      add("rex.b xchg r8d,eax", {0x41, 0x90});
+      add("rex.wb xchg r8,rax", {0x49, 0x90});
+    }
+  }
+}
+
 static void add_simd_load_tests(std::vector<TestCase> &tests) {
   for (bool compat : {false, true}) {
     auto emit = [&](TestCase tc, int fault = -1) {
@@ -602,6 +638,13 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
   add_string_fault_tests(tests);
   add_rep_addr32_fault_tests(tests);
   add_port_input_tests(tests);
+  add_nop_forms(tests);
+  // Plain MWAIT at CPL 0 has a KVM compatibility quirk. LOCK still faults.
+  for (bool compat : {false, true})
+    tests.push_back({.name = compat ? "32 lock mwait" : "64 lock mwait",
+                     .category = "MWAIT", .code = {0xF0, 0x0F, 0x01, 0xC9},
+                     .initial = {.rax = 0, .rcx = 0},
+                     .expect_fault = true, .expected_vector = 6, .compat_mode = compat});
   std::string cat;
 
   auto add = [&](const std::string &name, std::vector<u8> code, ArchState init,
