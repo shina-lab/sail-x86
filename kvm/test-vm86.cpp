@@ -580,8 +580,10 @@ static void add_iret_boundary_tests(std::vector<Test> &ts) {
       // (protected mode) or GS (virtual-8086 entry).
       Test outer{std::format("iretd to {} last {} selector bytes", mode, n), {0xcc}};
       if (!vm) outer.flags &= ~VM_FLAG;
-      outer.vm86_frame = vm && n >= read;
-      outer.vector = n < read ? 14 : 3;
+      // VM86 entry reads all four bytes of GS on both CPUs.
+      const int outer_read = vm ? 4 : read;
+      outer.vm86_frame = vm && n >= outer_read;
+      outer.vector = n < outer_read ? 14 : 3;
       u32 top = 0xb000 - n - (vm ? 32 : 16);
       outer.patches.push_back({ENTRY, {0xbc, u8(top), u8(top >> 8), 0, 0, 0xcf}});
       Bytes image(vm ? 36 : 20);

@@ -7,11 +7,14 @@ val iret_to_vm86 : (qword, word, qword) -> unit
 function iret_to_vm86(ip, cs, flags) = {
   if EFER[10] == bitone then raise_GP0();
   let sp : dword = pop(32);
-  let ss : word = pop_selector(32);
-  let es : word = pop_selector(32);
-  let ds : word = pop_selector(32);
-  let fs : word = pop_selector(32);
-  let gs : word = pop_selector(32);
+  // On entry to VM86 both hosts read the full dword of the final
+  // (GS) slot, including its padding. Use the SDM's 32-bit pops for
+  // this extension of the frame, distinct from a protected return.
+  let ss : word = pop(32)[15..0];
+  let es : word = pop(32)[15..0];
+  let ds : word = pop(32)[15..0];
+  let fs : word = pop(32)[15..0];
+  let gs : word = pop(32)[15..0];
   cur_mode = Virtual8086Mode;
   cur_cpl = 3;
   write_rflags(flags);
