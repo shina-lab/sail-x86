@@ -231,7 +231,7 @@ caught 32 AMD and 44 Intel differences before the fix. Both
 guests now pass 124/124, plus 28/28 in the 16-bit regressions
 that originally caught 10 and 14 differences respectively.
 
-| Additional probe | Trials per guest | AMD before → after | Intel before → after |
+| Reserved map fix | Trials per guest | AMD differences before → after | Intel differences before → after |
 | --- | ---: | ---: | ---: |
 | REX before C4, varying second byte | 8,064 | 0 → 0 | 3,728 → 160 |
 | F6 on maps 0 and 4–31, including extension bits on MAP7 | 6,648 | 896 → 0 | 1,128 → 0 |
@@ -240,12 +240,38 @@ that originally caught 10 and 14 differences respectively.
 | Addressing, prefix and branch-width variations in 32/64-bit code | 10,920 | 3,572 → 0 | 2,950 → 0 |
 | SIB and disp32 on all 256 map 5 opcodes | 5,120 | 3,072 → 0 | 2,438 → 0 |
 
-The 160 remaining Intel differences all involve REX before C4
-on assigned maps 1, 2 and 3 (48, 48 and 64 comparisons).
-Sail raises #UD after the map byte while Xeon reaches the length
-limit and raises #GP. The extra CS limit comparisons matched
-3,840/3,840 in protected 16-bit and VM86 code on each guest.
-Those and the 28 regression cases also passed in model-only mode.
+The extra CS limit comparisons matched 3,840/3,840 in protected
+16-bit and VM86 code on each guest. Those and the 28 regression
+cases also passed in model-only mode.
+
+### REX immediately before C4
+
+The 160 Intel differences left by the reserved map fix all
+involved REX immediately before C4 on assigned maps 1, 2 and 3
+(48, 48 and 64 comparisons). Sail raised #UD after the map byte.
+Xeon fetched more bytes and reached the length limit (#GP).
+
+The same length rules apply to these rejected encodings. We
+tested `48 C4 mm 7A op` with mm = E1, E2 or E3 and all 256
+opcodes, followed by C3 or by 04 25 and a disp32. The number
+of bytes available from C4 through byte 15 ranged from 2 to
+8 for the register case and 2 to 11 for the SIB case. This
+exposed 5,024, 5,632 and 6,656 differences respectively on
+Xeon. The repeated sweep matched 26,112/26,112 on each guest.
+The REX sweep above now matches all 8,064 cases per guest.
+
+The [regressions](../kvm/kvm-tests-exception.cpp) cover
+VZEROUPPER, VPXOR, VPSHUFD, SHLX and RORX. Both guests execute
+each complete instruction after `48 67` because the address-size
+prefix cancels REX. Both reject it after `48` or `67 48`.
+With the final byte missing, Xeon first raises #PF or #GP at
+the page or length boundary. Zen 4 still raises #UD on these
+encodings. Sail formerly raised #UD in 22 Intel page faults
+and 22 Intel length faults. Each guest now passes 94/94, plus
+124/124 reserved map regressions.
+
+This change applies only to an effective REX before C4. It leaves
+the C5 and EVEX paths and other causes of invalid prefixes unchanged.
 
 ## WRPKRU
 
