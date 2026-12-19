@@ -157,16 +157,16 @@ function dispatch_vex_0f_fp(op, pfx) = {
       // VMOVDDUP: per-lane, duplicate low qword [q0,q0]
       MP_F2 => {
         if pfx.vex_vvvv != 0 then raise_UD();
-        let vl = vex_vl(pfx);
-        let src = decode_vex_src(vl, src2);
-        var r : ymmword = zeros();
-        foreach (i from 0 to (vl / 128 - 1)) {
-          let lo = i * 128;
-          let low_q = velem(64, src, i * 2);
-          r[(lo + 127)..(lo + 64)] = low_q;
-          r[(lo + 63)..lo] = low_q
-        };
-        write_simd(vl, dst, r[(vl - 1)..0])
+        // SDM Vol. 2B p. 4-47. The XMM form reads m64, not m128.
+        if pfx.vex_l then {
+          let src = decode_vex_src(256, src2);
+          let lo = src[63..0];
+          let hi = src[191..128];
+          write_simd(256, dst, hi @ hi @ lo @ lo)
+        } else {
+          let lo : qword = decode_scalar_src(src2);
+          write_simd(128, dst, lo @ lo)
+        }
       },
     }
   },

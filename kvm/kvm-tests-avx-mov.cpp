@@ -1,4 +1,77 @@
 #include "kvm-avx-encoder.h"
+#include "vector-moves.h"
+
+static void add_vector_moves(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    vector_move_forms(host_has(feature::AVX), host_has_avx512(),
+                      host_has(feature::AVX512VL), host_has(feature::AVX512BW),
+                      host_has(feature::SSE3),
+        [&](VectorMove m, std::string name, std::vector<u8> prefix, bool store, int ll, bool w) {
+      bool vex = prefix[0] == 0xc4;
+      bool evex = prefix[0] == 0x62;
+      if (compat && m.gpr() && w && !vex && !evex) return; // no REX
+      int bytes = m.gpr() ? (w && !compat ? 8 : 4)
+                : !m.element || (m.ddup() && !ll) ? 8 : 16 << ll;
+      // reg=1, r/m=2 (RDX for the GPR forms) or [RDI].
+      auto add = [&](std::string what, u64 addr = 0, int fault = -1,
+                     bool masked = false, u64 k = 0, bool z = false, bool alias = false)
+          -> std::vector<u8> & {
+        auto code = prefix;
+        if (masked) code[3] |= 1 | (z << 7);
+        code.push_back(addr ? 0x0f : alias ? 0xc9 : 0xca);
+        ArchState s;
+        // Copies must preserve signaling NaNs even with invalid unmasked.
+        s.mxcsr = 0;
+        if (addr) s.rdi = addr;
+        if (masked) s.kregs[1] = k;
+        if (masked && !z && (!store || !addr) && !alias)
+          s.xmm[store ? 2 : 1] = xmm_from_u64(0x1020304050607080, 0xfedcba9876543210);
+        if (m.gpr() && !store && !addr)
+          s.rdx = 0xdeadbeef76543210;
+        else if (store || !addr) {
+          auto &src = s.xmm[store || alias ? 1 : 2];
+          src.lo = 0x7ff000007f800001;
+          for (int i = 8; i < 64; ++i) src.set<u8>(i, 0x89 + i);
+        }
+        std::vector<u8> data;
+        if (addr)
+          for (int i = 0; i < 80; ++i) data.push_back(i + 0x23);
+        tests.push_back({.name = std::format("{} {} {}", compat ? 32 : 64, name, what),
+                         .category = "Vector moves", .code = code, .initial = s,
+                         .init_data = std::move(data), .expect_fault = fault >= 0,
+                         .expected_vector = fault, .compat_mode = compat, .enable_paging = true});
+        return tests.back().code;
+      };
+      add("register");
+      if (!m.gpr()) add("same register", 0, -1, false, 0, false, true);
+      add("memory", DATA_ADDR + (m.aligned() ? 0 : 1));
+      add("end of page", GUEST_MEM_SIZE - bytes);
+      add("page fault", GUEST_MEM_SIZE - (m.aligned() ? 0 : bytes - 1), 14);
+      if (m.aligned()) add("misaligned", DATA_ADDR + 1, 13);
+      if (vex || evex) add("reserved vvvv", GUEST_MEM_SIZE, 6)[2] &= ~8;
+      if (!evex) return;
+      if (!m.element) {
+        add("reserved mask", GUEST_MEM_SIZE, 6)[3] |= 1;
+        return;
+      }
+      constexpr u64 stripes = 0xa596a596a596a596;
+      add("register merge", 0, -1, true, stripes);
+      add("register zero", 0, -1, true, stripes, true);
+      add("memory merge", DATA_ADDR, -1, true, stripes);
+      if (store) add("zeroing store", GUEST_MEM_SIZE, 6, true, 1, true);
+      else add("memory zero", DATA_ADDR, -1, true, stripes, true);
+      // E5NF VMOVDDUP reads the full memory operand even with k1=0.
+      add("empty mask", GUEST_MEM_SIZE + 1, m.ddup() ? 14 : -1, true);
+      if (m.aligned() || m.ddup()) return;
+      // Exactly the last element is off the page. Keep all higher mask
+      // bits set so an implementation must also respect the vector length.
+      u64 last = 1ULL << (bytes / m.element - 1);
+      u64 edge = GUEST_MEM_SIZE - bytes + m.element;
+      add("last masked", edge, -1, true, ~last);
+      add("only last active", edge, 14, true, last);
+    });
+  }
+}
 
 // SDM Vol. 2A pp. 3-305–306 and APM Vol. 4 pp. 170–171.
 static void add_extractps_tests(std::vector<TestCase> &tests) {
@@ -68,6 +141,7 @@ static void add_extractps_tests(std::vector<TestCase> &tests) {
 
 void add_avx_mov_tests(std::vector<TestCase> &tests) {
   add_extractps_tests(tests);
+  add_vector_moves(tests);
   std::string cat = "AVX mov";
 
   std::vector<u8> adata(64, 0x42);
