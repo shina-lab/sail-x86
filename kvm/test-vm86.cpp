@@ -1078,14 +1078,17 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     // Encode each form twice, once with register 2 and once with [DI].
     // In 32-bit addressing r/m=5 would consume an absolute disp32 instead.
     auto forms = [&](std::string name, u8 map, u8 pp, u8 op, bool w, bool scalar = false) {
-      bool binary = !(map == 3 || op == 0xdb);
+      // AESKEYGENASSIST and AESIMC have no register source in vvvv.
+      bool binary = !(map == 3 && op == 0xdf) && !(map == 2 && op == 0xdb);
+      bool aes_round = map == 2 && op >= 0xdc && op <= 0xdf;
+      bool horizontal = map == 1 && (op == 0x7c || op == 0x7d);
       for (bool mem : {false, true}) {
         auto emit = [&](const std::string &tag, Bytes code, bool legacy = false) {
           // VCOMISD/SS read XMM1 via ModR/M.reg and reserve vvvv.
           u8 reg = op == 0x2f && !legacy ? 1 : 0;
           code.insert(code.end(), {op, u8((reg << 3) | (mem ? 5 : 0xc2))});
           if (op == 0xc2) code.push_back(legacy ? 1 : 0x11); // LT_OS or LT_OQ
-          if (map == 3) code.push_back(0x1b); // AESKEYGENASSIST imm8
+          if (map == 3) code.push_back(0x1b); // AESKEYGENASSIST and GFNI affine
           add(tag + name + (mem ? " [di]" : " reg"), code, legacy, binary, mem);
           if (scalar && legacy) ts.back().xmm0_bytes = w ? 8 : 4;
         };
@@ -1096,19 +1099,20 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         if (map > 1) code.push_back(map == 2 ? 0x38 : 0x3a);
         emit("legacy ", code, true);
         u8 p = (binary && op != 0x2f ? 0x70 : 0x78) | pp;
+        if (map == 3 && binary) p |= 0x80; // GFNI affine needs VEX.W=1
         if (avx) {
           emit("VEX.128 ", {0xc4, u8(0xe0 | map), p});
-          if (!scalar && binary && (map == 1 || vaes))
+          if (!scalar && binary && (!aes_round || vaes))
             emit("VEX.256 ", {0xc4, u8(0xe0 | map), u8(p | 4)});
         }
-        if (!avx512 || !binary || op == 0xd0 || (map == 2 && !vaes)) continue;
+        if (!avx512 || !binary || op == 0xd0 || horizontal || (aes_round && !vaes)) continue;
         if ((op == 0x54 || op == 0x55) && !(ebx7 & bit_AVX512DQ)) continue;
         for (int ll = 0; ll <= (scalar ? 0 : 2); ll++) {
           if (ll < 2 && !scalar && !(ebx7 & bit_AVX512VL)) continue;
           std::string tag = "EVEX." + std::to_string(128 << ll) + " ";
           Bytes evex = {0x62, u8(0xf0 | map), u8(p | 4 | (w ? 128 : 0)), u8(8 | ll << 5)};
           emit(tag, evex);
-          if (mem && !scalar && map == 1) {
+          if (mem && !scalar && (map == 1 || map == 3)) {
             evex[3] |= 0x10;
             emit(tag + "broadcast ", evex);
           }
@@ -1125,7 +1129,16 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     forms("cmpss", 1, 2, 0xc2, false, true);
     forms("comisd", 1, 1, 0x2f, true, true);
     forms("comiss", 1, 0, 0x2f, false, true);
+    if (model_only || (leaf(7).ecx & bit_GFNI)) {
+      forms("gf2p8affineinvqb", 3, 1, 0xcf, true);
+      forms("gf2p8affineqb", 3, 1, 0xce, true);
+      forms("gf2p8mulb", 2, 1, 0xcf, false);
+    }
     if (ecx1 & bit_SSE3) {
+      forms("haddpd", 1, 1, 0x7c, false);
+      forms("haddps", 1, 3, 0x7c, false);
+      forms("hsubpd", 1, 1, 0x7d, false);
+      forms("hsubps", 1, 3, 0x7d, false);
       forms("addsubpd", 1, 1, 0xd0, false);
       forms("addsubps", 1, 3, 0xd0, false);
     }
