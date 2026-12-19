@@ -71,6 +71,11 @@ POPCNT. Their handlers now check LOCK after the addressing bytes
 and immediate. The new checks depend on instruction encoding.
 Group 3 still allows locked memory NOT and NEG.
 
+The [instruction fetcher](../model/operands.sail) checked CS.limit
+only in VM86. It now checks the entire byte range of each fetch
+in every mode except 64-bit code. This also covers valid encodings
+such as an A9 immediate that straddles the end of the segment.
+
 ## Evidence and limits
 
 - A real-mode KVM probe passed 23 cases per host, including
@@ -88,6 +93,14 @@ Group 3 still allows locked memory NOT and NEG.
   same model failed 22 of 170 cases on Zen 4 and 58 on Emerald
   Rapids, again at instruction fetch boundaries. The tests compare
   both initial fills, fault frames, CR2, registers and memory.
+- The generated `0a867ac9` model passed all 1,786 compatibility
+  and 64-bit cases per host. Four protected 16-bit cases on Zen 4
+  and 16 on Emerald Rapids still raised #UD instead of #GP(0).
+  Adding complete and truncated TEST encodings raised these
+  counts to 6 and 18 out of 186. All involved the CS limit.
+  With the fetch fix in `7a429ad2`, both hosts passed all 186
+  protected 16-bit and VM86 cases and all 1,786 compatibility and
+  64-bit cases.
 - Both hosts support BMI1. The [system tests](../system-emu/tests/test-basic.cpp)
   toggle the feature in Sail, check CPUID and execute F3 0F BC at
   all three operand sizes. These checks passed on both machines.
