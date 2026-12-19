@@ -142,17 +142,20 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   // Intel rejects ERETS and ERETU with CR4.FRED clear (SDM Vol.2A
   // pp.3-300, 3-304). On AMD these prefixes leave CLAC unchanged
   // (APM Vol.3 Table A-8). Start with AC set to observe the clear.
-  for (u8 prefix : {0xF2, 0xF3}) {
-    const bool clac = amd_host() && host_has(feature::SMAP);
-    TestCase tc;
-    tc.name = std::format("{} ({:X} 0F 01 CA → {})", prefix == 0xF2 ? "erets" : "eretu",
-                          prefix, clac ? "CLAC" : "#UD");
-    tc.category = cat;
-    tc.code = {prefix, 0x0F, 0x01, 0xCA};
-    tc.initial.rflags |= 1ULL << 18;
-    tc.expect_fault = !clac;
-    if (!clac) tc.expected_vector = 6;
-    tests.push_back(std::move(tc));
+  for (u8 prefix : {0xF2, 0xF3})
+  for (bool compat : {false, true})
+  for (bool locked : {false, true}) {
+    const bool clac = !locked && amd_host() && host_has(feature::SMAP);
+    std::vector<u8> code;
+    if (locked) code.push_back(0xF0);
+    code.insert(code.end(), {prefix, 0x0F, 0x01, 0xCA});
+    auto name = std::format("{} {}{} ({})", compat ? 32 : 64, locked ? "lock " : "",
+                            prefix == 0xF2 ? "erets" : "eretu", clac ? "CLAC" : "#UD");
+    tests.push_back({.name = name,
+                     .category = cat, .code = std::move(code),
+                     .initial = {.rflags = initial_flags() | (1ULL << 18)},
+                     .expect_fault = !clac, .expected_vector = clac ? -1 : 6,
+                     .compat_mode = compat});
   }
 
   // Prefixed forms of 0F 01, 0F AE and 0F C7 encodings that are distinct

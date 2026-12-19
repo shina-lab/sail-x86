@@ -925,6 +925,19 @@ static std::vector<Test> tests(bool model_only) {
       {"SYSRET", {0x0f,0x07}}}) {
     Test t{name + " #UD in vm86", code}; t.vector = 6; ts.push_back(t);
   }
+  // Both FRED returns are #UD with FRED disabled on Intel. AMD's CLAC
+  // alias also raises #UD at CPL3 or in virtual-8086 mode.
+  for (bool vm86 : {true, false}) for (u8 prefix : {0xf2, 0xf3}) {
+    Test t{std::string(vm86 ? "vm86 " : "protected16 ") +
+           (prefix == 0xf2 ? "ERETS" : "ERETU"), {prefix, 0x0f, 1, 0xca}};
+    if (!vm86) {
+      t.flags &= ~VM_FLAG;
+      t.vm86_frame = false;
+    }
+    t.flags |= 1 << 18; // AC
+    t.vector = 6;
+    ts.push_back(std::move(t));
+  }
   // SYSENTER from virtual-8086 mode, which both manuals allow: "IF CR0.PE
   // = 0 OR (... IA32_SYSENTER_CS[15:2] = 0) THEN #GP(0)", then VM and IF
   // cleared, CS := IA32_SYSENTER_CS AND FFFCH and SS := CS + 8 at CPL 0,
