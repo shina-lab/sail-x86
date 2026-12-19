@@ -443,11 +443,11 @@ static void clear_undefined_flags(Test &t, u16 bits) {
       0x9d, 0x5d});                            // popf; pop bp
 }
 
-static void add_arithmetic_tests(std::vector<Test> &ts) {
+static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
   // Both entries use a 16-bit code segment. The two background fills
   // exercise both values of the input AF, CF and OF in the IRETD frame.
   for (bool vm86 : {true, false}) {
-    auto add = [&](const char *name, Bytes code, u16 undefined = 0) {
+    auto add = [&](const std::string &name, Bytes code, u16 undefined = 0) {
       Test t{std::string(vm86 ? "vm86 " : "protected16 ") + name, std::move(code)};
       if (!vm86) {
         t.flags &= ~VM_FLAG;
@@ -468,6 +468,24 @@ static void add_arithmetic_tests(std::vector<Test> &ts) {
     add("adc ax,0", {0xb8,0xff,0xff, 0x15,0,0});
     add("add eax,1", {0x66,0xb8,0xff,0xff,0xff,0x7f, 0x66,0x83,0xc0,1});
     add("and ax,8000h", {0xb8,0x5a,0xa5, 0x25,0,0x80}, 0x10);
+    // ANDN uses 32-bit operands even with CS.D=0 and VEX.W=1. BMI1
+    // needs no AVX state. VM86 rejects the prefix (SDM Vol. 2A p. 3-62,
+    // APM Vol. 3 pp. 95-96). Only a completed ANDN leaves PF/AF undefined.
+    if (model_only || (leaf(7).ebx & bit_BMI)) {
+      for (bool memory : {false, true}) for (bool w : {false, true}) {
+        Bytes code = {0x66,0xb9,0x78,0x56,0x34,0x12}; // mov ecx,12345678h
+        if (memory)
+          code.insert(code.end(), {0xbf,0,4, 0x36}); // mov di,400h; SS:
+        else
+          code.insert(code.end(), {0x66,0xba,0xef,0xcd,0xab,0x89}); // mov edx,89abcdefh
+        code.insert(code.end(), {0xc4,0xe2,u8(w ? 0xf0 : 0x70),0xf2,u8(memory ? 5 : 0xc2)});
+        std::string name = std::string("andn eax,ecx,") + (memory ? "ss:[di]" : "edx") +
+                           (w ? " W1" : " W0");
+        add(name, std::move(code), vm86 ? 0 : 0x14);
+        if (vm86) ts.back().vector = 6;
+        if (memory) ts.back().patches.push_back({VM_STACK + 0x400, {0xef,0xcd,0xab,0x89}});
+      }
+    }
     // Mandatory 66 and F3 both select a 32-bit operation even with CS.D=0.
     for (u8 prefix : {0x66, 0xf3})
       add(prefix == 0x66 ? "adcx eax,ecx" : "adox eax,ecx",
@@ -476,9 +494,9 @@ static void add_arithmetic_tests(std::vector<Test> &ts) {
   }
 }
 
-static std::vector<Test> tests() {
+static std::vector<Test> tests(bool model_only) {
   std::vector<Test> ts;
-  add_arithmetic_tests(ts);
+  add_arithmetic_tests(ts, model_only);
   ts.push_back({"nop", {0x90}});
   // Distinguish the interrupted ESP from the TSS's ESP0. Both AMD and
   // Intel preserve ESP[31:16] when the monitor stack has SS.B clear.
@@ -939,7 +957,7 @@ int main(int argc, char **argv) {
   }
   if (!model_only && access("/dev/kvm", R_OK | W_OK)) return 77;
   unsigned passed = 0, failed = 0, index = 0;
-  auto all = tests();
+  auto all = tests(model_only);
   add_simd_tests(all, model_only);
   for (const auto &t : all) {
     if (index++ % slices != slice) continue;
