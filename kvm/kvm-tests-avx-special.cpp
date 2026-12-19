@@ -1,4 +1,5 @@
 #include "kvm-avx-encoder.h"
+#include "ne-convert.h"
 #include <cpuid.h>
 
 // Register forms reuse the r/m input as the destination. Memory forms
@@ -218,7 +219,107 @@ static void add_gfni_operand_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2C pp. 5-32–33 and 5-38–39. The two-source conversion
+// concatenates two whole vectors and has no memory fault suppression.
+static void add_bf16_conversion_tests(std::vector<TestCase> &tests) {
+  constexpr u32 values[] = {
+      0x3F807FFF, 0x3F808000, 0x3F818000, 0xBF808001, // ties and neighbors
+      0x007FFFFF, 0x80000001, 0x00800000, 0x80000000, // flush, normal and -0
+      0x7F7FFFFF, 0xFF7F8000, 0x7F800000, 0xFF800000, // overflow and infinities
+      0x7F800001, 0xFFA12345, 0x7FCABCDE, 0xFFFFFFFF, // signaling and quiet NaNs
+  };
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState s, int fault = -1) {
+      tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name),
+                       .category = "BF16 conversions", .code = std::move(code), .initial = s,
+                       .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    // The model does not enumerate AVX_NE_CONVERT. Check #UD before
+    // the memory access on hosts without CPUID.7.1:EDX[5].
+    if (!host_has(7, 1, CPUID_EDX, 5)) {
+      for (auto op : ne_convert_forms) for (bool wide : {false, true}) {
+        Vex v{.mm = 2, .pp = op.pp, .L = wide, .rm = 2, .opcode = op.opcode};
+        auto name = std::format("{} VEX.{}", op.name, wide ? 256 : 128);
+        add(name + " mem", v.encode_rm_mem(), {.rdi = GUEST_MEM_SIZE}, 6);
+        if (op.opcode == 0x72) add(name + " reg", v.encode_rr(), {}, 6);
+      }
+    }
+
+    for (int ll : {0, 1, 2}) for (bool pair : {false, true}) {
+      int bytes = 16 << ll;
+      int n = bytes / 4;
+      Evex e{.mm = 2, .pp = pair ? 3 : 2, .LL = ll, .vvvv = pair ? 1 : 0, .rm = 2, .opcode = 0x72};
+      auto name = std::format("vcvtne{}ps2bf16 EVEX.{} ", pair ? "2" : "", bytes * 8);
+      ArchState s;
+      // Unmask all exceptions. Keep sticky bits set and vary RC while
+      // presenting each special value at every supported vector length.
+      for (int rc = 0; rc < 4; ++rc) {
+        s.mxcsr = (rc << 13) | 0x12;
+        for (int i = 0; i < 16; ++i) {
+          s.xmm[1].set<u32>(i, values[(rc * 4 + i + 5) % 16]);
+          s.xmm[2].set<u32>(i, values[(rc * 4 + i) % 16]);
+        }
+        add(name + "RC=" + std::to_string(rc), e.encode_rr(), s);
+      }
+      e.aaa = 1;
+      s.kregs[1] = 0x9A65A59A;
+      for (int alias : {1, 2}) {
+        auto reg = e;
+        reg.reg = alias;
+        reg.z = alias == 1;
+        add(name + "dst=" + std::to_string(alias), reg.encode_rr(), s);
+      }
+      for (bool b : {false, true}) {
+        e.b = b;
+        auto tag = name + (b ? "broadcast " : "memory ");
+        int size = b ? 4 : bytes;
+        // A compressed disp8 of one scales by the complete source
+        // size (four bytes for broadcast), even for narrowing.
+        auto code = e.encode_rm_mem();
+        code.back() |= 0x40;
+        code.push_back(1);
+        s.rdi = DATA_ADDR + 1 - size;
+        add(tag + "disp8", code, s);
+        tests.back().init_data.resize(1 + size);
+        memcpy(tests.back().init_data.data() + 1, values, size);
+
+        auto page = [&](u64 mask, int mapped, bool fault) {
+          s.kregs[1] = mask;
+          s.rdi = GUEST_MEM_SIZE - mapped;
+          add(std::format("{}k1={:#x} mapped={}", tag, mask, mapped),
+              e.encode_rm_mem(), s, fault ? 14 : -1);
+        };
+        page(0, 0, pair);
+        page(1ULL << n, 0, pair); // only the register half or no active bit
+        page(1, 4, pair && !b);
+        page(1, 3, true);
+        page(1ULL << (n - 1), size, false);
+        page(1ULL << (n - 1), size - 1, true);
+        s.kregs[1] = 0x9A65A59A;
+      }
+      e.b = false;
+      s.rdi = GUEST_MEM_SIZE;
+      auto invalid = e;
+      invalid.W = true;
+      add(name + "W1", invalid.encode_rm_mem(), s, 6);
+      invalid = e;
+      invalid.b = true;
+      // Zen 4 ignores b on these register forms. Intel rejects it.
+      add(name + "register b=1", invalid.encode_rr(), s, amd_host() ? -1 : 6);
+      if (!pair) {
+        invalid = e;
+        invalid.vvvv = 1;
+        add(name + "reserved vvvv", invalid.encode_rm_mem(), s, 6);
+      }
+      add(name + "opmask state disabled", e.encode_rm_mem(), s, 6);
+      tests.back().xcr0_override = 7;
+    }
+  }
+}
+
 void add_avx_special_tests(std::vector<TestCase> &tests) {
+  add_bf16_conversion_tests(tests);
   add_aes_operand_tests(tests);
   add_gfni_page_tests(tests);
   add_gfni_operand_tests(tests);
@@ -353,7 +454,7 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
   // BF16: VDPBF16PS, VCVTNEPS2BF16, VCVTNE2PS2BF16
   // VDPBF16PS:    EVEX.F3.0F38.W0 52 /r  (BF16 dot product → f32)
   // VCVTNEPS2BF16: EVEX.F3.0F38.W0 72 /r  (f32 → BF16, narrowing)
-  // VCVTNE2PS2BF16: EVEX.F2.0F38.W0 72 /r (2×f32 → BF16 per lane)
+  // VCVTNE2PS2BF16: EVEX.F2.0F38.W0 72 /r (two FP32 vectors → one BF16 vector)
   // =====================================================================
   {
     ArchState s = {};

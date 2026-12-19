@@ -8,6 +8,7 @@
 #include "x86-helpers.h"
 #include "shuffle-forms.h"
 #include "packed-arithmetic.h"
+#include "ne-convert.h"
 #include "vector-moves.h"
 #include "packed-select.h"
 #include "packed-multiply.h"
@@ -2709,6 +2710,35 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       t.code.insert(t.code.end(), op.begin(), op.end());
       ts.push_back(std::move(t));
     };
+    // AVX_NE_CONVERT is absent from the model and both review hosts.
+    // With VEX otherwise enabled, the unadvertised forms still #UD.
+    if (avx && (model_only || !(leaf(7, 1).edx & (1u << 5)))) {
+      for (auto op : ne_convert_forms) for (int ll : {0, 1}) {
+        auto name = std::format("{} VEX.{}", op.name, 128 << ll);
+        Bytes code = {0xc4, 0xe2, u8(0x78 | (ll << 2) | op.pp), op.opcode, 5};
+        add(name + " mem", code, false, false, true);
+        ts.back().vector = 6;
+        if (op.opcode == 0x72) {
+          code.back() = 0xc2;
+          add(name + " reg", code, false, false, false);
+          ts.back().vector = 6;
+        }
+      }
+    }
+
+    if (avx512 && (model_only || (leaf(7, 1).eax & (1u << 5)))) {
+      for (int ll : {0, 1, 2}) for (bool pair : {false, true}) {
+        if (ll != 2 && !(ebx7 & bit_AVX512VL)) continue;
+        auto name = std::format("vcvtne{}ps2bf16 EVEX.{}", pair ? "2" : "", 128 << ll);
+        Bytes code = {0x62, 0xf2, u8(pair ? 0x77 : 0x7e), u8((ll << 5) | 8), 0x72, 0xc2};
+        add(name + " reg", code, false, pair, false);
+        code.back() = 5; // [DI]
+        add(name + " mem", code, false, pair, true);
+        code[3] |= 0x10;
+        add(name + " broadcast", code, false, pair, true);
+      }
+    }
+
     // [DI] addresses the last complete operand, then one byte beyond
     // the segment limit. A VEX prefix in VM86 takes #UD first.
     auto load = [&](std::string name, Bytes code, bool legacy, int bytes) {

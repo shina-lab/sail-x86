@@ -66,7 +66,7 @@ function avx_vpconflict(eb, src) = {
 // bit 5: denormal, bit 6: negative finite, bit 7: SNaN
 
 // VCVTNE2PS2BF16: convert two packed FP32 → packed BF16
-// Per 128-bit lane: lower half = narrowed src2, upper half = narrowed src1
+// Across the full vector, the low half comes from src2 and the high half from src1.
 val avx_vcvtne2ps2bf16 : forall 'vl, 'vl in {128, 256, 512}. (bits('vl), bits('vl)) -> bits('vl)
 function avx_vcvtne2ps2bf16(src1, src2) = {
   var r : bits('vl) = zeros();
