@@ -707,8 +707,8 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 5-400 | `VGETMANTSD` | Reviewed | [Mantissa extraction](review-getmant.md) |
 | 5-402 | `VGETMANTSH` | Reviewed | [Mantissa extraction](review-getmant.md) |
 | 5-404 | `VGETMANTSS` | Reviewed | [Mantissa extraction](review-getmant.md) |
-| 5-406 | `VINSERTF128/VINSERTF32x4/VINSERTF64x2/VINSERTF32x8/VINSERTF64x4` | Partial | [Insertions and the missing alignment check](review-insert.md#vinsertf-and-vinserti) |
-| 5-411 | `VINSERTI128/VINSERTI32x4/VINSERTI64x2/VINSERTI32x8/VINSERTI64x4` | Partial | [Insertions and the missing alignment check](review-insert.md#vinsertf-and-vinserti) |
+| 5-406 | `VINSERTF128/VINSERTF32x4/VINSERTF64x2/VINSERTF32x8/VINSERTF64x4` | Reviewed | [Vector inserts and AMD alignment checks](review-insert.md#alignment-checking) |
+| 5-411 | `VINSERTI128/VINSERTI32x4/VINSERTI64x2/VINSERTI32x8/VINSERTI64x4` | Reviewed | [Vector inserts and AMD alignment checks](review-insert.md#alignment-checking) |
 | 5-416 | `VMASKMOV` | Reviewed | [Masked floating-point transfers](review-insert.md#vmaskmovps-and-vmaskmovpd) |
 | 5-419 | `VMAXPH` | Reviewed | [FP16 extrema](review-vmaxph.md#maximum-and-minimum) |
 | 5-421 | `VMAXSH` | Reviewed | [FP16 extrema](review-vmaxph.md#maximum-and-minimum) |
