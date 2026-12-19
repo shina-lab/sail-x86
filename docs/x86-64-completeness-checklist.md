@@ -1048,8 +1048,10 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 
 ### 8.1 LOCK Prefix
 - [x] Valid only with: ADD, ADC, AND, BTC, BTR, BTS, CMPXCHG, CMPXCHG8B/16B,
-        DEC, INC, NEG, NOT, OR, SBB, SUB, XOR, XADD, XCHG — verified: is_lockable_1byte/2byte
-- [x] #UD on LOCK with any other instruction — verified: checked at dispatch entry
+        DEC, INC, NEG, NOT, OR, SBB, SUB, XOR, XADD, XCHG
+- [x] Invalid LOCK forms give #UD. `defer_lock_1byte` and `defer_lock_2byte`
+      select handlers that finish decoding before checking the prefix.
+      See the [instruction fetch cases](review-test.md).
 - [x] LOCK'd operations are atomic and act as full memory barriers — sequential model (implicit)
 - [x] XCHG implicitly LOCK'd when memory operand — verified
 

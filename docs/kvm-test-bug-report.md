@@ -487,14 +487,13 @@ always decoded as BSR/BSF.
 ### 17. LOCK prefix not validated (commit 78ae1f1, ae40ee3)
 
 **Bug:** The Sail model did not check the LOCK prefix (`has_lock`) at all.
-Any instruction could be prefixed with LOCK without raising #UD. Fixed by
-adding comprehensive LOCK validation:
-
-- 1-byte opcodes: check `is_lockable_1byte` (ADD/OR/ADC/SBB/AND/SUB/XOR
-  in Groups 1/3/4/5, but NOT CMP/TEST/MUL/DIV/PUSH)
-- 2-byte opcodes: check `is_lockable_2byte` (BTS/BTR/BTC/CMPXCHG/XADD,
-  but NOT BT)
-- Both require memory destination (`check_lock_rm`)
+Any instruction could be prefixed with LOCK without raising #UD.
+The decoder now uses `defer_lock_1byte` and `defer_lock_2byte`
+to select instructions whose handlers must check LOCK after the
+opcode. These include both potentially valid memory destinations
+and [invalid forms](review-test.md) that must fetch additional bytes
+before #UD. For example, `check_lock_rm` rejects register destinations
+and read-only operations such as CMP.
 
 **SDM:** "The LOCK prefix can be prepended only to the following
 instructions and only to those forms of the instructions where the
