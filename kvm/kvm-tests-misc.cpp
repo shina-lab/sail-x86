@@ -426,6 +426,62 @@ static void add_rep_addr32_fault_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// Intel SDM Vol. 2A pp. 3-455, 3-464 and APM Vol. 3 pp. 188, 192.
+// Check immediate zero extension, DX truncation, accumulator merging,
+// index direction and the complete I/O log in both execution modes.
+static void add_port_input_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState init, int vector = -1) {
+      tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name),
+                       .category = "Port input", .code = std::move(code),
+                       .initial = init, .expect_fault = vector >= 0, .expected_vector = vector,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    constexpr u64 dx = 0xABCDEF012345FF80;
+    for (int bytes : {1, 2, 4}) {
+      std::vector<u8> imm, reg, str;
+      if (bytes == 2) {
+        imm.push_back(0x66);
+        reg.push_back(0x66);
+        str.push_back(0x66);
+      }
+      imm.insert(imm.end(), {u8(bytes == 1 ? 0xE4 : 0xE5), 0xFF});
+      reg.push_back(bytes == 1 ? 0xEC : 0xED);
+      str.push_back(bytes == 1 ? 0x6C : 0x6D);
+      add(std::format("in{} imm8", 8 * bytes), imm, {});
+      add(std::format("in{} dx", 8 * bytes), reg, {.rdx = dx});
+      add(std::format("ins{} dx", 8 * bytes), str, {.rdx = dx, .rdi = DATA_ADDR});
+      add(std::format("ins{} write fault", 8 * bytes), str, {.rdx = dx, .rdi = GUEST_MEM_SIZE}, 14);
+
+      str.insert(str.begin(), 0xF3);
+      for (bool down : {false, true}) {
+        ArchState init = {.rcx = 5, .rdx = dx, .rdi = DATA_ADDR + 32};
+        if (down) init.rflags |= FL_DF;
+        add(std::format("rep ins{} DF={}", 8 * bytes, down), str, init);
+      }
+      // At offset zero with DF set the KVM read-ahead buffer
+      // requests one element. See docs/review-io.md for other offsets.
+      add(std::format("rep ins{} descending write fault", 8 * bytes), str,
+          {.rcx = 7, .rdx = dx, .rdi = GUEST_MEM_SIZE, .rflags = initial_flags() | FL_DF}, 14);
+    }
+    add("lock in al,imm8", {0xF0, 0xE4, 0xFF}, {}, 6);
+    add("lock in eax,dx", {0xF0, 0xED}, {}, 6);
+    add("lock insw", {0xF0, 0x66, 0x6D}, {}, 6);
+    if (compat) {
+      add("addr16 rep insb zero CX", {0x67, 0xF3, 0x6C},
+          {.rcx = 0x10000, .rdx = dx, .rdi = 0x10001});
+    } else {
+      add("rex.w in eax,imm8", {0x48, 0xE5, 0xFF}, {});
+      add("addr32 rep insw", {0x67, 0xF3, 0x66, 0x6D},
+          {.rcx = 0x100000005, .rdx = dx, .rdi = 0x200000000 | DATA_ADDR});
+      add("ss insb noncanonical", {0x36, 0x6C}, {.rdx = dx, .rdi = 0x0100000000000000}, 13);
+      if (host_has(feature::FSGSBASE))
+        add("insb ignores FS", {0xF3, 0x48, 0x0F, 0xAE, 0xD3, 0x64, 0x6C},
+            {.rbx = GUEST_MEM_SIZE, .rdx = dx, .rdi = DATA_ADDR});
+    }
+  }
+}
+
 void add_misc_instruction_tests(std::vector<TestCase> &tests) {
   add_compare_tests(tests);
   add_cmpccxadd_tests(tests);
@@ -433,6 +489,7 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
   add_cmps_tests(tests);
   add_string_fault_tests(tests);
   add_rep_addr32_fault_tests(tests);
+  add_port_input_tests(tests);
   std::string cat;
 
   auto add = [&](const std::string &name, std::vector<u8> code, ArchState init,
