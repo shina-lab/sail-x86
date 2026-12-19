@@ -1417,7 +1417,7 @@ function dispatch_2byte_gpr(op, pfx) = {
 
     // LAR and LSL validate the same selector and preserve the
     // destination on failure. Only the low word of the source is read.
-    2 | 3 => {
+    op if op == 2 | op == 3 => {
       let os = opsize(pfx);
       let (reg, src) = fetch_modrm(pfx);
       let sel : word = v(src);
