@@ -74,6 +74,48 @@ static void add_xstate_checks(std::vector<TestCase> &tests) {
   }
 }
 
+static void add_xstate_compat_tests(std::vector<TestCase> &tests) {
+  using namespace feature;
+  const u8 mask = guest_xcr0() & 0xE6;
+  if (!(mask & 4)) return;
+
+  // In compatibility mode the XMM, YMM and ZMM transfers stop at
+  // register 7. Check the untouched image bytes and the high registers
+  // themselves, including a restore that initializes each component.
+  auto add = [&](std::string name, std::vector<u8> code) -> TestCase & {
+    TestCase tc{"compat " + name, "XSAVE checks", std::move(code),
+                {.rax = mask, .rcx = 1, .rdx = 0, .rdi = DATA_ADDR}};
+    tc.compat_mode = true;
+    tc.init_data.resize(3000, 0xA5);
+    for (int i = 0; i < 32; i++)
+      for (int j = 0; j < 8; j++) tc.initial.xmm[i].q[j] = (i + 1) * 8 + j;
+    tc.initial.kregs[2] = 0x45;
+    return tests.emplace_back(std::move(tc));
+  };
+  add("xsave", {0x0F, 0xAE, 0x27});
+  if (host_has(XSAVEOPT)) add("xsaveopt", {0x0F, 0xAE, 0x37});
+  if (host_has(XSAVEC)) add("xsavec", {0x0F, 0xC7, 0x27});
+  if (host_has(XSAVES)) add("xsaves", {0x0F, 0xC7, 0x2F});
+  for (bool init : {false, true}) {
+    for (bool supervisor : {false, true}) {
+      if (supervisor && !host_has(XSAVES)) continue;
+      auto &tc = supervisor ? add(init ? "xrstors init" : "xrstors", {0x0F, 0xC7, 0x1F})
+                            : add(init ? "xrstor init" : "xrstor", {0x0F, 0xAE, 0x2F});
+      std::fill_n(tc.init_data.begin() + 24, 4, 0);   // MXCSR
+      std::fill_n(tc.init_data.begin() + 512, 64, 0);
+      if (!init) tc.init_data[512] = mask;
+      if (supervisor) {
+        tc.init_data[520] = mask;
+        tc.init_data[527] = 0x80;
+      }
+    }
+  }
+  if (host_has(XGETBV1)) {
+    auto &tc = add("xgetbv hidden vectors", {0x0F, 0x01, 0xD0});
+    for (int i = 0; i < 8; i++) tc.initial.xmm[i] = {};
+  }
+}
+
 void add_xsave_tests(std::vector<TestCase> &tests) {
   using namespace feature;
   std::string cat;
@@ -82,7 +124,10 @@ void add_xsave_tests(std::vector<TestCase> &tests) {
   // XSAVE extensions are enumerated in CPUID leaf 0DH, which a processor
   // has with XSAVE (SDM Vol.1 §13.2 p.13-3).
   const bool xsave = host_has(XSAVE);
-  if (xsave) add_xstate_checks(tests);
+  if (xsave) {
+    add_xstate_checks(tests);
+    add_xstate_compat_tests(tests);
+  }
 
   // =====================================================================
   // XSAVEC round-trip — save compacted, restore via XRSTOR

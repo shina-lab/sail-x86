@@ -351,7 +351,7 @@ function exec_fxrstor(base, w) = {
 
 val xsave_avx_at : qword -> unit
 function xsave_avx_at(addr) = {
-  foreach (i from 0 to 15) {
+  foreach (i from 0 to legacy_xmm_count() - 1) {
     write_mem(128, addr + 16 * i, ZMM[i][255..128])
   }
 }
@@ -365,21 +365,21 @@ function xsave_opmask_at(addr) = {
 
 val xsave_zmm_hi256_at : qword -> unit
 function xsave_zmm_hi256_at(addr) = {
-  foreach (i from 0 to 15) {
+  foreach (i from 0 to legacy_xmm_count() - 1) {
     write_mem(256, addr + 32 * i, ZMM[i][511..256])
   }
 }
 
 val xsave_hi16_zmm_at : qword -> unit
 function xsave_hi16_zmm_at(addr) = {
-  foreach (i from 0 to 15) {
+  if cur_mode == LongMode then foreach (i from 0 to 15) {
     write_mem(addr + 64 * i, ZMM[16 + i])
   }
 }
 
 val xrstor_avx_at : qword -> unit
 function xrstor_avx_at(addr) = {
-  foreach (i from 0 to 15) {
+  foreach (i from 0 to legacy_xmm_count() - 1) {
     let upper : xmmword = read_mem(addr + 16 * i);
     ZMM[i] = ZMM[i][511..256] @ upper @ ZMM[i][127..0]
   }
@@ -394,7 +394,7 @@ function xrstor_opmask_at(addr) = {
 
 val xrstor_zmm_hi256_at : qword -> unit
 function xrstor_zmm_hi256_at(addr) = {
-  foreach (i from 0 to 15) {
+  foreach (i from 0 to legacy_xmm_count() - 1) {
     let upper : ymmword = read_mem(addr + 32 * i);
     ZMM[i] = upper @ ZMM[i][255..0]
   }
@@ -488,7 +488,7 @@ function xrstor_tiledata_at(addr) = {
 
 val xrstor_hi16_zmm_at : qword -> unit
 function xrstor_hi16_zmm_at(addr) = {
-  foreach (i from 0 to 15) {
+  if cur_mode == LongMode then foreach (i from 0 to 15) {
     ZMM[16 + i] = read_mem(addr + 64 * i)
   }
 }
@@ -530,7 +530,7 @@ function xinit_x87() = x87_init()
 
 val xinit_xmm : unit -> unit
 function xinit_xmm() = {
-  foreach (i from 0 to 15) {
+  foreach (i from 0 to legacy_xmm_count() - 1) {
     ZMM[i][127..0] = zeros()
   }
 }
@@ -543,7 +543,7 @@ function xinit_sse() = {
 
 val xinit_avx : unit -> unit
 function xinit_avx() = {
-  foreach (i from 0 to 15) {
+  foreach (i from 0 to legacy_xmm_count() - 1) {
     // Zero upper 128 bits (YMM_Hi128), preserve low 128
     ZMM[i] = ZMM[i][511..256] @ (zeros() : xmmword) @ ZMM[i][127..0]
   }
@@ -558,7 +558,7 @@ function xinit_opmask() = {
 
 val xinit_zmm_hi256 : unit -> unit
 function xinit_zmm_hi256() = {
-  foreach (i from 0 to 15) {
+  foreach (i from 0 to legacy_xmm_count() - 1) {
     // Zero upper 256 bits, preserve low 256
     ZMM[i] = (zeros() : ymmword) @ ZMM[i][255..0]
   }
@@ -566,7 +566,7 @@ function xinit_zmm_hi256() = {
 
 val xinit_hi16_zmm : unit -> unit
 function xinit_hi16_zmm() = {
-  foreach (i from 0 to 15) {
+  if cur_mode == LongMode then foreach (i from 0 to 15) {
     ZMM[16 + i] = zeros()
   }
 }
@@ -626,7 +626,11 @@ function xinit_component(i) = match i {
 
 val xinuse : unit -> qword
 function xinuse() = {
-  let n = legacy_xmm_count();
+  // In compatibility mode Zen 4 reports nonzero hidden vectors as in
+  // use. Emerald Rapids reports Hi16_ZMM as initial even after restore.
+  // These choices affect XINUSE only. Neither profile transfers those
+  // hidden registers (SDM Vol.1 §§13.6, 13.13).
+  let n = if vendor == Vendor_AMD then 16 else legacy_xmm_count();
   // OR each register bank before testing it. A symbolic register
   // value must not fork execution on each iteration of the scan.
   var st : fp80 = zeros();
@@ -640,7 +644,7 @@ function xinuse() = {
     lo = lo | ZMM[i]
   };
   var hi : zmmword = zeros();
-  if cur_mode == LongMode then foreach (i from 16 to 31) {
+  if cur_mode == LongMode | vendor == Vendor_AMD then foreach (i from 16 to 31) {
     hi = hi | ZMM[i]
   };
   var cfg : bits(24) = zero_extend(tilecfg_palette @ tilecfg_start_row);
@@ -661,7 +665,11 @@ function xinuse() = {
   used[6] = is_nonzero(lo[511..256]);
   used[7] = is_nonzero(hi);
   used[18..17] = sign_extend(is_nonzero(cfg) | is_nonzero(tiles));
-  if vendor == Vendor_Intel then used | XSTATE_RESTORED else used
+  if vendor == Vendor_Intel then {
+    used = used | XSTATE_RESTORED;
+    if cur_mode != LongMode then used[7] = bitzero
+  };
+  used
 }
 
 // What XSAVE* save XSTATE_BV from: a component XFD disables they save "as
