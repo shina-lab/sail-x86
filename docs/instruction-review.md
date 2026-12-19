@@ -324,16 +324,16 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-28 | `MOV (data transfer)` | Pending |  |
 | 4-32 | `MOV (control registers)` | Pending |  |
 | 4-35 | `MOV (debug registers)` | Pending |  |
-| 4-37 | `MOVAPD` | Pending |  |
-| 4-41 | `MOVAPS` | Pending |  |
+| 4-37 | `MOVAPD` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
+| 4-41 | `MOVAPS` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
 | 4-45 | `MOVBE` | Pending |  |
-| 4-47 | `MOVDDUP` | Pending |  |
+| 4-47 | `MOVDDUP` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
 | 4-50 | `MOVDIR64B` | Pending |  |
 | 4-52 | `MOVDIRI` | Pending |  |
-| 4-54 | `MOVD/MOVQ` | Pending |  |
-| 4-58 | `MOVDQ2Q` | Pending |  |
-| 4-59 | `MOVDQA,VMOVDQA32/64` | Pending |  |
-| 4-64 | `MOVDQU,VMOVDQU8/16/32/64` | Pending |  |
+| 4-54 | `MOVD/MOVQ` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
+| 4-58 | `MOVDQ2Q` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
+| 4-59 | `MOVDQA,VMOVDQA32/64` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
+| 4-64 | `MOVDQU,VMOVDQU8/16/32/64` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
 | 4-72 | `MOVHLPS` | Pending |  |
 | 4-74 | `MOVHPD` | Pending |  |
 | 4-76 | `MOVHPS` | Pending |  |
@@ -348,16 +348,16 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-94 | `MOVNTPD` | Pending |  |
 | 4-96 | `MOVNTPS` | Pending |  |
 | 4-98 | `MOVNTQ` | Pending |  |
-| 4-99 | `MOVQ` | Pending |  |
-| 4-102 | `MOVQ2DQ` | Pending |  |
+| 4-99 | `MOVQ` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
+| 4-102 | `MOVQ2DQ` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
 | 4-104 | `MOVS/MOVSB/MOVSW/MOVSD/MOVSQ` | Pending |  |
 | 4-108 | `MOVSD` | Pending |  |
 | 4-111 | `MOVSHDUP` | Pending |  |
 | 4-114 | `MOVSLDUP` | Pending |  |
 | 4-117 | `MOVSS` | Pending |  |
 | 4-120 | `MOVSX/MOVSXD` | Pending |  |
-| 4-122 | `MOVUPD` | Pending |  |
-| 4-126 | `MOVUPS` | Pending |  |
+| 4-122 | `MOVUPD` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
+| 4-126 | `MOVUPS` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
 | 4-130 | `MOVZX` | Pending |  |
 | 4-132 | `MPSADBW` | Pending |  |
 | 4-140 | `MUL` | Pending |  |
