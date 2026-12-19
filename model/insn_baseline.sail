@@ -1382,8 +1382,15 @@ function dispatch_2byte_gpr(op, pfx) = {
               match dest {
                 RM_mem(m) => {
                   if cur_cpl != 0 then raise_GP0();
-                  vmx_exit_if_invlpg(seg_linear_at(m, 0, 1, Seg_Address));
-                  __tlb_flush()
+                  // INVLPG computes an address without a segment or
+                  // page access. Even an unusable segment may supply
+                  // a VM-exit qualification (SDM Vol.3C pp.30-5–6).
+                  // A non-paging-canonical address is a NOP, not a
+                  // #GP or #SS (Vol.2A p.3-485, Vol.3A §4.5.4).
+                  let raw = get_seg_base(m.seg) + fixup_addr(m.addr);
+                  let linear = if cur_mode == LongMode then raw else zero_extend(64, raw[31..0]);
+                  vmx_exit_if_invlpg(linear);
+                  if is_canonical_linear(linear) then __tlb_flush()
                 },
                 RM_reg(_) => raise_UD(),
               }
