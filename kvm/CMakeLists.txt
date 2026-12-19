@@ -79,7 +79,9 @@ target_link_libraries(kvm_vm86 PRIVATE x86_system_model)
 target_compile_options(kvm_vm86 PRIVATE -Wno-missing-field-initializers)
 add_dependencies(kvm_vm86 generated_sail_x86_model)
 # A run of all the cases takes tens of seconds; ctest runs them in slices.
-set(vm86_slices 32)
+# A slice includes both register fills. Keep the KVM runs below the
+# five-minute limit as more protected-mode and VM86 cases are added.
+set(vm86_slices 64)
 math(EXPR last_slice "${vm86_slices} - 1")
 foreach(slice RANGE ${last_slice})
   math(EXPR n "${slice} + 1")
