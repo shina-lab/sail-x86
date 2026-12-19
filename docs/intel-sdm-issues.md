@@ -6574,6 +6574,121 @@ Xeon, a VEX operand crossing a page boundary by one byte faulted at
 both widths. With four bytes remaining, EVEX succeeded for mask 1
 and faulted for mask 2 at all widths on both hosts.
 
+<a name="sdm-568"></a>
+
+## Both VPERM2 forms clear the destination above bit 255
+
+[Vol. 2C p. 5-495](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=501)
+clears the high part of the destination only inside the
+VPERM2F128 imm8[7] condition.
+[Page 5-497](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=503)
+ends the VPERM2I128 operation after handling the high half.
+In both operations clear bits MAXVL−1 through 256 unconditionally.
+Bit 7 controls only bits 255 through 128. Both hosts cleared the
+upper ZMM half for every immediate in the [native tests](review-vperm.md).
+
+<a name="sdm-569"></a>
+
+## VPERMB at 256 bits needs both VL and VBMI
+
+The EVEX.256 row on [Vol. 2C p. 5-498](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=504)
+omits the opening parenthesis and AND between the two AVX-512
+features. Use the same feature condition as EVEX.128. APM Vol. 4
+p. 1338 also pairs AVX512VL with AVX512VBMI at both short lengths.
+
+<a name="sdm-570"></a>
+
+## Two VPERMIL operations omit the shorter EVEX lengths
+
+The immediate VPERMILPD operation on
+[Vol. 2C p. 5-513](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=519)
+and variable VPERMILPS on
+[p. 5-520](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=526)
+initialize KL and VL only for 512 bits. Add (2, 128) and (4, 256)
+for PD and (4, 128) and (8, 256) for PS. Also remove the extra
+FI tokens attached to individual Select4 assignments in the
+immediate PS loop on [p. 5-519](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=525).
+The two length checks close after their respective groups of lanes.
+
+<a name="sdm-571"></a>
+
+## VPERMIL variable intrinsics take data before integer controls
+
+The AVX-512 variable intrinsic lists on
+[Vol. 2C p. 5-515](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=521)
+and [p. 5-521](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=527)
+put the indices before the data. The shorter masked versions also
+use floating-point vectors for the indices. Use the data vector
+followed by an integer control vector of the same size. For
+example, the last two parameters of `_mm256_mask_permutevar_pd`
+are `__m256d` and `__m256i` in the GCC 13 AVX-512VL header.
+
+<a name="sdm-572"></a>
+
+## The vector-controlled VPERMPD, VPERMPS and VPERMQ forms include YMM
+
+The EVEX vector descriptions on
+[Vol. 2C p. 5-522](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=528),
+[p. 5-526](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=532)
+and [p. 5-529](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=535)
+describe ZMM alone. Include the YMM forms from the opcode tables
+and their m256 or broadcast alternatives. At 256 bits, use two
+index bits for PD and Q and three for PS. At 512 bits, use three
+and four respectively. See APM Vol. 4 pp. 1368, 1371 and 1373.
+
+<a name="sdm-573"></a>
+
+## Immediate VPERMPD takes its lower four elements from 256 bits
+
+The four lower-half shifts on
+[Vol. 2C p. 5-523](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=529)
+use `TMP_SRC[256:0]`. Use `TMP_SRC[255:0]` as for VPERMQ.
+The extra bit lies outside a YMM source and can never contribute
+to the low 64 bits after any legal shift.
+
+<a name="sdm-574"></a>
+
+## VPERMPD intrinsics use double vectors and eight mask bits
+
+[Vol. 2C p. 5-525](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=531)
+uses `__mmask16` for the 512-bit VPERMPD operations. Use
+`__mmask8` for the eight qwords. The 256-bit entries give the
+integer names ending in `_epi64`. Use `_pd` for the immediate
+and variable forms, including masked variants. The merge operand
+has type `__m256d`. The vector indices have type `__m256i`.
+These signatures match the GCC 13 AVX-512 headers.
+
+<a name="sdm-575"></a>
+
+## EVEX.256 VPERMPS loses one index bit in element six
+
+[Vol. 2C p. 5-526](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=532)
+uses `SRC1[193:192]` to select output bits 223 through 192.
+Use `SRC1[194:192]`, as in the VEX.256 operation. In the
+[regression](review-vperm.md) the control byte C6h selected
+element six on both hosts. The printed slice would select
+element two. Also put the equals sign after (KL, VL) before
+listing (8, 256) and (16, 512).
+
+<a name="sdm-576"></a>
+
+## YMM VPERMPS intrinsics use integer indices
+
+The 256-bit permutexvar intrinsic entries on
+[Vol. 2C p. 5-528](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=534)
+give the index vector type `__m256`. Use `__m256i` followed by
+the data vector of type `__m256`, as in the GCC 13 AVX-512VL
+header and the 512-bit signatures at the corresponding width.
+
+<a name="sdm-577"></a>
+
+## The VPERMQ length restriction names VPERMPQ
+
+The last paragraph of the description on
+[Vol. 2C p. 5-529](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=535)
+calls the instruction VPERMPQ. Use VPERMQ. Its VEX.L = 0 and
+EVEX.128 encodings both raised #UD on the two review CPUs.
+
 <a name="sdm-578"></a>
 
 ## VPERMI2B gets the byte offset from the old destination
@@ -6712,6 +6827,129 @@ the VPGATHERQD forms use `i64gather_epi32` without a final
 `lo`. The 128- and 256-bit EVEX QD and QQ forms use the
 `_mm_mmask_` or `_mm256_mmask_` prefix for their opmask,
 distinguishing them from VEX vector-mask forms.
+
+<a name="sdm-594"></a>
+
+## VPLZCNTD and VPLZCNTQ need an explicit broadcast source in the loops
+
+The [description on p. 5-562](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=568)
+allows a single dword or qword in memory. Both [loops on p. 5-563](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=569)
+index `SRC[i+temp-1]` using the destination element offset. This works if
+`SRC` already denotes the replicated vector. With a single dword of 1,
+both the Xeon and Ryzen produced 31 in every YMM lane.
+
+**Suggested correction.** Define `SRC` as the replicated scalar for
+memory broadcast, or use zero as the source element offset in that case.
+
+<a name="sdm-595"></a>
+
+## VPMADD52HUQ and VPMADD52LUQ need encoding-specific operand descriptions
+
+The descriptions of [VPMADD52HUQ, p. 5-565](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=571)
+and [VPMADD52LUQ, p. 5-568](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=574)
+include ZMM, m64 broadcast and conditional writes under k1 without
+specifying the encoding. The same pages list VEX rows with XMM or YMM
+operands and ordinary vector memory only. The VEX loops update every
+element.
+
+**Suggested correction.** Qualify all three features as EVEX options
+and describe the unmasked VEX forms separately.
+
+<a name="sdm-596"></a>
+
+## The VPMADD52 operations drop the width from the VEX mnemonics
+
+The VEX headings on [p. 5-566](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=572)
+and [p. 5-569](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=575)
+use `VPMADDHUQ` and `VPMADDLUQ`. Their upper-bit clears start at
+`MAXVL`, one bit beyond the register. In each EVEX loop the
+non-broadcast assignment of `tsrc2` lacks a closing parenthesis.
+
+**Suggested correction.** Use `VPMADD52HUQ` and `VPMADD52LUQ`, clear
+`srcdest[MAXVL-1:VL]`, and close `ZeroExtend64(src2[i+51:i])`.
+
+<a name="sdm-597"></a>
+
+## The merging VPMADD52 intrinsics have an extra argument
+
+The intrinsic lists on [p. 5-566](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=572)
+and [p. 5-569](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=575)
+give separate merge and accumulator arguments for all six
+`_mask_madd52hi_epu64` and `_mask_madd52lo_epu64` variants.
+The destination supplies both values. GCC 13.3 rejected all six
+five-argument calls and emitted the corresponding masked instruction
+for each four-argument call.
+
+**Suggested correction.** Use `(a, k, b, c)` at each width, with `a`
+serving as both accumulator and merge source.
+
+<a name="sdm-598"></a>
+
+## VPMASKMOVD and VPMASKMOVQ loads split elements at the wrong bits
+
+The [load operations on p. 5-572](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=578)
+assign only bits 127:97 to the final XMM dword. The last two YMM
+qwords occupy 195:128 and 255:196, giving widths of 68 and 60 bits.
+On both the Xeon and Ryzen, enabling only dword 3 loaded `65432101h`
+including bit 96. Enabling qwords 2 and 3 loaded `1111222233334444h`
+and `5555666677778889h` with the final qword starting at bit 192.
+
+**Suggested correction.** Use 127:96, 191:128 and 255:192 respectively,
+as in the corresponding stores.
+
+<a name="sdm-599"></a>
+
+## VPMASKMOV integer intrinsics list floating-point inputs and a malformed pointer
+
+The [intrinsic list on p. 5-573](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=579)
+uses `__m256d` for the data of `_mm256_maskstore_epi64` and `__m128`
+for `_mm_maskstore_epi32`. GCC 13.3 rejected both types and emitted
+VPMASKMOVQ and VPMASKMOVD with integer inputs. The pointer for
+`_mm_maskload_epi64` is printed as `__int cont *`.
+
+**Suggested correction.** Use `__m256i` and `__m128i` for the stores
+and `__int64 const *` for the load.
+
+<a name="sdm-600"></a>
+
+## The vector-to-mask intrinsic list adds a letter to every mnemonic
+
+All twelve labels on [Vol. 2C, p. 5-576](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=582)
+start with `VPMPOV`. The opcodes on p. 5-574 and operations on
+p. 5-575 use `VPMOVB2M`, `VPMOVW2M`, `VPMOVD2M` and `VPMOVQ2M`.
+
+<a name="sdm-601"></a>
+
+## Two 512-bit mask expansion intrinsics swap their input widths
+
+[Page 5-587](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=593)
+gives `_mm512_movm_epi32` an eight-bit mask and `_mm512_movm_epi64`
+a sixteen-bit mask. The lane counts on p. 5-586 and both CPUs
+require the opposite widths. GCC's `avx512dqintrin.h` declares
+`__mmask16` for the sixteen doublewords and `__mmask8` for the
+eight quadwords.
+
+<a name="sdm-602"></a>
+
+## The short VPMOVQB forms clear the destination above 16 or 32 bits
+
+The description on [p. 5-589](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=595)
+mentions only the zeroing above bit 63. That accounts for the
+512-bit source. For 128- and 256-bit sources the first cleared
+bit is 16 and 32 respectively, including when the mask selects
+no elements and the low bytes merge. Both hosts follow the
+pseudocode's VL/8 boundary for all three conversions. A memory
+destination has only the reduced width.
+
+<a name="sdm-603"></a>
+
+## The VPMOVQD description uses the quadword-to-word mnemonics
+
+The first paragraph on [p. 5-593](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=599)
+names `VPMOVQW`, `VPMOVSQW` and `VPMOVUSQW` while describing
+doubleword results. The opcode table on p. 5-592 and the operations
+use `VPMOVQD`, `VPMOVSQD` and `VPMOVUSQD`. The separate word-result
+family starts on p. 5-596.
 
 ## Reviewed and set aside
 
