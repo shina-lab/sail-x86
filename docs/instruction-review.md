@@ -775,79 +775,79 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 5-606 | `VPOPCNT` | Reviewed | [Bit counts, rotations and double shifts](review-vprol.md) |
 | 5-610 | `VPROLD/VPROLVD/VPROLQ/VPROLVQ` | Reviewed | [Bit counts, rotations and double shifts](review-vprol.md) |
 | 5-614 | `VPRORD/VPRORVD/VPRORQ/VPRORVQ` | Reviewed | [Bit counts, rotations and double shifts](review-vprol.md) |
-| 5-618 | `VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ` | Pending |  |
+| 5-618 | `VPSCATTERDD/VPSCATTERDQ/VPSCATTERQD/VPSCATTERQQ` | Reviewed | [Scatter stores, traps and restart](review-scatter.md) |
 | 5-622 | `VPSHLD` | Reviewed | [Bit counts, rotations and double shifts](review-vprol.md) |
 | 5-625 | `VPSHLDV` | Reviewed | [Bit counts, rotations and double shifts](review-vprol.md) |
 | 5-628 | `VPSHRD` | Reviewed | [Bit counts, rotations and double shifts](review-vprol.md) |
 | 5-631 | `VPSHRDV` | Reviewed | [Bit counts, rotations and double shifts](review-vprol.md) |
-| 5-634 | `VPSHUFBITQMB` | Pending |  |
-| 5-636 | `VPSLLVW/VPSLLVD/VPSLLVQ` | Pending |  |
-| 5-641 | `VPSRAVW/VPSRAVD/VPSRAVQ` | Pending |  |
-| 5-646 | `VPSRLVW/VPSRLVD/VPSRLVQ` | Pending |  |
-| 5-651 | `VPTERNLOGD/VPTERNLOGQ` | Pending |  |
-| 5-654 | `VPTESTMB/VPTESTMW/VPTESTMD/VPTESTMQ` | Pending |  |
-| 5-657 | `VPTESTNMB/W/D/Q` | Pending |  |
-| 5-661 | `VRANGEPD` | Pending |  |
-| 5-665 | `VRANGEPS` | Pending |  |
-| 5-668 | `VRANGESD` | Pending |  |
-| 5-671 | `VRANGESS` | Pending |  |
-| 5-674 | `VRCP14PD` | Pending |  |
-| 5-676 | `VRCP14PS` | Pending |  |
-| 5-678 | `VRCP14SD` | Pending |  |
-| 5-680 | `VRCP14SS` | Pending |  |
-| 5-682 | `VRCPPH` | Pending |  |
-| 5-684 | `VRCPSH` | Pending |  |
-| 5-685 | `VREDUCEPD` | Partial | [SDM-03](intel-sdm-issues.md#sdm-03) |
-| 5-688 | `VREDUCEPH` | Pending |  |
-| 5-691 | `VREDUCEPS` | Partial | [SDM-03](intel-sdm-issues.md#sdm-03) |
-| 5-693 | `VREDUCESD` | Partial | [SDM-03](intel-sdm-issues.md#sdm-03) |
-| 5-695 | `VREDUCESH` | Pending |  |
-| 5-697 | `VREDUCESS` | Partial | [SDM-03](intel-sdm-issues.md#sdm-03) |
-| 5-699 | `VRNDSCALEPD` | Pending |  |
-| 5-702 | `VRNDSCALEPH` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
-| 5-705 | `VRNDSCALEPS` | Pending |  |
-| 5-708 | `VRNDSCALESD` | Pending |  |
-| 5-710 | `VRNDSCALESH` | Pending |  |
-| 5-712 | `VRNDSCALESS` | Pending |  |
-| 5-714 | `VRSQRT14PD` | Pending |  |
-| 5-716 | `VRSQRT14PS` | Pending |  |
-| 5-718 | `VRSQRT14SD` | Pending |  |
-| 5-720 | `VRSQRT14SS` | Pending |  |
-| 5-722 | `VRSQRTPH` | Pending |  |
-| 5-724 | `VRSQRTSH` | Pending |  |
-| 5-725 | `VSCALEFPD` | Pending |  |
-| 5-728 | `VSCALEFPH` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
-| 5-731 | `VSCALEFPS` | Pending |  |
-| 5-734 | `VSCALEFSD` | Pending |  |
-| 5-736 | `VSCALEFSH` | Pending |  |
-| 5-738 | `VSCALEFSS` | Pending |  |
-| 5-740 | `VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD` | Pending |  |
-| 5-744 | `VSHA512MSG1` | Pending |  |
-| 5-746 | `VSHA512MSG2` | Pending |  |
-| 5-748 | `VSHA512RNDS2` | Pending |  |
-| 5-750 | `VSHUFF32x4/VSHUFF64x2/VSHUFI32x4/VSHUFI64x2` | Pending |  |
-| 5-755 | `VSM3MSG1` | Pending |  |
-| 5-757 | `VSM3MSG2` | Pending |  |
-| 5-759 | `VSM3RNDS2` | Pending |  |
-| 5-761 | `VSM4KEY4` | Pending |  |
-| 5-763 | `VSM4RNDS4` | Pending |  |
-| 5-765 | `VSQRTPH` | Pending |  |
-| 5-767 | `VSQRTSH` | Pending |  |
-| 5-768 | `VSUBPH` | Pending |  |
-| 5-770 | `VSUBSH` | Pending |  |
-| 5-771 | `VTESTPD/VTESTPS` | Pending |  |
-| 5-774 | `VUCOMISH` | Pending |  |
-| 5-775 | `VZEROALL` | Pending |  |
-| 5-776 | `VZEROUPPER` | Pending |  |
+| 5-634 | `VPSHUFBITQMB` | Reviewed | [Shuffle bits](review-vptest.md#vpshufbitqmb) |
+| 5-636 | `VPSLLVW/VPSLLVD/VPSLLVQ` | Reviewed | [Variable shifts](review-vptest.md#variable-shifts) |
+| 5-641 | `VPSRAVW/VPSRAVD/VPSRAVQ` | Reviewed | [Variable shifts](review-vptest.md#variable-shifts) |
+| 5-646 | `VPSRLVW/VPSRLVD/VPSRLVQ` | Reviewed | [Variable shifts](review-vptest.md#variable-shifts) |
+| 5-651 | `VPTERNLOGD/VPTERNLOGQ` | Reviewed | [Ternary logic](review-vptest.md#vpternlogd-and-vpternlogq) |
+| 5-654 | `VPTESTMB/VPTESTMW/VPTESTMD/VPTESTMQ` | Reviewed | [Test masks](review-vptest.md#vptestm-and-vptestnm) |
+| 5-657 | `VPTESTNMB/W/D/Q` | Reviewed | [Test masks](review-vptest.md#vptestm-and-vptestnm) |
+| 5-661 | `VRANGEPD` | Reviewed | [Range selection, signs and exceptions](review-vrange.md) |
+| 5-665 | `VRANGEPS` | Reviewed | [Range selection, signs and exceptions](review-vrange.md) |
+| 5-668 | `VRANGESD` | Reviewed | [Range selection, signs and exceptions](review-vrange.md) |
+| 5-671 | `VRANGESS` | Reviewed | [Range selection, signs and exceptions](review-vrange.md) |
+| 5-674 | `VRCP14PD` | Reviewed | [Reciprocal accuracy and exceptional inputs](review-vrcp.md) |
+| 5-676 | `VRCP14PS` | Reviewed | [Reciprocal accuracy and exceptional inputs](review-vrcp.md) |
+| 5-678 | `VRCP14SD` | Reviewed | [Reciprocal accuracy and exceptional inputs](review-vrcp.md) |
+| 5-680 | `VRCP14SS` | Reviewed | [Reciprocal accuracy and exceptional inputs](review-vrcp.md) |
+| 5-682 | `VRCPPH` | Reviewed | [Reciprocal accuracy and exceptional inputs](review-vrcp.md) |
+| 5-684 | `VRCPSH` | Reviewed | [Reciprocal accuracy and exceptional inputs](review-vrcp.md) |
+| 5-685 | `VREDUCEPD` | Reviewed | [Reduction and exceptions](review-vreduce.md#reduction-and-exceptions) |
+| 5-688 | `VREDUCEPH` | Reviewed | [Reduction and exceptions](review-vreduce.md#reduction-and-exceptions) |
+| 5-691 | `VREDUCEPS` | Reviewed | [Reduction and exceptions](review-vreduce.md#reduction-and-exceptions) |
+| 5-693 | `VREDUCESD` | Reviewed | [Reduction and exceptions](review-vreduce.md#reduction-and-exceptions) |
+| 5-695 | `VREDUCESH` | Reviewed | [Reduction and exceptions](review-vreduce.md#reduction-and-exceptions) |
+| 5-697 | `VREDUCESS` | Reviewed | [Reduction and exceptions](review-vreduce.md#reduction-and-exceptions) |
+| 5-699 | `VRNDSCALEPD` | Reviewed | [Rounding and exception priority](review-vrndscale.md#rounding-and-exception-priority) |
+| 5-702 | `VRNDSCALEPH` | Reviewed | [Rounding and exception priority](review-vrndscale.md#rounding-and-exception-priority) |
+| 5-705 | `VRNDSCALEPS` | Reviewed | [Rounding and exception priority](review-vrndscale.md#rounding-and-exception-priority) |
+| 5-708 | `VRNDSCALESD` | Reviewed | [Rounding and exception priority](review-vrndscale.md#rounding-and-exception-priority) |
+| 5-710 | `VRNDSCALESH` | Reviewed | [Rounding and exception priority](review-vrndscale.md#rounding-and-exception-priority) |
+| 5-712 | `VRNDSCALESS` | Reviewed | [Rounding and exception priority](review-vrndscale.md#rounding-and-exception-priority) |
+| 5-714 | `VRSQRT14PD` | Reviewed | [Reciprocal accuracy and exceptional inputs](review-vrcp.md) |
+| 5-716 | `VRSQRT14PS` | Reviewed | [Reciprocal accuracy and exceptional inputs](review-vrcp.md) |
+| 5-718 | `VRSQRT14SD` | Reviewed | [Reciprocal accuracy and exceptional inputs](review-vrcp.md) |
+| 5-720 | `VRSQRT14SS` | Reviewed | [Reciprocal accuracy and exceptional inputs](review-vrcp.md) |
+| 5-722 | `VRSQRTPH` | Reviewed | [Reciprocal accuracy and exceptional inputs](review-vrcp.md) |
+| 5-724 | `VRSQRTSH` | Reviewed | [Reciprocal accuracy and exceptional inputs](review-vrcp.md) |
+| 5-725 | `VSCALEFPD` | Reviewed | [Scaling by a power of two](review-vscalef.md) |
+| 5-728 | `VSCALEFPH` | Reviewed | [Scaling by a power of two](review-vscalef.md) |
+| 5-731 | `VSCALEFPS` | Reviewed | [Scaling by a power of two](review-vscalef.md) |
+| 5-734 | `VSCALEFSD` | Reviewed | [Scaling by a power of two](review-vscalef.md) |
+| 5-736 | `VSCALEFSH` | Reviewed | [Scaling by a power of two](review-vscalef.md) |
+| 5-738 | `VSCALEFSS` | Reviewed | [Scaling by a power of two](review-vscalef.md) |
+| 5-740 | `VSCATTERDPS/VSCATTERDPD/VSCATTERQPS/VSCATTERQPD` | Reviewed | [Scatter stores, traps and restart](review-scatter.md) |
+| 5-744 | `VSHA512MSG1` | Out of scope | [Disabled SHA512 and SM extensions](review-vshuf.md#encoding-and-feature-checks) |
+| 5-746 | `VSHA512MSG2` | Out of scope | [Disabled SHA512 and SM extensions](review-vshuf.md#encoding-and-feature-checks) |
+| 5-748 | `VSHA512RNDS2` | Out of scope | [Disabled SHA512 and SM extensions](review-vshuf.md#encoding-and-feature-checks) |
+| 5-750 | `VSHUFF32x4/VSHUFF64x2/VSHUFI32x4/VSHUFI64x2` | Reviewed | [Cross-lane shuffles](review-vshuf.md#vshuf-at-128-bit-granularity) |
+| 5-755 | `VSM3MSG1` | Out of scope | [Disabled SHA512 and SM extensions](review-vshuf.md#encoding-and-feature-checks) |
+| 5-757 | `VSM3MSG2` | Out of scope | [Disabled SHA512 and SM extensions](review-vshuf.md#encoding-and-feature-checks) |
+| 5-759 | `VSM3RNDS2` | Out of scope | [Disabled SHA512 and SM extensions](review-vshuf.md#encoding-and-feature-checks) |
+| 5-761 | `VSM4KEY4` | Out of scope | [Disabled SHA512 and SM extensions](review-vshuf.md#encoding-and-feature-checks) |
+| 5-763 | `VSM4RNDS4` | Out of scope | [Disabled SHA512 and SM extensions](review-vshuf.md#encoding-and-feature-checks) |
+| 5-765 | `VSQRTPH` | Reviewed | [Half-precision arithmetic](review-vsub.md#half-precision-arithmetic) |
+| 5-767 | `VSQRTSH` | Reviewed | [Half-precision arithmetic](review-vsub.md#half-precision-arithmetic) |
+| 5-768 | `VSUBPH` | Reviewed | [Half-precision arithmetic](review-vsub.md#half-precision-arithmetic) |
+| 5-770 | `VSUBSH` | Reviewed | [Half-precision arithmetic](review-vsub.md#half-precision-arithmetic) |
+| 5-771 | `VTESTPD/VTESTPS` | Reviewed | [VTEST](review-vsub.md#vtest) |
+| 5-774 | `VUCOMISH` | Reviewed | [VUCOMISH](review-vsub.md#vucomish) |
+| 5-775 | `VZEROALL` | Reviewed | [Visible vector registers](review-vsub.md#vzeroall-and-vzeroupper) |
+| 5-776 | `VZEROUPPER` | Reviewed | [Visible vector registers](review-vsub.md#vzeroall-and-vzeroupper) |
 
 ## Chapter 6 · W–Z (31)
 
 | Page | Instruction | Review | Evidence or remaining work |
 | --- | --- | --- | --- |
-| 6-1 | `WAIT/FWAIT` | Pending |  |
-| 6-2 | `WBINVD` | Pending |  |
-| 6-4 | `WBNOINVD` | Pending |  |
-| 6-6 | `WRFSBASE/WRGSBASE` | Pending |  |
+| 6-1 | `WAIT/FWAIT` | Reviewed | [Waiting, cache write-back and segment bases](review-wait-wb.md) |
+| 6-2 | `WBINVD` | Reviewed | [Waiting, cache write-back and segment bases](review-wait-wb.md) |
+| 6-4 | `WBNOINVD` | Reviewed | [Waiting, cache write-back and segment bases](review-wait-wb.md) |
+| 6-6 | `WRFSBASE/WRGSBASE` | Reviewed | [Waiting, cache write-back and segment bases](review-wait-wb.md) |
 | 6-8 | `WRMSR` | Pending |  |
 | 6-10 | `WRMSRLIST` | Pending |  |
 | 6-12 | `WRMSRNS` | Pending |  |
@@ -910,8 +910,8 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 8-30 | `VRSQRT28SD` | Pending |  |
 | 8-32 | `VRSQRT28PS` | Pending |  |
 | 8-34 | `VRSQRT28SS` | Pending |  |
-| 8-36 | `VSCATTERPF0DPS/VSCATTERPF0QPS/VSCATTERPF0DPD/VSCATTERPF0QPD` | Pending |  |
-| 8-38 | `VSCATTERPF1DPS/VSCATTERPF1QPS/VSCATTERPF1DPD/VSCATTERPF1QPD` | Pending |  |
+| 8-36 | `VSCATTERPF0DPS/VSCATTERPF0QPS/VSCATTERPF0DPD/VSCATTERPF0QPD` | Reviewed | [Scatter prefetch and feature checks](review-scatter.md) |
+| 8-38 | `VSCATTERPF1DPS/VSCATTERPF1QPS/VSCATTERPF1DPD/VSCATTERPF1QPD` | Reviewed | [Scatter prefetch and feature checks](review-scatter.md) |
 
 ## Supplement
 
