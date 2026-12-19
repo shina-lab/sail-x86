@@ -108,7 +108,10 @@ overwriting a memory base and crossing a page for each source size.
 ## Evidence and limits
 
 The [32- and 64-bit cases](../kvm/kvm-tests-encoding.cpp) use both
-register backgrounds. The [16-bit tests](../kvm/test-vm86.cpp)
+register backgrounds. The four categories above passed 1,128/1,128
+on each CPU with the updated Sail source. Both iced-x86 decoder modes
+identify normal inputs for all 46 applicable pairs of indexed form
+and 32- or 64-bit code size. The [16-bit tests](../kvm/test-vm86.cpp)
 cover protected and virtual-8086 code, both address sizes for MOVS,
 memory extensions, all three MUL sizes, MULX with both W values and
 the three packed-difference encodings. Virtual-8086 mode rejects
