@@ -5648,6 +5648,174 @@ prototypes on the same page.
 
 **Suggested correction.** Change the second parameter to `__m256d b`.
 
+<a name="sdm-462"></a>
+
+## Packed VFMADD has three EVEX vector lengths
+
+The descriptions on [Vol. 2C p. 5-208](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=214)
+and [p. 5-221](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=227)
+describe all EVEX versions using ZMM registers and 512-bit inputs.
+Qualify these paragraphs as EVEX.512 or include XMM and YMM with
+128- and 256-bit vector operands. Each length also accepts a
+broadcast from 64 bits for PD or 32 bits for PS. The opcode rows,
+KL assignments and [tests on both vendors](review-fma.md) agree.
+
+<a name="sdm-463"></a>
+
+## VFMADD213PD repeats the register condition
+
+The first operation heading on [Vol. 2C p. 5-211](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=217)
+repeats “is a” before “register”. Delete the duplicate. This
+operation selects embedded rounding for EVEX.b with a register
+source. The next heading covers memory including broadcast.
+
+<a name="sdm-464"></a>
+
+## VEX.256 packed single FMA with order 231 uses W0
+
+The VEX.256 rows for VFMADD231PS, VFMSUB231PS, VFNMADD231PS
+and VFNMSUB231PS on
+[Vol. 2C p. 5-220](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=226),
+[p. 5-269](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=275),
+[p. 5-312](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=318)
+and [p. 5-332](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=338)
+use `0F38.0`. Restore the missing W in `0F38.W0`, as for the
+other orders. W1 selects the corresponding PD operation.
+
+<a name="sdm-465"></a>
+
+## The VEX VFMADD scalar double result includes bit 63
+
+[Vol. 2C p. 5-228](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=234)
+puts a stray `MAXVL-1:128` before the rounding function for
+VFMADD132SD. Remove it. In all three VEX operations on that
+page, preserve bits 127 through 64. Bit 63 belongs to the
+new low double. Both CPUs changed its sign bit on the
+[exact cancellation](review-fma.md) for VFMADD132SD.
+
+<a name="sdm-466"></a>
+
+## Three packed single FMA families halve the VEX loop count
+
+For VFMSUBPS, VFNMADDPS and VFNMSUBPS on
+[Vol. 2C p. 5-271](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=277),
+[p. 5-314](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=320)
+and [p. 5-334](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=340),
+all three VEX orders set MAXNUM to 2 or 4. The loop steps by 32 bits.
+Use 4 for VEX.128 and 8 for VEX.256. Both hosts updated the entire
+selected vector, in agreement with the descriptions, the AMD
+operations and [the independent arithmetic checks](review-fma.md).
+
+<a name="sdm-467"></a>
+
+## Three scalar single FMA operations read too many source bits
+
+The EVEX operations for VFMSUB231SS, VFNMADD231SS and VFNMSUB231SS on
+[Vol. 2C p. 5-284](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=290),
+[p. 5-324](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=330)
+and [p. 5-344](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=350)
+take bits 63 through 0 of SRC3. Use bits 31 through 0, consistent
+with the m32 opcode rows and VEX operations. Both CPUs accepted
+the final four bytes of a mapped page as the source and faulted
+when the operand started one byte later.
+
+<a name="sdm-468"></a>
+
+## VFNMADD132PD uses different register names in one row
+
+The EVEX.128 VFNMADD132PD row on [Vol. 2C p. 5-305](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=311)
+numbers the operands 0, 1 and 2 in the instruction column and
+1, 2 and 3 in the description. Use the same numbering in both
+columns. With the printed instruction operands, XMM0 receives
+the negated product of XMM0 and the third operand plus XMM1.
+
+<a name="sdm-469"></a>
+
+## Packed negative multiply-add needs a final addition
+
+[Vol. 2C p. 5-306](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=312)
+omits the verb before the negated intermediate result in
+VFNMADD231PD. Insert “adds”. The introduction to the operation
+should cover multiplication, negation and addition before one
+rounding. It currently names multiplication and subtraction.
+All three orders add the third arithmetic operand to the negated
+product, as the formulas on the following pages show.
+
+<a name="sdm-470"></a>
+
+## The EVEX.512 VFNMADD132PS row adds AVX512VL
+
+[Vol. 2C p. 5-313](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=319)
+requires AVX512VL for the 512-bit 132 order on the AVX-512 path.
+The neighboring 213 and 231 rows require AVX512F alone. APM
+Vol. 4 p. 1113 also lists AVX512F alone at 512 bits for all three.
+Use the same feature expression as the 213 row. Both review
+machines have AVX512VL, so their executions cannot independently
+resolve this feature requirement.
+
+<a name="sdm-486"></a>
+
+## Use the same broadcast rule on both parities of VFMSUBADD213PS
+
+The odd-element branch of the
+[EVEX memory operation on p. 5-302](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=308)
+reverses the two selections of SRC3. Subtract SRC3[31:0] when EVEX.b
+is one and SRC3[i+31:i] when EVEX.b is zero. The even-element branch
+and the other 11 combinations of operation, precision and operand
+order use the correct selection.
+
+With all products equal to 20 and memory beginning with 5, 6, 7, 8,
+elements 1 and 3 were 14 and 12 for a vector load and 15 and 15 for
+a broadcast on both Ryzen and Xeon. This held at 128, 256 and 512
+bits. A literal implementation would also read beyond the scalar
+operand for a broadcast at the end of a page.
+
+<a name="sdm-487"></a>
+
+## Clear the upper destination in VEX.256 alternating double FMAs
+
+All three VEX.256 operations on
+[p. 5-237](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=243)
+and all three on
+[p. 5-287](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=293)
+stop at the assignment to bits 255 through 192. Close the rounding
+expression on that line and add `DEST[MAXVL-1:256] := 0` before
+`FI`, as in the corresponding PS operations. With nonzero initial
+upper halves, all six YMM instructions cleared ZMM bits 511 through
+256 on Ryzen and Xeon. Bit 255 can remain set for a negative result
+in the last double.
+
+<a name="sdm-488"></a>
+
+## Include all eight double elements in the alternating FMA descriptions
+
+The descriptions of
+[VFMADDSUBPD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=242)
+and [VFMSUBADDPD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=292)
+allow eight elements in one multiplicand but list only two or four
+in the other multiplicand and in the result. For each operand order
+the three vectors have the same element count, including eight in
+the EVEX.512 form. The memory broadcast supplies one double to each
+active element. Both machines produced all eight results.
+
+<a name="sdm-489"></a>
+
+## Specify single rounding for both signs of an alternating FMA
+
+The operation note for
+[VFMADDSUBPD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=243)
+lists multiplication and subtraction as exact intermediate
+operations. The notes for
+[VFMADDSUBPS](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=256),
+[VFMSUBADDPD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=293)
+and [VFMSUBADDPS](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=305)
+list multiplication and addition. Include all three operators in
+each note. The product and the following addition or subtraction
+are exact before the one rounding step. For example, with u equal
+to one ulp at 1, (1+u)(1-u) minus 1 gives exactly −u². Adding −1
+in the lanes with the opposite operation gives the same result.
+Both hosts produced −u² in every active lane of all 60 encodings.
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the
