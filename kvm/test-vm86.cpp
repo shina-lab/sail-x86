@@ -3244,6 +3244,10 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     forms("addps", 1, 0, 0x58, false);
     forms("addsd", 1, 3, 0x58, true, true);
     forms("addss", 1, 2, 0x58, false, true);
+    forms("subpd", 1, 1, 0x5c, true);
+    forms("subps", 1, 0, 0x5c, false);
+    forms("subsd", 1, 3, 0x5c, true, true);
+    forms("subss", 1, 2, 0x5c, false, true);
     forms("cmppd", 1, 1, 0xc2, true);
     forms("cmpps", 1, 0, 0xc2, false);
     forms("cmpsd", 1, 3, 0xc2, true, true);
