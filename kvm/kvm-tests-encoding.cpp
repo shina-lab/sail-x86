@@ -633,9 +633,58 @@ static void add_unsigned_product_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// Adjacent windows advance by one byte only in the first source. Use
+// different patterns in the two lanes and cover every selector pair.
+static void add_sad_window_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    for (int form : {0, 1, 2}) {
+      if (!host_has(form == 0 ? feature::SSE4_1 : form == 1 ? feature::AVX : feature::AVX2))
+        continue;
+      bool legacy = form == 0;
+      bool ymm = form == 2;
+      int n = ymm ? 32 : 16;
+      auto add = [&](std::string name, u8 imm, u8 rm, bool w, u64 address = 0, int fault = -1) {
+        std::vector<u8> code = legacy ? std::vector<u8>{0x66,0x0F,0x3A}
+                                     : std::vector<u8>{0xC4,0xE3,u8(0x71 | (ymm << 2) | (w << 7))};
+        code.insert(code.end(), {0x42, rm, imm});
+        ArchState s;
+        std::vector<u8> data;
+        for (int i = 0; i < n; i++) {
+          u8 a = i * 29 + 7;
+          u8 b = i * 67 + 203;
+          reinterpret_cast<u8 *>(s.xmm[legacy ? 0 : 1].q)[i] = a;
+          if (address) data.push_back(b);
+          else reinterpret_cast<u8 *>(s.xmm[2].q)[i] = b;
+        }
+        if (address) s.rdi = address;
+        if (address == DATA_ADDR + 1) data.insert(data.begin(), 0);
+        tests.push_back({.name = std::format("{} {}mpsadbw{} {:02x} {}", compat ? 32 : 64,
+                                            legacy ? "" : "v", 8 * n, imm, name),
+                         .category = "MPSADBW windows", .code = std::move(code), .initial = s,
+                         .init_data = std::move(data), .expect_fault = fault >= 0,
+                         .expected_vector = fault, .compat_mode = compat, .enable_paging = true});
+      };
+      for (int i = 0; i < (ymm ? 64 : 8); ++i)
+        add("selectors", i, 0xC2, false);
+      add("ignored bits", 0xFF, 0xC2, !legacy);
+      if (!legacy) {
+        add("overwrite sliding", 0x2A, 0xCA, true);
+        add("overwrite fixed", 0x15, 0xD2, true);
+      }
+      add("aligned", 0x31, 0x07, false, DATA_ADDR);
+      add("misaligned", 0x31, 0x07, false, DATA_ADDR + 1, legacy ? 13 : -1);
+      // The selected dwords fit, but the full VEX memory source crosses.
+      if (!legacy)
+        add("last byte missing", 0, 0x07, false, GUEST_MEM_SIZE - n + 1, 14);
+      add("unmapped", 0, 0x07, false, GUEST_MEM_SIZE, 14);
+    }
+  }
+}
+
 void add_encoding_tests(std::vector<TestCase> &tests) {
   add_jump_tests(tests);
   add_interrupt_tests(tests);
+  add_sad_window_tests(tests);
   add_unsigned_product_tests(tests);
   add_string_move_tests(tests);
   add_extension_tests(tests);

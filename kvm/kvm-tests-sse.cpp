@@ -1417,7 +1417,7 @@ void add_sse_tests(std::vector<TestCase> &tests) {
     }
     add_misalign_fault("mpsadbw xmm0,[rdi],0 misaligned", {0x66, 0x0F, 0x3A, 0x42, 0x07, 0x00}, {0});
 
-    // MPSADBW with identical operands (all SADs should be 0)
+    // With identical inputs only the first windows coincide for imm=0.
     ArchState s2;
     s2.xmm[0] = xmm_from_u64(0xAABBCCDDEEFF0011, 0x2233445566778899);
     s2.xmm[1] = s2.xmm[0];
