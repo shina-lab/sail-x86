@@ -1624,11 +1624,13 @@ function decode_execute() = {
           let idx = unsigned(pfx.rex_b @ modrm[2..0]);
           exec_pop_reg(idx, os)
         } else {
-          // Memory destination: pop first, THEN compute effective address
-          // (SDM requires RSP-relative addresses use the post-pop RSP).
-          // We pop first so that modrm_rm sees the updated RSP.
+          // Finish fetching SIB and displacement before touching the
+          // stack. Compute the change at SS.B width so a 16-bit SP
+          // wrap also gives the right address for [ESP].
+          let sp = v(stack_addr_size(), RSP);
+          let delta = zero_extend(64, sp + os / 8) - zero_extend(64, sp);
+          let dest = modrm_rm_adjust_sp(modrm, pfx, delta);
           let a : qword = zero_extend(pop(os));
-          let dest = modrm_rm(modrm, pfx);
           match dest {
             RM_mem(m) => v(m) = a[(os - 1) .. 0],
             _ => raise_UD(),

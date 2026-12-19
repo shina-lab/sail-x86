@@ -330,8 +330,10 @@ function modrm_rm_16(modrm, pfx, disp_n) = {
 // Decode ModR/M byte and return the r/m operand (register or memory address).
 // The reg field is decoded separately by the caller via modrm_reg().
 // The modrm byte has already been fetched by the caller.
-val modrm_rm : (byte, Prefixes) -> RM
-function modrm_rm(modrm, pfx) = {
+// POP needs the post-increment stack pointer for an SP-based SIB
+// even though the stack read must wait for the entire instruction.
+val modrm_rm_adjust_sp : (byte, Prefixes, qword) -> RM
+function modrm_rm_adjust_sp(modrm, pfx, sp_delta) = {
   // 16-bit addressing uses a completely different table (SDM Table 2-1)
   if get_address_size(pfx) == 16 then {
     return modrm_rm_16(modrm, pfx, 1)
@@ -362,7 +364,8 @@ function modrm_rm(modrm, pfx) = {
         // SIB byte follows
         let sib : byte = fetch(1);
         default_seg = base_default_seg(sib[2..0], modbits, pfx);
-        decode_sib(sib, modbits, pfx)
+        let base_sp = sib[2..0] == 0b100 & pfx.rex_b == bitzero;
+        decode_sib(sib, modbits, pfx) + (if base_sp then sp_delta else zeros())
       } else if modbits == 0 then {
         // [reg] no displacement
         v(64, unsigned(pfx.rex_b @ rm_raw))
@@ -384,6 +387,9 @@ function modrm_rm(modrm, pfx) = {
     RM_mem(struct { seg = resolve_seg(pfx, default_seg), addr = addr })
   }
 }
+
+val modrm_rm : (byte, Prefixes) -> RM
+function modrm_rm(modrm, pfx) = modrm_rm_adjust_sp(modrm, pfx, zeros())
 
 // Decode ModR/M r/m as a SIMD register-or-memory operand.
 val modrm_xrm : (byte, Prefixes) -> XRM

@@ -602,6 +602,18 @@ static void add_legacy_size_tests(std::vector<Test> &ts, bool model_only) {
     sel.patches.push_back({VM_STACK + 0xfffe, {0x2b,0}});
     add("push ss dword at fffe", {0x66,0x16}, seg_vector).sp = 0x12340002;
 
+    // SS.B=0 wraps SP before POP computes the destination with
+    // 32-bit addressing. A nonzero upper half of ESP survives.
+    for (int n : {2, 4}) {
+      for (u8 hi : {0, 1}) {
+        Bytes code = {0x66,0xbc,u8(-n),0xff,hi,0, 0x67};
+        if (n == 4) code.push_back(0x66);
+        code.insert(code.end(), {0x8f,4,0x24});
+        auto &t = add(std::format("pop{} [esp] wrap hi={}", 8 * n, hi), code, hi ? 12 : 3);
+        t.patches.push_back({VM_STACK + 0x10000 - n, {1,0x23,0x45,0x67}});
+      }
+    }
+
     for (bool addr : {false, true}) {
       for (int size : {1, 2, 4}) for (bool df : {false, true}) {
         Bytes code = {0x66,0xbe,0,4,0,0, 0x66,0xb9,2,0,0,0};

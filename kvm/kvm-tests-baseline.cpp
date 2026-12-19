@@ -291,7 +291,101 @@ static void add_segment_stack_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2B pp. 4-398–410. Give the implicit stack a data page
+// with distinct bytes. A fault uses IST1 so that even an inaccessible
+// stack is observable through the saved exception frame.
+static void add_pop_tests(std::vector<TestCase> &tests) {
+  using Bytes = std::vector<u8>;
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, Bytes code, ArchState s, int vector = -1, Bytes data = {}) {
+      if (data.empty()) {
+        data.resize(64);
+        for (unsigned i = 0; i < data.size(); i++) data[i] = 3 * i + 5;
+      }
+      tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name),
+                       .category = "Pop operands", .code = std::move(code), .initial = s,
+                       .init_data = std::move(data), .expect_fault = vector >= 0,
+                       .expected_vector = vector, .compat_mode = compat, .enable_paging = true});
+    };
+    for (bool word : {false, true}) {
+      unsigned n = word ? 2 : compat ? 4 : 8;
+      auto label = std::format("pop{} ", n * 8);
+      auto encode = [&](Bytes op) {
+        if (word) op.insert(op.begin(), 0x66);
+        return op;
+      };
+      ArchState s = {.rdi = DATA_ADDR + 32, .rsp = DATA_ADDR};
+      ArchState bad = {.rsp = GUEST_MEM_SIZE - n + 1};
+      add(label + "opcode reg", encode({0x58}), s);
+      add(label + "opcode sp", encode({0x5C}), s);
+      add(label + "rm reg", encode({0x8F, 0xC1}), s);
+      add(label + "rm sp", encode({0x8F, 0xC4}), s);
+      add(label + "mem", encode({0x8F, 7}), s);
+      add(label + "post-increment", encode({0x8F, 4, 0x24}), s);
+      add(label + "post-increment disp8", encode({0x8F, 0x44, 0x24, 5}), s);
+      add(label + "unmapped source", encode({0x58}), bad, 14);
+      add(label + "unmapped destination", encode({0x8F, 7}), {.rdi = GUEST_MEM_SIZE, .rsp = DATA_ADDR}, 14);
+      add(label + "lock", encode({0xF0, 0x8F, 7}), bad, 6);
+      if (!compat) {
+        for (u8 rex : {0x41, 0x44}) {
+          add(label + std::format("rex {:02x} opcode", rex), encode({rex, 0x58}), s);
+          add(label + std::format("rex {:02x} modrm", rex), encode({rex, 0x8F, 0xC0}), s);
+        }
+        add(label + "67h esp", encode({0x67, 0x8F, 4, 0x24}), s);
+        add(label + "noncanonical stack", encode({0x58}), {.rsp = 1ULL << 60}, 12);
+        add(label + "noncanonical dest", encode({0x8F, 7}), {.rdi = 1ULL << 60, .rsp = DATA_ADDR}, 13);
+      }
+      add(label + "popa", encode({0x61}), s, compat ? -1 : 6);
+      if (compat) {
+        // Move the page boundary across each slot, including the SP image.
+        for (unsigned i = 0; i < 8; i++)
+          add(label + std::format("popa slot {}", i), encode({0x61}), {.rsp = GUEST_MEM_SIZE - n * i}, 14);
+      }
+      add(label + "lock popa", encode({0xF0, 0x61}), bad, 6);
+      for (u64 value : {0ULL, 0xFFFFFFFFFFFFFEFFULL, 0x240200ULL}) {
+        Bytes flags(8);
+        for (unsigned i = 0; i < 8; i++) flags[i] = value >> (8 * i);
+        add(label + std::format("popf {:#x}", value), encode({0x9D}),
+            {.rsp = DATA_ADDR, .rflags = initial_flags() | 0x240000}, -1, flags);
+      }
+      add(label + "popf source fault", encode({0x9D}), bad, 14);
+      add(label + "lock popf", encode({0xF0, 0x9D}), bad, 6);
+    }
+    if (!compat) {
+      add("66 REX.W pop", {0x66, 0x48, 0x58}, {.rsp = DATA_ADDR});
+      add("66 REX.W popf", {0x66, 0x48, 0x9D}, {.rsp = DATA_ADDR}, -1, {2, 0, 0x24, 0});
+    }
+    Bytes long_pop(13, 0x36);
+    long_pop.insert(long_pop.end(), {0x8F, 4, 0x24});
+    add("overlong pop sib before stack fault", long_pop, {.rsp = GUEST_MEM_SIZE}, 13);
+    long_pop[14] = 0x47;
+    add("overlong pop disp8 before stack fault", long_pop, {.rsp = GUEST_MEM_SIZE}, 13);
+
+    for (unsigned bits : {16, 32, 64}) {
+      if (compat && bits == 64) continue;
+      auto label = std::format("popcnt{} ", bits);
+      auto count = [&](u8 modrm) {
+        Bytes code{0xF3};
+        if (bits == 16) code.push_back(0x66);
+        if (bits == 64) code.push_back(0x48);
+        code.insert(code.end(), {0x0F, 0xB8, modrm});
+        return code;
+      };
+      int vector = host_has(feature::POPCNT) ? -1 : 6;
+      for (u64 x : {0ULL, ~0ULL, 0x55555555AAAAAAAAULL, 1ULL << (bits - 1)})
+        add(label + std::format("alias {:#x}", x), count(0xC0), {.rax = x}, vector);
+      add(label + "unaligned memory", count(7), {.rdi = DATA_ADDR + 1}, vector);
+      add(label + "zero memory", count(7), {.rdi = DATA_ADDR}, vector, Bytes(8));
+      add(label + "page fault", count(7), {.rdi = GUEST_MEM_SIZE - bits / 8 + 1}, vector == 6 ? 6 : 14);
+      Bytes lock = count(7);
+      lock.insert(lock.begin(), 0xF0);
+      add(label + "lock", lock, {.rdi = GUEST_MEM_SIZE}, 6);
+    }
+  }
+}
+
 void add_baseline_tests(std::vector<TestCase> &tests) {
+  add_pop_tests(tests);
   add_segment_stack_tests(tests);
   add_move_tests(tests);
   add_direct_store_tests(tests);
