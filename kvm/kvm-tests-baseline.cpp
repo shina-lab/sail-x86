@@ -603,6 +603,7 @@ static void add_return_tests(std::vector<TestCase> &tests) {
         // The low 64 KiB are unmapped. A word target faults on the
         // next fetch with the post-RET stack, even for an empty callee.
         run("current segment", CODE_ADDR + code.size(), compat ? 0x48 : 8, slot == 2 ? 14 : -1);
+        if (!compat) add(label + "noncanonical stack", code, 0x0100000000000000, {}, 12);
         if (far) {
           run("null CS", CODE_ADDR, 0, 13);
           run("data CS", CODE_ADDR, 0x10, 13);
@@ -637,22 +638,60 @@ static void add_return_tests(std::vector<TestCase> &tests) {
           transfer[transfer.size() - 2] = adjustment;
           transfer.back() = 0;
         }
-        auto outer = [&](u16 ss) {
+        auto outer = [&](u16 ss, u16 absent = 0, bool high_sp = false) {
+          std::vector<u8> op;
+          auto label = std::format("outer SS={:x}", ss);
+          int fault = 13;
+          if (absent) {
+            // Clear the present bit of the selected user descriptor.
+            // #NP reports the code selector and #SS the stack selector.
+            u32 addr = GDT_ADDR + absent + 5;
+            op = {0xb8,u8(addr),u8(addr >> 8),u8(addr >> 16),0,
+                  0xc6,0,u8(absent == 0x50 ? 0x7a : 0x72)};
+            label = absent == 0x50 ? "absent CS" : "absent SS";
+            fault = absent == 0x50 ? 11 : 12;
+          }
+          op.insert(op.end(), transfer.begin(), transfer.end());
           std::vector<u8> frame(4 * n + adjustment, 0xa5);
-          u64 target = CODE_ADDR + transfer.size();
+          u64 target = CODE_ADDR + op.size();
           u64 sp = DATA_ADDR + 0x200;
+          if (high_sp) {
+            sp += 1ULL << 32;
+            label = "high RSP";
+          }
           u16 cs = 0x53;
           memcpy(frame.data(), &target, n);
           memcpy(frame.data() + n, &cs, 2);
           memcpy(frame.data() + 2 * n + adjustment, &sp, n);
           memcpy(frame.data() + 3 * n + adjustment, &ss, 2);
-          add(std::format("{} {} outer SS={:x}", name, n * 8, ss), transfer,
-              DATA_ADDR, frame, 13);
+          add(std::format("{} {} {}", name, n * 8, label), op, DATA_ADDR, frame, fault);
         };
         outer(0x5b);
         outer(0);
         outer(0x10);
         outer(0x53);
+        outer(0x5b, 0x50);
+        outer(0x5b, 0x58);
+        if (n == 8) outer(0x5b, 0, true);
+
+        // At the outer SS slot, leave one or two selector bytes
+        // mapped. A successful return reaches HLT in user mode.
+        for (int left : {1, 2}) {
+          std::vector<u8> op;
+          if (n == 8) op.push_back(0x48);
+          op.insert(op.end(), {0xc7,0x04,0x24,0,0,1,0,
+                               0x66,0xc7,0x44,0x24,u8(n),0x53,0});
+          if (n == 8) op.push_back(0x48);
+          op.insert(op.end(), {0xc7,0x44,0x24,u8(2 * n + adjustment),0,0x12,1,0});
+          if (left == 2) op.push_back(0x66);
+          op.insert(op.end(), {u8(left == 2 ? 0xc7 : 0xc6),0x44,0x24,u8(3 * n + adjustment),0x5b});
+          if (left == 2) op.push_back(0);
+          op.insert(op.end(), transfer.begin(), transfer.end());
+          op[3 + (n == 8)] = op.size();
+          add(std::format("{} {} outer SS bytes={}", name, n * 8, left), op,
+              GUEST_MEM_SIZE - 3 * n - adjustment - left, {},
+              left == 2 && !amd_host() ? 13 : 14);
+        }
 
         // Leave only the two selector bytes mapped in the last slot.
         int size = 7 + 7 + transfer.size();
