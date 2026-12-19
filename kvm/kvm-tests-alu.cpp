@@ -404,6 +404,131 @@ static void add_division_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2A pp. 3-448–454 and 3-457–458. Check both sides of
+// signed overflow thresholds and the faulting memory access type.
+static void add_signed_integer_tests(std::vector<TestCase> &tests) {
+  constexpr u64 mul_flags = FL_CF | FL_OF;
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState s, u64 flags,
+                   int fault = -1, std::vector<u8> data = {}) {
+      tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name),
+                       .category = "Signed arithmetic and increment", .code = std::move(code),
+                       .initial = s, .flags_mask = fault < 0 ? flags : FL_ALL,
+                       .init_data = std::move(data), .expect_fault = fault >= 0,
+                       .expected_vector = fault, .compat_mode = compat, .enable_paging = true});
+    };
+    for (int bits : {8, 16, 32, 64}) {
+      if (bits == 64 && compat) continue;
+      u64 sign = 1ULL << (bits - 1);
+      u64 mask = sign | (sign - 1);
+      auto encode = [&](u8 opcode, int modrm, u32 imm = 0) {
+        std::vector<u8> code;
+        if (bits == 16) code.push_back(0x66);
+        if (bits == 64) code.push_back(0x48);
+        if (opcode == 0xAF) code.push_back(0x0F);
+        code.push_back(opcode);
+        if (modrm >= 0) code.push_back(modrm);
+        int size = opcode == 0x6B ? 1 : opcode == 0x69 ? (bits == 16 ? 2 : 4) : 0;
+        for (int i = 0; i < size; i++) code.push_back(imm >> (i * 8));
+        return code;
+      };
+      auto data = [&](u64 x) {
+        std::vector<u8> bytes(bits / 8);
+        memcpy(bytes.data(), &x, bytes.size());
+        return bytes;
+      };
+      ArchState crossing = {.rdi = GUEST_MEM_SIZE - bits / 8 + 1};
+      u8 inc = bits == 8 ? 0xFE : 0xFF;
+      for (u64 x : {u64(0), u64(15), sign - 1, mask}) {
+        auto name = std::format("inc{} {:#x}", bits, x);
+        add(name + " reg", encode(inc, 0xC1), {.rcx = x}, FL_ALL);
+        if (compat && bits != 8) add(name + " short", encode(0x41, -1), {.rcx = x}, FL_ALL);
+        auto mem = encode(inc, 0x07);
+        add(name + " mem", mem, {.rdi = DATA_ADDR}, FL_ALL, -1, data(x));
+        mem.insert(mem.begin(), 0xF0);
+        add(name + " lock mem", mem, {.rdi = DATA_ADDR}, FL_ALL, -1, data(x));
+      }
+      auto reg = encode(inc, 0xC1);
+      reg.insert(reg.begin(), 0xF0);
+      add(std::format("lock inc{} reg", bits), reg, {}, FL_ALL, 6);
+      add(std::format("inc{} write fault", bits), encode(inc, 0x07), crossing, FL_ALL, 14);
+
+      // The byte form reads AX. The wider forms read DX:AX or its
+      // wider counterparts. Use unsigned halves even for negative input.
+      u8 group3 = bits == 8 ? 0xF6 : 0xF7;
+      auto divide = [&](const char *kind, u64 hi, u64 lo, u64 d, int fault = -1) {
+        auto name = std::format("idiv{} {}", bits, kind);
+        ArchState s;
+        s.rax = bits == 8 ? (hi << 8) | lo : ~mask | lo;
+        if (bits != 8) s.rdx = ~mask | hi;
+        ArchState r = s;
+        r.rcx = d;
+        add(name + " reg", encode(group3, 0xF9), r, FL_NONE, fault);
+        s.rdi = DATA_ADDR;
+        add(name + " mem", encode(group3, 0x3F), s, FL_NONE, fault, data(d));
+      };
+      divide("-10 / 3", mask, mask - 9, 3);
+      divide("-10 / -3", mask, mask - 9, mask - 2);
+      divide("10 / -3", 0, 10, mask - 2);
+      divide("max", 0, sign - 1, 1);
+      divide("min", mask, sign, 1);
+      divide("min - 1", mask, sign - 1, 1, 0);
+      divide("min / -1", mask, sign, mask, 0);
+      divide("wide min / -1", sign, 0, mask, 0);
+      divide("zero", 0, 10, 0, 0);
+      add(std::format("idiv{} read fault", bits), encode(group3, 0x3F), crossing, FL_ALL, 14);
+      auto locked = encode(group3, 0x3F);
+      locked.insert(locked.begin(), 0xF0);
+      add(std::format("lock idiv{}", bits), locked, crossing, FL_ALL, 6);
+
+      for (u8 op : {group3, u8(0xAF), u8(0x69), u8(0x6B)}) {
+        if (bits == 8 && op != group3) continue;
+        auto prefix = std::format("imul{} {:02x} ", bits, op);
+        u8 digit = op == group3 ? 0x28 : 0;
+        bool imm = op == 0x69 || op == 0x6B;
+        auto multiply = [&](const char *kind, u64 a, u64 b) {
+          // F6/F7 and 0F AF read the accumulator. 69 and 6B write it.
+          ArchState s;
+          if (!imm) s.rax = a;
+          ArchState r = s;
+          r.rcx = imm ? a : b;
+          add(prefix + kind + " reg", encode(op, digit | 0xC1, b), r, mul_flags);
+          s.rdi = DATA_ADDR;
+          add(prefix + kind + " mem", encode(op, digit | 7, b), s, mul_flags, -1, data(imm ? a : b));
+        };
+        multiply("min * 1", sign, 1);
+        multiply("min * -1", sign, mask);
+        multiply("-2 * -3", mask - 1, mask - 2);
+        multiply("max * 2", sign - 1, 2);
+        if (imm) multiply("negative immediate", 1, op == 0x6B ? 0x80 : bits == 16 ? 0x8000 : 0x80000000);
+        auto mem = encode(op, digit | 7, 1);
+        add(prefix + "read fault", mem, crossing, FL_ALL, 14);
+        mem.insert(mem.begin(), 0xF0);
+        add(prefix + "lock mem", mem, crossing, FL_ALL, 6);
+      }
+    }
+    add("idiv ah", {0xF6, 0xFC}, {.rax = 0xFF0A}, FL_NONE, 0);
+    add("imul ah", {0xF6, 0xEC}, {.rax = 0xFC07}, mul_flags);
+    add("inc ah", {0xFE, 0xC4}, {.rax = 0x7F00}, FL_ALL);
+    if (!compat) {
+      for (u8 rex : {0x41, 0x44}) {
+        bool ext = rex == 0x41;
+        auto name = std::format("REX.{:02x} ", rex);
+        ArchState s;
+        if (ext) s.r9 = 3;
+        else s.rcx = 3;
+        add(name + "inc", {rex, 0xFF, 0xC1}, s, FL_ALL);
+        s.rax = 10;
+        add(name + "imul", {rex, 0xF7, 0xE9}, s, mul_flags);
+        s.rdx = 0;
+        add(name + "idiv", {rex, 0xF7, 0xF9}, s, FL_NONE);
+      }
+      add("imul r9d,r9d", {0x45, 0x0F, 0xAF, 0xC9}, {.r9 = 0x80000001}, mul_flags);
+      add("imul r9,rcx,-1", {0x4C, 0x6B, 0xC9, 0xFF}, {.rcx = 0x8000000000000000}, mul_flags);
+    }
+  }
+}
+
 // Encode unary: FE/FF /digit (INC/DEC) or F6/F7 /digit (NEG/NOT)
 static std::vector<u8> encode_unary(u8 op8, u8 op, int digit, int sz, int reg) {
   u8 modrm = 0xC0 | (digit << 3) | (reg & 7);
@@ -676,6 +801,7 @@ void add_systematic_tests(std::vector<TestCase> &tests) {
 
   add_bmi_tests(tests);
   add_division_tests(tests);
+  add_signed_integer_tests(tests);
 
   // ================================================================
   // 2. Shifts by CL — 7 ops × 4 sizes × NSHIFTS × NVALS
