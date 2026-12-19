@@ -111,8 +111,160 @@ static void add_packed_arithmetic_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// Horizontal integer operations and multiply-adds. Give both halves of
+// the YMM operands distinct data so that crossing bit 128 is visible.
+static void add_horizontal_int_tests(std::vector<TestCase> &tests) {
+  struct Op { const char *name; u8 opcode; };
+  for (Op op : {Op{"phaddw", 1}, {"phaddd", 2}, {"phaddsw", 3}, {"pmaddubsw", 4},
+                {"phsubw", 5}, {"phsubd", 6}, {"phsubsw", 7}, {"phminposuw", 0x41},
+                {"pmaddwd", 0xf5}}) {
+    bool minpos = op.opcode == 0x41, wd = op.opcode == 0xf5;
+    int map = wd ? 1 : 2;
+    if (!wd && !host_has(minpos ? feature::SSE4_1 : feature::SSSE3)) continue;
+    ZmmVal a{}, b{};
+    for (int i = 0; i < 32; ++i) {
+      a.set<u16>(i, 1 + i * i);
+      b.set<u16>(i, 100 + i);
+    }
+    // Wrap or saturate both ways. For PMADDWD, two products
+    // (-32768)*(-32768) are the unique overflow case.
+    switch (op.opcode) {
+    case 1: case 3: a.lo = 0xffff800000017fff; break;
+    case 2: a.lo = 0x000000017fffffff; b.lo = 0xffffffff80000000; break;
+    case 4: a.lo = 0x02fffeffffffffff; b.lo = 0x7fff807f80807f7f; break;
+    case 5: case 7: a.lo = 0x00018000ffff7fff; break;
+    case 6: a.lo = 0xffffffff7fffffff; b.lo = 0x0000000180000000; break;
+    case 0x41: b.lo = 0x0001ffff80007fff; b.hi = 0x000180000001ffff; break;
+    case 0xf5: a.lo = 0xfffe7fff80008000; b.lo = 0x7fff800080008000; break;
+    }
+    for (bool compat : {false, true}) {
+      using Code = std::vector<u8>;
+      auto add = [&](std::string name, Code code, int vector = -1) -> TestCase & {
+        TestCase tc{std::format("{} {} {}", compat ? 32 : 64, op.name, name),
+                    "Horizontal integer", std::move(code)};
+        tc.initial.mxcsr = 4; // unmasked, ZE already sticky
+        tc.compat_mode = compat;
+        tc.enable_paging = true;
+        tc.expect_fault = vector >= 0;
+        tc.expected_vector = vector;
+        return tests.emplace_back(std::move(tc));
+      };
+      auto form = [&](std::string kind, Code code, int bytes, bool legacy) {
+        bool mmx = bytes == 8;
+        auto &reg = add(kind + " reg", code);
+        if (mmx) {
+          // MOVQ mm0,[rsi] and mm2,[rsi+8].
+          reg.code.insert(reg.code.begin(), {0x0f,0x6f,0x06, 0x0f,0x6f,0x56,8});
+          reg.initial.rsi = DATA_ADDR;
+          reg.init_data.resize(16);
+          memcpy(reg.init_data.data(), &a, 8);
+          memcpy(reg.init_data.data() + 8, &b, 8);
+        } else {
+          if (!minpos) memcpy(&reg.initial.xmm[legacy ? 0 : 1], &a, bytes);
+          memcpy(&reg.initial.xmm[2], &b, bytes);
+        }
+        if (minpos) {
+          // Unsigned minimum at each position, tied with every later word.
+          for (int i = 0; i < 8; ++i) {
+            auto &t = add(std::format("{} first minimum {}", kind, i), code);
+            for (int j = 0; j < 8; ++j) t.initial.xmm[2].set<u16>(j, j < i ? 0xffff : 0x7fff);
+          }
+        }
+
+        code.back() = 7; // [rdi] or [edi]
+        auto read = [&](std::string desc, u64 addr, int vector = -1) -> TestCase & {
+          auto &tc = add(kind + " " + desc, code, vector);
+          // FLDPI starts MMX with TOP=7 and one tag set. Check the
+          // transition on success and the old state on a page fault.
+          if (mmx) tc.code.insert(tc.code.begin(), {0xd9,0xeb});
+          else if (!minpos) memcpy(&tc.initial.xmm[legacy ? 0 : 1], &a, bytes);
+          tc.initial.rdi = addr;
+          if (addr == DATA_ADDR || addr == DATA_ADDR + 1) {
+            tc.init_data.resize(bytes + addr - DATA_ADDR);
+            memcpy(tc.init_data.data() + (addr - DATA_ADDR), &b, bytes);
+          }
+          return tc;
+        };
+        if (legacy && !mmx) {
+          read("aligned", DATA_ADDR);
+          read("misaligned", DATA_ADDR + 1, 13);
+          if (host_mxcsr_mask() & (1u << 17))
+            read("misaligned MM", DATA_ADDR + 1).initial.mxcsr |= 1u << 17;
+          read("unmapped", GUEST_MEM_SIZE, 14);
+        } else {
+          read("unaligned", DATA_ADDR + 1);
+          read("ends at page", GUEST_MEM_SIZE - bytes);
+          read("crosses page", GUEST_MEM_SIZE - bytes + 1, 14);
+        }
+        // MOV CR0, then CMP to define all arithmetic flags. Avoid
+        // x87 setup so that the instruction under test takes the fault.
+        for (bool ts : {false, true}) {
+          auto &tc = add(kind + (ts ? " TS" : " EM"), code, ts ? 7 : legacy ? 6 : 14);
+          tc.code.insert(tc.code.begin(), {0x0f,0x22,0xc0, 0x39,0xc9});
+          tc.initial.rax = 0x80000011 | (ts ? 8 : 4);
+          tc.initial.rdi = GUEST_MEM_SIZE;
+        }
+        if (mmx) {
+          read("OSFXSR clear", DATA_ADDR + 1).cr4_override = guest_cr4() & ~CR4_OSFXSR;
+          // Enable CR0.NE, define the flags and issue FABS on an
+          // empty stack with invalid unmasked. #MF takes priority.
+          auto &tc = add(kind + " pending invalid", code, 16);
+          tc.code.insert(tc.code.begin(), {0x0f,0x22,0xc0, 0x39,0xc9, 0xd9,0x2e, 0xd9,0xe1});
+          tc.init_data = {0x7e, 0x03};
+          tc.initial.rax = 0x80000031;
+          tc.initial.rsi = DATA_ADDR;
+          tc.initial.rdi = GUEST_MEM_SIZE;
+        } else if (legacy) {
+          auto &tc = add(kind + " OSFXSR clear", code, 6);
+          tc.initial.rdi = GUEST_MEM_SIZE;
+          tc.cr4_override = guest_cr4() & ~CR4_OSFXSR;
+        } else {
+          auto &tc = add(kind + " OSXSAVE clear", code, 6);
+          tc.initial.rdi = GUEST_MEM_SIZE;
+          tc.cr4_override = guest_cr4() & ~CR4_OSXSAVE;
+        }
+      };
+      Code legacy = {0x0f};
+      if (!wd) legacy.push_back(0x38);
+      legacy.insert(legacy.end(), {op.opcode, 0xc2});
+      if (!minpos) form("MMX", legacy, 8, true);
+      legacy.insert(legacy.begin(), 0x66);
+      form("XMM", legacy, 16, true);
+      if (!host_has(feature::AVX)) continue;
+      Vex v{.mm = map, .pp = 1, .W = true, .vvvv = minpos ? 0 : 1, .rm = 2, .opcode = op.opcode};
+      form("VEX.128", v.encode_rr(), 16, false);
+      v.L = true;
+      if (minpos) {
+        add("VEX.L=1", v.encode_rm_mem(), 6).initial.rdi = GUEST_MEM_SIZE;
+        v.L = false;
+        v.vvvv = 1;
+        add("reserved vvvv", v.encode_rm_mem(), 6).initial.rdi = GUEST_MEM_SIZE;
+      } else if (host_has(feature::AVX2)) {
+        form("VEX.256", v.encode_rr(), 32, false);
+      }
+      if (!(wd || op.opcode == 4)) continue;
+      for (int ll = 0; ll <= 2; ++ll) {
+        Evex e{.mm = map, .pp = 1, .W = true, .LL = ll, .vvvv = 1, .rm = 2, .opcode = op.opcode};
+        std::string kind = "EVEX." + std::to_string(128 << ll);
+        form(kind, e.encode_rr(), 16 << ll, false);
+        add(kind + " reserved b", e.encode_rm_bcast(), 6).initial.rdi = GUEST_MEM_SIZE;
+        e.aaa = 1;
+        for (bool z : {false, true}) {
+          e.z = z;
+          auto &s = add(kind + (z ? " zero" : " merge"), e.encode_rr()).initial;
+          s.xmm[1] = a;
+          s.xmm[2] = b;
+          // Enable only the first and last result pair at this VL.
+          s.kregs[1] = 1 | (1u << (((wd ? 4 : 8) << ll) - 1));
+        }
+      }
+    }
+  }
+}
+
 void add_avx_int_tests(std::vector<TestCase> &tests) {
   add_packed_arithmetic_tests(tests);
+  add_horizontal_int_tests(tests);
   std::string cat;
 
   // Helper: fill ZMM with byte pattern

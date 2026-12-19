@@ -1294,7 +1294,7 @@ void add_mmx_tests(std::vector<TestCase> &tests) {
     op_rr("psignd mm0,mm1 (mixed signs)", {0x0F, 0x38, 0x0A, 0xC1}, 0x8000000012345678ULL, 0xFFFFFFFF00000001ULL);
     // PMULHRSW: -32768 * -32768 rounds to 0x8000
     op_rr("pmulhrsw mm0,mm1 (0x8000 squared)", {0x0F, 0x38, 0x0B, 0xC1}, 0x8000400040007FFFULL, 0x8000C00040000001ULL);
-    // PMADDUBSW: 255*127 + 255*127 fits, 255*-128 + 255*-128 saturates
+    // PMADDUBSW: 255*127 + 255*127 and 255*-128 + 255*-128 both saturate
     op_rr("pmaddubsw mm0,mm1 (saturating)", {0x0F, 0x38, 0x04, 0xC1}, 0xFFFFFFFF80FF017FULL, 0x80807F7F7F7F0102ULL);
     // PABS of the most negative values stays as is
     op_rr("pabsb mm0,mm1 (0x80 lanes)", {0x0F, 0x38, 0x1C, 0xC1}, 0, 0x80FF7F0180FF7F01ULL);
