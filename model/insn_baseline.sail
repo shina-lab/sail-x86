@@ -790,11 +790,11 @@ val exec_syscall : unit -> unit
 function exec_syscall() = {
   let star : qword = __rdmsr(0xC0000081);
   let flags = read_rflags();
-  write_segreg(CS, star[47..32] & 0xFFFC);
-  write_segreg(SS, star[47..32] + 0x0008);
-  SegCache[SS] = fast_call_stack(0);
-  cur_cpl = 0;
   if EFER[10] == 0b1 then {
+    // A CPU-canonical MSR may still exceed the current paging
+    // width (SDM Vol. 3A §4.5.2). Check before changing state.
+    let target : qword = __rdmsr(if cur_mode == LongMode then 0xC0000082 else 0xC0000083);
+    check_canonical_range(CS, target, 1);
     v(RCX) = decode_pos;
     // Fetch clears RF before the save on both processors.
     v(R11) = flags;
@@ -802,7 +802,6 @@ function exec_syscall() = {
     write_rflags(flags & ~(fmask));
     VIF = VIF & ~(fmask[19]);
     VIP = VIP & ~(fmask[20]);
-    let target : qword = __rdmsr(if cur_mode == LongMode then 0xC0000082 else 0xC0000083);
     SegCache[CS] = fast_call_code(0, true);
     cur_mode = LongMode;
     next_rip = Some(target)
@@ -812,7 +811,11 @@ function exec_syscall() = {
     SegCache[CS] = fast_call_code(0, false);
     if cur_mode == Virtual8086Mode then cur_mode = ProtectedMode;
     next_rip = Some(zero_extend(star[31..0]))
-  }
+  };
+  write_segreg(CS, star[47..32] & 0xFFFC);
+  write_segreg(SS, star[47..32] + 0x0008);
+  SegCache[SS] = fast_call_stack(0);
+  cur_cpl = 0
 }
 
 // SYSRET in compatibility mode at CPL 3 gives #UD on Intel and
@@ -869,6 +872,9 @@ function exec_sysenter() = {
   if vendor == Vendor_AMD & ia32e then raise_UD();
   let sysenter_cs : qword = __rdmsr(0x00000174);
   if CR0[0] == 0b0 | sysenter_cs[15..2] == zeros() then raise_GP0();
+  // Only the target RIP must be paging canonical on entry.
+  let sysenter_eip : qword = __rdmsr(0x00000176);
+  if ia32e then check_canonical_range(CS, sysenter_eip, 1);
   let cs_sel : word = sysenter_cs[15..0] & 0xFFFC;
   write_segreg(CS, cs_sel);
   SegCache[CS] = fast_call_code(0, ia32e);
@@ -879,7 +885,6 @@ function exec_sysenter() = {
   cur_mode = if ia32e then LongMode else ProtectedMode;
   IF_flag = 0b0;
   let sysenter_esp : qword = __rdmsr(0x00000175);
-  let sysenter_eip : qword = __rdmsr(0x00000176);
   v(RSP) = if ia32e then sysenter_esp else zero_extend(sysenter_esp[31..0]);
   next_rip = Some(if ia32e then sysenter_eip else zero_extend(sysenter_eip[31..0]))
 }

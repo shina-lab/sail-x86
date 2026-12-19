@@ -1340,6 +1340,29 @@ void add_system_tests(std::vector<TestCase> &tests) {
       }
     }
 
+    // SDM Vol. 3A §4.5.2. A 57-bit CPU accepts the MSR write
+    // but a four-level guest rejects this RIP at the instruction.
+    // A SYSENTER stack pointer is checked only when used.
+    if (host_has(feature::LA57)) {
+      const u64 high = 1ULL << 47;
+      for (bool compat : {false, true}) {
+        const char *mode = compat ? "compat" : "64";
+        auto ret = compat ? sysretd : sysretq;
+        ArchState state = {.rcx = TARGET, .r11 = 0x602};
+        sys(std::format("syscall {} noncanonical entry", mode), layout(ret, {0x0F,0x05}),
+            state, {{MSR_EFER, EFER_SCE}, {MSR_STAR, STAR}, {MSR_FMASK, 0x600},
+                    {compat ? MSR_CSTAR : MSR_LSTAR, high | TARGET}},
+            compat && !amd_host() ? 6 : 13);
+        for (bool sp : {false, true}) {
+          sys(std::format("sysenter {} high {}", mode, sp ? "ESP" : "EIP"),
+              layout(ret, {0x0F,0x34}), state,
+              {{MSR_EFER, EFER_SCE}, {MSR_STAR, STAR}, {MSR_CS, 8},
+               {MSR_ESP, stack | (sp ? high : 0)}, {MSR_EIP, (TARGET + 2) | (sp ? 0 : high)}},
+              amd_host() ? 6 : sp ? -2 : 13);
+        }
+      }
+    }
+
     // SYSCALL: RCX := next RIP, R11 := RFLAGS, RFLAGS &= ~FMASK, RIP := LSTAR,
     // CPL stays 0.  IF and DF are set at the call so FMASK's effect shows.
     for (u64 fmask : {0ULL, 0x600ULL}) {
