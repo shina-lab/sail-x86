@@ -206,7 +206,13 @@ The build writes CTest entries for the host using `KVM_CTEST=<file>`.
 Each category is divided into slices of at most 1,500 inputs. To rerun
 one slice, use `kvm_harness --category=NAME --slice=K/N`. A repeatable
 `--template=FILE` selects the source files needed by an ordinary category.
-A variant needs the complete set of templates.
+A variant needs the complete set of templates. Registration compares
+the instruction bytes and the compatibility and system mode flags for
+each pair of template inputs after host filtering. When both fills
+give the same ordered sequence, the first representative of each
+form is always in the first fill. Only then does CTest pass
+`--first-fill-sources` to the variant batches. The template tests
+continue to run both fills, and `KVM_LIST` builds the full set.
 
 The independent [REP I/O fault experiment](../docs/review-io.md#open-kvm-difference)
 uses the same comparison with separate inputs. Build it with

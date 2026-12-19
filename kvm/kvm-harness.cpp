@@ -1735,6 +1735,7 @@ static bool wanted_category(const std::string &category) {
 // The templates' cases, built for each register fill.
 struct Suite {
   std::vector<TestCase> tests;
+  size_t first_fill_size = 0;
   std::vector<const char *> origins;  // per case, the template file
 
   // Count the cases that need each feature and those the host lacks.
@@ -1762,12 +1763,12 @@ struct Suite {
   }
 };
 
-Suite build_suite() {
+Suite build_suite(bool first_fill_only = false) {
   Suite s;
   // A full build constructs about 400,000 template inputs before the
   // variants. Avoid repeatedly moving their large register images.
   // This is only a capacity hint. Small template runs grow on demand.
-  if (g_templates.empty()) s.tests.reserve(512 * 1024);
+  if (g_templates.empty()) s.tests.reserve((first_fill_only ? 256 : 512) * 1024);
   // Rebuild the inputs rather than replacing zero-valued fields afterward:
   // a test may deliberately supply zero as an operand or an exception trigger.
   for (u64 fill : {u64(0), ~u64(0)}) {
@@ -1794,6 +1795,8 @@ Suite build_suite() {
     s.origins.resize(kept);
     for (size_t i = first; i < s.tests.size(); i++)
       s.tests[i].name += fill ? " [initial fill=ones]" : " [initial fill=zero]";
+    if (fill == 0) s.first_fill_size = s.tests.size();
+    if (first_fill_only) break;
   }
   initial_register_fill = 0;
   std::string not_run;
@@ -1850,6 +1853,7 @@ static int list_tests(const char *path) {
   };
   for (size_t i = 0; i < suite.tests.size(); i++)
     list(suite.tests[i], suite.origins[i]);
+  size_t templates = count;
   suite.for_each_variant([&](TestCase &&tc) { list(tc, "kvm-variants.cpp"); });
 
   FILE *out = strcmp(path, "-") == 0 ? stdout : fopen(path, "w");
@@ -1863,8 +1867,8 @@ static int list_tests(const char *path) {
   memcpy(vendor + 0, &b, 4);
   memcpy(vendor + 4, &d, 4);
   memcpy(vendor + 8, &c, 4);
-  fprintf(out, "# kvm_harness case listing: %zu cases (%zu per register fill)\n",
-          count, count / 2);
+  fprintf(out, "# kvm_harness case listing: %zu cases (%zu template inputs, %zu variants)\n",
+          count, templates, count - templates);
   fprintf(out, "# host vendor: %s\n", vendor);
   fprintf(out, "# cases (of both fills, variants aside) that need each AVX-512 feature:");
   for (unsigned f = 0; f < AVX512_FEATURES; f++)
@@ -1952,6 +1956,15 @@ static int write_ctest_file(const char *path) {
   for (size_t i = 0; i < suite.tests.size(); i++) add(suite.tests[i], suite.origins[i]);
   suite.for_each_variant([&](TestCase &&tc) { add(tc, nullptr); });
 
+  // Variants use only the first representative of each instruction form.
+  // When the two fills have identical code and eligibility, that source
+  // is always in the first fill. Template tests still execute both.
+  auto same_input = [](const TestCase &a, const TestCase &b) {
+    return a.compat_mode == b.compat_mode && a.system_mode == b.system_mode && a.code == b.code;
+  };
+  auto split = suite.tests.begin() + suite.first_fill_size;
+  bool repeated = std::equal(suite.tests.begin(), split, split, suite.tests.end(), same_input);
+
   char exe[4096];
   ssize_t len = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
   if (len < 0) {
@@ -2000,8 +2013,9 @@ static int write_ctest_file(const char *path) {
     std::string templates;
     for (const std::string &f : files[cat]) templates += " [==[--template=" + f + "]==]";
     if (files[cat].empty()) {
-      // A variant category needs all templates and both fills.
-      entry(name, " [==[--category=" + cat + "]==]", count[cat]);
+      std::string args = " [==[--category=" + cat + "]==]";
+      if (repeated) args += " [==[--first-fill-sources]==]";
+      entry(name, args, count[cat]);
       continue;
     }
     if (sizes.contains(files[cat].front())) continue;
@@ -2263,12 +2277,13 @@ static bool start_vm(KvmVm &vm) {
 // (SKIP_RETURN_CODE in write_ctest_file).
 static constexpr int EXIT_SKIP = 77;
 
-static int run_batch(unsigned jobs);
+static int run_batch(unsigned jobs, bool first_fill_only);
 static int run_cases(const auto &enumerate);
 
 int main(int argc, char **argv) {
   unsigned jobs = 0;
   bool check_kvm = false;
+  bool first_fill_sources = false;
   for (int i = 1; i < argc; i++) {
     std::string arg = argv[i];
     if (arg == "--host-fingerprint") {
@@ -2284,6 +2299,8 @@ int main(int argc, char **argv) {
       if (!parse_avx512_feature(arg.substr(13), &g_host_lacks)) return 1;
     } else if (arg.starts_with("--model-lacks=")) {
       if (!parse_avx512_feature(arg.substr(14), &g_model_lacks)) return 1;
+    } else if (arg == "--first-fill-sources") {
+      first_fill_sources = true;
     } else if (arg.starts_with("--batch=")) {
       if (sscanf(argv[i] + 8, "%u", &jobs) != 1 || jobs == 0 || jobs > MAX_BATCH_JOBS) {
         fprintf(stderr, "bad %s: expected --batch=1..%u\n", argv[i], MAX_BATCH_JOBS);
@@ -2332,7 +2349,7 @@ int main(int argc, char **argv) {
       fprintf(stderr, "--batch requires a template or a variant category without --slice\n");
       return 1;
     }
-    return run_batch(jobs);
+    return run_batch(jobs, first_fill_sources && g_templates.empty());
   }
   return run_cases([](const auto &run) {
     Suite suite = build_suite();
@@ -2407,7 +2424,7 @@ static int run_cases(const auto &enumerate) {
 // and runs exactly the cases of one --category and --slice invocation.
 // A child failure (including a signal) fails the entry. Other slices
 // still run and can reveal independent failures.
-static int run_batch(unsigned jobs) {
+static int run_batch(unsigned jobs, bool first_fill_only) {
   Suite suite;
   std::map<std::string, std::vector<const TestCase *>> groups;
   std::deque<TestCase> variants;
@@ -2415,7 +2432,7 @@ static int run_batch(unsigned jobs) {
   // in a separate allocation arena. Join before fork, so temporary
   // allocations in each child dirty fewer of the parent's pages.
   std::thread([&] {
-    suite = build_suite();
+    suite = build_suite(first_fill_only);
     if (g_templates.empty()) {
       suite.for_each_variant([&](TestCase &&tc) {
         auto &v = variants.emplace_back(std::move(tc));

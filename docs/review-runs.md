@@ -150,6 +150,7 @@ The suite grew between revisions. These are individual measurements.
 | `1f7fd3ba` | interrupted | — | 1,279/1,279 | 97.02 | — / 1,010,771 |
 | `921ed118` | 686/686 | 51.37 | 724/724 | 32.37 | 943,962 / 1,042,651 |
 | `a7467429` | 691/691 | 41.74 | 729/729 | 31.84 | 945,451 / 1,044,056 |
+| `e3f65f27` | 693/693 | 47.08 | 732/732 | 33.92 | 945,634 / 1,044,231 |
 
 At `3a9d2486` all 32 AMD KVM shards of the separate 16-bit runner
 hit their 300-second timeout. Only 24,704 passes were recorded.
@@ -185,7 +186,9 @@ Intel. The model-only suite passed 34,936 cases on each machine.
 At `a7467429` both listings again matched the registration and child
 totals (1,040 and 1,119 slices respectively). The separate KVM suites
 passed 35,012 on AMD and 35,112 on Intel. The model passed 35,112
-cases on each host.
+cases on each host. A direct repeat of `time ctest -j128` from the
+build directory took 28.27 s and 29.74 s wall time, respectively.
+All test names and per-test case counts matched the first runs.
 
 For a capacity experiment, the full input vector at this revision
 held 391,828 AMD or 428,680 Intel template cases before generating
@@ -195,6 +198,21 @@ Peak RSS fell from 2.44 to 1.98 GiB. The AMD listing was byte-identical.
 Running the same 17 variant categories alone with 128 jobs took
 25.11 seconds before and 18.27 after. All 553,623 comparisons passed
 in both runs. The capacity hint does not limit the number of inputs.
+
+At `e3f65f27` the separate 16-bit KVM and model counts stayed the
+same. All 1,042 AMD and 1,122 Intel 32- and 64-bit slices were
+registered once. The AMD run overlapped another build.
+
+Using the same inputs, the next experiment avoided
+rebuilding redundant second-fill sources in variant workers. CTest
+registration still constructs both fills. The optimization is safe
+only if both fills have identical sequences of instruction bytes
+and mode flags after filtering. A changed fill in a copy of the
+listing triggered the registration check. The full and optimized
+variant listings matched byte for byte on AMD (553,644) and Intel
+(615,393). The 17 AMD variant categories alone took 24.65, 16.79,
+14.74 and 21.71 s in an A-B-B-A run, with the optimization active
+in the two middle runs. Each passed 553,644 comparisons.
 
 ## Undefined outputs
 
