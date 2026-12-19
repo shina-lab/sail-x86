@@ -921,19 +921,19 @@ Keep unimplemented families visible until their scope is recorded.
 
 | Source | Instruction | Review | Evidence or remaining work |
 | --- | --- | --- | --- |
-| VMX | `INVEPT` | Pending | [VMX model](../model/insn_vmx.sail) |
-| VMX | `INVVPID` | Pending | [VMX model](../model/insn_vmx.sail) |
-| VMX | `VMCALL` | Pending | [VMX model](../model/insn_vmx.sail) |
-| VMX | `VMCLEAR` | Pending | [VMX model](../model/insn_vmx.sail) |
-| VMX | `VMFUNC` | Pending | [VMX model](../model/insn_vmx.sail) |
-| VMX | `VMLAUNCH` | Pending | [VMX model](../model/insn_vmx.sail) |
-| VMX | `VMPTRLD` | Pending | [VMX model](../model/insn_vmx.sail) |
-| VMX | `VMPTRST` | Pending | [VMX model](../model/insn_vmx.sail) |
-| VMX | `VMREAD` | Pending | [VMX model](../model/insn_vmx.sail) |
-| VMX | `VMRESUME` | Pending | [VMX model](../model/insn_vmx.sail) |
-| VMX | `VMWRITE` | Pending | [VMX model](../model/insn_vmx.sail) |
-| VMX | `VMXOFF` | Pending | [VMX model](../model/insn_vmx.sail) |
-| VMX | `VMXON` | Pending | [VMX model](../model/insn_vmx.sail) |
+| VMX | `INVEPT` | Partial | [VMX instruction checks and limitations](review-vmx-extra.md#instruction-checks) |
+| VMX | `INVVPID` | Partial | [VMX instruction checks and limitations](review-vmx-extra.md#instruction-checks) |
+| VMX | `VMCALL` | Partial | [VMX instruction checks and limitations](review-vmx-extra.md#instruction-checks) |
+| VMX | `VMCLEAR` | Partial | [VMX instruction checks and limitations](review-vmx-extra.md#instruction-checks) |
+| VMX | `VMFUNC` | Partial | [VMX instruction checks and limitations](review-vmx-extra.md#instruction-checks) |
+| VMX | `VMLAUNCH` | Partial | [VMX instruction checks and limitations](review-vmx-extra.md#instruction-checks) |
+| VMX | `VMPTRLD` | Partial | [VMX instruction checks and limitations](review-vmx-extra.md#instruction-checks) |
+| VMX | `VMPTRST` | Partial | [VMX instruction checks and limitations](review-vmx-extra.md#instruction-checks) |
+| VMX | `VMREAD` | Partial | [VMX instruction checks and limitations](review-vmx-extra.md#instruction-checks) |
+| VMX | `VMRESUME` | Partial | [VMX instruction checks and limitations](review-vmx-extra.md#instruction-checks) |
+| VMX | `VMWRITE` | Partial | [VMX instruction checks and limitations](review-vmx-extra.md#instruction-checks) |
+| VMX | `VMXOFF` | Partial | [VMX instruction checks and limitations](review-vmx-extra.md#instruction-checks) |
+| VMX | `VMXON` | Partial | [VMX instruction checks and limitations](review-vmx-extra.md#instruction-checks) |
 | SGX | `ENCLS` | Out of scope | [SGX disabled](review-extra-sse.md#sgx) |
 | SGX | `ENCLU` | Out of scope | [SGX disabled](review-extra-sse.md#sgx) |
 | SGX | `ENCLV` | Out of scope | [SGX disabled](review-extra-sse.md#sgx) |
