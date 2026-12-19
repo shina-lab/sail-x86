@@ -9,6 +9,7 @@
 #include "packed-arithmetic.h"
 #include "vector-moves.h"
 #include "packed-select.h"
+#include "packed-multiply.h"
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -2008,6 +2009,46 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     move("movntdq", 1, 0xe7, 0x15, false, true);
     add("movntq store", {0x66, 0xb8, 0x12, 0x34, 0x56, 0x78, 0x0f, 0x6e, 0xd0,
                          0x36, 0x0f, 0xe7, 0x15}, true, false, true);
+    // The same opcodes run with a 16-bit [DI] address. VEX and EVEX
+    // fault in VM86. Copy the MMX destination to XMM3 for comparison.
+    for (auto [name, map, op, n, mmx] : packed_multiply_forms) {
+      bool q = op == 0x40 && n == 8;
+      if (op == 0x0B && !(ecx1 & bit_SSSE3)) continue;
+      if (map == 2 && op != 0x0B && !(ecx1 & bit_SSE4_1)) continue;
+      for (bool mem : {false, true}) {
+        auto emit = [&](std::string form, Bytes code, bool legacy, bool mm = false) {
+          code.insert(code.end(), {op, u8(mem ? 5 : 0xC2)});
+          if (mm) code.insert(code.end(), {0xF3,0x0F,0xD6,0xD8});
+          add(std::format("{} {} {}", name, form, mem ? "[di]" : "register"),
+              code, legacy, true, mem);
+          if (mm) ts.back().x87 = true;
+        };
+        if (!q) {
+          for (bool mm : {false, true}) {
+            if (mm && !mmx) continue;
+            Bytes code;
+            if (mm) {
+              code = {0xF2,0x0F,0xD6,0xC0};
+              if (!mem) code.insert(code.end(), {0xF2,0x0F,0xD6,0xD2});
+            } else code.push_back(0x66);
+            code.push_back(0x0F);
+            if (map == 2) code.push_back(0x38);
+            emit(mm ? "mm" : "xmm", code, true, mm);
+          }
+          if (avx) {
+            emit("VEX128", {0xC4,u8(0xE0 | map),0x71}, false);
+            if (ebx7 & bit_AVX2) emit("VEX256", {0xC4,u8(0xE0 | map),0x75}, false);
+          }
+        }
+        if (!avx512 || (q && !(ebx7 & bit_AVX512DQ)) ||
+            (n == 2 && !(ebx7 & bit_AVX512BW))) continue;
+        for (int ll : {0, 1, 2}) {
+          if (ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
+          emit(std::format("EVEX{}", 128 << ll),
+               {0x62, u8(0xF0 | map), u8(n == 8 ? 0xF5 : 0x75), u8(8 | (ll << 5))}, false);
+        }
+      }
+    }
 
     // All three fences ignore ModRM.r/m, including in 16-bit code.
     for (int modrm = 0xe8; modrm <= 0xff; modrm++) {
