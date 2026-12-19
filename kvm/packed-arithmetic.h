@@ -1,4 +1,4 @@
-// SDM Vol. 2B pp. 4-165–170 and 4-177–215. Keep the 16-bit and
+// SDM Vol. 2B pp. 4-165–170, 4-177–215 and 4-479–497. Keep the 16-bit and
 // 32/64-bit tests on the same opcodes. The sizes are in bytes.
 #pragma once
 #include <format>
@@ -27,6 +27,8 @@ void packed_arithmetic_forms(bool ssse3, bool sse41, bool avx, bool avx2,
     {"PACKUSDW", 0x2b, 4}, {"PACKUSWB", 0x67, 2},
     {"PADDB", 0xfc, 1}, {"PADDW", 0xfd, 2}, {"PADDD", 0xfe, 4}, {"PADDQ", 0xd4, 8},
     {"PADDSB", 0xec, 1}, {"PADDSW", 0xed, 2}, {"PADDUSB", 0xdc, 1}, {"PADDUSW", 0xdd, 2},
+    {"PSUBB", 0xf8, 1}, {"PSUBW", 0xf9, 2}, {"PSUBD", 0xfa, 4}, {"PSUBQ", 0xfb, 8},
+    {"PSUBSB", 0xe8, 1}, {"PSUBSW", 0xe9, 2}, {"PSUBUSB", 0xd8, 1}, {"PSUBUSW", 0xd9, 2},
   };
   for (auto op : ops) {
     bool usd = op.opcode == 0x2b;
