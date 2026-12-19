@@ -5864,6 +5864,53 @@ to one ulp at 1, (1+u)(1-u) minus 1 gives exactly −u². Adding −1
 in the lanes with the opposite operation gives the same result.
 Both hosts produced −u² in every active lane of all 60 encodings.
 
+<a name="sdm-492"></a>
+
+## VFPCLASSPS calls the wrong classifier
+
+The broadcast and normal paths on
+[Vol. 2C, p. 5-352](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=358)
+call `CheckFPClassDP` on a 32-bit slice. Both need `CheckFPClassSP`,
+defined on the [preceding page](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=357).
+For instance, 7FC00000h matches immediate bit 0, the quiet NaN
+predicate. Zero-extending the same bits to double precision would
+produce a subnormal. Both hosts agree on the single-precision result
+in the [predicate tests](../kvm/kvm-tests-avx-special.cpp).
+
+<a name="sdm-493"></a>
+
+## VFPCLASS takes an immediate byte in every form
+
+The operand tables for
+[VFPCLASSPD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=351),
+[VFPCLASSPS](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=357),
+[VFPCLASSSD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=359)
+and [VFPCLASSSS](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=362)
+mark operand 3 as N/A. List `imm8 (r)` as in
+[VFPCLASSPH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=354).
+The VFPCLASSSS opcode line also needs `ib` after `/r`.
+
+For example, both hosts consume all seven bytes of
+`62 F3 7D 08 67 CA 02` and test the low single-precision element
+of XMM2 for positive zero. Replacing 02h with 04h tests negative
+zero. See the [scalar cases](../kvm/kvm-tests-avx-special.cpp).
+
+<a name="sdm-494"></a>
+
+## The VFPCLASS zero-exponent condition needs a terminator
+
+In the classifiers on
+[Vol. 2C, p. 5-346](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=352),
+[p. 5-351](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=357),
+[p. 5-353](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=359)
+and [p. 5-356](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=362),
+close the test that sets `ExpAllZeros` before testing MXCSR.DAZ.
+It currently encloses a second conditional without a matching
+`FI` of its own. Computing the exponent and fraction predicates
+as direct Boolean assignments also makes their false cases clear.
+The zero-fraction test must run for an all-ones exponent to
+distinguish infinities from NaNs.
+
 <a name="sdm-508"></a>
 
 ## VGETEXP normalization gives the wrong sign when the exponent reaches zero
@@ -6090,6 +6137,87 @@ In the intrinsic list on
 `_mm256_maskload_pd` is the only load whose pointer lacks
 `const`. Its first parameter should be `double const *`, as
 in GCC's `avxintrin.h` and the XMM form on this page.
+
+<a name="sdm-532"></a>
+
+## Restrict VMAXPH and VMINPH broadcast to memory sources
+
+The loops for [VMAXPH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=426)
+and [VMINPH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=430)
+use element zero whenever EVEX.b is set. Require both EVEX.b
+and a memory source for that case. A register source with b set
+requests SAE and supplies element j.
+
+On the Xeon Platinum 8562Y+, the low dwords of ZMM1 and ZMM2
+were 38003C00h and 3C007C21h. With MXCSR = 0004h, native
+`62 F5 74 18 5F C2` gave 3C007C21h and `62 F5 74 18 5D C2`
+gave 38007C21h. MXCSR stayed at 0004h. The
+[model regression](../system-emu/tests/test-basic.cpp) checks
+the two low words. With [RDI] = 7C21h and MXCSR = 1F80h,
+`62 F5 74 58 5F 07` and `62 F5 74 58 5D 07` both gave
+7C217C21h and set the invalid flag.
+
+<a name="sdm-533"></a>
+
+## Use element zero in the VMAXSH and VMINSH merge comments
+
+The [maximum](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=428)
+and [minimum](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=432)
+scalar operations refer to an undefined index j in their merge
+comments. Use `DEST.fp16[0]` there. Only the low word is merged.
+Bits 127:16 still come from the first source.
+
+<a name="sdm-534"></a>
+
+## Correct the upper bit in VMOVSH and VMOVW clearing ranges
+
+The [VMOVSH memory load](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=433)
+and [VMOVW load](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=435)
+clear a range ending at bit MAXVL. The same upper bound appears
+in the [VMOVSH register operation](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=434).
+MAXVL counts bits. Use `DEST[MAXVL-1:16]` for both loads and
+`DEST[MAXVL-1:128]` for the register operation.
+
+<a name="sdm-535"></a>
+
+## Identify the EVEX register field in the FP16 operand tables
+
+The operand tables for [VMAXPH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=425),
+[VMAXSH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=427),
+[VMINPH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=429),
+[VMINSH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=431),
+[VMOVSH rows C and D](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=433),
+[VMULPH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=436)
+and [VMULSH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=438)
+call the first source field VEX.vvvv. Use EVEX.vvvv and account
+for EVEX.V′ as its extension in 64-bit mode. The
+[Xeon comparisons](review-vmaxph.md#test-runs) distinguish
+register 17 from register 1.
+
+<a name="sdm-536"></a>
+
+## State the rounding mode for VMULPH memory sources
+
+[Vol. 2C, p. 5-430](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=436)
+sets the rounding mode for register inputs. The
+[memory operation](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=437)
+leaves that step implicit. Add `SET_RM(MXCSR.RC)` before its loop
+for both full and broadcast memory inputs.
+
+On the Xeon, native `62 F5 74 48 59 07` and `62 F5 74 58 59 07`
+multiplied low words of 3C01h by 3C01h. Both produced 3C03h
+when rounding toward positive infinity and 3C02h for the other
+three MXCSR rounding modes. Both set the precision flag.
+
+<a name="sdm-537"></a>
+
+## Specify the scalar upper boundary in VMULSH
+
+The [VMULSH operation](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=438)
+clears bits MAXVL-1:VL without setting VL in the pseudocode.
+The description gives the fixed boundary explicitly. Use
+`DEST[MAXVL-1:128]` like VMAXSH. This also covers embedded
+rounding, where L′L specifies the rounding direction.
 
 ## Reviewed and set aside
 
