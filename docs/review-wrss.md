@@ -1,0 +1,121 @@
+# Shadow-stack writes and transactional instructions
+
+These nine entries cover 13 [forms](instruction-forms.tsv) in
+Intel SDM Vol. 2D revision 093. AMD page numbers refer to APM
+Vol. 3 revision 3.39. The review covers disabled CET and execution
+outside transactions. All entries remain partial. No test entered
+an active transaction or wrote an enabled shadow stack.
+
+## WRSS
+
+SDM pp. 6-17–18, APM p. 518 (PDF 1844). Rows 1–2 use 0F 38 F6 /r
+with a memory destination. REX.W selects the qword store in
+64-bit mode. APM lists a 66h prefix on both rows. That encoding
+selects ADCX. The [decoder](../model/insn_dispatch.sail) separates
+unprefixed WRSS from 66h ADCX and F3h ADOX.
+
+An enabled write requires CR4.CET and both the shadow-stack and
+write-enable bits in the CET MSR selected by CPL. The store uses
+the current privilege level and leaves flags unchanged. With
+CET disabled, #UD precedes access to the destination. The
+[KVM tests](../kvm/kvm-tests-exception.cpp) cover aligned,
+misaligned, unmapped and noncanonical destinations, as well as
+invalid register encodings. These tests exercise both widths in
+64-bit mode and WRSSD in compatibility mode.
+
+## WRUSS
+
+SDM pp. 6-19–20, APM p. 521 (PDF 1847). Rows 1–2 use 66 0F 38 F5
+/r with the same width selection. WRUSS requires CR4.CET and
+CPL 0 and performs a user-mode shadow-stack store without changing
+flags. The same disabled-CET tests give #UD. Native CPL 3 probes
+on both hosts gave #UD for WRSSD and #GP for WRUSSD. The native
+probes ran under the host OS's CET configuration.
+
+Both instructions require natural alignment (#GP) and an
+appropriate shadow-stack page (#PF). Those enabled paths remain
+open. See [SDM-720](intel-sdm-issues.md#sdm-720) for qword
+alignment, [SDM-721](intel-sdm-issues.md#sdm-721) for compatibility
+mode and [SDM-725](intel-sdm-issues.md#sdm-725) for a typo.
+
+## RTM and XTEST
+
+Both hosts reported CPUID.7.0:EBX[11] (RTM) and EBX[4] (HLE)
+clear. On AMD the four instructions below raised #UD, as in the
+default Sail profiles. On the Xeon, native CPL 3 and KVM agreed
+on a different result even with EDX[11] (RTM_ALWAYS_ABORT)
+clear. See [SDM-724](intel-sdm-issues.md#sdm-724).
+The [test profile](../kvm/tsx-profile.h) selects
+`rtm_force_abort` only for family 6, model CFh with both feature
+bits clear. This models the observed Xeon behavior without
+advertising transactional execution. It does not establish how
+other processors behave with masked CPUID bits.
+
+### XABORT
+
+SDM pp. 6-21–22. C6 F8 consumes an imm8. On the forced-abort
+profile it does nothing outside a transaction and preserves RAX.
+The explicit abort code and rollback require an active transaction.
+
+### XBEGIN
+
+SDM pp. 6-29–31. C7 F8 takes rel16 or rel32. On the Xeon both
+jumped over UD2 to the fallback with EAX = 0. Sail adds the signed
+displacement to the full next EIP or RIP even for rel16, checks
+the target, then writes the abort status. The
+[direct test](../system-emu/tests/test-basic.cpp) branches from
+100000h to FFFF5h with displacement −16. The
+[16-bit tests](../kvm/test-vm86.cpp) also target an address
+beyond the CS limit. No path enters a transaction, so nesting,
+checkpointing and other abort causes remain open.
+
+### XEND
+
+SDM pp. 6-34–35. NP 0F 01 D5 raises #GP(0) outside a transaction
+on the forced-abort profile. The commit path remains untested.
+
+### XTEST
+
+SDM p. 6-73. NP 0F 01 D6 sets ZF outside a transaction on the
+forced-abort profile. The operation explicitly clears CF, OF,
+SF, PF and AF. The in-transaction result remains untested.
+
+## XACQUIRE and XRELEASE
+
+SDM pp. 6-23–24, Vol. 1 §17.3.3. With HLE absent, F2 and F3
+leave the underlying operation in effect. The HLE hints tests
+cover both prefixes on 18 LOCK operations, implicit locking with
+memory XCHG, and XRELEASE on MOV opcodes 88, 89, C6 and C7.
+Each runs in compatibility and 64-bit mode with a valid destination
+and an unmapped one (#PF). Fault cases retain the full flag
+comparison. Successful logical operations exclude undefined AF.
+BTC, BTR and BTS compare CF, ZF and DF. The tests leave
+unspecified prefix combinations and active lock elision open.
+See [SDM-722](intel-sdm-issues.md#sdm-722).
+
+## XRESLDTRK and XSUSLDTRK
+
+SDM pp. 6-48 and 6-72. F2 0F 01 E9 resumes and F2 0F 01 E8
+suspends load tracking. Both are NOPs outside a transaction if
+CPUID.7.0:EDX[16] is set (Xeon) and give #UD otherwise (AMD).
+The [baseline decoder](../model/insn_baseline.sail) keeps bare
+0F 01 E8 for SERIALIZE. Tests include a preceding 66h and
+invalid LOCK. The direct test varies TSXLDTRK independently of
+forced abort and checks CPUID. Changes to tracking state inside
+transactions remain open. See [SDM-723](intel-sdm-issues.md#sdm-723).
+
+## Fetch order and verification
+
+Sail could raise #UD before fetching the whole instruction. The
+TSX fetch tests put a required byte on an unmapped page (#PF)
+or beyond byte 15 (#GP). These cover WRSS and WRUSS addressing
+bytes, Group 7, and C6/C7 immediates, including invalid LOCK,
+reserved extensions and neighboring MOV cases. The decoder now
+fetches those bytes before rejecting the instruction, without
+accessing the data operand.
+
+Against 3a9d2486 the CET and TSX, TSX fetch and HLE hints groups
+had 92 mismatches in 560 comparisons on AMD and 136 in 560 on
+Intel. All 336 HLE comparisons already matched on each host.
+Protected 16-bit and virtual-8086 tests had 0 mismatches in 52
+comparisons on AMD and 32 in 52 on Intel.
