@@ -962,8 +962,9 @@ val enable_features_v1 : unit -> unit
 function enable_features_v1() = {
   // CR0: clear EM, set MP
   CR0 = (CR0 & 0xFFFFFFFFFFFFFFFB) | 0x0000000000000002;
-  // CR4: OSFXSR + OSXMMEXCPT
-  CR4 = CR4 | 0x0000000000000600;
+  // CR4: OSFXSR + OSXMMEXCPT. Drop OSXSAVE if reusing a v3 or
+  // later model. Only those profiles start with it enabled.
+  CR4 = (CR4 & 0xFFFFFFFFFFFBFFFF) | 0x0000000000000600;
   XCR0_SUPPORTED = 0x0000000000000003;  // x87 + SSE
   XCR0 = 0x0000000000000003;
   // All CPUID features off

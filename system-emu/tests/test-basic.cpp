@@ -1062,6 +1062,60 @@ TEST(serialize_feature_and_prefixes) {
   model.model_fini();
 }
 
+// AVX and AVX2 enumerate CPU capabilities. Changing the OS state
+// affects OSXSAVE and the XSAVE area size, even when AVX cannot run.
+TEST(cpuid_avx_state) {
+  x86::Model model;
+  init_model(model);
+  model.zenable_features_v3(UNIT);
+  const u8 cpuid[] = {0x0F, 0xA2};
+  const u8 xsetbv[] = {0x0F, 0x01, 0xD1};
+  const u8 vaddps[] = {0xC5, 0xF8, 0x58, 0xC0};
+  auto query = [&](u32 leaf) {
+    model.zGPR.data[0] = leaf;
+    model.zGPR.data[1] = 0;
+    return run_code(model, 0x100000, cpuid, sizeof(cpuid), 1);
+  };
+  for (u32 xcr0 : {7, 3, 7}) {
+    model.zGPR.data[0] = xcr0;
+    model.zGPR.data[1] = model.zGPR.data[2] = 0;
+    ASSERT_EQ(run_code(model, 0x100000, xsetbv, sizeof(xsetbv), 1), RUN_OK);
+    ASSERT_EQ(query(1), RUN_OK);
+    ASSERT_EQ((model.zGPR.data[1] >> 26) & 7, 7U); // XSAVE, OSXSAVE, AVX
+    ASSERT_EQ(query(7), RUN_OK);
+    ASSERT_EQ((model.zGPR.data[3] >> 5) & 1, 1U);  // AVX2
+    ASSERT_EQ(query(0xD), RUN_OK);
+    ASSERT_EQ(model.zGPR.data[0], 7U);
+    ASSERT_EQ(model.zGPR.data[3], xcr0 == 7 ? 832U : 576U);
+    ASSERT_EQ(model.zGPR.data[1], 832U);
+    ASSERT_EQ(run_code(model, 0x100000, vaddps, sizeof(vaddps), 1),
+              xcr0 == 7 ? RUN_OK : RUN_FAULTED);
+    if (xcr0 == 3) ASSERT_EQ(model.zfault_vector, 6);
+  }
+  model.zCR4 &= ~(1ULL << 18);
+  ASSERT_EQ(query(1), RUN_OK);
+  ASSERT_EQ((model.zGPR.data[1] >> 26) & 7, 5U);
+  ASSERT_EQ(run_code(model, 0x100000, vaddps, sizeof(vaddps), 1), RUN_FAULTED);
+  ASSERT_EQ(model.zfault_vector, 6);
+  model.model_fini();
+}
+
+TEST(cpuid_profile_reset) {
+  x86::Model model;
+  init_model(model);
+  const u8 cpuid[] = {0x0F, 0xA2};
+  for (bool v2 : {false, true}) {
+    model.zenable_features_all(UNIT);
+    if (v2) model.zenable_features_v2(UNIT);
+    else model.zenable_features_v1(UNIT);
+    model.zGPR.data[0] = 1;
+    model.zGPR.data[1] = 0;
+    ASSERT_EQ(run_code(model, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+    ASSERT_EQ((model.zGPR.data[1] >> 26) & 7, u64(v2));
+  }
+  model.model_fini();
+}
+
 TEST(wbinvd) {
   x86::Model model;
   init_model(model);
@@ -4066,6 +4120,8 @@ int main() {
   run_test_wrmsr_rdmsr_efer();
   run_test_swapgs();
   run_test_cli_sti();
+  run_test_cpuid_avx_state();
+  run_test_cpuid_profile_reset();
   run_test_wbinvd();
   run_test_cache_line_features();
   run_test_serialize_feature_and_prefixes();

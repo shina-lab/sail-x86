@@ -104,7 +104,9 @@ function cpuid(leaf, subleaf) = {
       let eax : dword = 0x000506E3;  // Family 6, Model 5E, Stepping 3
       let ebx : dword = 0x00010800;  // CLFLUSH=8, max logical=1
 
-      // ECX: built dynamically from has_* flags and CR4/XCR0
+      // AVX and AVX2 are CPU capabilities. All profiles with YMM
+      // hardware support both. Only OSXSAVE tracks CR4.OSXSAVE
+      // (APM Vol. 3 Appendix E, Fn0000_0001 and Fn0000_0007).
       var ecx : dword = 0x00000000;
       if has_sse3       then ecx = ecx | 0x00000001;  // bit 0 (SSE3)
       if has_pclmulqdq  then ecx = ecx | 0x00000002;  // bit 1
@@ -119,7 +121,7 @@ function cpuid(leaf, subleaf) = {
       if has_aesni      then ecx = ecx | 0x02000000;  // bit 25
       if has_xsave      then ecx = ecx | 0x04000000;  // bit 26 (XSAVE)
       if CR4[18] == 0b1 then ecx = ecx | 0x08000000;  // bit 27 (OSXSAVE)
-      if XCR0[2] == 0b1 then ecx = ecx | 0x10000000;  // bit 28 (AVX)
+      ecx[28] = XCR0_SUPPORTED[2];                  // AVX
       if has_f16c       then ecx = ecx | 0x20000000;  // bit 29
       if has_rdrand     then ecx = ecx | 0x40000000;  // bit 30
 
@@ -142,7 +144,7 @@ function cpuid(leaf, subleaf) = {
         var ebx : dword = 0x00000000;
         ebx = ebx | 0x00000200;  // ERMS (bit 9)
         if has_bmi1       then ebx = ebx | 0x00000008;  // bit 3
-        if XCR0[2] == 0b1 then ebx = ebx | 0x00000020;  // AVX2 (bit 5)
+        ebx[5] = XCR0_SUPPORTED[2];                    // AVX2
         if has_bmi2       then ebx = ebx | 0x00000100;  // bit 8
         // AVX-512 (SDM Vol.1 Tables 21-19 to 21-22): each extension its
         // own bit, from its own feature register (regs.sail).
