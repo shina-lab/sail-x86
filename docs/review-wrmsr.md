@@ -97,3 +97,19 @@ On each host the [16-bit tests](../kvm/test-vm86.cpp) passed
 At `921ed118` the Register writes category passed 108/108 on
 each host. The full suite, including the control and interception
 regressions, passed on both. See the [integration record](review-runs.md).
+
+In the second pass, each guest rejected writes of 0, 508h and
+100000000h to FEh (MTRRCAP), 179h (MCG_CAP), 17Bh, 210h, 570h,
+64Eh and D90h. The extra KVM probe matched all 42 outcomes per
+host, including both register fills. See the [address and reset
+comparisons](review-rd.md#additional-profile-comparisons) for
+the guest-specific discrepancies that remain.
+
+A separate direct VMX probe checked RDMSR and WRMSR at 174h,
+C0000081h, 493h, 1FFFh, C0001FFFh and 2000h. It crossed CPL 0
+and 3 with unconditional interception, an intercept for the other
+direction and an intercept for this direction. All 72 trials
+passed on each host. At CPL 3, #GP came first. At CPL 0, the
+intercept preceded address checking, including for 493h, the
+first hole after the VMX capability range. The probe also
+checked the faulting or exiting RIP and register contents.
