@@ -311,6 +311,99 @@ static void add_bmi_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2A pp. 3-257, 3-262–266. The high half of a DIV dividend
+// equal to the divisor is the first overflowing case. Reducing that
+// half by one and filling the low half with ones gives the maximum
+// quotient and remainder. Check the entire register state on faults.
+static void add_division_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState s, u64 flags = FL_ALL,
+                   int fault = -1, std::vector<u8> data = {}) {
+      tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name),
+                       .category = "Division and decrement", .code = std::move(code),
+                       .initial = s, .flags_mask = fault < 0 ? flags : FL_ALL,
+                       .init_data = std::move(data), .expect_fault = fault >= 0,
+                       .expected_vector = fault, .compat_mode = compat, .enable_paging = true});
+    };
+    for (int bits : {8, 16, 32, 64}) {
+      if (bits == 64 && compat) continue;
+      u64 sign = 1ULL << (bits - 1);
+      u64 mask = (sign - 1) | sign;
+      auto encode = [&](u8 opcode, int modrm = -1, bool lock = false) {
+        std::vector<u8> code;
+        if (lock) code.push_back(0xF0);
+        if (bits == 16) code.push_back(0x66);
+        if (bits == 64) code.push_back(0x48);
+        code.push_back(opcode);
+        if (modrm >= 0) code.push_back(modrm);
+        return code;
+      };
+      if (bits != 8) {
+        // The accumulator is unchanged even for a dword operation.
+        for (u64 x : {sign, ~sign})
+          add(std::format("sign extend {} {:#x}", bits, x), encode(0x99), {.rax = x});
+        add(std::format("lock 99 {}", bits), encode(0x99, -1, true), {}, FL_ALL, 6);
+      }
+
+      auto data = [&](u64 x) {
+        std::vector<u8> bytes(bits / 8);
+        memcpy(bytes.data(), &x, bytes.size());
+        return bytes;
+      };
+      u8 dec = bits == 8 ? 0xFE : 0xFF;
+      for (u64 x : {u64(0), u64(1), u64(0x10), sign}) {
+        auto name = std::format("dec{} {:#x}", bits, x);
+        add(name + " reg", encode(dec, 0xC9), {.rcx = x});
+        if (compat && bits != 8)
+          add(name + " short", encode(0x49), {.rcx = x});
+        for (bool lock : {false, true})
+          add(name + (lock ? " lock mem" : " mem"), encode(dec, 0x0F, lock),
+              {.rdi = DATA_ADDR}, FL_ALL, -1, data(x));
+      }
+      add(std::format("lock dec{} reg", bits), encode(dec, 0xC9, true), {}, FL_ALL, 6);
+      ArchState crossing = {.rdi = GUEST_MEM_SIZE - bits / 8 + 1};
+      add(std::format("dec{} write fault", bits), encode(dec, 0x0F), crossing, FL_ALL, 14);
+
+      u8 div = bits == 8 ? 0xF6 : 0xF7;
+      auto dividend = [&](u64 hi, u64 lo) {
+        ArchState s;
+        s.rax = bits == 8 ? 0xFEDCBA9876540000 | (hi << 8) | lo : (~mask | lo);
+        if (bits != 8) s.rdx = ~mask | hi;
+        return s;
+      };
+      auto divide = [&](const char *kind, u64 hi, u64 lo, u64 d, int fault = -1) {
+        auto name = std::format("div{} {}", bits, kind);
+        ArchState reg = dividend(hi, lo);
+        reg.rcx = d;
+        add(name + " reg", encode(div, 0xF1), reg, FL_NONE, fault);
+        ArchState mem = dividend(hi, lo);
+        mem.rdi = DATA_ADDR;
+        add(name + " mem", encode(div, 0x37), mem, FL_NONE, fault, data(d));
+      };
+      divide("quotient and remainder", 0, 10, 3);
+      divide("largest quotient", sign, mask, sign + 1);
+      divide("first overflow", sign + 1, 0, sign + 1, 0);
+      divide("zero divisor", 0, 10, 0, 0);
+      add(std::format("div{} by low half", bits), encode(div, 0xF0), dividend(0, 10), FL_NONE);
+      ArchState s = dividend(mask, 0);
+      s.rdi = crossing.rdi;
+      add(std::format("div{} read fault", bits), encode(div, 0x37), s, FL_ALL, 14);
+      add(std::format("lock div{} mem", bits), encode(div, 0x37, true), crossing, FL_ALL, 6);
+    }
+    add("dec bh", {0xFE,0xCF}, {.rbx = 0x8100});
+    add("div bh", {0xF6,0xF7}, {.rax = 10, .rbx = 0x300}, FL_NONE);
+    if (!compat) {
+      // ModR/M.reg is an opcode extension. REX.B extends r/m.
+      add("dec dil", {0x40,0xFE,0xCF}, {.rdi = 0x81});
+      add("dec ecx REX.R", {0x44,0xFF,0xC9}, {.rcx = 0x80});
+      add("dec r9d", {0x41,0xFF,0xC9}, {.r9 = 0x80});
+      add("div dil", {0x40,0xF6,0xF7}, {.rax = 10, .rdi = 3}, FL_NONE);
+      add("div ecx REX.R", {0x44,0xF7,0xF1}, {.rax = 10, .rcx = 3, .rdx = 0}, FL_NONE);
+      add("div r9d", {0x41,0xF7,0xF1}, {.rax = 10, .rdx = 0, .r9 = 3}, FL_NONE);
+    }
+  }
+}
+
 // Encode unary: FE/FF /digit (INC/DEC) or F6/F7 /digit (NEG/NOT)
 static std::vector<u8> encode_unary(u8 op8, u8 op, int digit, int sz, int reg) {
   u8 modrm = 0xC0 | (digit << 3) | (reg & 7);
@@ -582,6 +675,7 @@ void add_systematic_tests(std::vector<TestCase> &tests) {
   }
 
   add_bmi_tests(tests);
+  add_division_tests(tests);
 
   // ================================================================
   // 2. Shifts by CL — 7 ops × 4 sizes × NSHIFTS × NVALS
