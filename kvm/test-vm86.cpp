@@ -3324,6 +3324,24 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       }
     }
 
+    // Alternating FMA reads the old destination as well as vvvv and r/m.
+    for (u8 op : {0x96, 0x97, 0xa6, 0xa7, 0xb6, 0xb7}) for (bool pd : {false, true}) {
+      int order = op < 0xa0 ? 132 : op < 0xb0 ? 213 : 231;
+      for (bool vex : {true, false}) for (int ll = 0; ll <= (vex ? 1 : 2); ++ll) {
+        if (vex && (!avx || !(ecx1 & bit_FMA))) continue;
+        if (!vex && (!avx512 || (ll < 2 && !(ebx7 & bit_AVX512VL)))) continue;
+        for (bool mem : {false, true}) {
+          u8 rm = mem ? 5 : 0xc2;
+          Bytes code = vex ? Bytes{0xc4, 0xe2, u8((pd ? 0xf1 : 0x71) | (ll << 2)), op, rm}
+                           : Bytes{0x62, 0xf2, u8(pd ? 0xf5 : 0x75), u8(8 | (ll << 5)), op, rm};
+          add(std::format("vfm{}{}{} {}.{} {}", op & 1 ? "subadd" : "addsub",
+                          order, pd ? "pd" : "ps", vex ? "VEX" : "EVEX",
+                          128 << ll, mem ? "[di]" : "reg"), code, false, true, mem);
+          if (!vm86) ts.back().simd_reads |= 1;
+        }
+      }
+    }
+
     // All three fences ignore ModRM.r/m, including in 16-bit code.
     for (int modrm = 0xe8; modrm <= 0xff; modrm++) {
       add("fence modrm=" + std::to_string(modrm), {0x0f, 0xae, u8(modrm)}, true, false, false);
