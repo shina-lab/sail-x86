@@ -750,6 +750,8 @@ void add_system_tests(std::vector<TestCase> &tests) {
 
       // Preserve the guest's page table base and restore CR3 before
       // comparing bits 11:5 and 2:0, ignored by address translation.
+      // Define the flags left undefined by MOV CR on Intel before
+      // the prefix variant can fault on LOCK XOR.
       add_paged(mode + "mov cr3 low bits readback",
                 {0x0F,0x20,0xDA,             // mov rdx,cr3
                  0x89,0xD0,                  // mov eax,edx
@@ -757,6 +759,7 @@ void add_system_tests(std::vector<TestCase> &tests) {
                  0x0F,0x22,0xD8,             // mov cr3,rax
                  0x0F,0x20,0xD8,             // mov rax,cr3
                  0x0F,0x22,0xDA,             // mov cr3,rdx
+                 0x39,0xD0,                  // cmp eax,edx
                  0x31,0xD2,                  // xor edx,edx
                  0x25,0xFF,0x0F,0,0},        // and eax,0xfff
                 {}, FL_NO_AF);

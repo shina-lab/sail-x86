@@ -185,9 +185,10 @@ The revised checks use the following rules.
   untagged emulator cache always flushes on a CR3 write.
 * CR4 protects PAE in IA-32e mode and LA57 while paging. LA57, VMXE,
   FSGSBASE, OSXSAVE and SMAP require their corresponding features.
-  Enabling PCIDE requires IA-32e mode and CR3[11:0] = 0. Clearing
-  PG with PCIDE set faults (APM Vol. 2 §5.5.1). CR8 checks that the
-  source fits in four bits. See [SDM-171](intel-sdm-issues.md#sdm-171).
+  PCIDE remains reserved even with IA-32e active and CR3[11:0] = 0.
+  Clearing PG with PCIDE injected faults (APM Vol. 2 §5.5.1).
+  CR8 checks that the source fits in four bits.
+  See [SDM-171](intel-sdm-issues.md#sdm-171).
 
 The [system tests](../system-emu/tests/test-basic.cpp) cover disabled
 features, real-mode AltMovCr8, reserved bits at the model's physical
@@ -196,11 +197,35 @@ both directions, readback, reserved bits, invalid CR numbers and
 privilege faults. KVM can intercept these moves. Guest observations
 alone do not establish bare-metal behavior.
 
+A second pass checked SDM Vol. 3A §2.5 and APM Vol. 2 §3.1.3 against
+the model's CPUID. CR4 bits above 10 now default to reserved. On
+both guests the initial model completed writes of bits 19, 23–25,
+27, 28 and 32 (KL, CET, PKS, UINTR, LASS, LAM_SUP and FRED).
+KVM gave #GP(0) in all 14 trials per host. Both guests have CR0.WP
+clear. A separate direct test enables WP, disables the optional
+features and checks each bit from 11 to 63 without changing CR4.
+
+The standard KVM guests expose more features than Sail. They
+accepted UMIP, PCIDE and PKE, where the current model gives #GP.
+Enabling SMEP in those guests stalled the probe with its user-mapped
+code pages. In a separate guest profile with all four CPUID features
+cleared, each write raised #GP(0) in both fills on each host (8/8).
+The ordinary differential harness keeps its original guest features.
+
+On the Xeon, the prefix variant of the CR3 low-bit readback gave
+#UD on LOCK XOR after MOV CR3. RFLAGS was 10006h in KVM and
+10002h in Sail with the zero fill. Only PF differed. Intel leaves
+PF undefined after MOV CR3. CMP EAX,EDX now defines the flags
+between MOV CR3 and the potentially faulting XOR. It preserves
+the page table root, the readback and the existing comparison mask.
+Running the [system template](../kvm/kvm-tests-system.cpp) with
+all its variants passed 8,698/8,698 on AMD and 8,526/8,526 on Intel.
+
 **Partial.** The modeled CPUID does not advertise PCID. Injected
 PCIDE state tests its CR3 and PG rules without proving PCID-tagged
 translation behavior. Legacy PAE loading and reserved PDPTE checks,
-a complete feature-dependent CR4 mask, TME/SEAM address-width
-adjustments, serialization and all VMX controls remain unverified.
+unadvertised extensions, TME/SEAM address-width adjustments,
+serialization and full VMX control interactions remain unverified.
 
 ## Coverage
 
