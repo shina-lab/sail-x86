@@ -1524,6 +1524,33 @@ TEST(cpuid_rdtscp) {
   }
 }
 
+// The v1 profile lacks the three register reads in Group 9. In
+// particular F3 /7 requires RDPID even on a machine with RDTSCP.
+TEST(group9_read_features) {
+  x86::Model model;
+  init_model(model);
+  model.zenable_features_v1(UNIT);
+  const u8 cpuid[] = {0x0F,0xA2};
+  model.zGPR.data[0] = 1;
+  ASSERT_EQ(run_code(model, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+  ASSERT_EQ((model.zGPR.data[1] >> 30) & 1, 0); // RDRAND
+  model.zGPR.data[0] = 7;
+  model.zGPR.data[1] = 0;
+  ASSERT_EQ(run_code(model, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+  ASSERT_EQ((model.zGPR.data[3] >> 18) & 1, 0); // RDSEED
+  ASSERT_EQ((model.zGPR.data[1] >> 22) & 1, 0); // RDPID
+  for (int op = 0; op < 3; op++) {
+    const u8 code[] = {0xF3,0x0F,0xC7,u8(op == 0 ? 0xF3 : 0xFB)};
+    model.zGPR.data[3] = 0x123456789ABCDEF0;
+    const int skip = op != 2;
+    ASSERT_EQ(run_code(model, 0x100000, code + skip, sizeof(code) - skip, 1), RUN_FAULTED);
+    ASSERT_EQ(model.zfault_vector, 6);
+    ASSERT_EQ(model.zRIP, 0x100000);
+    ASSERT_EQ(model.zGPR.data[3], 0x123456789ABCDEF0);
+  }
+  model.model_fini();
+}
+
 // The default KVM quirk treats MONITOR and MWAIT as hints at CPL 0.
 // Check the model's disabled path against the CPUID bits directly.
 TEST(cpuid_monitor_mwait_disabled) {
@@ -4995,6 +5022,7 @@ int main() {
   run_test_cpuid_fsgsbase();
   run_test_tsc_msr();
   run_test_cpuid_rdtscp();
+  run_test_group9_read_features();
   run_test_cpuid_monitor_mwait_disabled();
   run_test_cpuid_profile_reset();
   run_test_crc32_sse42();
