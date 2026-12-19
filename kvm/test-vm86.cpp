@@ -603,13 +603,17 @@ static void add_iret_boundary_tests(std::vector<Test> &ts) {
 static void add_gate_page_tests(std::vector<Test> &ts) {
   for (bool call : {false, true}) for (unsigned size : {2, 4}) {
     const unsigned frame = (call ? 4 : 5) * size;
-    for (unsigned n = 0; n <= frame; ++n) {
+    auto add = [&](unsigned n, u8 code_access, bool bad_offset) {
       Test t{std::format("protected16 {} gate{} {} mapped bytes", call ? "call" : "int",
                          8 * size, n),
              call ? Bytes{0x9a, 0, 0, 0x43, 0} : Bytes{0xcd, 0x80}};
       t.flags &= ~VM_FLAG;
       t.vm86_frame = false;
       t.ring1_gate = true;
+      if (bad_offset) {
+        t.name += std::format(" past CS limit access={:02x}", code_access);
+        t.vector = 13;
+      }
       if (n < frame) {
         t.vector = 14;
         t.error = 2;
@@ -621,7 +625,7 @@ static void add_gate_page_tests(std::vector<Test> &ts) {
       };
       u64 access = (call ? 0xe4 : 0xe6) | (size == 4 ? 8 : 0);
       patch(call ? GDT + 64 : IDT + 0x80 * 8, 0x00300400ULL | (access << 40));
-      patch(GDT + 48, descriptor(VM_CODE, 0xffff, 0xbb, 0));
+      patch(GDT + 48, descriptor(VM_CODE, bad_offset ? 0x1ff : 0xffff, code_access, 0));
       patch(GDT + 56, descriptor(0x40000, 0xffff, 0xb3, 4));
       patch(TSS + 12, u32(0x1000 + n));
       patch(TSS + 16, u16(0x39));
@@ -629,7 +633,12 @@ static void add_gate_page_tests(std::vector<Test> &ts) {
       patch(PT + 0x40 * 4, u32(0));
       t.patches.push_back({0x41000, Bytes(frame, 0x5a)});
       ts.push_back(std::move(t));
-    }
+    };
+    for (unsigned n = 0; n <= frame; ++n) add(n, 0xbb, false);
+    // #PF on either end of the new frame precedes a target #GP.
+    for (unsigned n : {0U, frame - 1, frame}) add(n, 0xbb, true);
+    add(frame, 0xfb, true); // same privilege
+    add(frame, 0xbf, true); // conforming
   }
 }
 

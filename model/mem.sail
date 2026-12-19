@@ -805,7 +805,6 @@ function write_legacy_frame(desc, sp, frame, count, width, level, err) = {
 val exec_legacy_call_gate : (word, SegDescCache, qword, qword) -> unit
 function exec_legacy_call_gate(target_sel, target, offset, gate) = {
   let width : {16, 32} = if gate[43..40] == 0x4 then 16 else 32;
-  if unsigned(offset) > unsigned(target.seg_limit) then raise_GP0();
   let inward : bool = target.seg_type[2] == 0b0 & target.seg_dpl < cur_cpl;
   let level : cpl_t = if inward then target.seg_dpl else cur_cpl;
   let old_sp : qword = zero_extend(v(stack_addr_size(), RSP));
@@ -839,6 +838,9 @@ function exec_legacy_call_gate(target_sel, target, offset, gate) = {
   let count : range(1, 35) = if inward then params + 4 else 2;
   let new_sp = write_legacy_frame(stack_desc, stack_sp, frame, count, width, level,
                                   if inward then selector_error_code(stack_sel) else 0x00000000);
+  // Both hosts fault on a bad target offset after writing the frame
+  // but before changing the segment registers, stack pointer or CPL.
+  if unsigned(offset) > unsigned(target.seg_limit) then raise_GP0();
   let accessed_target = access_segment_descriptor(target_sel, target);
   if inward then {
     let accessed_stack = access_segment_descriptor(stack_sel, stack_desc);

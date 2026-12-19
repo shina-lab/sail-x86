@@ -295,7 +295,6 @@ function deliver_exception_inner_32(vec, err_code, kind) = {
   if target.seg_present == 0b0 then throw Fault(EXN_NP, cs_err);
   let width : {16, 32} = if gate.gate_type[3] == 0b1 then 32 else 16;
   let offset : qword = zero_extend(gate.gate_offset[width - 1 .. 0]);
-  if unsigned(offset) > unsigned(target.seg_limit) then raise_GP(ext);
   let inward : bool = target.seg_type[2] == 0b0 & target.seg_dpl < old_cpl;
   let level : cpl_t = if inward then target.seg_dpl else old_cpl;
   var stack_desc = SegCache[SS];
@@ -326,6 +325,9 @@ function deliver_exception_inner_32(vec, err_code, kind) = {
   let count : range(1, 35) = first + (if inward then 5 else 3);
   let new_sp = write_legacy_frame(stack_desc, stack_sp, frame, count, width, level,
                                   if inward then selector_error_code(stack_sel) else 0x00000000);
+  // Both hosts fault on a bad target offset after writing the frame
+  // but before changing the segment registers, stack pointer or CPL.
+  if unsigned(offset) > unsigned(target.seg_limit) then raise_GP(ext);
   let accessed_target = access_segment_descriptor(gate.gate_sel, target);
   if inward then {
     let accessed_stack = access_segment_descriptor(stack_sel, stack_desc);
