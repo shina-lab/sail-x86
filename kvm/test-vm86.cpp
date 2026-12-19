@@ -2748,6 +2748,40 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       sha("sha256rnds2", 0xcb);
     }
 
+    // SHUF takes both packed inputs. For scalar SQRT, the upper XMM
+    // elements come from the old destination or the vvvv operand.
+    for (bool shuffle : {true, false}) for (int pp : {0, 1, 2, 3}) {
+      bool scalar = pp >= 2;
+      if (scalar && shuffle) continue;
+      bool binary = scalar || shuffle;
+      constexpr const char *suffix[] = {"ps", "pd", "ss", "sd"};
+      constexpr u8 prefix[] = {0, 0x66, 0xf3, 0xf2};
+      u8 v = binary ? 0xf0 : 0xf8;
+      for (bool mem : {false, true}) {
+        auto emit = [&](std::string form, Bytes code, bool legacy = false) {
+          code.insert(code.end(), {u8(shuffle ? 0xc6 : 0x51), u8(mem ? 5 : 0xc2)});
+          if (shuffle) code.push_back(0x96);
+          add(std::format("{}{} {} {}", shuffle ? "shuf" : "sqrt", suffix[pp],
+                          form, mem ? "[di]" : "register"), code, legacy, binary, mem);
+        };
+        Bytes code;
+        if (pp) code.push_back(prefix[pp]);
+        code.push_back(0x0f);
+        emit("legacy", code, true);
+        if (avx) {
+          emit("VEX128", {0xc5, u8(v | pp)});
+          if (!scalar) emit("VEX256", {0xc5, u8(v | 4 | pp)});
+        }
+        if (!avx512) continue;
+        for (int ll : {0, 1, 2}) {
+          if (scalar && ll) continue;
+          if (!scalar && ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
+          u8 p1 = (v & 0x78) | ((pp & 1) << 7) | 4 | pp;
+          emit(std::format("EVEX{}", 128 << ll), {0x62, 0xf1, p1, u8(8 | (ll << 5))});
+        }
+      }
+    }
+
     // All three fences ignore ModRM.r/m, including in 16-bit code.
     for (int modrm = 0xe8; modrm <= 0xff; modrm++) {
       add("fence modrm=" + std::to_string(modrm), {0x0f, 0xae, u8(modrm)}, true, false, false);
