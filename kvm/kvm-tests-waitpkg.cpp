@@ -1,8 +1,8 @@
 // WAITPKG: TPAUSE (66 0F AE /6), UMWAIT (F2 0F AE /6), UMONITOR (F3 0F AE /6),
 // all with ModRM.mod = 11, and the IA32_UMWAIT_CONTROL MSR (E1H).
-// Constructed only where the guest has WAITPKG (CPUID.(7,0):ECX[5]); KVM
-// then lets the guest execute them natively ("enable user wait and
-// pause"), and its IA32_UMWAIT_CONTROL starts at 0.
+// Where the guest has WAITPKG (CPUID.(7,0):ECX[5]), KVM lets it
+// execute the instructions natively ("enable user wait and pause").
+// IA32_UMWAIT_CONTROL starts at zero. Other guests check #UD.
 //
 // A wait ends at its deadline: EDX:EAX, or the OS limit IA32_UMWAIT_CONTROL
 // [31:2] TSC quanta from now when that is earlier, in which case CF is set,
@@ -17,7 +17,7 @@
 namespace {
 
 // mov ecx, 0xE1; mov eax, lo; mov edx, 0; wrmsr
-// Preserve the wait instruction’s arithmetic flags through cleanup.
+// Preserve the arithmetic flags through cleanup.
 std::vector<u8> wrmsr_umwait_control(u32 lo) {
   return {0xB9, 0xE1, 0x00, 0x00, 0x00,
           0xB8, u8(lo), u8(lo >> 8), u8(lo >> 16), u8(lo >> 24),
@@ -131,6 +131,15 @@ void add_waitpkg_tests(std::vector<TestCase> &tests) {
   }
   add("umwait ebx without umonitor, deadline 0", cat({deadline(0, 0), UMWAIT_EBX}));
   add("umonitor rdi; umwait ebx, deadline 0", cat({deadline(0, 0), UMONITOR_RDI, UMWAIT_EBX}));
+  // The zero OS limit means no bound. Set a short deadline relative
+  // to each machine's own TSC and reset only the timestamp registers
+  // afterwards. An earlier event and reaching the deadline both clear CF.
+  const std::vector<u8> soon{0x0F,0x31,                  // rdtsc
+                             0x05,0x00,0x10,0x00,0x00, // add eax,1000h
+                             0x83,0xD2,0};             // adc edx,0
+  add("tpause ebx with OS bound disabled", cat({soon, TPAUSE_EBX, deadline(0, 0)}));
+  add("umwait ebx with OS bound disabled",
+      cat({UMONITOR_RDI, soon, UMWAIT_EBX, deadline(0, 0)}));
   // A deadline that never comes with an OS limit of 0x1000 cycles: the
   // limit ends the wait with CF = 1, unless another event ends it first
   // with CF = 0 (an NMI, an SMI and the others of SDM Vol.2B TPAUSE

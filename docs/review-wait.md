@@ -23,7 +23,10 @@ and bit 1 and the upper dword are reserved. The model compares the
 deadline against the sum of the offset-adjusted TSC and that
 delay. It models the flags without simulating the passage of time
 or the power state. See [SDM-360](intel-sdm-issues.md#sdm-360)
-and [SDM-361](intel-sdm-issues.md#sdm-361).
+and [SDM-361](intel-sdm-issues.md#sdm-361). With the OS limit
+zero, both Xeon waits cleared CF for a deadline set 1000h ticks
+after RDTSC. The test overwrites EDX:EAX with zero afterwards
+so the compared flags remain those of the wait.
 
 Both waits clear AF, OF, PF, SF and ZF. CF records an operating
 system timeout. It is zero for a past deadline or an unarmed
@@ -46,7 +49,8 @@ a private copy and run the WAITPKG category on the Xeon. With
 the bound set to 1000h and EDX:EAX all ones, TPAUSE returned
 RFLAGS=3. The generated model chose 2 for this execution of its
 undefined bit. **Each of eight runs had two CF differences in
-48 comparisons**, one per initial fill. The UMONITOR and UMWAIT
+48 comparisons**, one per initial fill. These probes preceded
+the four RDTSC-based comparisons. The UMONITOR and UMWAIT
 sequence with the same deadline had no difference. The regular
 suite counts below retain the two pre-existing exclusions.
 
@@ -116,7 +120,7 @@ and [SDM-364](intel-sdm-issues.md#sdm-364).
 ## Differential runs
 
 The Wait encodings and WAITPKG categories together passed
-100/100 on AMD and 148/148 on Intel across 32- and 64-bit code.
+100/100 on AMD and 152/152 on Intel across 32- and 64-bit code.
 The 16-bit cases passed 104/104 on each host in KVM and 104/104
 per host with the model alone. Counts include both initial fills.
 The carry and address differences above were recorded separately.
