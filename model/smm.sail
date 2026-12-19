@@ -253,6 +253,7 @@ function exec_rsm() = {
   // Restore control registers
   CR0 = smram_load64(0x7FF8);
   CR3 = smram_load64(0x7FF0);
+  pae_pdptes = None(); // Discard the previous address space’s PDPTEs.
   EFER = smram_load64(0x7FE0);
   CR4 = smram_load64(0x7E40);
   // Discard any translations installed by a paged SMI handler.

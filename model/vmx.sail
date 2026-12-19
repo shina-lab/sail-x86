@@ -323,6 +323,7 @@ function vm_entry(is_launch) = {
   // --- Load guest control registers ---
   CR0 = vmcs.guest_cr0;
   CR3 = vmcs.guest_cr3;
+  pae_pdptes = None(); // Discard the previous address space’s PDPTEs.
   CR4 = vmcs.guest_cr4;
   DR7 = vmcs.guest_dr7;
   EFER = vmcs.guest_efer;
@@ -606,6 +607,7 @@ function complete_vm_exit(reason, qual) = {
 function vmx_load_host_state() = {
   CR0 = vmcs.host_cr0;
   CR3 = vmcs.host_cr3;
+  pae_pdptes = None(); // Discard the previous address space’s PDPTEs.
   CR4 = vmcs.host_cr4;
   EFER = vmcs.host_efer;
 

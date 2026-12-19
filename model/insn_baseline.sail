@@ -1597,6 +1597,11 @@ function dispatch_2byte_gpr(op, pfx) = {
           let bad_pg = (pg & ~(cr_val[0])) | (pg_required & ~(pg));
           let bad_cache = cr_val[29] & ~(cr_val[30]);
           if (bad_pg | bad_entry | bad_cache) == bitone then raise_GP0();
+          // SDM Vol.3A §5.4.1. A change to PG, CD or NW reloads the
+          // PDPTEs only if the resulting mode uses legacy PAE.
+          if vendor == Vendor_Intel & pg == bitone & CR4[5] == bitone &
+             EFER[8] == bitzero & CR0[31..29] != cr_val[31..29] then
+            load_pae_pdptes(CR3);
           CR0 = cr_val;
           // EFER.LMA = EFER.LME & CR0.PG (SDM Vol.3 §4.1.1)
           let lme = EFER[8];
@@ -1617,6 +1622,9 @@ function dispatch_2byte_gpr(op, pfx) = {
         3 => {
           // The emulator cache has no PCID tags. Flush it even when
           // bit 63 permits retention (APM Vol. 2 §5.5.1).
+          // Reload even if the new CR3 equals the old one.
+          if vendor == Vendor_Intel & CR0[31] == bitone & CR4[5] == bitone &
+             EFER[10] == bitzero then load_pae_pdptes(cr_val);
           CR3 = 0b0 @ cr_val[62..0];
           __tlb_flush()
         },
@@ -1627,6 +1635,11 @@ function dispatch_2byte_gpr(op, pfx) = {
           let bad_la57 = CR0[31] & (cr_val[12] ^ CR4[12]);
           let bad_pcid = cr_val[17] & ~(CR4[17]) & (~(EFER[10]) | is_nonzero(CR3[11..0]));
           if (bad_pae | bad_la57 | bad_pcid) == bitone then raise_GP0();
+          // PSE, PAE, PGE and SMEP participate in PDPTE reloads.
+          if vendor == Vendor_Intel & CR0[31] == bitone & cr_val[5] == bitone &
+             EFER[10] == bitzero &
+             ((CR4 ^ cr_val) & 0x00000000001000B0) != zeros() then
+            load_pae_pdptes(CR3);
           CR4 = cr_val
         },
         8 => {

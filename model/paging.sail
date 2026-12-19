@@ -389,13 +389,42 @@ function pt_walk_32(linear, access) = {
 // PDE/PTE are 64-bit. Supports 2MB pages when PDE.PS=1.
 // =========================================================================
 
+// SDM Vol.3A §5.4.1, Table 5-8 and APM Vol.2 Figure 5-10. NX is
+// reserved here even with NXE set. Follow the present-entry rule
+// from the main text of §5.4.1 for nonpresent entries.
+val pae_invalid_pdpte : qword -> bool
+function pae_invalid_pdpte(entry) =
+  entry[0] == bitone & (entry[2..1] != 0b00 | entry[8..5] != 0x0 |
+                        entry[63..sizeof(MAXPHYADDR)] != zeros())
+
+// Intel loads a 32-byte-aligned table. Validate the entire candidate
+// before committing either the PDPTE registers or the control register.
+// Modern AMD checks a PDPE on demand (APM Vol.2 §5.5).
+val load_pae_pdptes : qword -> unit
+function load_pae_pdptes(cr3) = {
+  let entries : ymmword = phys_read(cr3 & 0x00000000FFFFFFE0);
+  if pae_invalid_pdpte(entries[63..0]) | pae_invalid_pdpte(entries[127..64]) |
+     pae_invalid_pdpte(entries[191..128]) | pae_invalid_pdpte(entries[255..192])
+  then raise_GP0();
+  pae_pdptes = Some(entries)
+}
+
 val pt_walk_pae : (qword, PTAccess) -> qword
 function pt_walk_pae(linear, access) = {
   // 1. PDPTE lookup: index = linear[31:30] (2 bits, 4 entries)
-  let pdpt_base : qword = CR3 & 0x00000000FFFFFFE0;
-  let pdpte_index : qword = zero_extend((linear[31..30]) : bits(2));
-  let pdpte_addr : qword = pdpt_base + (pdpte_index << 3);
-  let pdpte : qword = phys_read(pdpte_addr);
+  let pdpte : qword = match pae_pdptes {
+    Some(entries) => (entries >> (unsigned(linear[31..30]) * 64))[63..0],
+    None() => {
+      let base = CR3 & 0x00000000FFFFFFE0;
+      let addr = base | zero_extend(64, linear[31..30] @ 0b000);
+      let entry : qword = phys_read(addr);
+      if pae_invalid_pdpte(entry) then {
+        CR2 = linear;
+        throw Fault(EXN_PF, mk_pf_error(access, true, true))
+      };
+      entry
+    },
+  };
 
   if pdpte[0] == 0b0 then {
     CR2 = linear;

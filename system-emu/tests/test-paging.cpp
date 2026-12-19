@@ -899,6 +899,157 @@ TEST(paging_pae_4kb) {
   model.model_fini();
 }
 
+// Legacy PAE. Leave CR3.PWT and CR3.PCD set and use a nonzero
+// 32-byte offset within the page. An unaligned load sees different data.
+namespace {
+constexpr u64 pae_root = 0x10060;
+constexpr u64 pae_code = 0x100000;
+constexpr u64 pae_data = 0x40000120; // PDPTE 1
+constexpr u64 pg = 1UL << 31, pae = 1UL << 5;
+
+void setup_pae(x86::Model &m, bool amd) {
+  init_model_32(m, 4 * 1024 * 1024);
+  m.zvendor = amd ? x86::zVendor_AMD : x86::zVendor_Intel;
+  m.zCR0 &= ~pg;
+  m.zCR4 |= pae;
+  m.zCR3 = pae_root | 0x18;
+  m.zEFER = 1U << 11; // NXE does not unreserve bit 63 of a legacy PDPTE.
+  m.phys_mem.write64(pae_root, 0x11001);
+  m.phys_mem.write64(pae_root + 8, 0x11e19); // PWT, PCD and ignored bits
+  m.phys_mem.write64(0x11000, 0x83); // first 2 MiB
+  m.phys_mem.write64(0x12000, 0x200083); // next 2 MiB
+  m.phys_mem.write32(0x120, 0x1234);
+  m.phys_mem.write32(0x200120, 0x5678);
+}
+
+int pae_mov_cr(x86::Model &m, unsigned cr, u64 value) {
+  m.zGPR.data[0] = value;
+  const u8 op[] = {0x0f,0x22,u8(0xc0 | (cr << 3))};
+  return run_code(m, pae_code, op, sizeof(op), 1);
+}
+
+int pae_access(x86::Model &m, bool write = false) {
+  m.zGPR.data[7] = pae_data;
+  const u8 op[] = {u8(write ? 0x89 : 0x8b),0x0f}; // ECX and [EDI]
+  return run_code(m, pae_code, op, sizeof(op), 1);
+}
+}
+
+// SDM Vol.3A §5.4.1 and Table 5-8. Check all slots, including those
+// irrelevant to the next fetch, before enabling paging or PAE.
+TEST(pae_activation_faults) {
+  x86::Model m;
+  setup_pae(m, false);
+  const u64 old = m.zCR0;
+  m.zCR2 = 0xdead;
+  for (unsigned slot = 0; slot < 4; slot++) {
+    u64 addr = pae_root + slot * 8;
+    u64 saved = m.phys_mem.read64(addr);
+    for (int bit : {1,2,5,6,7,8,39,63}) {
+      m.phys_mem.write64(addr, 1 | (1UL << bit));
+      ASSERT_EQ(pae_mov_cr(m, 0, old | pg), RUN_FAULTED);
+      ASSERT_EQ(m.zfault_vector, 13);
+      ASSERT_EQ(m.zfault_error_code, 0);
+      ASSERT_EQ(m.zRIP, pae_code);
+      ASSERT_EQ(m.zCR0, old);
+      ASSERT_EQ(m.zCR2, 0xdead);
+      m.zfault_pending = false;
+    }
+    m.phys_mem.write64(addr, saved);
+  }
+  m.phys_mem.write64(pae_root + 24, 3);
+  // Writing CR3 with paging off does not load the table.
+  ASSERT_EQ(pae_mov_cr(m, 3, m.zCR3), RUN_OK);
+  m.zCR4 &= ~pae;
+  m.phys_mem.write32(0x10000, 0x83); // non-PAE identity mapping
+  ASSERT_EQ(pae_mov_cr(m, 0, old | pg), RUN_OK);
+  const u64 cr4 = m.zCR4;
+  ASSERT_EQ(pae_mov_cr(m, 4, cr4 | pae), RUN_FAULTED);
+  ASSERT_EQ(m.zfault_vector, 13);
+  ASSERT_EQ(m.zCR4, cr4);
+  m.zfault_pending = false;
+  m.phys_mem.write64(pae_root + 24, (1UL << 38) | 1);
+  ASSERT_EQ(pae_mov_cr(m, 4, cr4 | pae), RUN_OK);
+  ASSERT_EQ(pae_access(m), RUN_OK);
+  ASSERT_EQ(m.zGPR.data[1], 0x1234);
+  m.model_fini();
+}
+
+// Observe the internal entries through ordinary loads. CR3 always
+// reloads. CR0 and CR4 reload only on changes to the listed bits.
+TEST(pae_reload_triggers) {
+  x86::Model m;
+  setup_pae(m, false);
+  ASSERT_EQ(pae_mov_cr(m, 0, m.zCR0 | pg), RUN_OK);
+  m.phys_mem.write64(pae_root + 8, 0x12001);
+  ASSERT_EQ(pae_mov_cr(m, 0, m.zCR0 ^ (1UL << 16)), RUN_OK); // WP
+  ASSERT_EQ(pae_mov_cr(m, 4, m.zCR4 ^ (1UL << 9)), RUN_OK);  // OSFXSR
+  ASSERT_EQ(pae_access(m), RUN_OK);
+  ASSERT_EQ(m.zGPR.data[1], 0x1234);
+  struct Change { unsigned cr, bit; };
+  bool second = true;
+  for (Change c : {Change{3,0}, {0,30}, {0,29}, {4,4}, {4,7}}) {
+    m.phys_mem.write64(pae_root + 8, second ? 0x12001 : 0x11001);
+    u64 value = c.cr == 3 ? m.zCR3 : (c.cr == 0 ? m.zCR0 : m.zCR4) ^ (1UL << c.bit);
+    ASSERT_EQ(pae_mov_cr(m, c.cr, value), RUN_OK);
+    ASSERT_EQ(pae_access(m), RUN_OK);
+    ASSERT_EQ(m.zGPR.data[1], second ? 0x5678 : 0x1234);
+    second = !second;
+  }
+  m.model_fini();
+}
+
+// A bad final entry must not partially replace an earlier one.
+TEST(pae_reload_rollback) {
+  x86::Model m;
+  setup_pae(m, false);
+  ASSERT_EQ(pae_mov_cr(m, 0, m.zCR0 | pg), RUN_OK);
+  u64 cr0 = m.zCR0, cr3 = m.zCR3, cr4 = m.zCR4;
+  for (unsigned cr : {0,3,4}) {
+    u64 root = cr == 3 ? 0x14000 : pae_root;
+    m.phys_mem.write64(root, 0x11001);
+    m.phys_mem.write64(root + 8, 0x12001);
+    m.phys_mem.write64(root + 24, 3);
+    u64 value = cr == 3 ? root : cr == 4 ? cr4 ^ 0x80 : cr0 | (1UL << 30);
+    ASSERT_EQ(pae_mov_cr(m, cr, value), RUN_FAULTED);
+    ASSERT_EQ(m.zfault_vector, 13);
+    ASSERT_EQ(m.zCR0, cr0);
+    ASSERT_EQ(m.zCR3, cr3);
+    ASSERT_EQ(m.zCR4, cr4);
+    m.zfault_pending = false;
+    ASSERT_EQ(pae_access(m), RUN_OK);
+    ASSERT_EQ(m.zGPR.data[1], 0x1234);
+  }
+  // Leaving legacy PAE skips the invalid table.
+  ASSERT_EQ(pae_mov_cr(m, 0, cr0 & ~pg), RUN_OK);
+  m.model_fini();
+}
+
+// APM Vol.2 p.163. Modern AMD checks a present entry on use.
+// Both profiles report a nonpresent entry through a normal page fault.
+TEST(pae_demand_faults) {
+  for (bool amd : {false,true}) {
+    x86::Model m;
+    setup_pae(m, amd);
+    for (bool present : {false,true}) {
+      if (!amd && present) continue;
+      m.phys_mem.write64(pae_root + 8, (1UL << 63) | present);
+      ASSERT_EQ(pae_mov_cr(m, 0, m.zCR0 | pg), RUN_OK);
+      ASSERT_EQ(pae_mov_cr(m, 3, m.zCR3), RUN_OK);
+      for (bool write : {false,true}) {
+        m.zGPR.data[1] = 0x123;
+        ASSERT_EQ(pae_access(m, write), RUN_FAULTED);
+        ASSERT_EQ(m.zfault_vector, 14);
+        ASSERT_EQ(m.zfault_error_code, (present ? 9 : 0) | (write ? 2 : 0));
+        ASSERT_EQ(m.zCR2, pae_data);
+        ASSERT_EQ(m.zGPR.data[1], 0x123);
+        m.zfault_pending = false;
+      }
+    }
+    m.model_fini();
+  }
+}
+
 // =========================================================================
 
 TEST(cross_page_instruction_fetch_fault) {
@@ -1056,6 +1207,10 @@ int main() {
   // PAE paging tests
   run_test_paging_pae_identity_2mb();
   run_test_paging_pae_4kb();
+  run_test_pae_activation_faults();
+  run_test_pae_reload_triggers();
+  run_test_pae_reload_rollback();
+  run_test_pae_demand_faults();
 
   printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
   return tests_failed > 0 ? 1 : 0;

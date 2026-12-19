@@ -654,6 +654,11 @@ register CR4  : qword   // PAE, PSE, OSFXSR, OSXSAVE, etc.
 register CR8  : bits(4) // Task Priority Register (TPR), bits 3:0
 register EFER : qword   // Extended Feature Enable Register
 
+// Intel legacy PAE takes a snapshot of all four PDPTEs on specific
+// control-register loads. AMD uses the table directly. None also covers
+// externally supplied processor state with no captured PDPTEs.
+register pae_pdptes : option(ymmword) = None()
+
 // Debug registers
 // Default values are specified by SDM
 register DR0  : qword = 0x0000000000000000  // Linear breakpoint address 0
