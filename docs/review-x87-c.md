@@ -68,8 +68,11 @@ interrupt windows and VMX interception are outside these tests.
   split across fields with FOP and zero bits. Operand size 16 keeps
   20 address bits, size 32 keeps 32. Both save and load paths now use
   APM Vol. 2 Figs. 11-5 and 11-7 for these modes, including the shared
-  FNSAVE and FRSTOR paths. The VM86 tests compare all bytes of the
-  image, including the five reserved words set to FFFFh on both hosts.
+  FNSAVE and FRSTOR paths. The VM86 tests compare the defined bits
+  of the image. Both hosts stored FFFFh in the five reserved words.
+  Two initial memory patterns check that each byte is overwritten,
+  including the reserved words in the completed part of a faulting
+  protected-mode save.
   [A real-mode test](../system-emu/tests/test-basic.cpp) checks a
   carry from the low 16 address bits and compares the two live
   states before and after masking. The protected-mode 14-byte layout
@@ -79,7 +82,10 @@ interrupt windows and VMX interception are outside these tests.
   selector in VM86. The offset stays unchanged and FLD1 retains both.
   On Zen 4, FILD updates both and FLD1 retains both. Tests start with
   FNINIT or a known image loaded by FLDENV and compare both FNSTENV
-  widths. The [environment transfer tests](review-x87-b.md#field-addresses-and-exceptions)
+  widths directly after FILD and after FLD1. With no memory operand
+  Intel leaves the pointer undefined (SDM Vol. 1 §8.1.8). Only AMD's
+  profile compares its value after FLD1 (APM Vol. 1 §6.2.5.3 and
+  Vol. 2 §11.4.3). The [environment transfer tests](review-x87-b.md#field-addresses-and-exceptions)
   cover wrapping, partial stores and faults within a field.
 
 ## Arithmetic and comparisons

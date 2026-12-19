@@ -377,28 +377,26 @@ function x87_real_env() = cur_mode == RealMode | cur_mode == Virtual8086Mode
 val x87_real_pointer : (qword, word) -> dword
 function x87_real_pointer(offset, selector) = offset[31..0] + zero_extend(selector @ 0x0)
 
-// Save the 28-byte x87 environment in the 32-bit protected-mode format
-// (SDM Vol.1 Figure 8-9 p.8-11; APM Vol.2 Figure 11-4 p.352) as
-// bits(224): FCW, FSW and FTW in the low halves of three doublewords,
-// then FIP[31:0], FCS with FOP in bits 26:16 and 00000b above it,
-// FDP[31:0], and FDS.  The high halves of the FCW, FSW, FTW and FDS
-// doublewords are reserved ("Reserved, IGN" in the APM) with no value
-// given. Use the all-ones value stored on both tested CPUs.
+// SDM Vol.1 Figures 8-9 and 8-10 leave the upper halves of the FCW,
+// FSW and FTW doublewords blank, as well as the upper halves above
+// FDS in protected mode and above FIP[15:0] and FDP[15:0] in real
+// mode and VM86. APM Vol.2 Figures 11-4 and 11-5 mark them "Reserved,
+// IGN". Both tested CPUs wrote FFFFh, but neither manual fixes a value.
 val x87_save_env : unit -> bits(224)
 function x87_save_env() = {
   var buf : bits(224) = zeros();
   buf[15..0] = x87_cw;
   buf[47..32] = x87_sw;
   buf[79..64] = x87_tag_word();
-  buf[31..16] = 0xFFFF;
-  buf[63..48] = 0xFFFF;
-  buf[95..80] = 0xFFFF;
+  buf[31..16] = (undefined : word);
+  buf[63..48] = (undefined : word);
+  buf[95..80] = (undefined : word);
   if x87_real_env() then {
     let ip = x87_real_pointer(x87_fip, x87_fcs);
     let dp = x87_real_pointer(x87_fdp, x87_fds);
-    buf[127..96] = 0xFFFF @ ip[15..0];
+    buf[127..96] = (undefined : word) @ ip[15..0];
     buf[159..128] = 0x0 @ ip[31..16] @ bitzero @ x87_fop;
-    buf[191..160] = 0xFFFF @ dp[15..0];
+    buf[191..160] = (undefined : word) @ dp[15..0];
     buf[223..192] = 0x0 @ dp[31..16] @ 0x000
   } else {
     buf[127..96] = x87_fip[31..0];
@@ -406,7 +404,7 @@ function x87_save_env() = {
     buf[154..144] = x87_fop;
     buf[191..160] = x87_fdp[31..0];
     buf[207..192] = x87_saved_selector(x87_fds);
-    buf[223..208] = 0xFFFF
+    buf[223..208] = (undefined : word)
   };
   buf
 }
@@ -451,10 +449,13 @@ function x87_save_env16() =
 val x87_load_pointers16 : bits(112) -> unit
 function x87_load_pointers16(buf) = {
   if x87_real_env() then {
-    x87_fip = zero_extend(buf[79..76] @ buf[63..48]);
+    // SDM Vol.1 Figure 8-12 and APM Vol.2 Figure 11-7 supply FOP
+    // and 20 bits of each linear address. As in the protected format,
+    // no value is specified for bits missing from the low doubleword.
+    x87_fip = zero_extend((undefined : bits(12)) @ buf[79..76] @ buf[63..48]);
     x87_fcs = zeros();
     x87_fop = buf[74..64];
-    x87_fdp = zero_extend(buf[111..108] @ buf[95..80]);
+    x87_fdp = zero_extend((undefined : bits(12)) @ buf[111..108] @ buf[95..80]);
     x87_fds = zeros()
   } else {
     x87_fip = zero_extend((undefined : word) @ buf[63..48]);

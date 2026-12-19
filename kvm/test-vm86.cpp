@@ -85,6 +85,8 @@ struct Test {
   bool has_waitpkg = true;
   u32 undefined_eax = 0; // only on normal completion
   bool has_avx512_fp16 = true;
+  u32 env_addr = 0;
+  std::array<u8, 28> env_undefined{}; // bits of a saved x87 environment
 
   u16 gdt_limit() const { return (flags & VM_FLAG) ? 31 : 55; }
 };
@@ -159,6 +161,10 @@ static Bytes image(const Test &t, u32 fill) {
   store<u32>(mem, 0x50100, 0x89abcdef);
   for (const auto &[addr, bytes] : t.patches)
     std::copy(bytes.begin(), bytes.end(), mem.begin() + addr);
+  // Distinct sentinels let us check the write even for unspecified bytes.
+  if (t.env_addr)
+    for (unsigned i = 0; i < t.env_undefined.size(); ++i)
+      if (t.env_undefined[i]) mem[t.env_addr + i] = fill ? 0xa5 : 0x5a;
   return mem;
 }
 
@@ -1613,6 +1619,24 @@ static void add_x87_tests(std::vector<Test> &ts) {
       return ts.emplace_back(std::move(t));
     };
 
+    // SDM Vol.1 Figs. 8-9/10 and APM Vol.2 Figs. 11-4/5. Only
+    // transferred fields can have unspecified bits, even on #GP.
+    auto env32 = [&](Test &t, u16 pos = 0x400, unsigned bytes = 28) {
+      t.env_addr = VM_STACK + pos;
+      auto reserved = [&](unsigned i) {
+        if (i + 2 <= bytes) t.env_undefined[i] = t.env_undefined[i + 1] = 0xff;
+      };
+      reserved(2);
+      reserved(6);
+      reserved(10);
+      if (vm86) {
+        reserved(14);
+        reserved(22);
+      } else {
+        reserved(26);
+      }
+    };
+
     // ST(0)=+1 with OSFXSR clear. Both processors wrap 16-bit
     // effective addresses at 64 KiB, including the MXCSR at offset
     // 24 and the ST slots. With 67h the same range exceeds DS.
@@ -1717,7 +1741,7 @@ static void add_x87_tests(std::vector<Test> &ts) {
       // the high word of a register after its low eight bytes.
       add("o16 fnstenv wrap", {0xd9,0x36,0xfe,0xff});
       add("o16 fnsave wrap", {0xdd,0x36,0xea,0xff});
-      add("o32 fnsave wrap", {0x66,0xdd,0x36,0xe4,0xff});
+      env32(add("o32 fnsave wrap", {0x66,0xdd,0x36,0xe4,0xff}), 0xffe4);
       // Load FSW before a fault in FTW. FCW must retain its old value.
       for (u8 op : {0xd9,0xdd}) {
         auto &partial = add(op == 0xd9 ? "fldenv partial" : "frstor partial",
@@ -1726,8 +1750,25 @@ static void add_x87_tests(std::vector<Test> &ts) {
         partial.vector = 13;
       }
       add("o16 fnstenv; fnsave", {0xd9,0x35, 0xdd,0x75,14});
-      add("o32 fnsave segment limit", {0x66,0xdd,0x36,0xa2,0xff}).vector = 13;
-      add("o32 fnstenv segment limit", {0x66,0xd9,0x36,0xf2,0xff}).vector = 13;
+      auto &save = add("o32 fnsave segment limit", {0x66,0xdd,0x36,0xa2,0xff});
+      save.vector = 13;
+      env32(save, 0xffa2);
+      auto &store = add("o32 fnstenv segment limit", {0x66,0xd9,0x36,0xf2,0xff});
+      store.vector = 13;
+      env32(store, 0xfff2, 12); // fourth dword crosses the segment limit
+      // SDM Vol.1 Fig. 8-11 has two 16-bit offsets and no FOP.
+      // Preserve checks on both selectors and the five zero bits.
+      for (u8 op : {0xd9,0xdd}) {
+        auto &t = add(op == 0xd9 ? "fldenv o16 to o32" : "frstor o16 to o32",
+                      {op,0xa5,0,1, 0x66,op,0x35});
+        t.patches.push_back({VM_STACK + 0x500,
+                             {0x7f,3, 0,0, 0xff,0xff, 0xab,0xcd, 0,0, 0x12,0x34, 0,0}});
+        env32(t);
+        auto &mask = t.env_undefined;
+        mask[14] = mask[15] = mask[22] = mask[23] = 0xff;
+        mask[18] = 0xff;
+        mask[19] = 0x07;
+      }
     }
     operands(0xdf, 0x25).patches.push_back({VM_STACK + 0x400,
                                           {0x21,0x43,0x65,0x87,9,0,0,0,0,0x80}});
@@ -1774,8 +1815,9 @@ static void add_x87_tests(std::vector<Test> &ts) {
         Bytes code{0xd9,0x6d,0x40, 0xd9,0xe8, 0xde,0x75,0x44}; // fldcw; fld1; fidiv
         if (!small) code.push_back(0x66);
         code.insert(code.end(), {0xd9,0x35}); // fnstenv [di]
-        add(small ? "fnstenv m14 pending" : "fnstenv m28 pending", code)
-          .patches.push_back({VM_STACK + 0x440, {0x7b,3,0,0,0,0}});
+        auto &pending = add(small ? "fnstenv m14 pending" : "fnstenv m28 pending", code);
+        pending.patches.push_back({VM_STACK + 0x440, {0x7b,3,0,0,0,0}});
+        if (!small) env32(pending);
 
         // Saving with the other operand size tests both directions.
         // Each nonzero address portion has its own distinctive bits.
@@ -1783,20 +1825,37 @@ static void add_x87_tests(std::vector<Test> &ts) {
           Bytes{0x7f,3, 0,0, 0xff,0xff, 0xab,0xcd, 0x13,0x71, 0x12,0x34, 0,0x90} :
           Bytes{0x7f,3,0,0, 0,0,0,0, 0xff,0xff,0,0, 0xab,0xcd,0,0, 0x13,0x71,0x34,2,
                 0x12,0x34,0,0, 0,0x90,0x56,4};
-        // On Intel, FILD keeps the offset loaded by FLDENV but
-        // updates the selector. A subsequent FLD1 retains both.
-        for (bool load : {false, true}) {
+        // Compare the whole pointer immediately after FILD, including
+        // the offset retained by FDP_EXCPTN_ONLY. After a subsequent
+        // FLD1 the SDM (Vol.1 §8.1.8) leaves the data pointer open.
+        for (bool reg : {false, true}) for (bool load : {false, true}) {
           Bytes seq;
           if (load) {
             if (!small) seq.push_back(0x66);
             seq.insert(seq.end(), {0xd9,0xa5,0,1}); // fldenv [di+100h]
           }
-          seq.insert(seq.end(), {0xdb,0x45,0x44, 0xd9,0xe8}); // fild [di+44h]; fld1
+          seq.insert(seq.end(), {0xdb,0x45,0x44}); // fild [di+44h]
+          if (reg) seq.insert(seq.end(), {0xd9,0xe8}); // fld1
           if (!small) seq.push_back(0x66);
           seq.insert(seq.end(), {0xd9,0x35}); // fnstenv [di]
-          auto name = std::format("fnstenv o{} data pointer after {}",
-                                  small ? 16 : 32, load ? "fldenv" : "fninit");
+          auto name = std::format("fnstenv o{} data pointer after {} and fild{}",
+                                  small ? 16 : 32, load ? "fldenv" : "fninit",
+                                  reg ? " and fld1" : "");
           auto &t = add(name, seq);
+          if (!small) env32(t);
+          if (reg && !__builtin_cpu_is("amd")) {
+            t.env_addr = VM_STACK + 0x400;
+            auto &mask = t.env_undefined;
+            if (small) {
+              mask[10] = mask[11] = 0xff;
+              mask[13] = 0xf0;
+            } else {
+              mask[20] = mask[21] = 0xff;
+              mask[25] = 0xf0;
+              mask[26] = 0xff;
+              mask[27] = 0x0f;
+            }
+          }
           t.patches.push_back({VM_STACK + 0x444, {1,0,0,0}});
           if (load) t.patches.push_back({VM_STACK + 0x500, env});
         }
@@ -1811,7 +1870,17 @@ static void add_x87_tests(std::vector<Test> &ts) {
             seq.insert(seq.end(), {op,0x35}); // fnstenv / fnsave [di]
             auto name = std::format("{} o{} to o{}", regs ? "frstor" : "fldenv",
                                     small ? 16 : 32, small == convert ? 32 : 16);
-            add(name, seq).patches.push_back({VM_STACK + 0x500, env});
+            auto &t = add(name, seq);
+            t.patches.push_back({VM_STACK + 0x500, env});
+            if (small == convert) {
+              env32(t);
+              if (small) {
+                // Bits 31:20 are absent in a 14-byte environment.
+                // Retain comparison of the top zero nibble and FOP.
+                t.env_undefined[18] = t.env_undefined[26] = 0xff;
+                t.env_undefined[19] = t.env_undefined[27] = 0x0f;
+              }
+            }
           }
         }
       }
@@ -3859,10 +3928,27 @@ int main(int argc, char **argv) {
   add_simd_tests(all, model_only);
   for (const auto &t : all) {
     if (index++ % slices != slice) continue;
+    u32 model_writes = 0, hardware_writes = 0;
     for (u32 fill : {0U, ~0U}) {
       Bytes mem = image(t, fill);
       Result m = run_model(t, mem, fill, !model_only);
       bool ok = m.ip == HANDLERS + t.vector * 16 + 1;
+      // Require each byte to overwrite at least one of two distinct
+      // sentinels on each side. Compare every specified bit as usual.
+      auto check_env = [&](Result &r, u32 &writes, const char *which) {
+        if (!t.env_addr) return;
+        for (unsigned i = 0; i < t.env_undefined.size(); ++i) {
+          if (!t.env_undefined[i]) continue;
+          u32 addr = t.env_addr + i;
+          if (r.mem[addr] != mem[addr]) writes |= 1u << i;
+          if (fill && !(writes & (1u << i))) {
+            fprintf(stderr, "%s: %s did not write memory[%x]\n", t.name.c_str(), which, addr);
+            ok = false;
+          }
+          r.mem[addr] &= ~t.env_undefined[i];
+        }
+      };
+      check_env(m, model_writes, "model");
       bool error = t.vector == 12 || t.vector == 13 || t.vector == 14;
       if ((t.gate_type & 8) && t.vm86_frame) {
         const u8 *frame = m.mem.data() + monitor_stack_addr(t, m) + (error ? 4 : 0);
@@ -3884,6 +3970,7 @@ int main(int argc, char **argv) {
       if (!model_only) {
         Kvm kvm; // independent VM and fresh memory for each run
         Result hw = kvm.execute(t, mem, fill);
+        check_env(hw, hardware_writes, "hardware");
         if (t.vector == 3 && m.ip == HANDLERS + 3 * 16 + 1 && hw.ip == m.ip) {
           m.gpr[0] &= ~t.undefined_eax;
           hw.gpr[0] &= ~t.undefined_eax;

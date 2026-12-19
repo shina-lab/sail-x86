@@ -97,7 +97,13 @@ the whole FSW.
   instruction. The real and VM86 formats split linear pointers around
   FOP. The 14-byte protected format has no FOP and stores only the low
   16 bits of each offset. Saved selectors follow FCS/FDS deprecation.
-  Reserved padding in the 28-byte image uses the observed FFFFh values.
+  SDM Vol. 1 Figs. 8-9 and 8-10 leave blank the high words over FCW,
+  FSW and FTW, and over FDS in protected mode or the two low offsets
+  in real mode and VM86. APM Vol. 2 Figs. 11-4 and 11-5 mark these
+  words reserved. Both hosts wrote FFFFh. Sail leaves each word
+  undefined. The 16-bit loads also leave open the absent portions
+  of the low doublewords of FIP and FDP (bits 31:16 in protected mode,
+  31:20 in real mode and VM86). SDM Vol. 1 §8.1.8 clears bits 63:32.
 
 ### Field addresses and exceptions
 

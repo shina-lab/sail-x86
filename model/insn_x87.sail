@@ -948,11 +948,11 @@ function x87_stack_control(opcode, modrm) =
 // FOP takes the low three bits of the first opcode byte, then the ModR/M
 // byte, as encoded. AMD records it for every non-control instruction,
 // Intel only on an unmasked exception. FDP_EXCPTN_ONLY similarly limits
-// updates of the data pointer. With no memory operand the data pointer
-// is implementation dependent (APM Vol.2 §11.4.3 p.349). AMD retains it
-// along with the data selector. In VM86 Emerald Rapids retains both
-// for register operations. A memory operation always records its
-// selector even if FDP_EXCPTN_ONLY preserves the previous offset.
+// updates of the data pointer for memory operands. In VM86 a memory
+// operation records the selector even when it keeps the old offset.
+// Without a memory operand the SDM §8.1.8 leaves the data pointer
+// undefined in every mode. APM Vol.2 §11.4.3 leaves it implementation
+// dependent. AMD retains the previous operand (Vol.1 §6.2.5.3).
 val x87_record_last : (byte, byte, RM, bool) -> unit
 function x87_record_last(opcode, modrm, operand, unmasked) = {
   let amd = vendor == Vendor_AMD;
@@ -965,7 +965,7 @@ function x87_record_last(opcode, modrm, operand, unmasked) = {
       x87_fdp = fixup_addr(m.addr);
       x87_fds = if selectors then SegReg[m.seg] else undefined
     } else if x87_real_env() then x87_fds = SegReg[m.seg],
-    RM_reg(_) => if ~(amd | x87_real_env()) then {
+    RM_reg(_) => if ~(amd) then {
       x87_fdp = undefined;
       x87_fds = undefined
     },
