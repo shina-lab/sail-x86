@@ -5508,6 +5508,146 @@ uses MAP6. The Xeon executed both. Please add these maps to
 the template and limit the legacy escape-byte explanation to
 the first three maps.
 
+<a name="sdm-452"></a>
+
+## VERR and VERW must stop on a null or out-of-bounds selector
+
+The [operation on p. 5-162](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=168)
+omits the null selector check, compares only the selector offset
+with the table limit and proceeds to read the descriptor even
+after clearing ZF. The description requires a non-null selector
+whose descriptor fits in the table.
+
+With a writable DPL 3 descriptor in GDT entry zero, selector 3
+still cleared ZF on both CPUs. LDT selector 7 succeeded with a
+limit of 7 and failed with a limit of 6. Test the null selector,
+LDT availability and the final byte of the entry. On failure
+clear ZF and finish without reading the descriptor.
+
+<a name="sdm-453"></a>
+
+## VERR bypasses both privilege comparisons for conforming code
+
+The [VERR privilege test](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=168)
+leaves the RPL comparison outside the apparent scope of the
+nonconforming condition. The description and APM Vol. 3 p. 500
+exempt conforming code from both comparisons. With readable
+conforming code at DPL 0, both hosts set ZF at CPL 0 with RPL 3
+and at CPL 3 with RPL 0. Group the two comparisons as
+`!conforming && (CPL > DPL || RPL > DPL)`.
+
+<a name="sdm-454"></a>
+
+## VERR and VERW do not require a present descriptor
+
+The [description on p. 5-162](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=168)
+equates verification with loading the segment and performing
+the access. A load checks P. The listed verification conditions
+omit P, as do APM Vol. 3 pp. 500 and 502. Clearing P on a
+writable data descriptor left ZF set after VERR and VERW on
+both CPUs. Qualify the comparison to a segment load so that a
+successful check carries no guarantee of presence.
+
+<a name="sdm-455"></a>
+
+## VERR and VERW can fault while reading a descriptor
+
+The [protected-mode exception list](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=169)
+limits exceptions to addressing the source operand. The #PF
+entry also covers an implicit descriptor read. Both processors
+raised #PF for a register source containing 18h when that GDT
+entry started on an unmapped page and the table limit was 1Fh.
+Reducing the limit to 1Eh cleared ZF without a fault. This also
+applies in compatibility mode, which refers to the same list.
+
+<a name="sdm-456"></a>
+
+## VFIXUPIMM honors the MXCSR exception masks
+
+[Vol. 2C p. 5-191](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=197),
+[5-195](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=201),
+[5-199](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=205)
+and [5-203](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=209)
+say the masks are ignored. For example, `62 F3 75 08 55 C2 03`
+classifies XMM1[31:0] and requests both IE and ZE for zero. With
+that input and CR4.OSXMMEXCPT set, both processors completed with
+MXCSR=1FA0h on entry. Clearing IM, ZM or both gave #XM and kept
+the entire destination intact. Both status bits were set in all
+four cases. SAE suppressed the reports.
+
+**Suggested correction.** Distinguish imm8, which selects which
+conditions to report, from MXCSR, which controls whether reported
+exceptions trap. Cover the effect of SAE on both status and traps.
+
+<a name="sdm-457"></a>
+
+## A VFIXUPIMM subnormal input can select a response and report invalid
+
+The same four descriptions say subnormal inputs with DAZ clear
+cause neither a fixup nor a fault report. On both CPUs a negative
+subnormal selects the negative-value class. For example,
+`62 F3 75 09 55 C2 40`, k1=1, XMM1[31:0]=80000001h and
+MXCSR=1C00h produced #XM for invalid. With imm8=01h and
+XMM2[31:0]=66666666h the result was negative infinity. The sign
+classes on [p. 5-204](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=210)
+and APM Vol. 4 pp. 1024–1025 explain both results.
+
+**Suggested correction.** State that subnormals with DAZ clear
+are classified by sign and do not raise a denormal exception.
+They still participate in response selection and imm8 reporting.
+
+<a name="sdm-458"></a>
+
+## VFIXUPIMM DAZ processing preserves the input sign
+
+The helper on [p. 5-192](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=198),
+repeated on pp. 5-196, 5-200 and 5-204, replaces an input with
+exponent zero by 0.0 when DAZ is set. The sign matters even
+though both zeros classify alike. With a negative minimum
+subnormal and DAZ set, responses 1 and 6 returned negative zero
+and negative infinity on both processors.
+
+**Suggested correction.** Clear the fraction while retaining the
+sign. Apply DAZ to the classified source only.
+
+<a name="sdm-459"></a>
+
+## VFIXUPIMM mask suppression and table response zero differ
+
+The opening descriptions on pp. 5-191, 5-195,
+[5-199](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=205)
+and [5-203](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=209)
+describe a clear mask bit as preserving the destination, just as
+response zero does. The operations distinguish zeroing masking.
+Both processors zeroed an inactive element with EVEX.z=1. For
+scalar forms they still copied the rest of the low XMM from SRC1.
+
+**Suggested correction.** Limit preservation on a clear mask bit
+to merging. Explain response zero separately for an active element.
+
+<a name="sdm-460"></a>
+
+## VFIXUPIMM uses two names for the positive one class
+
+The enumeration in [VFIXUPIMMPD on p. 5-192](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=198)
+declares `POS_ONE_VALUE_TOKEN`. The imm8[2] and imm8[3] tests
+use the undeclared `ONE_VALUE_TOKEN`. The other three helpers
+repeat this inconsistency. APM Vol. 4 p. 1025 uses class 3 for
+both tests.
+
+**Suggested correction.** Use `POS_ONE_VALUE_TOKEN` throughout.
+
+<a name="sdm-461"></a>
+
+## The second parameter of _mm256_fixupimm_pd lacks two underscores
+
+[Vol. 2C p. 5-194](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=200)
+uses `m256d` for parameter b. GCC 13 rejects that type. With
+`__m256d` the wrapper emits VFIXUPIMMPD, matching the masked
+prototypes on the same page.
+
+**Suggested correction.** Change the second parameter to `__m256d b`.
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the
