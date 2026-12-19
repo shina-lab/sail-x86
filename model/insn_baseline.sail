@@ -288,6 +288,7 @@ function cpuid(leaf, subleaf) = {
       // SDM Vol. 1 Table 21-90 enumerates SYSCALL only in 64-bit
       // code. AMD also supports SYSCALL in compatibility mode.
       var edx : dword = 0x20100000;  // NX(20), LM(29)
+      edx[27] = bool_to_bit(has_rdtscp);
       edx[11] = bool_to_bit(cur_mode == LongMode) | bool_to_bit(vendor == Vendor_AMD);
       (0x00000000, 0x00000000, ecx, edx)
     },
@@ -1225,12 +1226,15 @@ function dispatch_2byte_gpr(op, pfx) = {
         // 0F 01 F9: RDTSCP — Read TSC and IA32_TSC_AUX
         // SDM: #GP(0) if CR4.TSD (bit 2) = 1 and CPL > 0
         249 => {
+          if ~(has_rdtscp) then raise_UD();
           if CR4[2] == 0b1 & cur_cpl != 0 then raise_GP0();
           vmx_exit_if_rdtscp();
           let tsc = __rdtsc();
-          v(RAX) = tsc[31..0];
-          v(RDX) = tsc[63..32];
-          v(RCX) = __rdmsr(0xC0000103)[31..0]
+          // Clear all high halves, including in compatibility mode
+          // (SDM Vol. 2B p. 4-561).
+          v(RAX) = zero_extend(64, tsc[31..0]);
+          v(RDX) = zero_extend(64, tsc[63..32]);
+          v(RCX) = zero_extend(64, __rdmsr(0xC0000103)[31..0])
         },
 
         // 0F 01 C1: VMCALL (SDM Vol.3C §31.2.6)

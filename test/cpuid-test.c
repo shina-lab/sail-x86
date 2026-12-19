@@ -231,5 +231,11 @@ void _main(void) {
     check(HAS(eax, L71_AVX_VNNI) == v4, "leaf7.1 EAX: AVX-VNNI");
     check(HAS(eax, L71_AVX512BF16) == v4, "leaf7.1 EAX: AVX512_BF16");
 
+    cpuid_leaf(0x80000001, 0, &eax, &ebx, &ecx, &edx);
+    check(HAS(edx, 27), "extended leaf 1 EDX: RDTSCP");
+    unsigned long lo, hi, aux;
+    __asm__ volatile("rdtscp" : "=a"(lo), "=d"(hi), "=c"(aux));
+    check(!((lo | hi | aux) >> 32), "RDTSCP at CPL 3 clears the high halves");
+
     sys_exit(fail_count);
 }

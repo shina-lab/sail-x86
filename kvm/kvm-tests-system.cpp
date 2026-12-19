@@ -346,6 +346,23 @@ void add_system_tests(std::vector<TestCase> &tests) {
     // have, so they are not compared.
     add_fault("rdpmc with an invalid counter index (#GP)", {0x0F, 0x33}, {.rcx = 0x12345678}, 13);
 
+    // Compare TSC_AUX, flags and all three zero extensions. The actual
+    // clocks differ, so move just the upper halves of RAX/RDX into the
+    // low halves with flag-preserving BSWAP and MOV instructions.
+    if (host_has(feature::RDTSCP)) {
+      for (bool tsd : {false, true}) for (bool prefix : {false, true}) {
+        TestCase tc;
+        tc.name = std::format("rdtscp TSD={} 66h={}", tsd, prefix);
+        tc.category = cat;
+        tc.code = {0x0F,0x01,0xF9, 0x48,0x0F,0xC8, 0x89,0xC0, 0x48,0x0F,0xCA, 0x89,0xD2};
+        if (prefix) tc.code.insert(tc.code.begin(), 0x66);
+        tc.cr4_override = CR4_GUEST | (tsd ? 4 : 0);
+        tc.msrs = {{0xC0000103, tsd ? 0x89ABCDEFu : 0x12345678u}};
+        tests.push_back(std::move(tc));
+      }
+    }
+    add_fault("lock rdtscp", {0xF0,0x0F,0x01,0xF9}, {}, 6);
+
     // RDPID (F3 0F C7 /7): IA32_TSC_AUX into the destination, the full
     // 64-bit register in 64-bit mode whatever the 66 prefix says.
     if (host_has(feature::RDPID)) {

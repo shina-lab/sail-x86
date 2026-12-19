@@ -1240,6 +1240,36 @@ TEST(cpuid_fsgsbase) {
   model.model_fini();
 }
 
+// CR4.TSD restricts a supported RDTSCP at CPL 3. Without RDTSCP
+// support, #UD takes priority. The simulated clock allows comparing
+// every bit of the timestamp independently of the KVM host clock.
+TEST(cpuid_rdtscp) {
+  const u8 cpuid[] = {0x0F, 0xA2};
+  const u8 rdtscp[] = {0x0F, 0x01, 0xF9};
+  for (bool hw : {false, true}) for (bool tsd : {false, true}) for (int cpl : {0, 3}) {
+    x86::Model model;
+    init_model(model);
+    model.zhas_rdtscp = hw;
+    model.zcur_cpl = cpl;
+    model.zCR0 &= ~(1ULL << 31); // allow CPL 3 instruction fetch
+    if (tsd) model.zCR4 |= 4;
+    model.zGPR.data[0] = 0x80000001;
+    ASSERT_EQ(run_code(model, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+    ASSERT_EQ((model.zGPR.data[2] >> 27) & 1, hw);
+    const bool allowed = hw && (!tsd || cpl == 0);
+    model.zsystem_mode = allowed; // faults return to the caller without an IDT
+    model.tsc = 0x89ABCDEF01234567;
+    model.z__wrmsr(0xC0000103, 0xFEDCBA98);
+    model.zGPR.data[0] = model.zGPR.data[1] = model.zGPR.data[2] = ~0ULL;
+    ASSERT_EQ(run_code(model, 0x100000, rdtscp, sizeof(rdtscp), 1), allowed ? RUN_OK : RUN_FAULTED);
+    if (!allowed) ASSERT_EQ(model.zfault_vector, hw ? 13 : 6);
+    ASSERT_EQ(model.zGPR.data[0], allowed ? 0x01234567 : ~0ULL);
+    ASSERT_EQ(model.zGPR.data[1], allowed ? 0xFEDCBA98 : ~0ULL);
+    ASSERT_EQ(model.zGPR.data[2], allowed ? 0x89ABCDEF : ~0ULL);
+    model.model_fini();
+  }
+}
+
 TEST(cpuid_profile_reset) {
   x86::Model model;
   init_model(model);
@@ -4473,6 +4503,7 @@ int main() {
   run_test_cpuid_avx_state();
   run_test_cpuid_syscall_mode();
   run_test_cpuid_fsgsbase();
+  run_test_cpuid_rdtscp();
   run_test_cpuid_profile_reset();
   run_test_crc32_sse42();
   run_test_wbinvd();

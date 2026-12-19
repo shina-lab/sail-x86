@@ -1244,6 +1244,7 @@ static void set_model_profile(x86::Model &m) {
   m.zhas_rdrand = host_has(RDRAND);
   m.zhas_rdseed = host_has(RDSEED);
   m.zhas_fsgsbase = host_has(FSGSBASE);
+  m.zhas_rdtscp = host_has(RDTSCP);
   m.zhas_rdpid = host_has(RDPID);
   m.zhas_movdiri = host_has(MOVDIRI);
   m.zhas_movdir64b = host_has(MOVDIR64B);
