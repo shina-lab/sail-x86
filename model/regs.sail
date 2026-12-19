@@ -853,6 +853,8 @@ register has_amx_int8  : bool  // CPUID.07H:EDX[25] — TDPBSSD/TDPBSUD/TDPBUSD/
 register has_amx_bf16  : bool  // CPUID.07H:EDX[22] — TDPBF16PS
 register has_prefetchw : bool  // CPUID.80000001H:ECX[8] — PREFETCHW (0F 0D /1; a NOP either way)
 register has_clflushopt : bool // CPUID.07H:EBX[23] — CLFLUSHOPT (66 0F AE /7)
+register has_clzero    : bool  // CPUID.80000008H:EBX[0] — CLZERO
+register has_monitorx  : bool  // CPUID.80000001H:ECX[29] — MONITORX and MWAITX
 register has_clwb      : bool  // CPUID.07H:EBX[24] — CLWB (66 0F AE /6)
 register has_cldemote  : bool  // CPUID.07H:ECX[25] — CLDEMOTE (0F 1C /0; a NOP either way)
 register has_tsxldtrk : bool  // CPUID.07H:EDX[16] — XSUSLDTRK and XRESLDTRK
@@ -1074,6 +1076,8 @@ function enable_features_v1() = {
   has_amx_bf16 = false;
   has_prefetchw = false;
   has_clflushopt = false;
+  has_clzero = false;
+  has_monitorx = false;
   has_clwb = false;
   has_cldemote = false;
   has_tsxldtrk = false;

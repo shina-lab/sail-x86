@@ -1321,6 +1321,52 @@ TEST(umonitor_wait_and_fast_return) {
   }
 }
 
+// APM Vol. 3 pp. 156, 238–239. KVM on Zen 4 omits the MONITORX
+// address checks. Verify those independently in the native profile.
+TEST(amd_cache_line_and_monitor) {
+  x86::Model m;
+  init_model(m);
+  m.zvendor = x86::zVendor_AMD;
+  const u8 cpuid[] = {0x0F,0xA2};
+  const u8 monitor[] = {0x67,0x0F,0x01,0xFA};
+  const u8 zero[] = {0x64,0x0F,0x01,0xFC};
+  for (bool enabled : {false, true}) {
+    m.zhas_clzzero = m.zhas_monitorx = enabled;
+    m.zGPR.data[0] = 0x80000008;
+    ASSERT_EQ(run_code(m, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+    ASSERT_EQ(m.zGPR.data[3] & 1, enabled);
+    m.zGPR.data[0] = 0x80000001;
+    ASSERT_EQ(run_code(m, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+    ASSERT_EQ((m.zGPR.data[1] >> 29) & 1, enabled);
+    m.zGPR.data[0] = 5;
+    ASSERT_EQ(run_code(m, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+    ASSERT_EQ(m.zGPR.data[0], enabled ? 64 : 0);
+    ASSERT_EQ(m.zGPR.data[1], enabled ? 3 : 0);
+
+    m.zGPR.data[1] = 0;
+    for (int skip : {0, 1}) {
+      m.zGPR.data[0] = 0x80000000003FFFFFULL;
+      bool ok = enabled && !skip;
+      ASSERT_EQ(run_code(m, 0x100000, monitor + skip, sizeof(monitor) - skip, 1),
+                ok ? RUN_OK : RUN_FAULTED);
+      if (!ok) ASSERT_EQ(m.zfault_vector, enabled ? 13 : 6);
+    }
+    m.zGPR.data[0] = 0x400000;
+    ASSERT_EQ(run_code(m, 0x100000, monitor, sizeof(monitor), 1), RUN_FAULTED);
+    ASSERT_EQ(m.zfault_vector, enabled ? 14 : 6);
+
+    // An unaligned FS base puts the selected byte on the next line.
+    m.zSegCache.data[x86::SEG_FS].zseg_base = 0x8001;
+    m.zGPR.data[0] = 63;
+    for (u64 p = 0x803F; p <= 0x8080; p++) m.phys_mem.write8(p, 0xA5);
+    ASSERT_EQ(run_code(m, 0x100000, zero, sizeof(zero), 1), enabled ? RUN_OK : RUN_FAULTED);
+    if (!enabled) ASSERT_EQ(m.zfault_vector, 6);
+    for (u64 p = 0x803F; p <= 0x8080; p++)
+      ASSERT_EQ(m.phys_mem.read8(p), enabled && p >= 0x8040 && p < 0x8080 ? 0 : 0xA5);
+  }
+  m.model_fini();
+}
+
 TEST(umonitor_byte_access) {
   x86::Model model;
   init_model(model);
@@ -5774,6 +5820,7 @@ int main() {
   run_test_general_detect_fault();
   run_test_int1_trap();
   run_test_umonitor_wait_and_fast_return();
+  run_test_amd_cache_line_and_monitor();
   run_test_umonitor_byte_access();
   run_test_fxrstor_mxcsr_without_osfxsr();
   run_test_invalidation_effects();

@@ -1,13 +1,56 @@
-// Hint instructions with no architectural effect: PREFETCH and PREFETCHW
-// (0F 0D), reserved NOPs, CLDEMOTE (0F 1C /0), PTWRITE (F3
-// 0F AE /4) without processor trace, and SERIALIZE (0F 01 E8).  Each is
-// checked to leave every register, flag and the data page unchanged; the
-// LOCK prefix is #UD on all of them.
+// Cache operations, hints and serialization. The hint tests check
+// unchanged registers, flags and data. CLZERO writes one cache line.
 
 #include "kvm-harness.h"
 #include <cpuid.h>
 
+// AMD APM Vol. 3 pp. 156, 236–239 and 268–269. Exercise the same
+// encodings on hosts with the feature absent, including #UD priority.
+static void add_amd_cache_tests(std::vector<TestCase> &tests) {
+  bool clzero = host_has(feature::CLZERO);
+  bool monitor = host_has(feature::MONITORX);
+  for (bool compat : {false, true}) {
+    auto check = [&](std::string name, std::vector<u8> code, ArchState in, int vec) {
+      tests.push_back({.name = (compat ? "32 " : "64 ") + name,
+                       .category = "CLZERO and MONITORX", .code = std::move(code), .initial = in,
+                       .init_data = std::vector<u8>(192, 0xA5), .expect_fault = vec >= 0,
+                       .expected_vector = vec, .compat_mode = compat, .enable_paging = true});
+    };
+    for (bool narrow : {false, true}) {
+      int width = (compat ? 32 : 64) >> narrow;
+      std::vector<u8> code{0x0F,0x01,0xFC};
+      if (narrow) code.insert(code.begin(), 0x67);
+      // A16 truncates to the unmapped low page. A32 discards a
+      // noncanonical high half. Surround the chosen line with guards.
+      u64 base = DATA_ADDR + 64;
+      if (narrow && !compat) base |= 1ULL << 63;
+      for (int off : {0, 63})
+        check(std::format("clzero a{} +{}", width, off), code, {.rax = base + off},
+              !clzero ? 6 : width == 16 ? 14 : -1);
+      code.back() = 0xFA;
+      check(std::format("monitorx a{}", width), code, {.rax = base, .rcx = 0}, monitor ? -1 : 6);
+    }
+    check("clzero unmapped", {0x0F,0x01,0xFC}, {.rax = 0x20000000}, clzero ? 14 : 6);
+    if (!compat)
+      check("clzero noncanonical", {0x0F,0x01,0xFC}, {.rax = 1ULL << 63}, clzero ? 13 : 6);
+    if (monitor)
+      check("monitorx cpuid", {0x0F,0xA2}, {.rax = 5, .rcx = 0}, -1);
+    if (!compat)
+      check("monitorx noncanonical in KVM", {0x0F,0x01,0xFA}, {.rax = 1ULL << 63, .rcx = 0},
+            monitor ? -1 : 6);
+    check("monitorx bad extension", {0x0F,0x01,0xFA}, {.rax = DATA_ADDR, .rcx = 1},
+          monitor ? 13 : 6);
+    check("mcommit disabled", {0xF3,0x0F,0x01,0xFA}, {.rax = DATA_ADDR, .rcx = 0}, 6);
+    check("mwaitx zero timer", {0x0F,0x01,0xFB}, {.rax = 0, .rbx = 0, .rcx = 2},
+          monitor ? -1 : 6);
+    for (unsigned ctl : {0, 1, 2, 3, 4})
+      check(std::format("mwaitx ecx={}", ctl), {0x0F,0x01,0xFB},
+            {.rax = 0, .rbx = 32, .rcx = ctl}, !monitor ? 6 : ctl == 4 ? 13 : -1);
+  }
+}
+
 void add_hint_tests(std::vector<TestCase> &tests) {
+  add_amd_cache_tests(tests);
   std::string cat;
 
   // Distinct register values so an unintended write would show.

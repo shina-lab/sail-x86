@@ -109,11 +109,10 @@ static kvm_cpuid_entry2 *find_cpuid_entry(std::vector<kvm_cpuid_entry2> &v, u32 
 // (Table 21-36).  KVM keeps the guest's XCR0 and IA32_XSS within these
 // bits and computes the dynamic sizes (0DH.0:EBX, 0DH.1:EBX) itself.
 //
-// Two instructions the guest executes as the host's processor does,
-// whatever its CPUID says, are ones KVM does not report: ENQCMD and
-// ENQCMDS (CPUID.(7,0):ECX[29]), and PTWRITE (CPUID.(14H,0):EBX[4], in the
-// leaf of Intel PT, CPUID.(7,0):EBX[25]).  Their bits are the host's, so
-// that the guest's CPUID describes the instructions it has.
+// KVM can omit features that the guest still executes. Use the host
+// bits for ENQCMD and ENQCMDS (CPUID.(7,0):ECX[29]), PTWRITE
+// (CPUID.(14H,0):EBX[4], in the Intel PT leaf, CPUID.(7,0):EBX[25])
+// and MONITORX/MWAITX (CPUID.80000001H:ECX[29]).
 static std::vector<kvm_cpuid_entry2> &guest_cpuid_entries() {
   static std::vector<kvm_cpuid_entry2> entries = [] {
     std::vector<kvm_cpuid_entry2> v = kvm_supported_cpuid();
@@ -131,6 +130,21 @@ static std::vector<kvm_cpuid_entry2> &guest_cpuid_entries() {
         e7->ebx |= 1u << 25;
         e14->ebx |= 1u << 4;
       }
+    }
+    if (kvm_cpuid_entry2 *ext = find_cpuid_entry(v, 0x80000001, 0);
+        ext && (host_cpuid(0x80000001, 0)[CPUID_ECX] & (1u << 29))) {
+      ext->ecx |= 1u << 29;
+      // Leaf 5 describes the monitor line and interrupt-break support.
+      kvm_cpuid_entry2 *e5 = find_cpuid_entry(v, 5, 0);
+      if (!e5) {
+        v.push_back({.function = 5});
+        e5 = &v.back();
+      }
+      auto [a, b, c, d] = host_cpuid(5, 0);
+      e5->eax = a;
+      e5->ebx = b;
+      e5->ecx = c;
+      e5->edx = d;
     }
     kvm_cpuid_entry2 *d0 = find_cpuid_entry(v, 0xD, 0);
     if (!d0)
@@ -1290,6 +1304,8 @@ static void set_model_profile(x86::Model &m) {
   m.zhas_prefetchw = host_has(PREFETCHW);
   m.zhas_clflushopt = host_has(CLFLUSHOPT);
   m.zhas_clwb = host_has(CLWB);
+  m.zhas_clzzero = host_has(CLZERO);
+  m.zhas_monitorx = host_has(MONITORX);
   m.zhas_cldemote = host_has(CLDEMOTE);
   m.zrtm_force_abort = host_tsx_profile().force_abort;
   m.zhas_tsxldtrk = host_tsx_profile().load_tracking;

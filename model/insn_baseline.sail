@@ -214,6 +214,11 @@ function cpuid(leaf, subleaf) = {
     // Leaf 4: Deterministic cache parameters — no more caches
     4 => (0x00000000, 0x00000000, 0x00000000, 0x00000000),
 
+    // Leaf 5: one 64-byte monitor line and the interrupt-break
+    // extension. EDX reports one C0 and one C1 substate as on Zen 4.
+    5 => if has_monitorx then (0x00000040, 0x00000040, 0x00000003, 0x00000011)
+         else (0x00000000, 0x00000000, 0x00000000, 0x00000000),
+
     // Leaf 7: Structured extended feature flags
     7 => {
       if sub_val == 0 then {
@@ -356,13 +361,14 @@ function cpuid(leaf, subleaf) = {
     // Leaf 0x80000001: Extended feature bits
     2147483649 => {
       // ECX: LAHF(0), conditionally AltMovCr8(4), LZCNT(5),
-      // SSE4A(6), MisAlignSse(7) and PREFETCHW(8)
+      // SSE4A(6), MisAlignSse(7), PREFETCHW(8) and MONITORX(29)
       var ecx : dword = 0x00000001;  // LAHF
       ecx[4] = bool_to_bit(altmovcr8_enabled());
       if has_lzcnt     then ecx = ecx | 0x00000020;  // bit 5
       if has_sse4a     then ecx = ecx | 0x00000040;  // bit 6 (AMD APM Vol.3 Appendix E)
       if has_misalignsse then ecx = ecx | 0x00000080;  // bit 7 (APM Vol.3 Appendix E)
       if has_prefetchw then ecx = ecx | 0x00000100;  // bit 8
+      ecx[29] = bool_to_bit(has_monitorx);
       // SDM Vol. 1 Table 21-90 enumerates SYSCALL only in 64-bit
       // code. AMD also supports SYSCALL in compatibility mode.
       var edx : dword = 0x20100000;  // NX(20), LM(29)
@@ -386,7 +392,9 @@ function cpuid(leaf, subleaf) = {
     // in the SDM)
     2147483656 => {
       let virt_bits : dword = if has_la57 then 0x00003900 else 0x00003000;
-      let ebx : dword = if has_rstr_fp_err_ptrs then 0x00000004 else 0x00000000;
+      var ebx : dword = zeros();
+      ebx[0] = bool_to_bit(has_clzero);
+      ebx[2] = bool_to_bit(has_rstr_fp_err_ptrs);
       (virt_bits | to_bits_truncate(32, sizeof(MAXPHYADDR)), ebx, 0x00000000, 0x00000000)
     },
 
@@ -1190,6 +1198,38 @@ function dispatch_2byte_gpr(op, pfx) = {
         // are CLUI and STUI, also unavailable (no UINTR).
         238 => raise_UD(),
         239 => raise_UD(),
+
+        // MONITORX (APM Vol. 3 pp. 238–239). F3 selects MCOMMIT,
+        // unavailable in this model. ECX must be zero even when KVM
+        // omits the byte access on Zen 4, as with Intel UMONITOR.
+        250 => {
+          if ~(has_monitorx) | get_mandatory_prefix(pfx) != MP_NONE then raise_UD();
+          if v(32, RCX) != 0x00000000 then raise_GP0();
+          if ~(kvm_guest & vendor == Vendor_AMD) then {
+            let ea : qword = zero_extend(v(get_address_size(pfx), RAX));
+            let _ : byte = read_mem(struct { seg = resolve_seg(pfx, DS), addr = ea });
+            ()
+          }
+        },
+
+        // MWAITX (APM Vol. 3 pp. 268–269). The interrupt-break bit
+        // and the optional EBX timer are supported. A wait may end
+        // immediately and leaves no architectural indication of why.
+        251 => {
+          if ~(has_monitorx) | get_mandatory_prefix(pfx) != MP_NONE then raise_UD();
+          if v(32, RCX)[31..2] != zeros() then raise_GP0()
+        },
+
+        // CLZERO (APM Vol. 3 p. 156). Round the linear address down,
+        // then check the whole line as a store through the segment.
+        252 => {
+          if ~(has_clzero) then raise_UD();
+          let seg = resolve_seg(pfx, DS);
+          let ea : qword = zero_extend(v(get_address_size(pfx), RAX));
+          let lin = get_seg_base(seg) + ea;
+          let offset = ea - zero_extend(64, lin[5..0]);
+          write_mem(512, struct { seg = seg, addr = offset }, zeros())
+        },
 
         // 0F 01 F9: RDTSCP — Read TSC and IA32_TSC_AUX
         // SDM: #GP(0) if CR4.TSD (bit 2) = 1 and CPL > 0

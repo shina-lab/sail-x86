@@ -774,6 +774,8 @@ constexpr CpuidBit SSE4A{0x80000001, 0, CPUID_ECX, 6};
 constexpr CpuidBit MISALIGNSSE{0x80000001, 0, CPUID_ECX, 7};
 constexpr CpuidBit PREFETCHW{0x80000001, 0, CPUID_ECX, 8};
 constexpr CpuidBit RDTSCP{0x80000001, 0, CPUID_EDX, 27};
+constexpr CpuidBit MONITORX{0x80000001, 0, CPUID_ECX, 29};
+constexpr CpuidBit CLZERO{0x80000008, 0, CPUID_EBX, 0};
 constexpr CpuidBit RSTR_FP_ERR_PTRS{0x80000008, 0, CPUID_EBX, 2};
 }  // namespace feature
 
