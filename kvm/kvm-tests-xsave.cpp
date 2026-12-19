@@ -204,6 +204,46 @@ void add_xsave_tests(std::vector<TestCase> &tests) {
                       s, FL_ALL});
   }
 
+  // The XSAVE component mask stays fixed when XCR0 disables AVX.
+  // Subleaf 0 EBX follows the new XCR0, while subleaf 2 still
+  // describes the AVX component. Check every result register.
+  for (bool compat : {false, true}) {
+    int mode = compat ? 32 : 64;
+    tests.push_back({.name = std::format("lock cpuid mode={}", mode),
+                     .category = cat, .code = {0xF0, 0x0F, 0xA2},
+                     .expect_fault = true, .expected_vector = 6, .compat_mode = compat});
+    if (!xsave || !host_has(AVX)) continue;
+    for (u64 sub : {0, 2}) {
+      for (u8 prefix : {0, 0x66, 0x48}) {
+        if (compat && prefix == 0x48) continue;
+        TestCase tc;
+        tc.name = std::format("cpuid 0xd.{} XCR0=3 mode={} prefix={:02x}", sub, mode, prefix);
+        tc.category = cat;
+        tc.code = {0x0F, 0xA2};
+        if (prefix) tc.code.insert(tc.code.begin(), prefix);
+        tc.initial = {.rax = 0xFFFFFFFF0000000D, .rcx = 0xFFFFFFFF00000000 | sub};
+        tc.compat_mode = compat;
+        tc.xcr0_override = 3;
+        tests.push_back(std::move(tc));
+      }
+    }
+  }
+
+  // Start in 64-bit mode so the comparison includes the high halves
+  // after CPUID in compatibility mode (SDM Vol. 2A p. 3-203, note 1).
+  if (xsave) {
+    TestCase tc;
+    tc.name = "far jmp to compatibility mode and cpuid 0xd.0";
+    tc.category = cat;
+    tc.initial = {.rax = 0xFFFFFFFF0000000D, .rcx = 0xFFFFFFFF00000000, .rdi = DATA_ADDR};
+    tc.code = {0xFF, 0x2F, 0x0F, 0xA2};
+    u32 target = CODE_ADDR + 2;
+    tc.init_data.resize(6);
+    memcpy(tc.init_data.data(), &target, sizeof(target));
+    tc.init_data[4] = 0x48;
+    tests.push_back(std::move(tc));
+  }
+
   // CPUID leaf 0xD, subleaves 2 and 5-7: the AVX and AVX-512 components'
   // sizes, standard-format offsets and compacted-format alignment, which
   // neither manual fixes (SDM Vol.1 §13.2 p.13-4); the model is given the

@@ -1967,10 +1967,12 @@ function dispatch_2byte_gpr(op, pfx) = {
       let leaf : dword = v(RAX);
       let subleaf : dword = v(RCX);
       let (eax, ebx, ecx, edx) = cpuid(leaf, subleaf);
-      v(RAX) = eax;
-      v(RBX) = ebx;
-      v(RCX) = ecx;
-      v(RDX) = edx
+      // CPUID explicitly clears the upper halves even in compatibility
+      // mode (SDM Vol. 2A p. 3-203 note 1). Both KVM hosts agree.
+      v(RAX) = zero_extend(64, eax);
+      v(RBX) = zero_extend(64, ebx);
+      v(RCX) = zero_extend(64, ecx);
+      v(RDX) = zero_extend(64, edx)
     },
 
     // 0F A0: PUSH FS (d64)
