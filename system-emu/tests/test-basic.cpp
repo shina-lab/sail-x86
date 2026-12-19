@@ -516,6 +516,58 @@ TEST(fp16_add_compare) {
   m.model_fini();
 }
 
+// With a = 1 + 2i and b = 3 + 4i, ab = -5 + 10i and a*conj(b) = 11 + 2i.
+// The SDM opcode descriptions reverse the conjugate and normal forms.
+// Check the signs directly, even on a host without FP16.
+TEST(fp16_div_complex) {
+  x86::Model m;
+  init_model(m);
+  m.zCR4 |= (1ULL << 18) | (1ULL << 10);
+  m.zXCR0 = 0xE7;
+  m.zKREG.data[1] = 1;
+  const u32 a[16] = {0x40003C00, 1, 2, 3, 4};
+  const u32 b[16] = {0x44004200};
+  const u32 acc[16] = {0xC3004500, 5, 6, 7, 8}; // 5 - 3.5i
+  x86::bytes_to_bits(&m.zZMM.data[1], reinterpret_cast<const u8 *>(a), 64, 512);
+  x86::bytes_to_bits(&m.zZMM.data[2], reinterpret_cast<const u8 *>(b), 64, 512);
+  for (u8 op : {0x5E, 0x56, 0x57, 0xD6, 0xD7}) for (bool alt : {false, true}) {
+    bool div = op == 0x5E, scalar = div ? alt : op & 1;
+    u8 p1 = div ? (scalar ? 0x76 : 0x74) : (alt ? 0x77 : 0x76);
+    for (int ll : {0, 1, 2}) {
+      if (scalar && ll) continue;
+      const u8 code[] = {0x62, u8(div ? 0xF5 : 0xF6), p1, u8(9 | (ll << 5)), op, 0xC2};
+      m.zhas_avx512_fp16 = false;
+      ASSERT_EQ(run_code(m, 0x100000, code, sizeof(code), 1), RUN_FAULTED);
+      ASSERT_EQ(m.zfault_vector, 6);
+      m.zhas_avx512_fp16 = true;
+      m.zhas_avx512vl = false;
+      if (!scalar && ll < 2) {
+        ASSERT_EQ(run_code(m, 0x100000, code, sizeof(code), 1), RUN_FAULTED);
+        ASSERT_EQ(m.zfault_vector, 6);
+        m.zhas_avx512vl = true;
+      }
+      for (int rc = 0; rc < 4; rc++) {
+        const u32 control = 0x1F80 | (rc << 13);
+        m.z__ldmxcsr(control);
+        x86::bytes_to_bits(&m.zZMM.data[0], reinterpret_cast<const u8 *>(acc), 64, 512);
+        ASSERT_EQ(run_code(m, 0x100000, code, sizeof(code), 1), RUN_OK);
+        u32 out[16];
+        x86::bits_to_bytes(m.zZMM.data[0], reinterpret_cast<u8 *>(out), 64);
+        // 1/3 rounds to 3555h or 3556h. The other half merges or comes from src1.
+        if (div) ASSERT_EQ(out[0], (scalar ? 0x40003555 : 0xC3003555) + (rc == 2));
+        else if (op & 0x80) ASSERT_EQ(out[0], alt ? 0x40004980 : 0x4900C500);
+        // Exact cancellation in the real part yields -0 when rounding down.
+        else ASSERT_EQ(out[0], alt ? 0xBE004C00 : rc == 1 ? 0x46808000 : 0x46800000);
+        ASSERT_EQ(m.z__stmxcsr(UNIT), control | (div ? 0x20 : 0));
+        for (int i = 1; i < 16; i++)
+          ASSERT_EQ(out[i], i >= (4 << ll) ? 0 : scalar ? a[i] : acc[i]);
+      }
+      m.zhas_avx512vl = true;
+    }
+  }
+  m.model_fini();
+}
+
 TEST(fp16_arithmetic_status) {
   x86::Model model;
   init_model(model);
@@ -5140,6 +5192,7 @@ int main() {
   run_test_simd_unmasked_exceptions();
   run_test_fp16_conversion_status();
   run_test_fp16_add_compare();
+  run_test_fp16_div_complex();
   run_test_fp16_arithmetic_status();
   run_test_mov_rax_imm64_hlt();
   run_test_add_rax_rbx_hlt();

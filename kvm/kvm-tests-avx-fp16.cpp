@@ -86,6 +86,150 @@ void add_scalar(std::vector<TestCase> &tests, const std::string &cat,
 
 const char *const vl_name[] = {"xmm", "ymm", "zmm"};
 
+// SDM Vol. 2C pp. 5-157–159 and 5-180–190. A mask bit covers
+// one half for division and one whole pair for complex arithmetic.
+void add_fp16_div_complex(std::vector<TestCase> &tests) {
+  struct Op { const char *name; u8 op, pp; };
+  const Op ops[] = {
+    {"VDIVPH", 0x5E, 0}, {"VDIVSH", 0x5E, 2},
+    {"VFCMADDCPH", 0x56, 3}, {"VFMADDCPH", 0x56, 2},
+    {"VFCMADDCSH", 0x57, 3}, {"VFMADDCSH", 0x57, 2},
+    {"VFCMULCPH", 0xD6, 3}, {"VFMULCPH", 0xD6, 2},
+    {"VFCMULCSH", 0xD7, 3}, {"VFMULCSH", 0xD7, 2},
+  };
+  for (bool compat : {false, true}) for (auto [name, op, pp] : ops) {
+    bool div = op == 0x5E, scalar = div ? pp == 2 : op & 1;
+    for (int ll : {0, 1, 2}) {
+      if (scalar && ll) continue;
+      int unit = div ? 2 : 4;
+      int bytes = scalar ? unit : 16 << ll;
+      Evex e{.mm = div ? 5 : 6, .pp = pp, .LL = ll, .vvvv = 1, .rm = 2, .opcode = op};
+      ArchState s;
+      s.rflags = 0xCD7;
+      for (int i = 0; i < 16; i++) {
+        s.xmm[0].set<u32>(i, 0xC3004500 + i);
+        s.xmm[1].set<u32>(i, 0x40003C00 + i);
+        s.xmm[2].set<u32>(i, 0x44004200 + i * 0x10001);
+      }
+      auto run = [&](std::string label, std::vector<u8> code, int fault = -1,
+                     u64 addr = DATA_ADDR, u64 mask = ~0ULL) -> TestCase & {
+        auto desc = std::format("{} {} {} {}", compat ? 32 : 64, name, 128 << ll, label);
+        TestCase t{desc, div ? "FP16 divide" : "FP16 complex", std::move(code), s};
+        t.initial.rdi = addr;
+        t.initial.kregs[1] = mask;
+        t.compat_mode = compat;
+        t.enable_paging = true;
+        t.expect_fault = fault >= 0;
+        t.expected_vector = fault;
+        t.init_data.resize(65);
+        memcpy(t.init_data.data() + (addr == DATA_ADDR + 1), s.xmm[2].q, 64);
+        return tests.emplace_back(std::move(t));
+      };
+      auto rr = [&](std::string label, u32 a, u32 b, u32 csr = 0x1F80, int fault = -1,
+                    u64 mask = ~0ULL) -> TestCase & {
+        auto &t = run(label, e.encode_rr(), fault, DATA_ADDR, mask);
+        t.initial.mxcsr = csr;
+        t.initial.xmm[1].set<u32>(0, a);
+        t.initial.xmm[2].set<u32>(0, b);
+        return t;
+      };
+      auto mem = [&](std::string label, u64 addr, int fault = -1, u64 mask = ~0ULL) -> TestCase & {
+        return run(label, e.encode_rm_mem(), fault, addr, mask);
+      };
+      auto disp = [&](int scale) {
+        auto code = e.encode_rm_mem();
+        code.back() |= 0x40; // [rdi + disp8*N]
+        code.push_back(1);
+        run(std::format("disp8 N={}", scale), code, -1, DATA_ADDR - scale);
+      };
+      if (!compat) {
+        e.vvvv = 17;
+        auto &t = run("V' source", e.encode_rr());
+        t.initial.xmm[17].set<u32>(0, 0x46004100);
+        if (!div) {
+          e.reg = 17;
+          run("high destination alias", e.encode_rr(), 6);
+          e.reg = 0;
+        }
+        e.vvvv = 1;
+      }
+      disp(bytes);
+      mem("unaligned", DATA_ADDR + 1);
+      mem("last", GUEST_MEM_SIZE - bytes);
+      mem("crossing", GUEST_MEM_SIZE - bytes + 1, 14);
+      mem("missing ZMM state", GUEST_MEM_SIZE, 6).xcr0_override = 7;
+      mem("OSXSAVE clear", GUEST_MEM_SIZE, 6).cr4_override = guest_cr4() & ~CR4_OSXSAVE;
+      e.W = true;
+      mem("W1", GUEST_MEM_SIZE, 6);
+      e.W = false;
+      if (div) {
+        rr("signed zero", 0x40008000, 0xBC004000);
+        rr("NaNs", 0x7C21FE34, 0xFE347C21);
+        rr("invalid", 0x7C000000, 0xFC008000, 0x1F04, 19);
+        rr("denormal input", 1, 0x3C00, 0x9EC0, 19);
+        rr("zero divisor", 0x3C00, 0x8000, 0x1D80, 19);
+        rr("infinite dividend", 0x7C00, 0, 0x1D80);
+        rr("tiny dividend by zero", 1, 0x8000);
+        rr("exact tiny", 0x0400, 0x4000, 0x1780, 19);
+        rr("overflow", 0x7BFF, 0x0400, 0x1B80, 19);
+        rr("precision", 0x3C00, 0x4200, 0x0F80, 19);
+        rr("OSXMMEXCPT clear", 0x3C00, 0, 0x1D80, 6).cr4_override =
+            guest_cr4() & ~(1ULL << 10);
+      } else {
+        run("conjugation", e.encode_rr());
+        rr("intermediate denormal", 0x04000400, 0x04003800, 0x8044).initial.xmm[0].set<u32>(0, 0);
+        rr("intermediate overflow", 0x7BFF7BFF, 0x40004000, 0x0004);
+        rr("signed zero", 0x80000000, 0x80008000);
+        rr("NaN payloads", 0x7C11FE12, 0xFE217C22).initial.xmm[0].set<u32>(0, 0x7E337C34);
+        e.rm = 1;
+        run("equal sources", e.encode_rr());
+        e.rm = 2;
+      }
+      u32 a = div ? 0xBC003C00 : 0x3C013BFF;
+      u32 b = div ? 0x42004200 : 0xBC023BFD;
+      for (int rc = 0; rc < 4; rc++) {
+        rr(std::format("MXCSR RC={}", rc), a, b, 0x1F82 | (rc << 13));
+        if (scalar || ll == 2) {
+          e.b = true;
+          e.LL = rc;
+          rr(std::format("ER={}", rc), a, b, 0x0004 | ((rc ^ 3) << 13));
+          rr(std::format("SAE={}", rc), 0x7C017C00, 0, 0x0004);
+          e.LL = ll;
+          e.b = false;
+        }
+      }
+      e.aaa = 1;
+      mem("no active lanes", GUEST_MEM_SIZE, -1, 0);
+      mem("first active", GUEST_MEM_SIZE - unit, -1, 1);
+      mem("split active", GUEST_MEM_SIZE - unit + 1, 14, 1);
+      if (!scalar) mem("second active", GUEST_MEM_SIZE - unit, 14, 2);
+      e.b = true;
+      if (scalar) {
+        mem("reserved memory b", GUEST_MEM_SIZE, 6, 0);
+      } else {
+        disp(unit);
+        mem("broadcast", DATA_ADDR, -1, 0xAAAA);
+        mem("broadcast last", GUEST_MEM_SIZE - unit, -1, 2);
+        mem("broadcast crossing", GUEST_MEM_SIZE - unit + 1, 14, 2);
+        mem("broadcast masked", GUEST_MEM_SIZE, -1, 0);
+      }
+      e.b = false;
+      // No contribution from an inactive signaling NaN or zero divisor.
+      for (bool z : {false, true}) {
+        e.z = z;
+        rr(z ? "zero" : "merge", 0x7C117C11, 0, 0x1F00, -1, 0xAAAAAAA8);
+      }
+      if (!div) {
+        e.reg = 1;
+        mem("dest = src1 before fault", GUEST_MEM_SIZE, 6);
+        run("dest = src1 masked", e.encode_rr(), 6, DATA_ADDR, 0);
+        e.reg = 2;
+        run("dest = src2 masked", e.encode_rr(), 6, DATA_ADDR, 0);
+      }
+    }
+  }
+}
+
 // SDM Vol. 2C pp. 5-1–3 and 5-20–25. The same half inputs feed
 // vector sums, predicate masks and EFLAGS. FP16 ignores DAZ and FTZ.
 void add_fp16_add_compare(std::vector<TestCase> &tests) {
@@ -406,6 +550,7 @@ static void add_packed_half_tests(std::vector<TestCase> &tests) {
 }
 
 void add_avx_fp16_tests(std::vector<TestCase> &tests) {
+  add_fp16_div_complex(tests);
   add_fp16_add_compare(tests);
   add_half_store_fault_tests(tests);
   add_packed_half_tests(tests);
