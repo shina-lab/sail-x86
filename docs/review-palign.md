@@ -73,8 +73,10 @@ and repeat at an unmapped broadcast address.
 
 SDM p. 4-226, APM Vol. 3 pp. 280 and 370. F3 90 takes no operand,
 has no feature bit and leaves architectural state intact. The model
-performs the VMX PAUSE-exiting check. It does not simulate delay or
-pause-loop timing.
+performs the VMX PAUSE-exiting check. The [VMX tests](../system-emu/tests/test-vmx.cpp)
+check the exit reason, length, guest RIP and both registers with
+interception on and off in the Intel model. These are model-only
+checks. The model does not simulate delay or pause-loop timing.
 
 The [decoder](../model/insn_dispatch.sail) used to let REX.B select
 XCHG before checking for F3. This caused 12 Intel KVM mismatches in

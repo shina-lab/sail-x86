@@ -785,6 +785,34 @@ TEST(vmxon_cr0_fixed_bits) {
   model.model_fini();
 }
 
+// REX.B leaves F3 90 intercepted as PAUSE on the Intel model.
+// F2 instead exchanges the registers. CPUID then forces a VM exit.
+TEST(pause_exiting) {
+  for (bool exiting : {false, true}) {
+    for (unsigned form = 0; form < 3; form++) {
+      x86::Model model;
+      init_vmx_model(model);
+      model.zvendor = x86::zVendor_Intel;
+      const u8 plain[] = {0xf3,0x90, 0x0f,0xa2};
+      const u8 rex[] = {u8(form == 1 ? 0xf3 : 0xf2),0x49,0x90, 0x0f,0xa2};
+      setup_guest_vmcs(model, form ? rex : plain, form ? sizeof(rex) : sizeof(plain));
+      model.zvmcs.zprimary_proc_controls = u32(exiting) << 30;
+      model.zGPR.data[0] = 1;
+      model.zGPR.data[8] = 2;
+      const u8 launch[] = {0x0f,0x01,0xc2, 0xf4};
+      ASSERT_EQ(run_code(model, CODE_ADDR, launch, sizeof(launch)), RUN_HALTED);
+      bool xchg = form == 2;
+      bool intercept = exiting && !xchg;
+      ASSERT_EQ(model.zvmcs.zexit_reason, intercept ? 40U : 10U);
+      ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE + (intercept ? 0 : form ? 3 : 2));
+      ASSERT_EQ(model.zvmcs.zexit_instr_length, intercept && form ? 3U : 2U);
+      ASSERT_EQ(model.zGPR.data[0], xchg ? 2UL : 1UL);
+      ASSERT_EQ(model.zGPR.data[8], xchg ? 1UL : 2UL);
+      model.model_fini();
+    }
+  }
+}
+
 // The secondary enable applies to both instructions. Only RDTSCP
 // can exit on the primary RDTSC-exiting control. CPUID after the
 // instruction distinguishes normal execution from an immediate exit.
@@ -1165,6 +1193,7 @@ int main() {
   run_test_vmxon_cr0_fixed_bits();
   run_test_rdtscp_controls();
   run_test_hlt_exit();
+  run_test_pause_exiting();
   run_test_invalidation_exits();
   run_test_io_exit();
   run_test_io_exit_permission();
