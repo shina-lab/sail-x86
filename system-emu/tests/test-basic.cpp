@@ -1307,11 +1307,15 @@ TEST(cpuid_rdtscp) {
     ASSERT_EQ(run_code(model, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
     ASSERT_EQ((model.zGPR.data[2] >> 27) & 1, hw);
     const bool allowed = hw && (!tsd || cpl == 0);
+    // The simulated TSC requires system mode. Enable A20 so the
+    // successful cases fetch the three-byte instruction at 1 MiB.
+    model.za20_enabled = true;
     model.zsystem_mode = allowed; // faults return to the caller without an IDT
     model.tsc = 0x89ABCDEF01234567;
     model.z__wrmsr(0xC0000103, 0xFEDCBA98);
     model.zGPR.data[0] = model.zGPR.data[1] = model.zGPR.data[2] = ~0ULL;
     ASSERT_EQ(run_code(model, 0x100000, rdtscp, sizeof(rdtscp), 1), allowed ? RUN_OK : RUN_FAULTED);
+    ASSERT_EQ(model.zRIP, allowed ? 0x100003 : 0x100000);
     if (!allowed) ASSERT_EQ(model.zfault_vector, hw ? 13 : 6);
     ASSERT_EQ(model.zGPR.data[0], allowed ? 0x01234567 : ~0ULL);
     ASSERT_EQ(model.zGPR.data[1], allowed ? 0xFEDCBA98 : ~0ULL);
