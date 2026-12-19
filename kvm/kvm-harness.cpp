@@ -2134,7 +2134,7 @@ static CaseResult run_case(KvmVm &vm, const TestCase &orig) {
   }
   // On a fault even the destination of an approximate instruction must
   // match exactly. The handlers use IST1 and leave the test's pages alone.
-  if (!kvm_state.compare(sail_state, tc.flags_mask,
+  if (!kvm_state.compare(sail_state, tc.compared_flags(kvm_fault),
                          kvm_fault.faulted ? 0 : tc.approx_rel_tol,
                          tc.approx_elem_bits, tc.approx_result_bits, tc.approx_reg))
     ok = false;

@@ -112,7 +112,9 @@ static void add_shift_modes(std::vector<TestCase> &tests, TestCase tc,
   if (!mem || (count != 1 && count != (width == 64 ? 64 : 32))) return;
   tc.enable_paging = true;
   tc.initial.rdi = GUEST_MEM_SIZE - width / 8 + 1;
-  tc.flags_mask = FL_ALL;
+  // A shorter access or a register variant can complete. Retain the
+  // count-dependent mask for that outcome and check every flag on #PF.
+  tc.preserve_flags_on_fault = true;
   tc.expect_fault = true;
   tc.expected_vector = 14;
   tc.name += " #PF";

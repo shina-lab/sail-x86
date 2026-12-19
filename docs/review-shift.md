@@ -116,3 +116,23 @@ legacy register semantics. It does not cover BMI2, decoding, memory
 or exception delivery. Real mode and BMI2-disabled profiles were
 reviewed in source only. CPL3 alignment checking remains outside
 the model.
+
+## Faulting and completing variants
+
+At `f9a0035`, the AMD run reported 20 AF mismatches for D1 /4–7 with
+a count of one. Twelve memory operands became registers and eight
+accesses became narrower with 66h or a change to REX.W. All twenty
+completed, even though the original memory access crossed the page
+boundary. Every defined flag agreed. The original test required all
+flags to survive #PF and incorrectly carried that requirement over
+to successful execution. The harness now selects the comparison
+after checking whether both executions completed or both faulted.
+A fault still requires every flag to match.
+
+A native check varied CL from 0 to 255, both initial values of AF and
+nine data patterns for SHL, SHR, SAR, SHLD and SHRD at all legal
+widths. With a nonzero masked count, AF was set on the 7980X and
+clear on the 8562Y+. Both preserved it for a masked count of zero.
+Neither observed value for a nonzero count is an architectural
+guarantee. The [Sail shifts](../model/insn_groups.sail) still use
+`undefined` and the existing count-dependent flag rules apply.
