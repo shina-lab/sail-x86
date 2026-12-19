@@ -1207,11 +1207,27 @@ function decode_execute() = {
                 let os = opsize(pfx);
                 assert(os <= 32);
                 let reg = modrm_reg(modrm, pfx);
-                let index = signed(v(os, reg));
-                // BOUND reads two consecutive os-bit values (lower, upper bounds)
-                let d = v(os * 2, m);
-                if index < signed(d[os - 1 .. 0]) | signed(d[os * 2 - 1 .. os]) < index then
-                  raise_BR();
+                let index = v(os, reg);
+                // Each bound has its own effective address. In 16-bit
+                // addressing, SS:FFFE and SS:0000 can form a word pair.
+                let asz = get_address_size(pfx);
+                let next : qword = m.addr + (os / 8);
+                let upper = {m with addr = zero_extend(next[asz - 1 .. 0])};
+                let lower = v(os, m);
+                // The bounds are inclusive (SDM Vol.2A p.3-105 Operation,
+                // APM Vol.3 p.121). On Emerald Rapids a failing lower
+                // bound takes #BR before an upper bound #PF, so keep
+                // the second read on the right of the short-circuit OR.
+                // Zen 4 fetches both bounds before comparing.
+                let outside : bool = if vendor == Vendor_Intel then {
+                  signed(index) < signed(lower) | signed(v(os, upper)) < signed(index)
+                } else {
+                  let hi = v(os, upper);
+                  let below : bit = is_gt(lower, index);
+                  let above : bit = is_gt(index, hi);
+                  (below | above) == bitone
+                };
+                if outside then raise_BR()
               },
             }
           }

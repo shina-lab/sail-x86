@@ -2044,6 +2044,56 @@ void add_compat_tests(std::vector<TestCase> &tests) {
                        .compat_mode = true, .enable_paging = true});
   }
 
+  cat = "Compat BOUND";
+  for (int bytes : {2, 4}) {
+    auto check = [&](std::string name, int index, int lo, int hi, int vector,
+                     u64 addr = DATA_ADDR, bool lock = false) {
+      TestCase tc;
+      tc.name = std::format("bound {} {} index={}", bytes * 8, name, index);
+      tc.category = cat;
+      tc.code = {0x62, 0x07};  // bound (e)ax,[edi]
+      if (bytes == 2) tc.code.insert(tc.code.begin(), 0x66);
+      if (lock) tc.code.insert(tc.code.begin(), 0xF0);
+      tc.initial.rax = u32(index);
+      if (bytes == 2) tc.initial.rax ^= 0xFFFF0000;
+      tc.initial.rdi = addr;
+      if (addr == DATA_ADDR) {
+        tc.init_data.resize(2 * bytes);
+        memcpy(tc.init_data.data(), &lo, bytes);
+        memcpy(tc.init_data.data() + bytes, &hi, bytes);
+      } else if (addr + bytes <= GUEST_MEM_SIZE) {
+        // Write the lower bound into the last mapped page.
+        std::vector<u8> init = {0xC7, 0x07};
+        if (bytes == 2) init.insert(init.begin(), 0x66);
+        init.resize(init.size() + bytes);
+        memcpy(init.data() + init.size() - bytes, &lo, bytes);
+        tc.code.insert(tc.code.begin(), init.begin(), init.end());
+      }
+      tc.expect_fault = vector >= 0;
+      tc.expected_vector = vector;
+      tc.compat_mode = true;
+      tc.enable_paging = true;
+      tests.push_back(std::move(tc));
+    };
+    // SDM p.3-105 Description adds the operand size to the upper
+    // bound. Operation and APM Vol.3 p.121 compare directly.
+    for (int i : {-4, -3, -1, 0, 2, 3})
+      check("[-3,2]", i, -3, 2, i < -3 || i > 2 ? 5 : -1);
+    check("negative upper", 0, -3, -1, 5);
+    check("reversed bounds", 1, 2, 1, 5);
+    check("singleton", -1, -1, -1, -1);
+    check("unmapped", -1, 0, 0, 14, GUEST_MEM_SIZE);
+    check("lower crosses page", -1, 0, 0, 14, GUEST_MEM_SIZE - bytes + 1);
+    // Intel checks the lower bound before reading the upper bound.
+    // AMD faults on the second page even if index < lower.
+    for (int mapped = bytes; mapped < 2 * bytes; mapped++) {
+      auto name = std::format("upper unmapped after {} bytes", mapped);
+      check(name, -4, -3, 0, amd_host() ? 14 : 5, GUEST_MEM_SIZE - mapped);
+      check(name, -3, -3, 0, 14, GUEST_MEM_SIZE - mapped);
+    }
+    check("lock unmapped", -1, 0, 0, 6, GUEST_MEM_SIZE, true);
+  }
+
   // =====================================================================
   // INTO (CE) and SALC (D6)
   // =====================================================================
