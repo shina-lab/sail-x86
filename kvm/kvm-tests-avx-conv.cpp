@@ -77,6 +77,7 @@ static void add_conversion_forms(std::vector<TestCase> &tests) {
               mem("misaligned", DATA_ADDR + 1, 13);
             else
               mem("crosses page", GUEST_MEM_SIZE - bytes + 1, 14);
+            return reg;
           };
 
           if (!ll && !(w && compat)) {
@@ -93,7 +94,39 @@ static void add_conversion_forms(std::vector<TestCase> &tests) {
           }
           Evex e{.pp = op.pp, .W = gpr ? bool(w) : elem == 8, .LL = ll,
                  .vvvv = vvvv, .rm = 2, .opcode = op.opcode};
-          form("EVEX", e.encode_rr());
+          TestCase reg = form("EVEX", e.encode_rr());
+          // A register with EVEX.b=1 selects SAE or embedded rounding.
+          // Even the exact DQ/SI to double conversions accept it. In
+          // packed forms it implies a 512-bit VL for all four L'L values.
+          if (scalar || ll == 2) {
+            Evex sae = e;
+            sae.b = true;
+            for (int rc = 0; rc < 4; ++rc) {
+              sae.LL = rc;
+              TestCase tc = reg;
+              tc.name += std::format(" SAE LL={}", rc);
+              tc.category = "Conversion rounding";
+              tc.code = sae.encode_rr();
+              // Opposite MXCSR.RC, unmasked precision and sticky ZE.
+              tc.initial.mxcsr = 0x0F84 | ((rc ^ 3) << 13);
+              tests.push_back(std::move(tc));
+            }
+          }
+          if (gpr) {
+            // Scalar GPR conversions have no writemask, including
+            // VCVTSI2SS (despite the prose on SDM p. 3-238). #UD
+            // precedes a page fault for the unmapped source.
+            e.aaa = 1;
+            TestCase bad{std::format("{} {} W={} reserved aaa [mem]",
+                                     compat ? 32 : 64, op.name, w),
+                         "Conversion encodings", e.encode_rm_mem()};
+            bad.compat_mode = compat;
+            bad.initial.rdi = GUEST_MEM_SIZE;
+            bad.enable_paging = true;
+            bad.expect_fault = true;
+            bad.expected_vector = 6;
+            tests.push_back(std::move(bad));
+          }
           if (!scalar) {
             // A broadcast converts a single source element, even for
             // the last result lane. A bit past that lane has no effect.
@@ -132,6 +165,33 @@ static void add_conversion_forms(std::vector<TestCase> &tests) {
 void add_avx_conv_tests(std::vector<TestCase> &tests) {
   std::string cat = "AVX conv";
   add_conversion_forms(tests);
+
+  // 2^31 - 0.5 is an exact binary64 halfway case. The rounded result
+  // can be outside the signed range even when truncation fits. A masked
+  // lane must affect neither IE nor PE and a fault must preserve all
+  // destination bits, even those zeroed on a successful conversion.
+  for (bool truncate : {false, true}) {
+    for (int rc = 0; rc < 4; ++rc) {
+      bool invalid = !truncate && (rc == 0 || rc == 2);
+      for (u32 unmask : {0, 1, 32}) {
+        for (u64 mask : {1, 2}) {
+          Evex e{.pp = truncate ? 1 : 3, .W = true, .aaa = 1, .rm = 1, .opcode = 0xE6};
+          TestCase tc{std::format("vcvt{}pd2dq RC={} unmask={} k1={}",
+                                  truncate ? "t" : "", rc, unmask, mask),
+                      "Conversion rounding", e.encode_rr()};
+          tc.initial.xmm[0] = xmm_from_u64(0x123456789ABCDEF0, 0x97531);
+          tc.initial.xmm[1] = xmm_from_f64(2147483647.5, -2147483648.0);
+          tc.initial.kregs[1] = mask;
+          tc.initial.mxcsr = (0x1F84 | (rc << 13)) & ~(unmask << 7);
+          if (mask == 1 && unmask == (invalid ? 1 : 32)) {
+            tc.expect_fault = true;
+            tc.expected_vector = 19;
+          }
+          tests.push_back(std::move(tc));
+        }
+      }
+    }
+  }
 
   // Leave one input element mapped even when the result changes width.
   {
