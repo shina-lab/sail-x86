@@ -606,6 +606,24 @@ static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
       if (undefined) clear_undefined_flags(t, undefined);
       ts.push_back(std::move(t));
     };
+    // Both entries run at CPL 3. Setting CR4.FSGSBASE does not make
+    // any of the four register operations legal with CS.L clear.
+    if (model_only || (leaf(7).ebx & bit_FSGSBASE)) {
+      for (u8 op = 0; op < 4; op++) {
+        add("fsgsbase /" + std::to_string(op), {0xf3,0x0f,0xae,u8(0xc0 | (op << 3))});
+        ts.back().cr4 = 1U << 16;
+        ts.back().vector = 6;
+      }
+    }
+    if (model_only || (leaf(0x80000001).edx & (1U << 27))) {
+      add("rdtscp with CR4.TSD", {0x0f,0x01,0xf9});
+      ts.back().cr4 = 4;
+      ts.back().vector = 13;
+      add("lock rdtscp with CR4.TSD", {0xf0,0x0f,0x01,0xf9});
+      ts.back().cr4 = 4;
+      ts.back().vector = 6;
+    }
+
     // CPUID writes four dwords even with CS.D=0. The AVX state
     // component has the same layout on both guests.
     if (model_only || (leaf(1).ecx & bit_AVX))
