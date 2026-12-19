@@ -8485,6 +8485,28 @@ F3 0F 1E /1 with mod=11 selects
 and refer to the instruction pages for the conditions under which
 each changes architectural state.
 
+<a name="sdm-790"></a>
+
+## Clarify the unused half of the VEX gather mask on a fault
+
+For VGATHERQPS and VPGATHERQD, the descriptions on
+[p. 5-365](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=371)
+and [p. 5-551](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=557)
+permit the unused upper half to be cleared on an exception. The
+operations on [p. 5-367](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=373)
+and [pp. 5-553–554](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=559)
+clear the mask from VL/2 up before expanding all VL/32 dwords
+from their signs. The unused mask dwords therefore expand from zero.
+
+On Xeon Platinum 8562Y+, a split-page #PF exposed the sign expansion
+of the *original* unused dwords instead. For VEX.128, ZMM1[127:64]
+started as 7FFFFFFF80000001H and became 00000000FFFFFFFFH.
+Zen 4 preserved the input. The same pattern repeated for VEX.256,
+both instructions, 32-bit and 64-bit code, and faults at the first
+or last element. Does a fault also permit this third outcome?
+The [gather review](review-gather.md#unused-vex-mask-dwords-on-xeon)
+records the inputs and exact differences.
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the

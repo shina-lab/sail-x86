@@ -691,10 +691,10 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 5-353 | `VFPCLASSSD` | Reviewed | [Floating-point classification](review-fpclass.md) |
 | 5-355 | `VFPCLASSSH` | Reviewed | [Floating-point classification](review-fpclass.md) |
 | 5-356 | `VFPCLASSSS` | Reviewed | [Floating-point classification](review-fpclass.md) |
-| 5-358 | `VGATHERDPD/VGATHERQPD` | Partial | [Gather results and VEX mask differences](review-gather.md#fault-results-and-remaining-differences) |
-| 5-362 | `VGATHERDPS/VGATHERDPD` | Partial | [Gather results and VEX mask differences](review-gather.md#fault-results-and-remaining-differences) |
-| 5-365 | `VGATHERDPS/VGATHERQPS` | Partial | [Gather results and VEX mask differences](review-gather.md#fault-results-and-remaining-differences) |
-| 5-369 | `VGATHERQPS/VGATHERQPD` | Partial | [Gather results and VEX mask differences](review-gather.md#fault-results-and-remaining-differences) |
+| 5-358 | `VGATHERDPD/VGATHERQPD` | Reviewed | [Gather results and restart behavior](review-gather.md#fault-results-and-remaining-differences) |
+| 5-362 | `VGATHERDPS/VGATHERDPD` | Reviewed | [Gather results and restart behavior](review-gather.md#fault-results-and-remaining-differences) |
+| 5-365 | `VGATHERDPS/VGATHERQPS` | Partial | [Unused VEX mask dwords on Xeon](review-gather.md#unused-vex-mask-dwords-on-xeon) |
+| 5-369 | `VGATHERQPS/VGATHERQPD` | Reviewed | [Gather results and restart behavior](review-gather.md#fault-results-and-remaining-differences) |
 | 5-372 | `VGETEXPPD` | Reviewed | [Exponent extraction](review-getexp.md) |
 | 5-376 | `VGETEXPPH` | Reviewed | [Exponent extraction](review-getexp.md) |
 | 5-379 | `VGETEXPPS` | Reviewed | [Exponent extraction](review-getexp.md) |
@@ -755,10 +755,10 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 5-541 | `VPEXPANDB/VPEXPANDW` | Reviewed | [Integer expansion](review-vpermi2.md#integer-expansion) |
 | 5-544 | `VPEXPANDD` | Reviewed | [Integer expansion](review-vpermi2.md#integer-expansion) |
 | 5-546 | `VPEXPANDQ` | Reviewed | [Integer expansion](review-vpermi2.md#integer-expansion) |
-| 5-548 | `VPGATHERDD/VPGATHERDQ` | Partial | [Gather results and VEX mask differences](review-gather.md#fault-results-and-remaining-differences) |
-| 5-551 | `VPGATHERDD/VPGATHERQD` | Partial | [Gather results and VEX mask differences](review-gather.md#fault-results-and-remaining-differences) |
-| 5-555 | `VPGATHERDQ/VPGATHERQQ` | Partial | [Gather results and VEX mask differences](review-gather.md#fault-results-and-remaining-differences) |
-| 5-559 | `VPGATHERQD/VPGATHERQQ` | Partial | [Gather results and VEX mask differences](review-gather.md#fault-results-and-remaining-differences) |
+| 5-548 | `VPGATHERDD/VPGATHERDQ` | Reviewed | [Gather results and restart behavior](review-gather.md#fault-results-and-remaining-differences) |
+| 5-551 | `VPGATHERDD/VPGATHERQD` | Partial | [Unused VEX mask dwords on Xeon](review-gather.md#unused-vex-mask-dwords-on-xeon) |
+| 5-555 | `VPGATHERDQ/VPGATHERQQ` | Reviewed | [Gather results and restart behavior](review-gather.md#fault-results-and-remaining-differences) |
+| 5-559 | `VPGATHERQD/VPGATHERQQ` | Reviewed | [Gather results and restart behavior](review-gather.md#fault-results-and-remaining-differences) |
 | 5-562 | `VPLZCNTD/Q` | Reviewed | [Leading zeros, IFMA and masked transfers](review-vplzcnt.md) |
 | 5-565 | `VPMADD52HUQ` | Reviewed | [Leading zeros, IFMA and masked transfers](review-vplzcnt.md) |
 | 5-568 | `VPMADD52LUQ` | Reviewed | [Leading zeros, IFMA and masked transfers](review-vplzcnt.md) |
