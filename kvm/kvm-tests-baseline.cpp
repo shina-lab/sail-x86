@@ -428,6 +428,17 @@ static void add_pop_tests(std::vector<TestCase> &tests) {
     add("overlong pop sib before stack fault", long_pop, {.rsp = GUEST_MEM_SIZE}, 13);
     long_pop[14] = 0x47;
     add("overlong pop disp8 before stack fault", long_pop, {.rsp = GUEST_MEM_SIZE}, 13);
+    // Both hosts fetch every byte of the POP destination before
+    // rejecting LOCK. Place ModR/M, SIB or disp8 just beyond byte 15.
+    for (u8 rm : {0xC1, 0x04, 0x47}) {
+      for (int len : {15, 16, 17}) {
+        Bytes code(len - (rm == 0xC1 ? 3 : 4), 0x36);
+        code.insert(code.end(), {0xF0, 0x8F, rm});
+        if (rm != 0xC1) code.push_back(0x24);
+        add(std::format("lock pop modrm={:02x} length={}", rm, len), code,
+            {.rsp = GUEST_MEM_SIZE}, len == 15 ? 6 : 13);
+      }
+    }
 
     for (unsigned bits : {16, 32, 64}) {
       if (compat && bits == 64) continue;

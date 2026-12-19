@@ -1061,7 +1061,9 @@ function decode_execute() = {
 
   // LOCK prefix is only valid on specific opcodes; #UD otherwise.
   // (Per-instruction checks for register vs memory are done later.)
-  if pfx.has_lock & ~(is_lockable_1byte(op)) & op != 15 then raise_UD();
+  // 8F validates LOCK after fetching the POP destination, so a
+  // sixteenth instruction byte raises #GP before the LOCK #UD.
+  if pfx.has_lock & ~(is_lockable_1byte(op)) & op != 15 & op != 143 then raise_UD();
   if op <= 63 & op % 8 <= 5 then {
     // ALU instructions 00-3F (regular pattern, columns 0-5 only)
     dispatch_alu_opcode(op, pfx)
@@ -1594,7 +1596,7 @@ function decode_execute() = {
         let os = opsize_default64(pfx);
         let mod_field : range(0, 3) = unsigned(modrm[7..6]);
         if mod_field == 3 then {
-          // Register destination — no address computation issue
+          if pfx.has_lock then raise_UD();
           let idx = unsigned(pfx.rex_b @ modrm[2..0]);
           exec_pop_reg(idx, os)
         } else {
@@ -1604,6 +1606,7 @@ function decode_execute() = {
           let sp = v(stack_addr_size(), RSP);
           let delta = zero_extend(64, sp + os / 8) - zero_extend(64, sp);
           let dest = modrm_rm_adjust_sp(modrm, pfx, delta);
+          if pfx.has_lock then raise_UD();
           let a : qword = zero_extend(pop(os));
           match dest {
             RM_mem(m) => v(m) = a[(os - 1) .. 0],
