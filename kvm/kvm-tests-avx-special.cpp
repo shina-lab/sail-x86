@@ -753,6 +753,127 @@ static void add_getexp_tests(std::vector<TestCase> &tests, const char *suffix,
   }
 }
 
+// SDM Vol. 2C pp. 5-699–713. At scale 2 the midpoint between 1 and
+// 1.25 is 1.125. At scale 15 FP16 can produce a subnormal result.
+template <typename T>
+static void add_rndscale_tests(std::vector<TestCase> &tests, const char *suffix,
+                              T sign, T inf, T one, T quiet) {
+  constexpr int bytes = sizeof(T);
+  const T snan = sign | inf | 0x13;
+  const T tie = one + quiet / 4;
+  const T values[] = {tie, T(sign | tie), T(tie + 1), T(tie - 1), T(tie + quiet / 2),
+                      T(inf - 1), 1, T(sign | 1), sign, T(sign | inf), T(inf | quiet | 0x11), snan};
+  for (bool compat : {false, true}) for (bool scalar : {false, true}) {
+    for (int ll = 0; ll <= (scalar ? 0 : 2); ll++) {
+      auto label = std::format("VRNDSCALE{}{} {} mode{} ", scalar ? "S" : "P", suffix,
+                               128 << ll, compat ? 32 : 64);
+      int n = scalar ? 1 : (16 << ll) / bytes;
+      Evex e{.mm = 3, .pp = bytes != 2, .W = bytes == 8, .LL = ll, .vvvv = scalar,
+             .rm = 2, .opcode = u8((scalar ? 10 : 8) + (bytes == 8))};
+      ArchState s;
+      for (int i = 0; i < 64 / bytes; i++) {
+        s.xmm[1].set<T>(i, snan + i); // copied raw, even with invalid unmasked
+        s.xmm[2].set<T>(i, one);
+      }
+      auto add = [&](std::string what, std::vector<u8> code, u32 csr = 0x1F84,
+                     int fault = -1, u64 k = ~0ULL) -> TestCase & {
+        TestCase t{label + what, "VRNDSCALE", std::move(code), s};
+        t.compat_mode = compat;
+        t.enable_paging = true;
+        t.initial.mxcsr = csr;
+        t.initial.kregs[1] = k;
+        t.expect_fault = fault >= 0;
+        t.expected_vector = fault;
+        return tests.emplace_back(std::move(t));
+      };
+      for (int start = 0; start < int(std::size(values)); start += n) {
+        for (int i = 0; i < n; i++)
+          s.xmm[2].set<T>(i, values[(start + i) % std::size(values)]);
+        for (u8 imm : {0x20, 0x21, 0x22, 0x23, 0x25, 0xFA}) {
+          add(std::format("elements {} imm={:02x}", start, imm), e.encode_rr_imm(imm),
+              imm == 0x25 ? 0xDFC4 : 0x1F84);
+        }
+      }
+
+      e.aaa = 1;
+      s.xmm[2].set<T>(0, tie);
+      add("PE already set", e.encode_rr_imm(0x20), 0x0FA4, 19, 1);
+      add("PE without OSXMMEXCPT", e.encode_rr_imm(0x20), 0x0F84, 6, 1).cr4_override =
+          guest_cr4() & ~(1ULL << 10);
+      add("SPE", e.encode_rr_imm(0x28), 0x0F84, -1, 1);
+      auto alias = e;
+      alias.reg = alias.rm;
+      add("alias", alias.encode_rr_imm(0x22), 0x1F04, -1, 1);
+      if (scalar) {
+        alias.reg = alias.vvvv;
+        add("alias upper", alias.encode_rr_imm(0x22), 0x1F04);
+      }
+      s.xmm[2].set<T>(0, snan);
+      s.xmm[2].set<T>(1, tie);
+      add("SPE invalid", e.encode_rr_imm(0x28), 0x1F04, 19, 1);
+      add("masked SNaN", e.encode_rr_imm(0x20), 0x1F04, -1, 2);
+      if (!scalar) add("invalid before precision", e.encode_rr_imm(0x20), 0x0F04, 19, 3);
+      e.z = true;
+      add("zero inactive", e.encode_rr_imm(0x20), 0x0F04, -1, 0);
+      if (scalar || ll == 2) {
+        auto sae = e;
+        sae.b = true;
+        for (int l = 0; l < 4; l++) {
+          sae.LL = l;
+          // RC stays upward even as L'L changes. SAE suppresses IE and PE.
+          add(std::format("SAE LL={}", l), sae.encode_rr_imm(0x25), 0x4F04);
+          TestCase &rc = add(std::format("SAE RC LL={}", l), sae.encode_rr_imm(0x25), 0x4F04);
+          rc.initial.xmm[2].set<T>(0, tie);
+        }
+      }
+      s.xmm[2].set<T>(0, 1);
+      add("subnormal DM clear", e.encode_rr_imm(0xF2), 0x1E84, -1, 1);
+      add("subnormal DAZ FTZ", e.encode_rr_imm(0xF2), 0x9EC4, -1, 1);
+      if (bytes == 2) {
+        add("SPE UE", e.encode_rr_imm(0xFA), 0x87C4, 19, 1);
+        auto bad = e;
+        bad.pp = 2; // APM Vol. 4 pp. 1700, 1706
+        add("APM pp=10", bad.encode_rr_imm(0x20), 0x1F84, 6);
+      }
+
+      for (bool broadcast : {false, true}) {
+        if (scalar && broadcast) continue;
+        auto src = e;
+        src.b = broadcast;
+        int size = broadcast ? bytes : n * bytes;
+        auto code = src.encode_rm_mem();
+        code.back() |= 0x40;
+        code.insert(code.end(), {1, 0x22});
+        auto &disp = add(broadcast ? "broadcast disp8" : "memory disp8", code);
+        disp.initial.rdi = DATA_ADDR + 1 - size;
+        disp.init_data.resize(1 + size);
+        memcpy(disp.init_data.data() + 1, s.xmm[2].q, size);
+        auto page = [&](int mapped, u64 mask, int vec) {
+          auto name = std::format("bcst={} mapped={} k={:x}", broadcast, mapped, mask);
+          add(name, src.encode_rm_mem_imm(0x25), 0x1F84, vec, mask).initial.rdi =
+              GUEST_MEM_SIZE - mapped;
+        };
+        page(0, 1ULL << n, -1);
+        page(bytes, 1, -1);
+        page(size - 1, 1ULL << (n - 1), 14);
+        page(size, 1ULL << (n - 1), -1);
+      }
+      auto bad = e;
+      if (scalar) bad.b = true;
+      else bad.vvvv = 1;
+      add(scalar ? "memory b" : "reserved vvvv", bad.encode_rm_mem_imm(0), 0x1F84, 6)
+          .initial.rdi = GUEST_MEM_SIZE;
+      bad = e;
+      bad.LL = 3;
+      add("reserved LL", bad.encode_rr_imm(0), 0x1F84, 6);
+      bad = e;
+      bad.aaa = 0;
+      add("zero without mask", bad.encode_rr_imm(0), 0x1F84, 6);
+      add("disabled opmask state", e.encode_rr_imm(0), 0x1F84, 6).xcr0_override = 7;
+    }
+  }
+}
+
 // SDM Vol. 2C pp. 5-661–673. Test the sign and NaN rules separately
 // from exception masking. A QNaN paired with a subnormal suppresses
 // DE, but DAZ still converts the numeric operand to signed zero.
@@ -2288,6 +2409,11 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
     check("VGETMANTPS", 0x26, 0, 8);
     check("VRANGEPS", 0x50, 1, 4);
   }
+
+  add_rndscale_tests<u16>(tests, "H", 0x8000, 0x7C00, 0x3C00, 0x0200);
+  add_rndscale_tests<u32>(tests, "S", 0x80000000, 0x7F800000, 0x3F800000, 0x00400000);
+  add_rndscale_tests<u64>(tests, "D", 0x8000000000000000, 0x7FF0000000000000,
+                          0x3FF0000000000000, 0x0008000000000000);
 
   // VRNDSCALEPS: EVEX.66.0F3A.W0 08 /r ib
   // VRNDSCALEPD: EVEX.66.0F3A.W1 09 /r ib

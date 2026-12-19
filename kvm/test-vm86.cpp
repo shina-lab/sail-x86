@@ -3820,16 +3820,19 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       }
     }
 
-    // GETEXP reads one element for both the scalar and broadcast
+    // GETEXP and RNDSCALE read one element for the scalar and broadcast
     // forms. Exercise each width at and just past the segment limit.
     if (avx512) for (int elem : {2, 4, 8}) for (bool scalar : {false, true}) {
-      for (int ll = 0; ll < 3; ll++) {
+      for (bool round : {false, true}) for (int ll = 0; ll < 3; ll++) {
         if (!scalar && ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
-        auto label = std::format("VGETEXP{}{} LL={}", scalar ? "S" : "P",
+        auto label = std::format("{}{}{} LL={}", round ? "VRNDSCALE" : "VGETEXP", scalar ? "S" : "P",
                                  elem == 2 ? "H" : elem == 4 ? "S" : "D", ll);
-        Bytes code{0x62, u8(elem == 2 ? 0xf6 : 0xf2),
-                   u8((elem == 8 ? 0x80 : 0) | (scalar ? 0x75 : 0x7d)),
-                   u8(8 | (ll << 5)), u8(scalar ? 0x43 : 0x42), 0xc2};
+        int map = round ? 3 : (elem == 2 ? 6 : 2);
+        int pp = round && elem == 2 ? 0 : 1;
+        int op = round ? (scalar ? 10 : 8) + (elem == 8) : (scalar ? 0x43 : 0x42);
+        Bytes code{0x62, u8(0xf0 | map), u8((elem == 8 ? 0x80 : 0) | (scalar ? 0x74 : 0x7c) | pp),
+                   u8(8 | (ll << 5)), u8(op), 0xc2};
+        if (round) code.push_back(0x22);
         auto start = ts.size();
         add(label + " reg", code, false, scalar, false);
         if (!scalar) {
@@ -3838,7 +3841,7 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
           add(label + " reserved V'", reserved, false, false, false);
           if (!__builtin_cpu_is("amd")) ts.back().vector = 6;
         }
-        code.back() = 5;
+        code[5] = 5;
         for (bool broadcast : {false, true}) {
           if (broadcast && scalar) continue;
           if (broadcast) code[3] |= 0x10;
