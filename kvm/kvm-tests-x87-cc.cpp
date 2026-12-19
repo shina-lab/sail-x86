@@ -263,6 +263,48 @@ void add_x87_cc_tests(std::vector<TestCase> &tests) {
     }
   }
 
+  // For an unmasked numerical exception that suppresses the store,
+  // Zen 4 checks the address first. Emerald Rapids omits the access.
+  // A masked stack fault still attempts to write the indefinite.
+  for (bool compat : {false, true}) {
+    auto check = [&](const char *op, u8 escape, u8 digit, u16 cw, bool empty) {
+      auto img = empty ? x87_image(cw, 0x4700, {})
+                       : x87_image(cw, 0x4700, {F80{INT_BIT, 0x6000}});
+      for (bool page : {false, true}) {
+        std::vector<u8> insn;
+        if (!page && compat) insn.push_back(0x2E); // CS is read-only
+        insn.insert(insn.end(), {escape, u8((digit << 3) | 6)});
+        auto name = std::format("{} {} {} cw={:04x} {}", compat ? 32 : 64, op,
+                                empty ? "empty" : "large", cw,
+                                page ? "page crossing" : compat ? "CS" : "noncanonical");
+        auto tc = x87_case("x87 store faults", name, img, insn);
+        tc.initial.rsi = page ? GUEST_MEM_SIZE - 1
+                              : compat ? DATA_ADDR : 0x0100000000000000ULL;
+        tc.compat_mode = compat;
+        tc.enable_paging = page;
+        if (amd_host() || cw == 0x037F) {
+          tc.expect_fault = true;
+          tc.expected_vector = page ? 14 : 13;
+        }
+        tests.push_back(std::move(tc));
+      }
+    };
+    for (u16 cw : {0x037E, 0x037F}) {
+      check("fst m32", 0xD9, 2, cw, true);
+      check("fstp m32", 0xD9, 3, cw, true);
+      check("fst m64", 0xDD, 2, cw, true);
+      check("fstp m64", 0xDD, 3, cw, true);
+      check("fstp m80", 0xDB, 7, cw, true);
+      check("fist m16", 0xDF, 2, cw, true);
+      check("fistp m32", 0xDB, 3, cw, true);
+      check("fistp m64", 0xDF, 7, cw, true);
+      if (host_has(feature::SSE3)) check("fisttp m64", 0xDD, 1, cw, true);
+      check("fbstp", 0xDF, 6, cw, true);
+    }
+    check("fstp m32", 0xD9, 3, 0x0377, false);
+    check("fist m16", 0xDF, 2, 0x037E, false);
+  }
+
   // Even an exact subnormal result raises unmasked underflow on
   // FST(P). Check the destination and whether FSTP advances TOP.
   for (bool dbl : {false, true}) {

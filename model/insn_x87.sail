@@ -945,6 +945,29 @@ function x87_undefined(opcode, modrm) = {
   }
 }
 
+// On Zen 4 an address fault precedes even an unmasked x87 exception
+// that suppresses a numerical store. Emerald Rapids omits the access
+// in that case. Check the entire destination before reading ST(0) on
+// AMD, after checking for an exception pending from a prior operation.
+val x87_check_store_address : (byte, byte, RM) -> unit
+function x87_check_store_address(opcode, modrm, operand) = match operand {
+  RM_reg(_) => (),
+  RM_mem(m) => {
+    let reg = unsigned(modrm[5..3]);
+    let size : int = match opcode {
+      0xD9 if reg == 2 | reg == 3 => 4,  // FST(P) m32fp
+      0xDD if 1 <= reg & reg <= 3 => 8,  // FISTTP m64int, FST(P) m64fp
+      0xDB if 1 <= reg & reg <= 3 => 4,  // FIST, FISTP, FISTTP m32int
+      0xDF if 1 <= reg & reg <= 3 => 2,  // FIST, FISTP, FISTTP m16int
+      0xDF if reg == 7 => 8,             // FISTP m64int
+      0xDB if reg == 7 => 10,            // FSTP m80fp
+      0xDF if reg == 6 => 10,            // FBSTP m80bcd
+      _ => 0,
+    };
+    if size != 0 then check_crossing_pages(seg_linear_write(m, size), size, PT_Write)
+  },
+}
+
 val dispatch_x87 : (byte, Prefixes) -> unit
 function dispatch_x87(encoded_opcode, pfx) = {
   let encoded_modrm = fetch(1);
@@ -973,6 +996,7 @@ function dispatch_x87(encoded_opcode, pfx) = {
   if x87_undefined(opcode, modrm) then raise_UD();
   let kind = x87_class(encoded_opcode, encoded_modrm);
   if kind != X87_NoWait then check_pending_x87();
+  if vendor == Vendor_AMD then x87_check_store_address(opcode, modrm, operand);
   // A fault leaves the status word as it was: the stack-fault flags an
   // operand read may have set before a store faults are undone.  An
   // unmasked operand fault ends the instruction with its flags set and no
