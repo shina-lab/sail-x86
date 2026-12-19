@@ -555,6 +555,31 @@ static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
       add(prefix == 0x66 ? "adcx eax,ecx" : "adox eax,ecx",
           {0x66,0xb8,0xff,0xff,0xff,0xff, 0x66,0xb9,0,0,0,0,
            prefix,0x0f,0x38,0xf6,0xc1});
+
+    // CS.D = 0 reverses the 98h defaults. Leave the top of EAX
+    // at the background fill to check that CBW preserves it.
+    add("cbw", {0xb8,0x80,0x12, 0x98});
+    add("cwde", {0xb8,0x7f,0x80, 0x66,0x98});
+    add("clc", {0xf8});
+    add("cmc", {0xf5});
+    add("std; cld", {0xfd,0xfc});
+    // The byte at SS:ffffh is valid in both modes, even at CPL 3.
+    add("cldemote ss:[ffffh]", {0x36,0x0f,0x1c,0x06,0xff,0xff});
+    add("clflush ss:[ffffh]", {0x36,0x0f,0xae,0x3e,0xff,0xff});
+    if (model_only || (leaf(7).ebx & bit_CLFLUSHOPT))
+      add("clflushopt ss:[ffffh]", {0x36,0x66,0x0f,0xae,0x3e,0xff,0xff});
+    if (model_only || (leaf(7).ebx & bit_CLWB))
+      add("clwb ss:[ffffh]", {0x36,0x66,0x0f,0xae,0x36,0xff,0xff});
+    if (!vm86) {
+      add("clac at CPL 3", {0x0f,0x01,0xca});
+      ts.back().vector = 6;
+      add("clts at CPL 3", {0x0f,0x06});
+      ts.back().vector = 13;
+      // At IOPL=0, PVI lets CLI clear VIF while preserving IF.
+      add("cli with PVI", {0xfa});
+      ts.back().flags = VIF_FLAG | 0x202;
+      ts.back().cr4 = 2;
+    }
   }
 }
 
