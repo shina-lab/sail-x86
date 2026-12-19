@@ -7037,6 +7037,942 @@ and [p. 5-631](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#
 do concatenate the old destination and operand 2, with operand
 3 supplying the count. See the [count and alias cases](../kvm/kvm-tests-avx-shift.cpp).
 
+<a name="sdm-622"></a>
+
+## Scatter faults leave partial stores in memory
+
+The suspension rules on
+[Vol. 2C p. 5-619](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=625)
+and [p. 5-741](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=747)
+refer to a partially updated destination register. Completed
+stores update memory and clear the corresponding mask bits.
+The source and index vectors stay intact. On p. 5-619, count
+elements from the low end of the source vector and describe
+the optional higher elements as scattered. The
+[restart test](../system-emu/tests/test-basic.cpp) changes a
+completed element in memory before retrying the instruction
+and checks that it stays changed.
+
+<a name="sdm-623"></a>
+
+## VPSCATTERQQ needs a qword stride and a mask update
+
+The operation on
+[Vol. 2C p. 5-620](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=626)
+uses `VINDEX[j+63:j]`, advancing one bit per iteration. Use
+`VINDEX[i+63:i]` with `i = 64*j` and clear `k1[j]` after
+each successful store. The final mask assignment covers only
+bits above the active width. VSCATTERQPD on
+[p. 5-742](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=748)
+includes both steps. Both hosts clear the bits of the completed
+stores even on a subsequent page fault.
+
+<a name="sdm-624"></a>
+
+## Use the narrower operand in mixed-width VSCATTER encodings
+
+The table on
+[Vol. 2C p. 5-740](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=746)
+overstates one operand width in four rows. VSCATTERDPD uses
+four dword indices (`vm32x`) at VL=256 and eight (`vm32y`)
+at VL=512. VSCATTERQPS uses four dword data elements (`xmm1`)
+at VL=256 and eight (`ymm1`) at VL=512. APM Vol. 4 pp. 1732
+and 1738 and the integer forms on
+[p. 5-618](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=624)
+agree on these widths.
+
+<a name="sdm-625"></a>
+
+## Count VSCATTERQPS elements by qword index
+
+The single-precision count in the description on
+[Vol. 2C p. 5-741](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=747)
+and the VSCATTERQPS loop on
+[p. 5-742](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=748)
+give 4, 8 and 16 elements. Those counts apply to VSCATTERDPS.
+With 64-bit indices, VL=128, 256 and 512 select 2, 4 and 8
+elements. Larger counts run past VINDEX. On both CPUs setting
+only the bits above these lanes and using an unmapped base
+completes without a fault and clears the entire mask.
+
+<a name="sdm-626"></a>
+
+## Correct the VSCATTERDPD and VSCATTERQPS intrinsic types
+
+[Vol. 2C p. 5-743](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=749)
+doubles the index width of the 256- and 512-bit
+`i32scatter_pd` intrinsics and the data width of the
+corresponding `i64scatter_ps` intrinsics. The respective
+index types are `__m128i` and `__m256i`. The data types are
+`__m128` and `__m256`. These changes apply to both masked and
+unmasked declarations, as in GCC's `avx512vlintrin.h` and
+`avx512fintrin.h`.
+
+<a name="sdm-627"></a>
+
+## Clarify scatter prefetch elements and VSIB displacements
+
+[Vol. 2D p. 8-36](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=155)
+and [p. 8-38](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=157)
+include a two-byte displacement despite excluding 16-bit
+addresses. VSIB here permits an optional one- or four-byte
+displacement. Both descriptions also conflate the integer
+indices with the data. Use single- and double-precision
+locations and identify the index as a vector register.
+The DPD form takes eight dword indices in YMM.
+
+<a name="sdm-628"></a>
+
+## Use the same VL for both QPS scatter prefetch hints
+
+VSCATTERPF0QPS on
+[Vol. 2D p. 8-37](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=156)
+sets VL to 256. VSCATTERPF1QPS on
+[p. 8-39](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=158)
+sets VL to 512. Both encodings are EVEX.512 and both operations
+use eight qword indices. Use VL=512 for both. The eight single-
+precision values account for 256 bits of data.
+
+<a name="sdm-629"></a>
+
+## All scatter stores require a writemask
+
+The eight operations on
+[Vol. 2C pp. 5-619–620](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=625)
+and [p. 5-742](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=748)
+allow a store if no writemask is present. Both descriptions
+explicitly reject k0, leaving no such encoding. Test just
+`k1[j]` in these loops. The
+[scatter cases](../kvm/kvm-tests-avx-special.cpp) verify
+#UD with aaa=0 in both modes on AMD and Intel.
+
+<a name="sdm-630"></a>
+
+## Clear the full high qword on an oversized VPSLLVQ shift
+
+[Vol. 2C, p. 5-639](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=645)
+clears only bits 127:96 in the VEX.128 case with COUNT_1 at
+least 64. Clear bits 127:64. The VEX.256 repeat comments on
+this page and on [p. 5-649](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=655)
+also call qwords dwords.
+
+On both processors, native `C4 E2 F1 47 C2` with XMM0 initially
+all ones, both XMM1 qwords equal to 8000000000000003h and XMM2
+counts 1 and 64 produced qwords 6 and 0, low first.
+
+<a name="sdm-631"></a>
+
+## Use complete element counts in EVEX arithmetic right shifts
+
+The VPSRAV pseudocode extracts only four bits for
+[words](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=648),
+five for [dwords](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=649)
+and six for [qwords](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=650).
+That makes the sign-fill alternatives unreachable. Use all 16,
+32 or 64 bits as an unsigned count. For a broadcast, use the
+entire low dword or qword.
+
+On both processors, counts of 16, 32 and 64 in their respective
+element widths filled every bit with the sign of the input.
+With inputs 8000000000000003h and 3 and counts of 64,
+`62 F2 F5 08 46 C2` returned all ones and zero, low first.
+The [tests](review-vptest.md#variable-shifts) also check a set
+top bit and a zero low byte.
+
+<a name="sdm-632"></a>
+
+## Index the masked VPSRAVD and VPSRAVQ destination
+
+The masked-off branches of [VPSRAVD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=649)
+and [VPSRAVQ](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=650)
+refer to bits 31:0 or 63:0 in every iteration. In both merge
+and zero cases use `DEST[i+31:i]` or `DEST[i+63:i]`. The
+[alternating-mask tests](../kvm/kvm-tests-avx-shift.cpp)
+keep element zero active while masking off element one.
+
+<a name="sdm-633"></a>
+
+## Match the VPSRAV broadcast descriptions to their element sizes
+
+[Vol. 2C, p. 5-642](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=648)
+groups VPSRAVD and VPSRAVW as accepting broadcast and omits
+broadcast from VPSRAVQ. The [opcode table](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=647)
+has the correct grouping. Use D/Q for m32bcst and m64bcst and W
+for the full-vector-only memory description. Both hosts accepted
+the dword and qword broadcasts and raised #UD for the word form
+with EVEX.b set.
+
+<a name="sdm-634"></a>
+
+## Include short broadcasts for vector logical shifts
+
+The [VPSLLVD/Q](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=643)
+and [VPSRLVD/Q](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=653)
+descriptions give a 512-bit broadcast vector. Describe a vector
+of the selected length, 128, 256 or 512 bits. On both processors
+the short forms could read one count at the end of a page with
+only the second destination element active. Moving that count
+one byte later caused #PF.
+
+<a name="sdm-635"></a>
+
+## Correct the variable-shift intrinsic labels and widths
+
+* On [p. 5-640](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=646)
+  label the four masked 128- and 256-bit `sllv_epi64` intrinsics
+  VPSLLVQ. The page labels them VPSLLVD.
+* On [p. 5-645](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=651)
+  the last VPSRAVW entry duplicates the VPSRAVD name. Use
+  `_mm_maskz_srav_epi16`, as in GCC's avx512vlbwintrin.h.
+* On [p. 5-650](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=656)
+  label `_mm256_srlv_epi32` VPSRLVD. This intrinsic shifts
+  eight dwords and is available with AVX2.
+
+<a name="sdm-636"></a>
+
+## Describe all vector lengths for ternary logic
+
+[Vol. 2C, p. 5-652](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=658)
+describes 512 indices, a 512-bit result and a ZMM destination.
+The [opcode table](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=657)
+also lists XMM and YMM forms. Use VL input bits per source, VL
+indices and VL result bits, with clearing above VL. Both hosts
+accepted all six D/Q forms.
+
+<a name="sdm-637"></a>
+
+## Write a single mask bit for a VPTESTNMD broadcast
+
+[Vol. 2C, p. 5-659](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=665)
+assigns a Boolean value to `DEST[i+31:i]` on the broadcast path.
+Use `DEST[j]`, as in the full-vector case.
+
+On both processors, native `62 F2 76 59 27 0F` with a dword of 1
+at [RDI], ZMM1 alternating 1 and 2, low first, and K1 initially
+FFFFFFFFFFFF3333h gave K1 = 2222h. The corresponding VPTESTMD
+gave 1111h. The [system test](../system-emu/tests/test-basic.cpp)
+checks both outputs.
+
+<a name="sdm-638"></a>
+
+## Describe VPTESTNM as an elementwise zero test of AND
+
+The [opcode descriptions](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=663)
+and the start of the [description](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=664)
+call the operation bitwise NAND. Testing a bitwise NAND for
+nonzero would return one for two inputs of 1. The operation
+returns zero in that case. Use an AND followed by an elementwise
+zero test, as in the pseudocode and APM Vol. 4 pp. 1655–1662.
+
+<a name="sdm-639"></a>
+
+## Restore two conditional separators in the VPTERNLOG map
+
+In [Vol. 2C, Table 5-2](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=5),
+entry 8Dh omits a separator after B and E7h omits one after
+orBC. Use `C?B:!A` and `A?orBC:nandBC`, respectively. With
+input bytes F0h, CCh and AAh these expressions give 8Dh and
+E7h. Evaluating all 256 entries after these two corrections
+gave each immediate as the result. The [regression](review-vptest.md#vpternlogd-and-vpternlogq)
+checks the same byte pattern at all three vector lengths.
+
+<a name="sdm-640"></a>
+
+## The VRANGESD and VRANGESS opcode columns omit ib
+
+The opcode rows on
+[Vol. 2C p. 5-668](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=674)
+and [p. 5-671](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=677)
+end at `51 /r`. The VRANGESS operand table also lists N/A for
+operand four. The syntax and operation use an immediate in both
+cases. APM Vol. 4 pp. 1671 and 1673 give `51 /r ib`. On both
+processors, with +0 in XMM1 and −0 in XMM2,
+`62 F3 75 08 51 C2 04` produced −0 in the low dword of XMM0
+and changing the last byte to 05h produced +0. The W1 form
+with F5h in place of 75h did the same in the low qword.
+
+**Suggested correction.** Add `ib` after `/r` in both rows and
+put imm8 in the fourth operand column for VRANGESS.
+
+<a name="sdm-641"></a>
+
+## Three VRANGEPD intrinsics give a single-precision argument
+
+[Vol. 2C p. 5-664](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=670)
+uses `__m512` for the merge operand of `_mm512_mask_range_pd`,
+and `__m128` for the first parameters of `_mm_range_pd` and
+`_mm_mask_range_pd`. All correspond to packed doubles.
+
+**Suggested correction.** Use `__m512d` and `__m128d` respectively,
+as in GCC 13's avx512dqintrin.h and avx512vldqintrin.h.
+
+<a name="sdm-642"></a>
+
+## The scalar VRANGE examples mix scalar and packed notation
+
+The VRANGESD clipping example on
+[Vol. 2C p. 5-670](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=676)
+calls its result VRANGEPD. The VRANGESS example on
+[p. 5-673](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=679)
+uses ZMM operands, though the definitions directly below refer to
+XMM. The scalar forms compare only the low elements.
+
+**Suggested correction.** Keep VRANGESD throughout the first
+example. Use XMM register names throughout the VRANGESS example.
+
+<a name="sdm-643"></a>
+
+## VRANGE immediate bits 7 through 4
+
+The descriptions on
+[Vol. 2C p. 5-661](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=667),
+[p. 5-665](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=671),
+[p. 5-668](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=674)
+and [p. 5-671](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=677)
+require imm8[7:4] to be zero. The operation only reads bits 3:0.
+Both processors accepted F6h and produced the same results and
+status as 06h on the tested register operands for all eight forms.
+
+**Question for Intel.** Must software clear these bits for
+compatibility with future extensions, or is ignoring them part
+of the current architectural definition?
+
+<a name="sdm-646"></a>
+
+## Describe all three vector lengths for VRCP14PD and VRCP14PS
+
+The operand prose for
+[VRCP14PD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=680)
+and [VRCP14PS](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=682)
+mentions only ZMM registers and 512-bit vectors. Include the XMM
+and YMM forms from the opcode and operation tables. Each source
+can be a register or memory of the selected vector length, or one
+64-bit or 32-bit memory element broadcast to that length. KVM
+confirmed each choice on both hosts.
+
+<a name="sdm-647"></a>
+
+## Match the intrinsic prefix to the 256-bit reciprocal operands
+
+The masked 256-bit declarations for
+[VRCP14PS](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=683)
+and [VRSQRT14PD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=721)
+repeat the 512-bit names. Use `_mm256_mask_rcp14_ps`,
+`_mm256_maskz_rcp14_ps`, `_mm256_mask_rsqrt14_pd` and
+`_mm256_maskz_rsqrt14_pd`. The 256-bit return and argument types
+are already correct.
+
+<a name="sdm-648"></a>
+
+## Use equality for the infinite inputs in Table 5-26
+
+[Table 5-26 for VRCPPH and VRCPSH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=688)
+lists `X > +∞` and `X < −∞` for the two zero results. Both conditions
+are impossible. Use equality in each row. The Xeon returned 0000H
+for 7C00H and 8000H for FC00H for packed and scalar instructions.
+
+<a name="sdm-649"></a>
+
+## Qualify the relative error bound for subnormal FP16 reciprocals
+
+The stated relative error bound for
+[VRCPPH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=688)
+and [VRCPSH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=690)
+is strictly less than 2^−11 + 2^−14, or 9/16384. A subnormal output
+can make that impossible even with a correctly rounded reciprocal.
+For x = 64160 (7BD5H), the ideal output is about 261.490274 units
+of 2^−24. The nearest value 0105H has relative error 0.001874924.
+The Xeon returned 0106H with error 0.001949310. Both exceed the
+stated 0.00054931640625.
+
+Across all 65,536 inputs, 1,648 finite nonzero reciprocals on Xeon
+exceeded the bound and 24 exactly equaled it. All 1,672 had
+subnormal results. For each, even the nearest binary16 value failed
+the strict inequality. The counts use the exact product |1 − xy|
+for input x and output y. Specify a separate error rule when the
+result is subnormal, or say at which step the relative bound holds.
+
+<a name="sdm-650"></a>
+
+## Identify the scalar passthrough register as EVEX.vvvv
+
+The operand tables for
+[VRCPSH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=690),
+[VRSQRT14SS](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=726)
+and [VRSQRTSH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=730)
+use VEX.vvvv for operand 2. All three use EVEX.vvvv with the V'
+extension in 64-bit mode. Source register 17 supplies the copied
+bits independently of the low element from ModR/M.r/m.
+
+<a name="sdm-651"></a>
+
+## Limit the normal reciprocal square root result to positive subnormals
+
+Tables [5-32](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=721),
+[5-33](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=723),
+[5-34](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=725)
+and [5-35](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=727)
+give a normal result for any denormal. For VRSQRT14 this applies to
+positive subnormals with MXCSR.DAZ clear. A negative subnormal gives
+the indefinite quiet NaN with DAZ clear. Setting DAZ changes both
+signs to signed zero inputs and hence to signed infinity results.
+Both CPUs matched those distinctions. In
+[Table 5-36](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=728)
+also limit the normal result to positive subnormals. The FP16
+instructions ignore DAZ, so the negative case always gives the
+indefinite quiet NaN. The column headed “Reset Value” gives results.
+
+<a name="sdm-652"></a>
+
+## Use the EVEX exception class for VRSQRT14PS
+
+The [exception list on p. 5-717](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=723)
+refers to Type 4 in Table 2-21. This is an EVEX instruction with
+writemasking, dword broadcast and reserved vvvv. Refer to Type E4
+in Table 2-51 as for VRSQRT14PD. Both hosts suppressed inactive
+memory lanes and rejected encoded vvvv values other than 1111b
+before an inaccessible memory operand.
+
+<a name="sdm-653"></a>
+
+## Distinguish the two VRSQRT14 scalar sources
+
+The descriptions of
+[VRSQRT14SD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=724)
+and [VRSQRT14SS](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=726)
+refer to operand 2 as the arithmetic input. The operation uses
+SRC2, which is operand 3 in the assembly syntax. Operand 2 supplies
+the rest of the low XMM register. An inactive low element still
+copies those upper bits.
+
+<a name="sdm-654"></a>
+
+## Read eight bytes for a VRSQRT14SD memory source
+
+The [VRSQRT14SD description](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=724)
+allows a 32-bit memory location. Use m64 as in the opcode table and
+the low quadword operation. A load at the last eight bytes of a
+mapped page completed on both hosts. Moving the address one byte
+farther caused #PF, although a 32-bit read would still fit.
+
+<a name="sdm-655"></a>
+
+## Remove packed vector lengths from VRSQRTSH
+
+The [VRSQRTSH operation on p. 5-724](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=730)
+sets VL to 128, 256 or 512 and derives a mask length of VL/16.
+Those two lines apply to VRSQRTPH. VRSQRTSH ignores valid L'L values, uses
+only k1[0], updates one FP16 result and always clears bits above
+127. The other 112 XMM bits come from the first source register.
+
+<a name="sdm-658"></a>
+
+## VREDUCEPD broadcasts one double
+
+The description column for all three vector lengths on
+[Vol. 2C p. 5-685](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=691)
+says m32bcst. The instruction column says m64bcst and the operation
+takes SRC[63:0]. Both CPUs agree with an eight-byte load and an
+eight-byte compressed-displacement scale for broadcast.
+
+<a name="sdm-659"></a>
+
+## The VREDUCE error bound includes an extra exponent
+
+The descriptions of
+[VREDUCEPD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=691),
+[VREDUCEPS](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=697),
+[VREDUCESD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=699)
+and [VREDUCESS](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=703)
+include the source exponent p in the bounds. With src = 5/16,
+p = −2 and M = 1, VREDUCESS returns −3/16 for imm8 = 10h
+and 5/16 for imm8 = 11h on both CPUs. The printed bounds
+are 1/16 and 1/8 respectively. The step is 2^(−M) regardless
+of p. Use the bounds from
+[VREDUCEPH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=694),
+at most half a step for nearest and less than one step otherwise.
+
+<a name="sdm-660"></a>
+
+## The VREDUCE helpers omit the infinity case
+
+[ReduceArgumentDP](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=692),
+[ReduceArgumentSP](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=698)
+and [reduce_fp16](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=695)
+check for NaNs, then subtract the rounded source. For either
+infinity this would subtract equal infinities and raise invalid.
+Tables 5-27 and 5-28 specify +0 for both signs under every rounding
+mode. Return +0 before the subtraction in the packed and scalar
+operations. The hardware tests include rounding down with invalid
+unmasked.
+
+<a name="sdm-661"></a>
+
+## Which step of VREDUCE can report precision?
+
+The [double](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=692),
+[single](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=698)
+and [half](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=695)
+helpers pass SPE to ROUND and apply the same control to subtraction.
+AMD APM Vol. 4 pp. 1685–1696 explicitly suppresses precision during
+rounding to the fixed-point grid. SPE controls only the subtraction.
+
+VREDUCESS on both CPUs returns −0.5 for 1.5 with imm8 = 0 and MXCSR
+= 0F80h, leaving PE clear with precision unmasked. For input 00000001h
+and MXCSR = 1F80h, imm8 = 02h and 0Ah both give BF7FFFFFh.
+Only 02h sets PE. The scaling in ROUND also needs enough exponent
+range to avoid intermediate overflow. Input 7F7FFFFFh and imm8 = F0h
+give +0 with MXCSR remaining zero.
+
+<a name="sdm-662"></a>
+
+## Table 5-27 uses an undefined name for round select
+
+The [footnote to Table 5-27](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=692)
+uses `imm8.MS1` to choose the rounding source. Figure 5-28 on
+the same page identifies this as RS, imm8[2]. Table 5-28 uses
+the explicit bit number.
+
+<a name="sdm-663"></a>
+
+## VREDUCESD and VREDUCESS have four operands
+
+The operand encoding tables for
+[VREDUCESD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=699)
+and [VREDUCESS](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=703)
+show operand 4 as N/A. It is imm8. In the double form the opcode
+line also ends after 57 and the mnemonic ends in `imm8/r`. The
+opcode should end in `57 /r ib` and the final operand in `imm8`.
+
+<a name="sdm-664"></a>
+
+## VREDUCESH reduces the second source
+
+On [Vol. 2C p. 5-695](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=701)
+the description identifies the second operand as the input to
+reduce, and the operation header lists a single source. The
+instruction row and operation body distinguish two sources.
+Operand 2 supplies bits 127:16 through EVEX.vvvv. Operand 3
+supplies the FP16 value through ModRM.r/m.
+
+<a name="sdm-665"></a>
+
+## Several VREDUCE intrinsic signatures use the wrong name or mask
+
+The intrinsic lists for
+[VREDUCEPD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=693),
+[VREDUCEPS](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=698),
+[VREDUCESD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=700)
+and [VREDUCESS](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=704)
+give the unmasked forms a `mask_` prefix. The forms with an explicit
+SAE argument use `reduce_round_`, for example
+`_mm512_reduce_round_pd(a, imm, sae)`. The scalar mask types are
+`__mmask8`. Compare the FP16 lists and the declarations in GCC's
+`avx512dqintrin.h` and `avx512vldqintrin.h`.
+
+<a name="sdm-666"></a>
+
+## The scaled rounding helpers need a special-case exception rule
+
+The precision tests in the [double](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=706),
+[half](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=709)
+and [single](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=712)
+precision helpers compare the input with the output to decide
+whether to set PE. Quieting an SNaN changes its bits. A floating
+comparison also treats even a QNaN as unequal to itself.
+
+Limit the inexact test to finite inputs after any DAZ conversion.
+With imm8=20h, both processors quieted FP32 and FP64 SNaNs and
+set IE alone. A QNaN set neither flag. Xeon gave the same results
+for FP16. SPE inhibited PE and left the invalid trap enabled.
+
+<a name="sdm-667"></a>
+
+## VRNDSCALEPD and PS need distinct full and broadcast memory reads
+
+The operations on [p. 5-701](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=707)
+and [p. 5-706](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=712)
+call BROADCAST64 and BROADCAST32 for every memory operand without
+showing the EVEX.b condition. Both CPUs read distinct elements
+when b=0 and replicated the first element when b=1. Make this
+test explicit as for VRNDSCALEPH on p. 5-704. The PD helper call
+also has an extra opening parenthesis and the PS call closes
+before the immediate argument.
+
+<a name="sdm-668"></a>
+
+## VRNDSCALEPH rounds the scaled intermediate
+
+The FP16 helper on [p. 5-703](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=709)
+assigns the scaled value to `tsrc1`. All four rounding branches
+read the undefined `trc1`. Use `tsrc1` in each branch. VRNDSCALESH
+calls the same helper on p. 5-711.
+
+<a name="sdm-669"></a>
+
+## VRNDSCALEPS also supports 128- and 256-bit operands
+
+The description on [p. 5-705](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=711)
+covers only ZMM and 512-bit memory or broadcast results. Both
+hosts also support the two shorter widths in the opcode table.
+With AVX512VL, list XMM and YMM inputs and outputs, m128 and
+m256 inputs and the corresponding broadcasts from m32.
+
+<a name="sdm-670"></a>
+
+## The XMM VRNDSCALEPS intrinsic takes an XMM input
+
+The unmasked `_mm_roundscale_ps` prototype on
+[p. 5-707](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=713)
+uses `__m256` for the source. Use `__m128` as in the two masked
+variants and GCC's `avx512vlintrin.h`.
+
+<a name="sdm-671"></a>
+
+## The scalar VRNDSCALESD and SS helper calls take imm8
+
+The operations on [p. 5-709](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=715)
+and [p. 5-713](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=719)
+refer to `Zero_upper_imm`, which is undefined. Pass the complete
+eight-bit immediate, including the scale in its upper nibble.
+On both processors an input of 1.125 rounded up to 1.25 for
+imm8=22h and to 2 for imm8=02h.
+
+<a name="sdm-672"></a>
+
+## The VRNDSCALESS operand table drops the immediate
+
+Operand 4 is N/A on [p. 5-712](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=718).
+Use imm8, consistent with the opcode row and the corresponding
+VRNDSCALESD table on p. 5-708.
+
+<a name="sdm-673"></a>
+
+## VRNDSCALESH encodes its upper source in EVEX
+
+The operand table on [p. 5-710](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=716)
+labels operand 2 VEX.vvvv. The sole encoding is EVEX, and the
+source register supplies bits 127:16 even when the low half is
+masked off. Use EVEX.vvvv as in the other two scalar forms.
+
+<a name="sdm-674"></a>
+
+## VSCALEFSH preserves tiny results even with FTZ set
+
+[VSCALEFSH, p. 5-736](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=742)
+lists the FTZ bit among settings affecting the underflow response.
+[VSCALEFPH, p. 5-728](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=734)
+omits FTZ. With MXCSR = 9FC0h, both instructions on the Xeon scaled
+0400h by 2^-1 to 0200h exactly. Both also scaled 1 by a negative
+subnormal exponent to 0.5 with DAZ set.
+
+**Suggested correction.** Remove FTZ from the VSCALEFSH description.
+State that these FP16 forms preserve subnormal inputs and results
+regardless of DAZ and FTZ.
+
+<a name="sdm-675"></a>
+
+## The finite FP16 overflow result is the largest normal value
+
+[Table 5-40, p. 5-728](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=734)
+lists Max-Denormal as the finite alternative to infinity on overflow
+for VSCALEFPH and VSCALEFSH. On the Xeon, scaling 7BFFh by 2^1 with
+MXCSR = 7F80h returned 7BFFh in both instructions with OE and PE.
+The largest subnormal would be 03FFh.
+
+**Suggested correction.** Use Max-normal, as in Tables 5-38 and 5-41.
+
+<a name="sdm-676"></a>
+
+## VSCALEFPH and VSCALEFSH use the EVEX first-source field
+
+The operand tables for [VSCALEFPH, p. 5-728](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=734)
+and [VSCALEFSH, p. 5-736](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=742)
+label operand 2 as VEX.vvvv. Both forms are EVEX. On the Xeon both
+operations used register 18 as the value input in 64-bit mode.
+
+**Suggested correction.** Use EVEX.vvvv with its V′ extension, as for
+the corresponding single and double precision forms.
+
+<a name="sdm-677"></a>
+
+## VSCALEF needs signed zeros in the DAZ substitutions
+
+The SCALE helpers on [p. 5-726](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=732),
+[p. 5-732](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=738),
+[p. 5-734](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=740)
+and [p. 5-738](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=744)
+replace denormals with 0 when DAZ is set. The sign of SRC1 is
+observable. With MXCSR = 9FC0h and both single precision operands
+equal to 80000001h, the Xeon and Ryzen returned 80000000h without
+raising any flags.
+
+**Suggested correction.** Specify a zero with the sign of the original
+operand in each DAZ substitution.
+
+<a name="sdm-678"></a>
+
+## The power of two in VSCALEF is an exact intermediate
+
+The scaling helpers on [p. 5-726](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=732),
+[p. 5-729](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=735)
+and [p. 5-732](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=738)
+use POW inside a multiplication. Evaluating POW in destination
+precision can introduce an intermediate overflow or underflow.
+Scaling the least positive subnormal by 2^24, 2^149 or 2^1074
+respectively returned exactly 1 in binary16, binary32 and binary64,
+with only DE set. The Xeon ran all three tests and the Ryzen ran
+the latter two.
+
+**Suggested correction.** Specify exact exponent adjustment followed
+by a single rounding and range check of the scaled product.
+
+<a name="sdm-679"></a>
+
+## VSCALEF range tables include exact zeros in the underflow condition
+
+The underflow rows of [Table 5-38](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=732),
+[Table 5-40](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=734)
+and [Table 5-41](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=737)
+use only an upper bound on the magnitude. The corresponding
+special-value tables give signed zero for zero scaled by a finite
+power. On the Xeon, both FP16 forms returned zero for 0 scaled
+by 2^1 with MXCSR unchanged at 1F80h.
+
+**Suggested correction.** Restrict these range rows to finite nonzero
+inputs to the scaling step and use the exact product magnitude before
+rounding. The special-value tables take precedence.
+
+<a name="sdm-680"></a>
+
+## The VSCALEFPH masked zeroing intrinsic is incomplete
+
+[VSCALEFPH, p. 5-730](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=736)
+ends the `_mm512_maskz_scalef_round_ph` declaration after `const int`.
+The argument list is missing its closing parenthesis. With the
+completed four-argument call GCC 13.3 emitted a masked zeroing
+VSCALEFPH with embedded rounding.
+
+**Suggested correction.** End the argument list with `const int rounding)`.
+
+<a name="sdm-682"></a>
+
+## SHA512 and SM3 VEX writes also clear the upper bits
+
+The operations for
+[VSHA512MSG1 through VSHA512RNDS2](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=750)
+and [VSM3MSG1 through VSM3RNDS2](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=761)
+in Vol. 2C pp. 5-744–749 and 5-755–760 end after writing the
+destination qwords or dwords. Add the implicit upper clear from
+[Vol. 2A §2.3.10.1](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=49)
+on successful completion, above bit 255 for SHA512 and above bit 127
+for SM3. This is a documentation omission inferred from the VEX rule.
+Neither [review host](review-vshuf.md) implements these extensions.
+
+<a name="sdm-683"></a>
+
+## The VSHUF block selector is operand 4
+
+[Vol. 2C p. 5-750](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=756)
+marks operand 4 as N/A in row A and twice identifies the selector as
+operand 3. All eight rows end in `ib`. Operand 3 is the ModR/M r/m
+source, followed by operand 4, the immediate byte. The
+[tests](review-vshuf.md) vary that byte independently of both sources.
+
+<a name="sdm-684"></a>
+
+## VSHUF selects 128-bit blocks within two vector halves
+
+[Vol. 2C pp. 5-750–751](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=756)
+put 256 bits in each double quadword in the 512-bit description.
+Each double quadword is 128 bits. The low two blocks come from the
+first source and the high two from the second. All four mnemonics
+copy bits irrespective of the element type. The following paragraph
+lists only 512-bit sources. Include YMM, m256 and the corresponding
+broadcast for VL = 256. The operation headings on pp. 5-752–753
+for VSHUFF64X2, VSHUFI32X4 and VSHUFI64X2 should also include VL = 256.
+
+<a name="sdm-685"></a>
+
+## The 256-bit VSHUF operations must select from the expanded source
+
+All four operations on
+[Vol. 2C pp. 5-751–753](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=757)
+build TMP_SRC2, then select the high destination block from SRC2 for
+VL = 256. Use `Select2(TMP_SRC2[255:0], imm8[1])`. A scalar memory
+operand has no high 128-bit block until broadcast. Both hosts repeated
+the scalar across the high block for either bit value in the
+[immediate sweep](review-vshuf.md), consistent with APM Vol. 4
+pp. 1739, 1741, 1743 and 1745.
+
+<a name="sdm-686"></a>
+
+## The integer block shuffles also reject 128-bit encodings
+
+[Vol. 2C p. 5-754](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=760)
+names only VSHUFF32X4 and VSHUFF64X2 in the additional #UD condition
+for L’L = 00b. Include VSHUFI32X4 and VSHUFI64X2. APM Vol. 4
+pp. 1743 and 1745 explicitly exclude VL = 128. Both hosts raised
+#UD before accessing an unmapped source in the
+[32-bit and 64-bit tests](review-vshuf.md).
+
+<a name="sdm-687"></a>
+
+## VSHUF intrinsic names and parameter list
+
+[Vol. 2C p. 5-754](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=760)
+gives both vector sources of `_mm512_mask_shuffle_i64x2` the name
+`b`. Name them `a` and `b` in order. The 256-bit list covers
+only I32X4. GCC's `avx512vlintrin.h` also provides the unmasked,
+merge and zero forms for F32X4, F64X2 and I64X2.
+
+<a name="sdm-688"></a>
+
+## VSM4KEY4 lists EVEX lengths without an EVEX encoding
+
+[Vol. 2C p. 5-762](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=768)
+introduces an EVEX alternative with lengths up to 512 bits.
+[Page 5-761](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=767)
+defines only VEX.128 and VEX.256, as does VSM4RNDS4 on p. 5-763.
+Remove the EVEX alternative or supply its encoding and feature
+requirements. The [review](review-vshuf.md) covers only the listed
+VEX forms with SM4 absent.
+
+<a name="sdm-692"></a>
+
+## Make the rounding control explicit in VSQRTPH and VSQRTSH
+
+The operations on Vol. 2C
+[pp. 5-765](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=771)
+and [5-767](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=773)
+call SQRT without selecting the rounding control. Use EVEX.RC and
+suppress exceptions for register b=1 on ZMM or SH. Otherwise use
+MXCSR.RC, including for m16bcst. On a Xeon Platinum 8562Y+, the
+square root of FP16 2 was 3DA9h under round-up and 3DA8h in the
+other three modes for both SH and PH. The [KVM tests](review-vsub.md#half-precision-arithmetic)
+also exercise embedded rounding against a conflicting MXCSR.RC.
+
+<a name="sdm-693"></a>
+
+## VSQRTSH, VSUBPH and VSUBSH use EVEX.vvvv with the V' extension
+
+The operand 2 entries on Vol. 2C
+[pp. 5-767](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=773),
+[5-768](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=774)
+and [5-770](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=776)
+say VEX.vvvv. As in [SDM-372](#sdm-372), identify the EVEX field
+and its V' extension. The [64-bit tests](../kvm/kvm-tests-avx-fp16.cpp)
+distinguish registers 1 and 17 both as the minuend for subtraction
+and as the source of bits 127:16 for scalar square root.
+
+<a name="sdm-694"></a>
+
+## The memory form of VSUBPH rounds under MXCSR.RC
+
+The register operation on
+[Vol. 2C, p. 5-768](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=774)
+selects a rounding mode. The memory loop on
+[p. 5-769](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=775)
+omits that step. Add `SET_RM(MXCSR.RC)` before the loop, including
+when EVEX.b specifies a broadcast. On the Xeon, 1 minus 2⁻¹²
+gave 3C00h under nearest-even and round-up, and 3BFFh under
+round-down and truncation, for both m512 and m16bcst.
+
+<a name="sdm-695"></a>
+
+## VTESTPD also requires VEX.W=0
+
+The VTESTPD paragraph on
+[Vol. 2C, p. 5-771](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=777)
+names VTESTPS in its final sentence. Change that occurrence to
+VTESTPD. Both opcode rows require W0 and both CPUs raise #UD for
+W1 even when the memory source would fault.
+
+<a name="sdm-696"></a>
+
+## VTESTPS uses sign bits 159 and 223 in the upper half of YMM
+
+Both VEX.256 VTESTPS tests on
+[Vol. 2C, p. 5-772](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=778)
+use bits 160 and 224 in place of 159 and 223. Use positions
+`32*i+31` for i from 0 through 7 in both the ZF and CF reductions.
+
+The [single-bit tests](../kvm/kvm-tests-avx-vex.cpp) set one
+of these positions in the second operand. With that same bit set
+in the first operand, both CPUs clear ZF for 159 and 223 and set
+it for 160 and 224. Clearing the first operand gives the same
+distinction for CF.
+
+<a name="sdm-697"></a>
+
+## Both arguments of _mm256_testnzc_ps are 256 bits
+
+The declaration on
+[Vol. 2C, p. 5-773](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=779)
+gives the second argument type as `__m128`. Change it to `__m256`,
+consistent with the opcode, the other two 256-bit PS declarations
+and GCC's `avxintrin.h`. A sign bit in the high half of either
+operand can affect the result.
+
+<a name="sdm-698"></a>
+
+## VUCOMISH reads its first operand and compares against VCOMISH
+
+The operand table on
+[Vol. 2C, p. 5-774](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=780)
+marks ModRM:reg as written. Mark it read. The operation updates
+EFLAGS and leaves both input registers unchanged. The invalid-operation
+discussion also switches from VCOMISH to COMISS. Refer to VCOMISH
+consistently when contrasting signaling and quiet NaNs with VUCOMISH.
+The [Xeon tests](review-vsub.md#vucomish) check both NaN classes
+with the invalid exception unmasked.
+
+<a name="sdm-702"></a>
+
+## Chapter 6 refers to the wrong volume for the V instructions
+
+[Vol. 2D §6.1](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=3)
+locates Chapter 5 in Vol. 2D. It is in
+[Vol. 2C](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=1).
+Both the chapter opener and the following WAIT/FWAIT page
+carry the printed number 6-1.
+
+<a name="sdm-703"></a>
+
+## WAIT/FWAIT can deliver a pending #MF
+
+[Vol. 2D p. 6-1](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=4)
+lists #NM and #UD and says there are no floating-point exceptions.
+The operation checks for a pending exception. While WAIT creates
+no new arithmetic exception, it can take #MF at its own IP with
+CR0.NE set. See [Vol. 3A pp. 7-51–52](https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=253)
+and AMD APM Vol. 5 p. 321. Both CPUs took #MF after an unmasked
+0/0 in 64-bit, compatibility, protected 16-bit and VM86 code.
+The exception lists should distinguish delivery from generation.
+
+<a name="sdm-704"></a>
+
+## WBINVD and WBNOINVD with LOCK in VM86
+
+The VM86 exception lists on
+[Vol. 2D p. 6-3](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=6)
+and [p. 6-4](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=7)
+give only #GP(0). Both CPUs raised #GP(0) for 0F 09 and F3 0F 09
+in VM86, but #UD for both with F0 prepended. Include the LOCK
+exception as in the protected-mode lists.
+
+<a name="sdm-705"></a>
+
+## WBNOINVD external write-back in the operation
+
+The opcode table and description on
+[Vol. 2D p. 6-4](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=7)
+describe initiating external write-back and continuing without
+waiting for it. The operation shows only internal write-back
+before continuing. Should it also show the external write-back
+signal as in [WBINVD on p. 6-2](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=5),
+omitting the two invalidation steps?
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the
