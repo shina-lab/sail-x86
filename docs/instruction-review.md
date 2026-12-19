@@ -513,8 +513,8 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-646 | `SHUFPD` | Reviewed | [SHUF and SQRT](review-shuf.md) |
 | 4-651 | `SHUFPS` | Reviewed | [SHUF and SQRT](review-shuf.md) |
 | 4-655 | `SIDT` | Reviewed | [SGDT and SIDT](review-system-s.md#sgdt-and-sidt) |
-| 4-657 | `SLDT` | Pending |  |
-| 4-659 | `SMSW` | Pending |  |
+| 4-657 | `SLDT` | Reviewed | [SLDT and STR](review-sldt.md#sldt-and-str) |
+| 4-659 | `SMSW` | Reviewed | [SMSW](review-sldt.md#smsw) |
 | 4-661 | `SQRTPD` | Reviewed | [SHUF and SQRT](review-shuf.md) |
 | 4-664 | `SQRTPS` | Reviewed | [SHUF and SQRT](review-shuf.md) |
 | 4-667 | `SQRTSD` | Reviewed | [SHUF and SQRT](review-shuf.md) |
@@ -525,123 +525,123 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-674 | `STI` | Reviewed | [STI](review-st.md#interrupt-enable) |
 | 4-676 | `STMXCSR` | Reviewed | [STMXCSR](review-st.md#mxcsr-stores-and-their-controls) |
 | 4-677 | `STOS/STOSB/STOSW/STOSD/STOSQ` | Reviewed | [SCAS and STOS](review-rep.md#scas-and-stos) |
-| 4-680 | `STR` | Pending |  |
-| 4-682 | `STTILECFG` | Pending |  |
-| 4-684 | `STUI` | Pending |  |
+| 4-680 | `STR` | Reviewed | [SLDT and STR](review-sldt.md#sldt-and-str) |
+| 4-682 | `STTILECFG` | Reviewed | [STTILECFG](review-sldt.md#sttilecfg) |
+| 4-684 | `STUI` | Out of scope | [STUI](review-sldt.md#stui) |
 | 4-685 | `SUB` | Reviewed | [Integer and SIMD subtraction](review-sub.md) |
 | 4-687 | `SUBPD` | Reviewed | [Integer and SIMD subtraction](review-sub.md) |
 | 4-690 | `SUBPS` | Reviewed | [Integer and SIMD subtraction](review-sub.md) |
 | 4-693 | `SUBSD` | Reviewed | [Integer and SIMD subtraction](review-sub.md) |
 | 4-695 | `SUBSS` | Reviewed | [Integer and SIMD subtraction](review-sub.md) |
-| 4-697 | `SWAPGS` | Pending |  |
-| 4-699 | `SYSCALL` | Pending |  |
-| 4-702 | `SYSENTER` | Pending |  |
-| 4-706 | `SYSEXIT` | Pending |  |
-| 4-709 | `SYSRET` | Pending |  |
-| 4-712 | `TCMMIMFP16PS/TCMMRLFP16PS` | Pending |  |
-| 4-715 | `TDPBF16PS` | Pending |  |
-| 4-717 | `TDPBSSD/TDPBSUD/TDPBUSD/TDPBUUD` | Pending |  |
-| 4-719 | `TDPFP16PS` | Pending |  |
-| 4-721 | `TEST` | Pending |  |
-| 4-723 | `TESTUI` | Pending |  |
-| 4-724 | `TILELOADD/TILELOADDT1` | Pending |  |
-| 4-726 | `TILERELEASE` | Pending |  |
-| 4-727 | `TILESTORED` | Pending |  |
-| 4-728 | `TILEZERO` | Pending |  |
-| 4-729 | `TPAUSE` | Pending |  |
-| 4-731 | `TZCNT` | Pending |  |
-| 4-733 | `UCOMISD` | Pending |  |
-| 4-735 | `UCOMISS` | Pending |  |
-| 4-737 | `UD` | Pending |  |
-| 4-738 | `UIRET` | Pending |  |
-| 4-740 | `UMONITOR` | Pending |  |
-| 4-742 | `UMWAIT` | Pending |  |
-| 4-744 | `UNPCKHPD` | Pending |  |
-| 4-748 | `UNPCKHPS` | Pending |  |
-| 4-752 | `UNPCKLPD` | Pending |  |
-| 4-756 | `UNPCKLPS` | Pending |  |
-| 4-760 | `URDMSR` | Pending |  |
-| 4-762 | `UWRMSR` | Pending |  |
+| 4-697 | `SWAPGS` | Reviewed | [SWAPGS](review-syscall.md#swapgs) |
+| 4-699 | `SYSCALL` | Reviewed | [SYSCALL and SYSRET](review-syscall.md#syscall-and-sysret) |
+| 4-702 | `SYSENTER` | Partial | [SYSENTER and KVM interception](review-syscall.md#sysenter-and-sysexit) |
+| 4-706 | `SYSEXIT` | Reviewed | [SYSEXIT](review-syscall.md#sysenter-and-sysexit) |
+| 4-709 | `SYSRET` | Reviewed | [SYSCALL and SYSRET](review-syscall.md#syscall-and-sysret) |
+| 4-712 | `TCMMIMFP16PS/TCMMRLFP16PS` | Out of scope | [Unavailable tile extensions](review-tile.md#unimplemented-extensions) |
+| 4-715 | `TDPBF16PS` | Reviewed | [Matrix products](review-tile.md#matrix-products) |
+| 4-717 | `TDPBSSD/TDPBSUD/TDPBUSD/TDPBUUD` | Reviewed | [Matrix products](review-tile.md#matrix-products) |
+| 4-719 | `TDPFP16PS` | Out of scope | [Unavailable tile extensions](review-tile.md#unimplemented-extensions) |
+| 4-721 | `TEST` | Reviewed | [TEST](review-test.md#test) |
+| 4-723 | `TESTUI` | Out of scope | [Unavailable tile extensions](review-tile.md#unimplemented-extensions) |
+| 4-724 | `TILELOADD/TILELOADDT1` | Reviewed | [Tile transfers and restart](review-tile.md#tile-memory-and-restart) |
+| 4-726 | `TILERELEASE` | Reviewed | [Tile transfers and restart](review-tile.md#tile-memory-and-restart) |
+| 4-727 | `TILESTORED` | Reviewed | [Tile transfers and restart](review-tile.md#tile-memory-and-restart) |
+| 4-728 | `TILEZERO` | Reviewed | [Tile transfers and restart](review-tile.md#tile-memory-and-restart) |
+| 4-729 | `TPAUSE` | Partial | [Deadline and carry observations](review-wait.md#tpause-and-umwait) |
+| 4-731 | `TZCNT` | Reviewed | [TZCNT](review-test.md#tzcnt) |
+| 4-733 | `UCOMISD` | Reviewed | [Scalar FP comparison](review-u.md#ucomisd-and-ucomiss) |
+| 4-735 | `UCOMISS` | Reviewed | [Scalar FP comparison](review-u.md#ucomisd-and-ucomiss) |
+| 4-737 | `UD` | Reviewed | [UD](review-test.md#ud) |
+| 4-738 | `UIRET` | Out of scope | [Unavailable tile extensions](review-tile.md#unimplemented-extensions) |
+| 4-740 | `UMONITOR` | Partial | [Monitor address checks](review-wait.md#umonitor) |
+| 4-742 | `UMWAIT` | Partial | [Deadline and carry observations](review-wait.md#tpause-and-umwait) |
+| 4-744 | `UNPCKHPD` | Reviewed | [Unpack operations](review-u.md) |
+| 4-748 | `UNPCKHPS` | Reviewed | [Unpack operations](review-u.md) |
+| 4-752 | `UNPCKLPD` | Reviewed | [Unpack operations](review-u.md) |
+| 4-756 | `UNPCKLPS` | Reviewed | [Unpack operations](review-u.md) |
+| 4-760 | `URDMSR` | Out of scope | [User MSR access](review-wait.md#urdmsr-and-uwrmsr) |
+| 4-762 | `UWRMSR` | Out of scope | [User MSR access](review-wait.md#urdmsr-and-uwrmsr) |
 
 ## Chapter 5 · V (272)
 
 | Page | Instruction | Review | Evidence or remaining work |
 | --- | --- | --- | --- |
-| 5-1 | `VADDPH` | Pending |  |
-| 5-3 | `VADDSH` | Pending |  |
-| 5-4 | `VALIGND/VALIGNQ` | Pending |  |
-| 5-7 | `VBCSTNEBF162PS` | Pending |  |
-| 5-8 | `VBCSTNESH2PS` | Pending |  |
-| 5-9 | `VBLENDMPD/VBLENDMPS` | Pending |  |
-| 5-12 | `VBROADCAST` | Pending |  |
-| 5-20 | `VCMPPH` | Pending |  |
-| 5-22 | `VCMPSH` | Pending |  |
-| 5-24 | `VCOMISH` | Pending |  |
-| 5-26 | `VCOMPRESSPD` | Pending |  |
-| 5-28 | `VCOMPRESSPS` | Pending |  |
-| 5-30 | `VCVTDQ2PH` | Pending |  |
-| 5-32 | `VCVTNE2PS2BF16` | Pending |  |
-| 5-34 | `VCVTNEEBF162PS` | Pending |  |
-| 5-35 | `VCVTNEEPH2PS` | Pending |  |
-| 5-36 | `VCVTNEOBF162PS` | Pending |  |
-| 5-37 | `VCVTNEOPH2PS` | Pending |  |
-| 5-38 | `VCVTNEPS2BF16` | Pending |  |
-| 5-40 | `VCVTPD2PH` | Pending |  |
-| 5-42 | `VCVTPD2QQ` | Pending |  |
-| 5-44 | `VCVTPD2UDQ` | Pending |  |
-| 5-47 | `VCVTPD2UQQ` | Pending |  |
-| 5-50 | `VCVTPH2DQ` | Pending |  |
-| 5-52 | `VCVTPH2PD` | Pending |  |
-| 5-54 | `VCVTPH2PS/VCVTPH2PSX` | Pending |  |
-| 5-58 | `VCVTPH2QQ` | Pending |  |
-| 5-60 | `VCVTPH2UDQ` | Pending |  |
-| 5-62 | `VCVTPH2UQQ` | Pending |  |
-| 5-64 | `VCVTPH2UW` | Pending |  |
-| 5-66 | `VCVTPH2W` | Pending |  |
-| 5-68 | `VCVTPS2PH` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
-| 5-72 | `VCVTPS2PHX` | Pending |  |
-| 5-74 | `VCVTPS2QQ` | Pending |  |
-| 5-76 | `VCVTPS2UDQ` | Pending |  |
-| 5-79 | `VCVTPS2UQQ` | Pending |  |
-| 5-81 | `VCVTQQ2PD` | Pending |  |
-| 5-83 | `VCVTQQ2PH` | Pending |  |
-| 5-85 | `VCVTQQ2PS` | Pending |  |
-| 5-87 | `VCVTSD2SH` | Pending |  |
-| 5-88 | `VCVTSD2USI` | Pending |  |
-| 5-90 | `VCVTSH2SD` | Pending |  |
-| 5-91 | `VCVTSH2SI` | Pending |  |
-| 5-93 | `VCVTSH2SS` | Pending |  |
-| 5-94 | `VCVTSH2USI` | Pending |  |
-| 5-96 | `VCVTSI2SH` | Partial | [Earlier findings](intel-sdm-issues.md#reviewed-and-set-aside) |
-| 5-98 | `VCVTSS2SH` | Pending |  |
-| 5-99 | `VCVTSS2USI` | Pending |  |
-| 5-101 | `VCVTTPD2QQ` | Pending |  |
-| 5-103 | `VCVTTPD2UDQ` | Pending |  |
-| 5-105 | `VCVTTPD2UQQ` | Pending |  |
-| 5-107 | `VCVTTPH2DQ` | Pending |  |
-| 5-109 | `VCVTTPH2QQ` | Pending |  |
-| 5-111 | `VCVTTPH2UDQ` | Pending |  |
-| 5-113 | `VCVTTPH2UQQ` | Pending |  |
-| 5-115 | `VCVTTPH2UW` | Pending |  |
-| 5-117 | `VCVTTPH2W` | Pending |  |
-| 5-119 | `VCVTTPS2QQ` | Pending |  |
-| 5-121 | `VCVTTPS2UDQ` | Pending |  |
-| 5-123 | `VCVTTPS2UQQ` | Pending |  |
-| 5-125 | `VCVTTSD2USI` | Pending |  |
-| 5-127 | `VCVTTSH2SI` | Pending |  |
-| 5-128 | `VCVTTSH2USI` | Pending |  |
-| 5-129 | `VCVTTSS2USI` | Pending |  |
-| 5-131 | `VCVTUDQ2PD` | Pending |  |
-| 5-133 | `VCVTUDQ2PH` | Pending |  |
-| 5-135 | `VCVTUDQ2PS` | Pending |  |
-| 5-138 | `VCVTUQQ2PD` | Pending |  |
-| 5-140 | `VCVTUQQ2PH` | Pending |  |
-| 5-142 | `VCVTUQQ2PS` | Pending |  |
-| 5-144 | `VCVTUSI2SD` | Pending |  |
-| 5-146 | `VCVTUSI2SH` | Pending |  |
-| 5-148 | `VCVTUSI2SS` | Pending |  |
-| 5-150 | `VCVTUW2PH` | Pending |  |
-| 5-152 | `VCVTW2PH` | Pending |  |
+| 5-1 | `VADDPH` | Reviewed | [Half-precision addition and comparison](review-vadd.md) |
+| 5-3 | `VADDSH` | Reviewed | [Half-precision addition and comparison](review-vadd.md) |
+| 5-4 | `VALIGND/VALIGNQ` | Reviewed | [Alignment and blending](review-valign.md#valign-and-vblendm) |
+| 5-7 | `VBCSTNEBF162PS` | Out of scope | [Disabled AVX-NE-CONVERT](review-vcvtne.md) |
+| 5-8 | `VBCSTNESH2PS` | Out of scope | [Disabled AVX-NE-CONVERT](review-vcvtne.md) |
+| 5-9 | `VBLENDMPD/VBLENDMPS` | Reviewed | [Alignment and blending](review-valign.md#valign-and-vblendm) |
+| 5-12 | `VBROADCAST` | Reviewed | [Broadcasts](review-valign.md#vbroadcast) |
+| 5-20 | `VCMPPH` | Reviewed | [Half-precision addition and comparison](review-vadd.md) |
+| 5-22 | `VCMPSH` | Reviewed | [Half-precision addition and comparison](review-vadd.md) |
+| 5-24 | `VCOMISH` | Reviewed | [Half-precision addition and comparison](review-vadd.md) |
+| 5-26 | `VCOMPRESSPD` | Reviewed | [Compression](review-valign.md#vcompress) |
+| 5-28 | `VCOMPRESSPS` | Reviewed | [Compression](review-valign.md#vcompress) |
+| 5-30 | `VCVTDQ2PH` | Reviewed | [Packed FP16 conversions](review-vcvtph.md) |
+| 5-32 | `VCVTNE2PS2BF16` | Reviewed | [BF16 conversion and disabled VEX forms](review-vcvtne.md) |
+| 5-34 | `VCVTNEEBF162PS` | Out of scope | [Disabled AVX-NE-CONVERT](review-vcvtne.md) |
+| 5-35 | `VCVTNEEPH2PS` | Out of scope | [Disabled AVX-NE-CONVERT](review-vcvtne.md) |
+| 5-36 | `VCVTNEOBF162PS` | Out of scope | [Disabled AVX-NE-CONVERT](review-vcvtne.md) |
+| 5-37 | `VCVTNEOPH2PS` | Out of scope | [Disabled AVX-NE-CONVERT](review-vcvtne.md) |
+| 5-38 | `VCVTNEPS2BF16` | Reviewed | [BF16 conversion and disabled VEX forms](review-vcvtne.md) |
+| 5-40 | `VCVTPD2PH` | Reviewed | [Packed FP16 conversions](review-vcvtph.md) |
+| 5-42 | `VCVTPD2QQ` | Reviewed | [Packed floating-point conversions](review-vcvtpd.md) |
+| 5-44 | `VCVTPD2UDQ` | Reviewed | [Packed floating-point conversions](review-vcvtpd.md) |
+| 5-47 | `VCVTPD2UQQ` | Reviewed | [Packed floating-point conversions](review-vcvtpd.md) |
+| 5-50 | `VCVTPH2DQ` | Reviewed | [Packed FP16 conversions](review-vcvtph.md) |
+| 5-52 | `VCVTPH2PD` | Reviewed | [Packed FP16 conversions](review-vcvtph.md) |
+| 5-54 | `VCVTPH2PS/VCVTPH2PSX` | Reviewed | [Packed FP16 conversions](review-vcvtph.md) |
+| 5-58 | `VCVTPH2QQ` | Reviewed | [Packed FP16 conversions](review-vcvtph.md) |
+| 5-60 | `VCVTPH2UDQ` | Reviewed | [Packed FP16 conversions](review-vcvtph.md) |
+| 5-62 | `VCVTPH2UQQ` | Reviewed | [Packed FP16 conversions](review-vcvtph.md) |
+| 5-64 | `VCVTPH2UW` | Reviewed | [Packed FP16 conversions](review-vcvtph.md) |
+| 5-66 | `VCVTPH2W` | Reviewed | [Packed FP16 conversions](review-vcvtph.md) |
+| 5-68 | `VCVTPS2PH` | Reviewed | [Packed FP16 conversions](review-vcvtph.md) |
+| 5-72 | `VCVTPS2PHX` | Reviewed | [Packed FP16 conversions](review-vcvtph.md) |
+| 5-74 | `VCVTPS2QQ` | Reviewed | [Packed floating-point conversions](review-vcvtpd.md) |
+| 5-76 | `VCVTPS2UDQ` | Reviewed | [Packed floating-point conversions](review-vcvtpd.md) |
+| 5-79 | `VCVTPS2UQQ` | Reviewed | [Packed floating-point conversions](review-vcvtpd.md) |
+| 5-81 | `VCVTQQ2PD` | Reviewed | [Packed floating-point conversions](review-vcvtpd.md) |
+| 5-83 | `VCVTQQ2PH` | Reviewed | [Packed FP16 conversions](review-vcvtph.md) |
+| 5-85 | `VCVTQQ2PS` | Reviewed | [Packed floating-point conversions](review-vcvtpd.md) |
+| 5-87 | `VCVTSD2SH` | Reviewed | [Scalar conversions](review-vcvts.md) |
+| 5-88 | `VCVTSD2USI` | Reviewed | [Scalar conversions](review-vcvts.md) |
+| 5-90 | `VCVTSH2SD` | Reviewed | [Scalar conversions](review-vcvts.md) |
+| 5-91 | `VCVTSH2SI` | Reviewed | [Scalar conversions](review-vcvts.md) |
+| 5-93 | `VCVTSH2SS` | Reviewed | [Scalar conversions](review-vcvts.md) |
+| 5-94 | `VCVTSH2USI` | Reviewed | [Scalar conversions](review-vcvts.md) |
+| 5-96 | `VCVTSI2SH` | Reviewed | [Scalar conversions](review-vcvts.md) |
+| 5-98 | `VCVTSS2SH` | Reviewed | [Scalar conversions](review-vcvts.md) |
+| 5-99 | `VCVTSS2USI` | Reviewed | [Scalar conversions](review-vcvts.md) |
+| 5-101 | `VCVTTPD2QQ` | Reviewed | [Packed floating-point conversions](review-vcvtpd.md) |
+| 5-103 | `VCVTTPD2UDQ` | Reviewed | [Packed floating-point conversions](review-vcvtpd.md) |
+| 5-105 | `VCVTTPD2UQQ` | Reviewed | [Packed floating-point conversions](review-vcvtpd.md) |
+| 5-107 | `VCVTTPH2DQ` | Reviewed | [FP16 truncation](review-vcvtu.md#fp16-truncation) |
+| 5-109 | `VCVTTPH2QQ` | Reviewed | [FP16 truncation](review-vcvtu.md#fp16-truncation) |
+| 5-111 | `VCVTTPH2UDQ` | Reviewed | [FP16 truncation](review-vcvtu.md#fp16-truncation) |
+| 5-113 | `VCVTTPH2UQQ` | Reviewed | [FP16 truncation](review-vcvtu.md#fp16-truncation) |
+| 5-115 | `VCVTTPH2UW` | Reviewed | [FP16 truncation](review-vcvtu.md#fp16-truncation) |
+| 5-117 | `VCVTTPH2W` | Reviewed | [FP16 truncation](review-vcvtu.md#fp16-truncation) |
+| 5-119 | `VCVTTPS2QQ` | Reviewed | [Packed floating-point conversions](review-vcvtpd.md) |
+| 5-121 | `VCVTTPS2UDQ` | Reviewed | [Packed floating-point conversions](review-vcvtpd.md) |
+| 5-123 | `VCVTTPS2UQQ` | Reviewed | [Packed floating-point conversions](review-vcvtpd.md) |
+| 5-125 | `VCVTTSD2USI` | Reviewed | [Scalar conversions](review-vcvts.md) |
+| 5-127 | `VCVTTSH2SI` | Reviewed | [Scalar conversions](review-vcvts.md) |
+| 5-128 | `VCVTTSH2USI` | Reviewed | [Scalar conversions](review-vcvts.md) |
+| 5-129 | `VCVTTSS2USI` | Reviewed | [Scalar conversions](review-vcvts.md) |
+| 5-131 | `VCVTUDQ2PD` | Reviewed | [Conversions from integers](review-vcvtu.md#integer-sources) |
+| 5-133 | `VCVTUDQ2PH` | Reviewed | [Conversions from integers](review-vcvtu.md#integer-sources) |
+| 5-135 | `VCVTUDQ2PS` | Reviewed | [Conversions from integers](review-vcvtu.md#integer-sources) |
+| 5-138 | `VCVTUQQ2PD` | Reviewed | [Conversions from integers](review-vcvtu.md#integer-sources) |
+| 5-140 | `VCVTUQQ2PH` | Reviewed | [Conversions from integers](review-vcvtu.md#integer-sources) |
+| 5-142 | `VCVTUQQ2PS` | Reviewed | [Conversions from integers](review-vcvtu.md#integer-sources) |
+| 5-144 | `VCVTUSI2SD` | Reviewed | [Scalar conversions](review-vcvts.md) |
+| 5-146 | `VCVTUSI2SH` | Reviewed | [Scalar conversions](review-vcvts.md) |
+| 5-148 | `VCVTUSI2SS` | Reviewed | [Scalar conversions](review-vcvts.md) |
+| 5-150 | `VCVTUW2PH` | Reviewed | [Conversions from integers](review-vcvtu.md#integer-sources) |
+| 5-152 | `VCVTW2PH` | Reviewed | [Conversions from integers](review-vcvtu.md#integer-sources) |
 | 5-154 | `VDBPSADBW` | Pending |  |
 | 5-157 | `VDIVPH` | Pending |  |
 | 5-159 | `VDIVSH` | Pending |  |
@@ -970,7 +970,7 @@ Keep unimplemented families visible until their scope is recorded.
 | AMD | `VBITREV` | Pending | APM Vol. 4 |
 | AMD | `VBMACOR16X16X16` | Pending | APM Vol. 4 |
 | AMD | `VBMACXOR16X16X16` | Pending | APM Vol. 4 |
-| AMD | `VCVTNEBF162PS` | Pending | Compare the operand widths with VCVTNEEBF162PS. The APM gives both names the same opcodes |
+| AMD | `VCVTNEBF162PS` | Out of scope | [APM alias and disabled AVX-NE-CONVERT](review-vcvtne.md) |
 | Intel | `GETSEC` | Pending | Shared encoding and EAX selection for the eight leaves in chapter 7 |
 | Intel | `TDX` | Pending | SEAMCALL, SEAMOPS, SEAMRET and TDCALL |
 | Intel | `RAO-INT` | Pending | AADD, AAND, AOR and AXOR |
