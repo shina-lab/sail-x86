@@ -8679,6 +8679,39 @@ prohibition on reading CR4 specific to the older map, or does it
 also apply to this named field? Both descriptions prohibit writing
 it. Please state the read rule alongside the Intel 64 entry.
 
+<a name="sdm-829"></a>
+
+## WRMSR names only two classes of non-serializing destinations
+
+[Vol. 2D p. 6-8](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=11)
+classifies WRMSR as serializing and mentions IA32_TSC_DEADLINE
+and the x2APIC registers as exceptions.
+[Vol. 3A §11.3, p. 11-19, footnote 2](https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=333)
+also identifies IA32_SPEC_CTRL, IA32_PRED_CMD, IA32_TSX_CTRL,
+IA32_PKRS and IA32_HWP_REQUEST. Clarify that p. 6-8 gives examples
+and point to the longer list in §11.3.
+
+<a name="sdm-832"></a>
+
+## VEX map 7 is assigned to immediate MSR instructions
+
+[Vol. 2A Figure 2-9](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=45)
+and [Table 2-10](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=48)
+reserve every five-bit VEX map from 00100b to 11111b. The figure
+says that all of them fault with #UD. Four opcode tables assign
+00111b to VEX.128.W0 encodings with an imm32 operand.
+
+| Opcode | F2 | F3 |
+| --- | --- | --- |
+| F6 | [RDMSR](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=552) | [WRMSRNS](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=15) |
+| F8 | [URDMSR](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=768) | [UWRMSR](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=770) |
+
+Update the figure, §2.3.6.1 and its table to list MAP7 separately.
+The F6 forms require MSR_IMM and the F8 forms require USER_MSR.
+[Both review hosts](review-wrmsr.md#wrmsrns) lack these features.
+Their #UD results do not distinguish a reserved map from a disabled
+instruction.
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the

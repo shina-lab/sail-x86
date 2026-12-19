@@ -198,7 +198,9 @@ read writes ModRM.r/m and the write reads it. Memory forms
 are [ENQCMD and ENQCMDS](review-emms.md#enqcmd-and-enqcmds).
 The immediate forms use VEX.128.F2 or F3 with map 7, W0,
 opcode F8 and a zero ModRM.reg. The [VEX dispatcher](../model/insn_vex_dispatch.sail)
-does not implement this map. The four register and immediate
+fetches the address bytes for [map 7](intel-sdm-issues.md#sdm-832)
+before rejecting the unavailable instructions. Enabled operations
+are unimplemented. The four register and immediate
 cases disassemble as URDMSR or UWRMSR with GNU objdump in
 64-bit mode. Both guests gave #UD for all four and all other
 tested modes rejected them as required.

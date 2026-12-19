@@ -38,8 +38,10 @@ The fallback register store previously accepted arbitrary
 addresses and returned zero for missing entries. RDMSR and WRMSR
 now share the address and feature checks. This collects existing
 fault paths and avoids introducing a separate branch per address.
-The VMX capability registers 480h–492h require VMX and are
-read-only. TSC_AUX requires RDPID or RDTSCP. XSS, XFD, XFD_ERR,
+The read-only VMX capability registers 480h–490h require VMX.
+[VM functions and tertiary controls](review-vmx-extra.md) are
+absent on this profile, so 491h and 492h give #GP(0) even when
+VMX is present. TSC_AUX requires RDPID or RDTSCP. XSS, XFD, XFD_ERR,
 PASID and UMWAIT_CONTROL retain their feature checks. The
 [system tests](../system-emu/tests/test-basic.cpp) exercise both
 ends of the VMX range and TSC_AUX on an RDPID-only profile.

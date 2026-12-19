@@ -162,6 +162,6 @@ C0000081h, 493h, 1FFFh, C0001FFFh and 2000h. It crossed CPL 0
 and 3 with unconditional interception, an intercept for the other
 direction and an intercept for this direction. All 72 trials
 passed on each host. At CPL 3, #GP came first. At CPL 0, the
-intercept preceded address checking, including for 493h, the
-first hole after the VMX capability range. The probe also
+intercept preceded address checking, including for 493h, beyond
+the VMX capability range. The probe also
 checked the faulting or exiting RIP and register contents.
