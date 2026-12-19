@@ -2455,6 +2455,100 @@ void add_x87_avx_tests(std::vector<TestCase> &tests) {
       check("o32 fsave", {0x9B, 0xDD, 0x37});
     }
 
+    cat = "x87 numeric boundaries";
+    for (bool compat : {false, true}) {
+      auto check = [&](const std::string &name, std::vector<u8> code, std::vector<u8> data = {}) {
+        add_mem(std::format("{} ({})", name, compat ? "compat" : "long"),
+                std::move(code), s, FL_ALL, std::move(data), 0);
+        tests.back().compat_mode = compat;
+      };
+
+      // The signed endpoint and its low bit must both survive FILD.
+      // Inspect the binary80 register directly, before rounding to memory.
+      for (u64 n : {0x8000000000000000ull, 0x7FFFFFFFFFFFFFFFull}) {
+        std::vector<u8> data(8);
+        memcpy(data.data(), &n, 8);
+        check(std::format("fild m64 {:#x}", n), {0xDF, 0x2F}, data);
+      }
+      check("fild m16 minimum; fimul m32", {0xDF, 0x07, 0xDA, 0x4F, 2},
+            join({i16b(INT16_MIN), i32b(-3)}));
+      check("fild m32 minimum; fimul m16", {0xDB, 0x07, 0xDE, 0x4F, 4},
+            join({i32b(INT32_MIN), i16b(-3)}));
+
+      // RC controls the constants and FIST(P), while FISTTP always
+      // truncates. Leave a second stack entry to distinguish the pops.
+      for (u16 cw : {0x007F, 0x047F, 0x087F, 0x0C7F}) {
+        check(std::format("fld constants, PC=24, CW={:#x}", cw),
+              {0xD9, 0x2F, 0xD9, 0xE8, 0xD9, 0xE9, 0xD9, 0xEA, 0xD9, 0xEB,
+               0xD9, 0xEC, 0xD9, 0xED, 0xD9, 0xEE, 0xD9, 0xC6}, i16b(cw));
+        for (double v : {-1.5, 32767.5}) {
+          auto data = join({f64b(v), i16b(cw)});
+          auto prefix = join({{0xD9, 0x6F, 8}, FLD1, FLD_A});
+          auto store = [&](const char *name, u8 op, u8 modrm) {
+            check(std::format("{} {}, CW={:#x}", name, v, cw),
+                  join({prefix, {op, modrm, 16}}), data);
+          };
+          store("fist m16", 0xDF, 0x57);
+          store("fist m32", 0xDB, 0x57);
+          store("fistp m16", 0xDF, 0x5F);
+          store("fistp m32", 0xDB, 0x5F);
+          store("fistp m64", 0xDF, 0x7F);
+          store("fisttp m16", 0xDF, 0x4F);
+          store("fisttp m32", 0xDB, 0x4F);
+          store("fisttp m64", 0xDD, 0x4F);
+          check(std::format("frndint {}, CW={:#x}", v, cw),
+                join({prefix, {0xD9, 0xFC}}), data);
+        }
+      }
+
+      // Multiplication destination and pop, including the DE C9 alias.
+      check("fld m32; fmul m64", {0xD9, 0x07, 0xDC, 0x4F, 4}, join({f32b(-0.), f64b(-2.)}));
+      check("fld m80; fmul m32", {0xDB, 0x2F, 0xD8, 0x4F, 10}, join({f80b(1.25), f32b(-3.)}));
+      check("fmul st(0),st(1)", join({FLD_A, FLD_B, {0xD8, 0xC9}}), ab(2., -3.));
+      check("fmul st(1),st(0)", join({FLD_A, FLD_B, {0xDC, 0xC9}}), ab(2., -3.));
+      check("fmulp", join({FLD_A, FLD_B, {0xDE, 0xC9}}), ab(2., -3.));
+
+      // Look directly at the results, TOP and condition codes. In
+      // particular, a zero partial remainder can still have C2 set.
+      const double inf = __builtin_inf();
+      for (double y : {-0., +0., -inf, inf})
+        check(std::format("fpatan y={}, x=-0", y),
+              join({FLD_A, FLD_B, {0xD9, 0xF3}}), ab(y, -0.));
+      check("fprem 2^64 / 1", join({FLD1, FLD_A, {0xD9, 0xF8}}), f64b(0x1p64));
+      check("fprem1 2^64 / 1", join({FLD1, FLD_A, {0xD9, 0xF5}}), f64b(0x1p64));
+      check("fprem1 5 / 2", join({FLD_A, FLD_B, {0xD9, 0xF5}}), ab(2., 5.));
+      for (double x : {-0., -0x1p63}) {
+        check(std::format("fptan {}", x), join({FLD_A, {0xD9, 0xF2}}), f64b(x));
+        check(std::format("fsin {}", x), join({FLD_A, {0xD9, 0xFE}}), f64b(x));
+        check(std::format("fsincos {}", x), join({FLD_A, {0xD9, 0xFB}}), f64b(x));
+      }
+      for (double x : {-0., -1., -inf, inf}) {
+        check(std::format("fsqrt {}", x), join({FLD_A, {0xD9, 0xFA}}), f64b(x));
+        for (double exponent : {-inf, -1.75, inf})
+          check(std::format("fscale {} by {}", x, exponent),
+                join({FLD_A, FLD_B, {0xD9, 0xFD}}), ab(exponent, x));
+      }
+
+      // FLDENV retains R7 from FLD1. FRSTOR replaces it with -2.
+      // Both load TOP=7 and a valid tag for R7. FINCSTP wraps TOP
+      // without emptying R7, and FNOP preserves the state.
+      for (bool small : {false, true}) {
+        const int stride = small ? 2 : 4;
+        std::vector<u8> env(7 * stride);
+        env[0] = 0x7F;
+        env[1] = 0x03;
+        env[stride + 1] = 0x38;
+        env[stride * 2] = 0xFF;
+        env[stride * 2 + 1] = 0x3F;
+        std::vector<u8> size;
+        if (small) size.push_back(0x66);
+        check(std::format("fldenv m{}; fincstp; fnop", env.size()),
+              join({FLD1, size, {0xD9, 0x27, 0xD9, 0xF7, 0xD9, 0xD0}}), env);
+        check(std::format("frstor m{}", env.size() + 80),
+              join({FLD1, size, {0xDD, 0x27}}), join({env, pad(f80b(-2.), 80)}));
+      }
+    }
+
     cat = "x87 control word";
     // Read back all 16 bits, including the reserved fields.
     for (u16 cw : {0x0000, 0xFFFF})
