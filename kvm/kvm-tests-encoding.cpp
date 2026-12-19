@@ -283,6 +283,29 @@ static void add_interrupt_tests(std::vector<TestCase> &tests) {
     gate("CS high index", 3, 1, 13);  // 0108h, preserve the high byte in #GP
     gate("non-canonical RIP", 11, 0x40, 13);
 
+    // End the frame inside the padded SS slot. Its high bytes cross
+    // the page boundary even when the selector itself is mapped.
+    if (!compat) for (int slot : {4, 8}) for (int bytes : {1, 2, 3, 4, 7, 8}) {
+      if (bytes > slot) continue;
+      Bytes code;
+      auto store = [&](int offset, unsigned value, bool word) {
+        if (word) code.push_back(0x66);
+        else if (slot == 8) code.push_back(0x48);
+        code.insert(code.end(), {0xc7, 0x44, 0x24, u8(offset), u8(value), u8(value >> 8)});
+        if (!word) code.insert(code.end(), {u8(value >> 16), u8(value >> 24)});
+      };
+      store(0, CODE_ADDR + 64, false);
+      store(slot, 8, false);
+      store(2 * slot, 2, false);
+      store(3 * slot, STACK_TOP, false);
+      if (bytes >= 2) store(4 * slot, 0x10, true);
+      if (slot == 8) code.push_back(0x48);
+      code.push_back(0xcf);
+      code.resize(65, 0xf4);
+      add(std::format("iret{} last {} SS bytes", 8 * slot, bytes), code,
+          bytes < (amd_host() ? slot : 2) ? 14 : -1, {.rsp = GUEST_MEM_SIZE - 4 * slot - bytes});
+    }
+
     // The slot width follows the operand size. A return that starts
     // in 64-bit mode also pops SP and SS at the same privilege.
     for (int width : {16, 32, 64}) {

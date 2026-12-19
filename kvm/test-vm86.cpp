@@ -556,6 +556,47 @@ public:
 // CS.D=0. An immediate byte count can carry out of SP even if every
 // stack access fits. The monitor compares the saved ESP including bits
 // 31:16 after the target INT3 or a fault at the RET itself.
+// The selector occupies two bytes of a dword slot. Emerald Rapids
+// skips the padding while Zen 4 checks every byte of the slot.
+static void add_iret_boundary_tests(std::vector<Test> &ts) {
+  const int read = __builtin_cpu_is("amd") ? 4 : 2;
+  for (bool vm : {false, true}) {
+    const char *mode = vm ? "vm86" : "protected16";
+    for (int n = 1; n <= 4; ++n) {
+      // A 16-bit stack pointer can wrap past the padding of CS.
+      Test t{std::format("{} iretd last {} CS bytes", mode, n), {0x66, 0xcf}};
+      if (!vm) t.flags &= ~VM_FLAG;
+      t.vm86_frame = vm;
+      t.vector = n < read ? 12 : 3;
+      t.sp = 0x10000 - 4 - n;
+      u32 frame[] = {0x400, vm ? 0x2000u : 0x23u, 0x202};
+      for (unsigned i = 0; i < sizeof(frame); ++i)
+        t.patches.push_back({VM_STACK + u16(t.sp + i), {u8(frame[i / 4] >> (8 * (i % 4)))}});
+      t.patches.push_back({VM_CODE + 0x400, {0xcc}});
+      ts.push_back(std::move(t));
+
+      // End the monitor's return frame at an unmapped page in SS
+      // (protected mode) or GS (virtual-8086 entry).
+      Test outer{std::format("iretd to {} last {} selector bytes", mode, n), {0xcc}};
+      if (!vm) outer.flags &= ~VM_FLAG;
+      outer.vm86_frame = vm && n >= read;
+      outer.vector = n < read ? 14 : 3;
+      u32 top = 0xb000 - n - (vm ? 32 : 16);
+      outer.patches.push_back({ENTRY, {0xbc, u8(top), u8(top >> 8), 0, 0, 0xcf}});
+      Bytes image(vm ? 36 : 20);
+      store<u32>(image, 0, outer.ip);
+      store<u32>(image, 4, vm ? 0x2000 : 0x23);
+      store<u32>(image, 8, outer.flags);
+      store<u32>(image, 12, outer.sp);
+      store<u32>(image, 16, vm ? 0x3000 : 0x2b);
+      if (vm) for (int i = 0; i < 4; ++i) store<u32>(image, 20 + 4 * i, (i + 4) << 12);
+      outer.patches.push_back({top, std::move(image)});
+      outer.patches.push_back({PT + 0xb * 4, Bytes(4)});
+      ts.push_back(std::move(outer));
+    }
+  }
+}
+
 static void add_return_tests(std::vector<Test> &ts) {
   const bool amd = __builtin_cpu_is("amd");
   for (bool vm86 : {false, true}) for (bool big : {false, true}) {
@@ -2402,6 +2443,7 @@ static std::vector<Test> tests(bool model_only) {
   ts.push_back({"16-bit arithmetic", {0xb8,0xff,0x7f, 0x05,0x01,0x00}});
   ts.push_back({"32-bit arithmetic", {0x66,0xb8,0xff,0xff,0xff,0x7f, 0x66,0x40}});
   ts.push_back({"DS memory", {0xa1,0x00,0x01}});
+  add_iret_boundary_tests(ts);
   add_return_tests(ts);
   add_compare_tests(ts);
   add_test_and_ud_tests(ts, model_only);

@@ -964,7 +964,7 @@ function exec_iret(os) = {
   if NT == bitone & cur_mode != RealMode then raise_GP0();
   let old_cpl = cur_cpl;
   let ip : qword = zero_extend(pop(os));
-  let cs : word = pop(os)[15..0];
+  let cs : word = pop_selector(os);
   let flags : qword = zero_extend(pop(os));
   if cur_mode == RealMode then {
     if unsigned(ip) > unsigned(SegCache[CS].seg_limit) then raise_GP0();
@@ -987,7 +987,7 @@ function exec_iret(os) = {
   var ss : word = zeros();
   if pop_stack then {
     sp = zero_extend(pop(os));
-    ss = pop(os)[15..0]
+    ss = pop_selector(os)
   };
   let code = validate_return_cs(cs);
   let to_long = EFER[10] & code.seg_l;

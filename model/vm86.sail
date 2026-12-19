@@ -7,11 +7,11 @@ val iret_to_vm86 : (qword, word, qword) -> unit
 function iret_to_vm86(ip, cs, flags) = {
   if EFER[10] == bitone then raise_GP0();
   let sp : dword = pop(32);
-  let ss : word = pop(32)[15..0];
-  let es : word = pop(32)[15..0];
-  let ds : word = pop(32)[15..0];
-  let fs : word = pop(32)[15..0];
-  let gs : word = pop(32)[15..0];
+  let ss : word = pop_selector(32);
+  let es : word = pop_selector(32);
+  let ds : word = pop_selector(32);
+  let fs : word = pop_selector(32);
+  let gs : word = pop_selector(32);
   cur_mode = Virtual8086Mode;
   cur_cpl = 3;
   write_rflags(flags);
@@ -43,7 +43,7 @@ function iret_in_vm86(os) = {
   let virtualize = IOPL != 0b11;
   if virtualize & (CR4[0] == bitzero | os != 16) then raise_GP0();
   let ip : qword = zero_extend(pop(os));
-  let cs : word = pop(os)[15..0];
+  let cs : word = pop_selector(os);
   var flags : qword = zero_extend(pop(os));
   if unsigned(ip) > 65535 then raise_GP0();
   if virtualize then {
