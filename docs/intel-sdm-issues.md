@@ -8153,6 +8153,97 @@ three lengths. The merge source supplies disabled elements. GCC
 arguments in all twelve calls using the printed arities and accepted
 all twelve with the additional vector.
 
+<a name="sdm-752"></a>
+
+## PREFETCHWT1 cannot affect every flag
+
+[Vol. 2D p. 8-2](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=121)
+says all flags are affected, but describes a hint that has no
+effect on program behavior and can be skipped. The operation
+assigns no flags. Specify no flags affected, as for PREFETCHW.
+Both test CPUs preserve the flags for `0F 0D /2`. Neither
+advertises PREFETCHWT1, so the measurements establish only
+the behavior of the fallback encoding.
+
+<a name="sdm-753"></a>
+
+## Both four-step FMA helpers copy the wrong temporary
+
+In NFMA_PS on
+[Vol. 2D p. 8-5](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=124)
+and NFMA_SS on
+[p. 8-6](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=125),
+the accumulator initialized from the destination and updated
+throughout the four steps is `tmpdest`. Copy that same temporary
+back at the end. The `tmpdst` named in the assignment is never
+defined.
+
+<a name="sdm-754"></a>
+
+## Qualify the exact integer cases for VEXP2
+
+Tables 8-1 and 8-2 on
+[Vol. 2D p. 8-9](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=128)
+and [p. 8-11](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=130)
+mark the result for an integral input N as exact. Limit that
+statement to normal finite results. In single precision,
+N = −127 produces a subnormal power of two that the description
+requires flushing to zero. N = 128 overflows. The corresponding
+examples for double precision are −1023 and 1024.
+
+<a name="sdm-755"></a>
+
+## Clarify gather prefetch elements and VSIB displacements
+
+[Vol. 2D p. 8-12](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=131)
+and [p. 8-14](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=133)
+list an optional two-byte displacement despite forbidding
+16-bit addressing. VSIB permits displacement widths of one or
+four bytes here. The dword and qword integers are indices into
+single- or double-precision data. The index register can be
+YMM for both DPD hints, whose opcode rows specify `vm32y`.
+The [scatter prefetch entries](#sdm-627) have the same problem.
+
+<a name="sdm-756"></a>
+
+## Remove the unpaired loop endings from scalar AVX512ER operations
+
+VRCP28SD and VRCP28SS on
+[Vol. 2D p. 8-22](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=141)
+and [p. 8-26](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=145)
+and VRSQRT28SD and VRSQRT28SS on
+[p. 8-30](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=149)
+and [p. 8-34](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=153)
+each have an `ENDFOR` without a matching loop. They compute
+one low element from SRC2. Use that name in the two square
+root expressions where the operation currently says SRC.
+The upper part of the XMM result comes from SRC1 independently
+of mask bit zero.
+
+<a name="sdm-757"></a>
+
+## Supply the result type of the unmasked VRCP28PS intrinsic
+
+[Vol. 2D p. 8-25](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=144)
+omits the return type of `_mm512_rcp28_round_ps`. Like the two
+masked forms on that page, it returns `__m512`.
+
+<a name="sdm-758"></a>
+
+## Include negative arguments in the invalid cases for VRSQRT28
+
+The exception summaries on
+[Vol. 2D p. 8-29](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=148),
+[p. 8-31](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=150),
+[p. 8-33](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=152)
+and [p. 8-35](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=154)
+mention only signaling NaNs for invalid operation. Each
+description also specifies invalid for negative normal inputs
+and negative infinity. Qualify the negative rows of Tables
+8-7 through 8-10 accordingly. The more specific rule for
+negative subnormals gives negative infinity and divide-by-zero,
+as for negative zero.
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the
