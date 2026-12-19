@@ -8728,6 +8728,71 @@ instruction `C4 E2 71 F7 C2` in 64-bit mode. Placing 48h
 immediately before C4 caused #UD. Inserting 67h between 48h
 and C4 allowed the instruction to execute again.
 
+<a name="sdm-840"></a>
+
+## Which IRET frame access determines CR2?
+
+[Vol. 2A pp. 3-491–493](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=609)
+and [p. 3-496](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=614)
+list IP, CS and FLAGS in pop order, then SP and SS if required.
+On both KVM hosts a wholly unmapped IRETQ frame at 200000h
+gave #PF with CR2 = 200010h, the FLAGS slot. With the first
+three slots mapped and a valid user CS, CR2 identified SS ahead
+of SP. When only IP and CS were inaccessible on a 16-bit stack,
+both hosts reported the CS address.
+
+Does the pseudocode specify only the layout? Please clarify the
+[priority of simultaneous stack faults](review-control.md#iret-frame-fault-priority),
+including whether CS validation precedes the SS and SP reads.
+With a data selector for CS and both outer slots unmapped, the
+Xeon raised #GP(selector) and Zen 4 raised #PF.
+
+<a name="sdm-843"></a>
+
+## Qualify the IOPL checks for software interrupts in VM86
+
+[INT, p. 3-468](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=586)
+describes #GP(selector) for IOPL below 3. The
+[VM86 exception list](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=598)
+also applies the IOPL test to INTO. Follow the
+[operation](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=587)
+and [Vol. 3B Table 23-2](https://cdrdv2-public.intel.com/929360/253669-093-sdm-vol-3b.pdf#page=437).
+At low IOPL, CD ib raises #GP(0) unless CR4.VME is set and
+the corresponding redirection bit is clear. CC, CE and F1 bypass
+both tests. Both hosts took CE with OF set at IOPL 0. CD 04
+reached the virtual handler with its redirection bit clear.
+
+<a name="sdm-844"></a>
+
+## Identify the virtual interrupt vector table and its read order
+
+[INT, p. 3-470](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=588)
+mentions a vector table referenced from the TSS after the three
+pushes. The TSS locates the redirection bitmap. The virtual IVT
+starts at linear address zero, as specified in
+[Vol. 3B §23.3.3.4](https://cdrdv2-public.intel.com/929360/253669-093-sdm-vol-3b.pdf#page=439).
+Could the operation also show when the processor reads the target?
+
+With SS = 0 and SP = 008Ah, a redirected CD 21 stores CS and IP
+over IVT[21h] at 0084h. Xeon and Zen 4 took the original target
+2000h:0400h, as in the read-before-push order of
+[APM Vol. 3 p. 198](https://kib.kiev.ua/x86docs/AMD/AMD64/40332-r4.11.pdf#page=1525).
+
+<a name="sdm-845"></a>
+
+## Which VM86 handler checks precede the target DPL fault?
+
+[INT, p. 3-472](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=590)
+requires #GP(CS) for a nonconforming VM86 handler at DPL 1 or 2
+before selecting a stack. With CS selector 33h and SS1 null,
+the Xeon Platinum 8562Y+ delivered #TS(0) for DPL 1. With SS2
+selecting an absent writable DPL 2 segment at 3Ah, it delivered
+#SS(38h) for DPL 2. The Ryzen Threadripper 7980X gave #GP(30h)
+in both cases. Only the Xeon set the target code descriptor's
+accessed bit. Are these stack checks and the update of the
+accessed bit before #GP part of the Intel architecture?
+See the [VM86 cases](review-control.md#vm86-handler-checks).
+
 <a name="sdm-849"></a>
 
 ## Correct the busy TSS test for task gates and task returns

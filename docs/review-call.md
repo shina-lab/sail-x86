@@ -193,8 +193,13 @@ to reach the target HLT were 2Bh and 67h on both guests.
 
 For the 40 short-TSS cases, the Xeon guest takes #TS at IP 100h.
 On AMD under KVM the next INT3 runs without entering the target
-task. This observation cannot distinguish virtualization from
-processor behavior. Sail follows the documented #TS on both profiles.
+task. This is consistent with Linux v7.2
+(`arch/x86/kvm`). In `svm/svm.c`, `task_switch_interception` advances
+RIP before emulation. In `emulate.c`, the limit check requests #TS
+but `emulator_task_switch` returns EMULATION_OK for the propagated
+fault. In `x86.c`, `kvm_task_switch` writes RIP and RFLAGS without
+injecting that fault. This guest result does not establish an AMD
+processor difference. Sail follows the documented #TS on both profiles.
 `kvm_vm86 --task-limit` retains the direct comparison.
 `--check-task-limit` independently checks each saved frame,
 including the old IP, RF and the presence or absence of an error code.
