@@ -10,6 +10,7 @@
 #include "vector-moves.h"
 #include "packed-select.h"
 #include "packed-multiply.h"
+#include "packed-shifts.h"
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -2058,6 +2059,38 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     add("loadiwkey KL disabled", {0xf3, 0x0f, 0x38, 0xdc, 0xca}, true, false, false);
     ts.back().simd_reads = 0;
     ts.back().vector = 6;
+
+    packed_shift_forms(avx, avx && (ebx7 & bit_AVX2), avx512,
+                       ebx7 & bit_AVX512VL, ebx7 & bit_AVX512BW,
+        [&](PackedShiftForm f) {
+      for (bool mem : {false, true}) {
+        if (mem && !f.memory()) continue;
+        for (bool b : {false, true}) {
+          if (b && (!mem || !f.broadcast())) continue;
+          Bytes code;
+          if (f.mmx()) {
+            code = {0x0f, 0x6f, 0x4d, 16}; // movq mm1,[di+16]
+            if (!f.immediate() && !mem)
+              code.insert(code.end(), {0x0f, 0x6f, 0x15}); // movq mm2,[di]
+          } else if (!f.immediate() && !mem && (!vm86 || f.legacy())) {
+            // mov eax,3; movd xmm2,eax
+            code = {0x66, 0xb8, 3, 0, 0, 0, 0x66, 0x0f, 0x6e, 0xd0};
+          }
+          auto op = f.encode(3, mem ? 5 : -1);
+          if (b) op[3] |= 0x10;
+          code.insert(code.end(), op.begin(), op.end());
+          add("shift " + f.name + (b ? " broadcast" : mem ? " [di]" : " register"),
+              code, f.legacy(), false, mem || f.mmx());
+          auto &test = ts.back();
+          test.x87 = f.mmx();
+          test.simd_reads = (!vm86 || f.legacy()) && !f.mmx() && !(mem && f.immediate()) ? 2 : 0;
+          if (!f.immediate() && (mem || f.mmx())) {
+            auto &data = test.patches[0].second;
+            store<u64>(data, 0, 3); // high count qword stays nonzero
+          }
+        }
+      }
+    });
 
     // Protected-mode DS aliases readable code. Exercise both its #GP on
     // stores and successful writes to the data segment via SS.
