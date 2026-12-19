@@ -1069,21 +1069,19 @@ function dispatch_2byte_gpr(op, pfx) = {
       let modrm = fetch(1);
       let reg_field : range(0, 7) = unsigned(modrm[5..3]);
       match reg_field {
-        // 0F 00 /0: SLDT r/m16 — Store LDTR
-        0 => {
+        // 0F 00 /0 and /1: SLDT and STR. Only memory is always
+        // 16 bits (SDM Vol. 2B pp. 4-657, 4-680, APM Vol. 3
+        // pp. 477, 484). UMIP precedes a destination fault.
+        r if r <= 1 => {
           let dest = modrm_rm(modrm, pfx);
+          if CR4[11] == bitone & cur_cpl != 0 then raise_GP0();
+          let sel = if r == 0 then LDTR else TR;
           match dest {
-            RM_reg(r) => v(r) = LDTR,
-            RM_mem(m) => v(m) = LDTR,
-          }
-        },
-
-        // 0F 00 /1: STR r/m16 — Store Task Register
-        1 => {
-          let dest = modrm_rm(modrm, pfx);
-          match dest {
-            RM_reg(r) => v(r) = TR,
-            RM_mem(m) => v(m) = TR,
+            RM_reg(reg) => {
+              let os = opsize(pfx);
+              v(reg) = zero_extend(os, sel)
+            },
+            RM_mem(m) => v(m) = sel,
           }
         },
 
@@ -1294,25 +1292,19 @@ function dispatch_2byte_gpr(op, pfx) = {
               },
             },
 
-            // 0F 01 /4: SMSW r/m16 — Store Machine Status Word
-            // No privilege check required (accessible from any CPL).
-            // SDM: stores low 16 bits of CR0 to r/m16. With 32-bit
-            // register operand, stores low 32 bits; with 64-bit, all 64.
-            // Outside 64-bit mode "when the destination operand is a
-            // 32-bit register, the low-order 16 bits of register CR0 are
-            // copied into the low-order 16 bits of the register and the
-            // high-order 16 bits are undefined" (SDM Vol.2B SMSW p.4-658),
-            // where the APM stores "the low 32 bits of CR0" (Vol.3 SMSW
-            // p.476).
-            4 => match dest {
-              RM_reg(r) => {
-                let os = opsize(pfx);
-                if os == 32 & cur_mode != LongMode then
-                  v(r) = (undefined : word) @ CR0[15..0]
-                else
+            // 0F 01 /4: SMSW. Outside 64-bit mode the SDM leaves
+            // bits 31:16 of an r32 result undefined (Vol. 2B p. 4-659).
+            // Use the APM Vol. 3 p. 479 result, also observed on
+            // Emerald Rapids in compatibility, protected and VM86 modes.
+            4 => {
+              if CR4[11] == bitone & cur_cpl != 0 then raise_GP0();
+              match dest {
+                RM_reg(r) => {
+                  let os = opsize(pfx);
                   v(r) = CR0[(os - 1) .. 0]
-              },
-              RM_mem(m) => v(m) = CR0[15..0],
+                },
+                RM_mem(m) => v(m) = CR0[15..0],
+              }
             },
 
             // 0F 01 /6: LMSW r/m16 — Load Machine Status Word (requires CPL=0)
