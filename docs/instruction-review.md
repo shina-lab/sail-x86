@@ -934,14 +934,14 @@ Keep unimplemented families visible until their scope is recorded.
 | VMX | `VMWRITE` | Pending | [VMX model](../model/insn_vmx.sail) |
 | VMX | `VMXOFF` | Pending | [VMX model](../model/insn_vmx.sail) |
 | VMX | `VMXON` | Pending | [VMX model](../model/insn_vmx.sail) |
-| SGX | `ENCLS` | Pending | Confirm scope against the ISA checklist |
-| SGX | `ENCLU` | Pending | Confirm scope against the ISA checklist |
-| SGX | `ENCLV` | Pending | Confirm scope against the ISA checklist |
-| AMD SSE4a | `EXTRQ` | Pending | [SSE4a model](../model/insn_sse_int.sail) |
-| AMD SSE4a | `INSERTQ` | Pending | [SSE4a model](../model/insn_sse_int.sail) |
-| AMD SSE4a | `MOVNTSS` | Pending | [Scalar non-temporal stores](../model/insn_sse_fp.sail) |
-| AMD SSE4a | `MOVNTSD` | Pending | [Scalar non-temporal stores](../model/insn_sse_fp.sail) |
-| AMD | `PREFETCH` | Pending | [0F 0D /0](../model/insn_baseline.sail) · [Hint tests](../kvm/kvm-tests-hints.cpp) |
+| SGX | `ENCLS` | Out of scope | [SGX disabled](review-extra-sse.md#sgx) |
+| SGX | `ENCLU` | Out of scope | [SGX disabled](review-extra-sse.md#sgx) |
+| SGX | `ENCLV` | Out of scope | [SGX disabled](review-extra-sse.md#sgx) |
+| AMD SSE4a | `EXTRQ` | Reviewed | [SSE4a fields and stores](review-extra-sse.md#amd-sse4a) |
+| AMD SSE4a | `INSERTQ` | Reviewed | [SSE4a fields and stores](review-extra-sse.md#amd-sse4a) |
+| AMD SSE4a | `MOVNTSS` | Reviewed | [SSE4a fields and stores](review-extra-sse.md#amd-sse4a) |
+| AMD SSE4a | `MOVNTSD` | Reviewed | [SSE4a fields and stores](review-extra-sse.md#amd-sse4a) |
+| AMD | `PREFETCH` | Reviewed | [AMD prefetch hint](review-extra-sse.md#amd-prefetch) |
 | x87 | `FENI/FNENI` | Pending | DB E0 with and without WAIT |
 | x87 | `FDISI/FNDISI` | Pending | DB E1 with and without WAIT |
 | x87 | `FSETPM/FNSETPM` | Pending | DB E4 with and without WAIT |

@@ -8244,6 +8244,59 @@ and negative infinity. Qualify the negative rows of Tables
 negative subnormals gives negative infinity and divide-by-zero,
 as for negative zero.
 
+<a name="sdm-779"></a>
+
+## The SGX introduction counts three mnemonics but lists two
+
+[Vol. 3D §37.6, p. 37-3](https://cdrdv2-public.intel.com/929362/332831-093-sdm-vol-3d.pdf#page=5)
+counts three mnemonics and lists only ENCLS and ENCLU.
+[Chapter 41, p. 41-1](https://cdrdv2-public.intel.com/929362/332831-093-sdm-vol-3d.pdf#page=51)
+also covers just these two. The Group 7 map in
+[Vol. 2D Table A-6, p. A-18](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=176)
+has no ENCLV entry at 0F 01 C0. Should the count in §37.6 be two?
+
+<a name="sdm-780"></a>
+
+## ENCLS assigns two address widths to compatibility mode
+
+[Vol. 3D p. 41-8](https://cdrdv2-public.intel.com/929362/332831-093-sdm-vol-3d.pdf#page=58)
+uses OR in both the 32-bit and the 64-bit conditions. With
+IA32_EFER.LMA = 1 and CS.L = 0 both hold. The 64-bit condition
+should use AND, as in the ENCLU description on
+[p. 41-10](https://cdrdv2-public.intel.com/929362/332831-093-sdm-vol-3d.pdf#page=60).
+
+<a name="sdm-781"></a>
+
+## The SGX reference and paging chapter disagree on CR0.PG = 0
+
+[Vol. 3D §42.4, p. 42-2](https://cdrdv2-public.intel.com/929362/332831-093-sdm-vol-3d.pdf#page=182)
+exempts EDBGRD and EDBGWR from the paging requirement and gives
+#UD for the other leaves when paging is off. The common operations for
+[ENCLS, p. 41-9](https://cdrdv2-public.intel.com/929362/332831-093-sdm-vol-3d.pdf#page=59)
+and [ENCLU, p. 41-11](https://cdrdv2-public.intel.com/929362/332831-093-sdm-vol-3d.pdf#page=61)
+both raise #GP(0) before dispatch, with no exemption. Which exception
+applies when all earlier checks pass, and can the two debug leaves run?
+
+<a name="sdm-782"></a>
+
+## ENCLU lists a data segment size check missing from the operation
+
+[Vol. 3D p. 41-11](https://cdrdv2-public.intel.com/929362/332831-093-sdm-vol-3d.pdf#page=61)
+lists separate #GP(0) conditions for 16-bit execution and a 16-bit
+data segment. The comment mentions both, but the code tests only CS.D
+outside 64-bit mode. [Section 42.3.3, p. 42-2](https://cdrdv2-public.intel.com/929362/332831-093-sdm-vol-3d.pdf#page=182)
+requires a usable expand-up DS. Is there an additional size check
+on DS when CS.D = 1?
+
+<a name="sdm-783"></a>
+
+## Two ENCLU exception entries name ENCLS
+
+[Vol. 3D p. 41-11](https://cdrdv2-public.intel.com/929362/332831-093-sdm-vol-3d.pdf#page=61)
+names ENCLS under both real-address and virtual-8086 mode exceptions
+for ENCLU. Both names should read ENCLU. The #UD result agrees with
+the CR0.PE and RFLAGS.VM checks on the preceding page.
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the
