@@ -482,8 +482,120 @@ static void add_port_input_tests(std::vector<TestCase> &tests) {
   }
 }
 
+static void add_simd_load_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    auto emit = [&](TestCase tc, int fault = -1) {
+      tc.compat_mode = compat;
+      tc.name = std::format("{} {}", compat ? 32 : 64, tc.name);
+      tc.expect_fault = fault >= 0;
+      tc.expected_vector = fault;
+      tests.push_back(std::move(tc));
+    };
+
+    // The destination of LDDQU is write-only. Both VEX widths
+    // clear the upper bits, while legacy SSE preserves them.
+    auto load = [&](std::string name, std::vector<u8> code, int bytes, bool vex) {
+      TestCase tc{name + " split line", "SIMD loads", code};
+      tc.initial.rdi = DATA_ADDR + 63;
+      tc.init_data.resize(63 + bytes);
+      for (int i = 0; i < bytes; i++) tc.init_data[63 + i] = 0xA5 ^ i;
+      if (bytes == 4) {
+        u32 mask = host_mxcsr_mask();
+        if (!mask) mask = 0xFFBF;
+        memcpy(tc.init_data.data() + 63, &mask, 4);
+        emit(tc);
+        tc.name = name + " reserved bit 31";
+        tc.init_data.back() |= 0x80;
+        emit(tc, 13);
+      } else {
+        emit(tc);
+      }
+      tc.init_data.clear();
+      tc.enable_paging = true;
+      tc.initial.rdi = GUEST_MEM_SIZE - bytes;
+      tc.name = name + " at page end";
+      emit(tc);
+      tc.initial.rdi++;
+      tc.name = name + " crosses page";
+      emit(tc, 14);
+      tc.name = name + " LOCK before page fault";
+      tc.code.insert(tc.code.begin(), 0xF0);
+      emit(tc, 6);
+      if (vex) {
+        tc.name = name + " bad vvvv before page fault";
+        tc.code = code;
+        tc.code[code.size() - 3] ^= 8;
+        emit(tc, 6);
+      }
+      tc = {name + " register source", "SIMD loads", code};
+      tc.code.back() |= 0xC0;
+      emit(tc, 6);
+    };
+    if (host_has(feature::SSE3))
+      load("lddqu", {0xF2, 0x0F, 0xF0, 0x07}, 16, false);
+    if (host_has(feature::AVX)) {
+      load("vlddqu xmm", {0xC5, 0xFB, 0xF0, 0x07}, 16, true);
+      load("vlddqu ymm W=1", {0xC4, 0xE1, 0xFF, 0xF0, 0x07}, 32, true);
+    }
+
+    for (bool vex : {false, true}) {
+      if (vex && !host_has(feature::AVX)) continue;
+      std::string name = vex ? "vldmxcsr W=1" : "ldmxcsr";
+      auto code = vex ? std::vector<u8>{0xC4, 0xE1, 0xF8, 0xAE, 0x17}
+                      : std::vector<u8>{0x0F, 0xAE, 0x17};
+      load(name, code, 4, vex);
+
+      // A sticky ZE with ZM clear never traps by itself. A later
+      // divide by zero must trap even with ZE already set.
+      TestCase tc{name + " load sticky ZE", "SIMD loads", code, {.rdi = DATA_ADDR}};
+      tc.init_data = {0x84, 0x1D, 0, 0};
+      emit(tc);
+      tc.initial.xmm[0].set<float>(0, 1);
+      tc.code.insert(tc.code.end(), {0xF3, 0x0F, 0x58, 0xC0}); // addss xmm0,xmm0
+      tc.name = name + " then exact addss";
+      emit(tc);
+      tc.initial.xmm[1].set<float>(0, 0);
+      tc.name = name + " then divss by zero";
+      tc.code.insert(tc.code.end(), {0xF3, 0x0F, 0x5E, 0xC1});
+      emit(tc, 19);
+      if (host_has_avx512()) {
+        // The LDMXCSR description mentions only XMM and YMM.
+        tc.name = name + " then vdivps zmm by zero";
+        tc.code = code;
+        tc.code.insert(tc.code.end(), {0x62, 0xF1, 0x74, 0x48, 0x5E, 0xC2});
+        tc.initial = {.rdi = DATA_ADDR};
+        for (int i = 0; i < 16; i++) {
+          tc.initial.xmm[1].set<float>(i, 1);
+          tc.initial.xmm[2].set<float>(i, i == 15 ? 0 : 1);
+        }
+        emit(tc, 19);
+      }
+    }
+
+    // Exercise the disabled-feature paths on both hosts, including
+    // the one without AMX. The ordinary guest has XCR0[18:17] clear.
+    TestCase cfg{"ldtilecfg disabled", "SIMD loads", {0xC4, 0xE2, 0x78, 0x49, 0x07}};
+    cfg.initial.rdi = GUEST_MEM_SIZE;
+    cfg.enable_paging = true;
+    emit(cfg, 6);
+    emit({"loadiwkey KL disabled", "SIMD loads", {0xF3, 0x0F, 0x38, 0xDC, 0xCA}}, 6);
+
+    for (int group = 5; group <= 7; group++) {
+      const char *name = group == 5 ? "lfence" : group == 6 ? "mfence" : "sfence";
+      for (int rm = 0; rm < 8; rm++) {
+        u8 modrm = 0xC0 | group << 3 | rm;
+        auto label = std::format("{} rm={}", name, rm);
+        if (compat || rm) emit({label, "Fence aliases", {0x0F, 0xAE, modrm}});
+        if (rm == 0 || rm == 7)
+          emit({"LOCK " + label, "Fence aliases", {0xF0, 0x0F, 0xAE, modrm}}, 6);
+      }
+    }
+  }
+}
+
 void add_misc_instruction_tests(std::vector<TestCase> &tests) {
   add_compare_tests(tests);
+  add_simd_load_tests(tests);
   add_cmpccxadd_tests(tests);
   add_cmpxchg_tests(tests);
   add_cmps_tests(tests);
