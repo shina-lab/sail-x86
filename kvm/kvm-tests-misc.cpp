@@ -226,6 +226,57 @@ static void add_cmpxchg_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// CRC32 uses an ordinary GPR and memory operand even with legacy
+// SIMD state disabled. Each source width must read exactly its bytes.
+static void add_crc32_operands(std::vector<TestCase> &tests) {
+  constexpr u64 acc = 0xA58EC734DEADBEEF;
+  constexpr u64 src = 0x7F01FB3856329880;
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState s, int fault = -1) {
+      tests.push_back({.name = std::format("{} mode={}", name, compat ? 32 : 64),
+                       .category = "CRC32 operands", .code = std::move(code), .initial = s,
+                       .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    for (int width : {8, 16, 32, 64}) {
+      for (bool rex_w : {false, true}) {
+        if (rex_w && compat) continue;
+        if (width != 8 && rex_w != (width == 64)) continue;
+        auto name = std::format("crc32 r{},rm{} ", rex_w ? 64 : 32, width);
+        std::vector<u8> code{0xF2};
+        if (width == 16) code.push_back(0x66);
+        if (rex_w) code.push_back(0x48);
+        code.insert(code.end(), {0x0F, 0x38, u8(width == 8 ? 0xF0 : 0xF1), 0xC1});
+        add(name + "reg", code, {.rax = acc, .rcx = src});
+        code.back() = 0xC0;
+        add(name + "overlap", code, {.rax = acc});
+
+        code.back() = 0x07;
+        add(name + "data", code, {.rax = acc, .rdi = DATA_ADDR + 1});
+        tests.back().init_data = {0, 0x80, 0x98, 0x32, 0x56, 0x38, 0xFB, 0x01, 0x7F};
+        const u64 end = GUEST_MEM_SIZE - width / 8;
+        add(name + "last bytes", code, {.rax = acc, .rdi = end});
+        add(name + "last byte missing", code, {.rax = acc, .rdi = end + 1}, 14);
+        code.insert(code.begin(), 0xF0);
+        add(name + "lock before memory", code, {.rdi = GUEST_MEM_SIZE}, 6);
+      }
+    }
+    // With no REX the high bytes are available. The same ModR/M
+    // fields select low bytes of different source registers with REX.
+    add("crc32 eax,ah", {0xF2, 0x0F, 0x38, 0xF0, 0xC4}, {.rax = acc});
+    add("crc32 eax,bh", {0xF2, 0x0F, 0x38, 0xF0, 0xC7}, {.rax = acc, .rbx = src});
+    if (!compat) {
+      add("crc32 eax,dil", {0xF2, 0x40, 0x0F, 0x38, 0xF0, 0xC7}, {.rax = acc, .rdi = src});
+      add("crc32 r8,r9b", {0xF2, 0x4D, 0x0F, 0x38, 0xF0, 0xC1}, {.r8 = acc, .r9 = src});
+      constexpr u64 bad = 0x0100000000000000;
+      add("crc32 eax,ds:[rdi]", {0xF2, 0x0F, 0x38, 0xF1, 0x07}, {.rax = acc, .rdi = bad}, 13);
+      add("crc32 eax,ss:[rbp]", {0xF2, 0x0F, 0x38, 0xF1, 0x45, 0}, {.rax = acc, .rbp = bad}, 12);
+    }
+    add("crc32 eax,ecx OSFXSR=0", {0xF2, 0x0F, 0x38, 0xF1, 0xC1}, {.rax = acc, .rcx = src});
+    tests.back().cr4_override = guest_cr4() & ~CR4_OSFXSR;
+  }
+}
+
 void add_misc_instruction_tests(std::vector<TestCase> &tests) {
   add_compare_tests(tests);
   add_cmpccxadd_tests(tests);
@@ -318,6 +369,7 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
   // CRC32
   if (host_has(feature::SSE4_2)) {
     ArchState s;
+    add_crc32_operands(tests);
     s.rax = 0;         // initial CRC
     s.rcx = 0x12345678;
 
