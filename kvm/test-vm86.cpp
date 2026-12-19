@@ -598,6 +598,34 @@ static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
       if (undefined) clear_undefined_flags(t, undefined);
       ts.push_back(std::move(t));
     };
+    // CPUID writes four dwords even with CS.D=0. The AVX state
+    // component has the same layout on both guests.
+    if (model_only || (leaf(1).ecx & bit_AVX))
+      add("cpuid 0dh.2", {0x66,0xb8,0x0d,0,0,0, 0x66,0xb9,2,0,0,0, 0x0f,0xa2});
+    add("lock cpuid", {0xf0,0x0f,0xa2});
+    ts.back().vector = 6;
+
+    if (model_only || (leaf(1).ecx & bit_SSE4_2)) {
+      // F1 selects a word by default even though CRC32 always
+      // writes a dword. No SIMD state needs to be enabled.
+      for (int width : {8, 16, 32}) for (bool memory : {false, true}) {
+        Bytes code{0x66,0xb8,0xef,0xbe,0xad,0xde}; // mov eax,deadbeefh
+        if (memory) code.push_back(0x36); // SS:
+        else code.insert(code.end(), {0x66,0xb9,0x80,0x98,0x32,0x56});
+        if (width == 32) code.push_back(0x66);
+        code.insert(code.end(), {0xf2,0x0f,0x38,u8(width == 8 ? 0xf0 : 0xf1),
+                                  u8(memory ? 0x06 : 0xc1)});
+        if (memory) code.insert(code.end(), {0,1});
+        add("crc32 " + std::to_string(width) + (memory ? " ss:[100h]" : " reg"),
+            std::move(code));
+        if (memory) ts.back().patches.push_back({VM_STACK + 0x100, {0x80,0x98,0x32,0x56}});
+      }
+      add("crc32 eax,word ss:[ffffh]", {0x36,0xf2,0x0f,0x38,0xf1,6,0xff,0xff});
+      ts.back().vector = 12;
+      add("lock crc32 eax,cx", {0xf0,0xf2,0x0f,0x38,0xf1,0xc1});
+      ts.back().vector = 6;
+    }
+
     // AX adjustments can carry or borrow across bit 7. Only CF and AF
     // are defined for AAA/AAS and only SF, ZF and PF for AAD/AAM.
     add("aaa", {0xb8,0xfa,0x4a, 0x37}, 0x8c4);
