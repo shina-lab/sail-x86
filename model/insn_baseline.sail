@@ -5,7 +5,7 @@
 
 // The physical address width advertised by CPUID.80000008H:EAX[7:0].
 // MOV to CR3 checks this same limit before changing the page table.
-let MAXPHYADDR : range(32, 52) = 39
+type MAXPHYADDR = 39
 
 // SDM Vol.3B §20.2.3 sets RTM on debug exceptions outside a
 // transaction and preserves BLD unless a bus lock caused the trap.
@@ -390,7 +390,7 @@ function cpuid(leaf, subleaf) = {
     2147483656 => {
       let virt_bits : dword = if has_la57 then 0x00003900 else 0x00003000;
       let ebx : dword = if has_rstr_fp_err_ptrs then 0x00000004 else 0x00000000;
-      (virt_bits | to_bits_truncate(32, MAXPHYADDR), ebx, 0x00000000, 0x00000000)
+      (virt_bits | to_bits_truncate(32, sizeof(MAXPHYADDR)), ebx, 0x00000000, 0x00000000)
     },
 
     // Unknown leaf: return zeros
@@ -1003,7 +1003,7 @@ function decode_mov_cr(pfx) = {
 val cr_reserved_mask : range(0, 15) -> qword
 function cr_reserved_mask(cr) = match cr {
   0 => 0xFFFFFFFF00000000,
-  3 => ~(CR4[17] @ zero_extend(63, ones(MAXPHYADDR))),
+  3 => ~(CR4[17] @ zero_extend(63, ones(sizeof(MAXPHYADDR)))),
   4 => {
     var mask : qword = 0xFFFFFFFEE4008000;
     mask[12] = bool_to_bit(~(has_la57));
