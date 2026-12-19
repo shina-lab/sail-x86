@@ -724,6 +724,87 @@ TEST(fxrstor_mxcsr_without_osfxsr) {
   }
 }
 
+TEST(invalidation_effects) {
+  x86::Model model;
+  init_model(model);
+  // Guest instruction and operand accesses are in other TLB slots.
+  constexpr u64 page = 0x7000;
+  constexpr unsigned slot = page >> 12;
+  model.z__tlb_insert(page, page, true);
+
+  const u8 invd[] = {0x0F, 0x08};
+  ASSERT_EQ(run_code(model, 0x100000, invd, sizeof(invd), 1), RUN_OK);
+  ASSERT_EQ(model.tlb[slot].valid, true);
+
+  const u8 invlpg[] = {0x0F, 0x01, 0x3F};
+  // CR4.LA57=0. This address is noncanonical for paging, so INVLPG
+  // preserves the TLB even though INVPCID type 0 can accept the address.
+  model.zGPR.data[7] = 0x0000800000000000;
+  ASSERT_EQ(run_code(model, 0x100000, invlpg, sizeof(invlpg), 1), RUN_OK);
+  ASSERT_EQ(model.tlb[slot].valid, true);
+  model.zGPR.data[7] = page + 7;
+  ASSERT_EQ(run_code(model, 0x100000, invlpg, sizeof(invlpg), 1), RUN_OK);
+  ASSERT_EQ(model.tlb[slot].valid, false);
+
+  const u8 invpcid[] = {0x66, 0x0F, 0x38, 0x82, 0x07};
+  model.zGPR.data[7] = 0x8000;
+  model.phys_mem.write64(0x8000, 0);
+  model.phys_mem.write64(0x8008, 0x0000800000000000);
+  model.zGPR.data[0] = 0;
+  for (bool la57 : {false, true}) {
+    model.zhas_la57 = la57;
+    ASSERT_EQ(run_code(model, 0x100000, invpcid, sizeof(invpcid), 1),
+              la57 ? RUN_OK : RUN_FAULTED);
+    if (!la57) ASSERT_EQ(model.zfault_vector, 13);
+  }
+  model.zCR4 |= 1ULL << 17; // PCIDE permits nonzero PCIDs for types 0 and 1
+  model.phys_mem.write64(0x8000, 0xFFF);
+  for (int type = 0; type < 4; type++) {
+    model.zGPR.data[0] = type;
+    model.z__tlb_insert(page, page, true);
+    ASSERT_EQ(run_code(model, 0x100000, invpcid, sizeof(invpcid), 1), RUN_OK);
+    // This emulator always flushes every entry. Type 2 requires it.
+    if (type == 2) ASSERT_EQ(model.tlb[slot].valid, false);
+  }
+
+  const u8 cpuid[] = {0x0F, 0xA2};
+  for (bool enabled : {true, false}) {
+    if (!enabled) model.zenable_features_v1(UNIT);
+    model.zGPR.data[0] = 7;
+    model.zGPR.data[1] = 0;
+    ASSERT_EQ(run_code(model, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+    ASSERT_EQ((model.zGPR.data[3] >> 10) & 1, enabled);
+    model.zGPR.data[0] = 2;
+    model.zGPR.data[7] = enabled ? 0x8000 : 0x400000; // unmapped on #UD
+    ASSERT_EQ(run_code(model, 0x100000, invpcid, sizeof(invpcid), 1),
+              enabled ? RUN_OK : RUN_FAULTED);
+    if (!enabled) ASSERT_EQ(model.zfault_vector, 6);
+  }
+  model.model_fini();
+}
+
+TEST(invpcid_16bit_code) {
+  // Real-mode KVM on both hosts reads EAX, including bit 16.
+  x86::Model model;
+  init_model(model);
+  model.zcur_mode = x86::zRealMode;
+  model.zCR0 = 0x10;
+  model.zCR4 = model.zEFER = 0;
+  auto &cs = model.zSegCache.data[x86::SEG_CS];
+  cs.zseg_l = cs.zseg_db = 0;
+  cs.zseg_limit = 0xFFFF;
+  const u8 code[] = {0x66, 0x0F, 0x38, 0x82, 0x06, 0, 0x0A};
+  model.phys_mem.write64(0xA00, 0);
+  model.phys_mem.write64(0xA08, 0);
+  for (u32 type : {0, 1, 2, 3, 4, 65536}) {
+    model.zGPR.data[0] = 0xFFFFFFFF00000000 | type;
+    ASSERT_EQ(run_code(model, 0x8000, code, sizeof(code), 1),
+              type <= 3 ? RUN_OK : RUN_FAULTED);
+    if (type > 3) ASSERT_EQ(model.zfault_vector, 13);
+  }
+  model.model_fini();
+}
+
 TEST(smap_profile_reset) {
   x86::Model model;
   init_model(model);
@@ -4355,6 +4436,8 @@ int main() {
   run_test_int1_trap();
   run_test_umonitor_byte_access();
   run_test_fxrstor_mxcsr_without_osfxsr();
+  run_test_invalidation_effects();
+  run_test_invpcid_16bit_code();
   run_test_smap_profile_reset();
   run_test_prefixed_clac();
   run_test_sysret_compatibility_mode();
