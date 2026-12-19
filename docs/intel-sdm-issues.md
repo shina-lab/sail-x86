@@ -8793,6 +8793,26 @@ accessed bit. Are these stack checks and the update of the
 accessed bit before #GP part of the Intel architecture?
 See the [VM86 cases](review-control.md#vm86-handler-checks).
 
+<a name="sdm-846"></a>
+
+## Does changing CR0.WP reload the legacy PAE PDPTEs?
+
+[Vol. 3A §5.4.1](https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=126)
+lists CR0.PG, CD and NW as reload triggers. It omits WP.
+[Vol. 2B p. 4-33](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=41)
+specifies #GP(0) for reserved bits when the MOV loads the table.
+
+In the [Xeon 8562Y+ KVM guest](review-l.md#legacy-pae-in-kvm),
+rewriting PDPTE 1 with P and bit 1 set, then executing INVLPG,
+still allowed a load through the previous entry. Changing WP alone
+in either direction after INVLPG gave #GP(0) at MOV CR0. With P
+and bit 1 both clear, setting WP completed but the load gave #PF(0).
+A same-value MOV CR0 retained the previous mapping.
+
+Please clarify whether WP changes can also reload these registers.
+The guest results are consistent with a reload. The test has not
+been run on bare metal.
+
 <a name="sdm-849"></a>
 
 ## Correct the busy TSS test for task gates and task returns
