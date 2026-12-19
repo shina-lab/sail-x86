@@ -75,6 +75,7 @@ struct Test {
   bool x87 = false;
   bool has_enqcmd = true;
   bool has_ptwrite = false;
+  bool has_serialize = true;
 
   u16 gdt_limit() const { return (flags & VM_FLAG) ? 31 : 55; }
 };
@@ -214,6 +215,7 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill) {
   x86::enable_all_features(m);
   m.zhas_enqcmd = t.has_enqcmd;
   m.zhas_ptwrite = t.has_ptwrite;
+  m.zhas_serializze = t.has_serialize;
   m.zx87_init(UNIT);
   // A fault on a near CALL target leaves a stack write only on Intel.
   m.zvendor = __builtin_cpu_is("amd") ? x86::zVendor_AMD : x86::zVendor_Intel;
@@ -1465,6 +1467,48 @@ static void add_x87_tests(std::vector<Test> &ts) {
   }
 }
 
+// Exercise the disabled CET and UINTR encodings at CPL3 alongside
+// the unprefixed SERIALIZE. RSM is invalid outside SMM.
+static void add_system_store_tests(std::vector<Test> &ts, bool model_only) {
+  bool serialize = model_only || (leaf(7).edx & (1u << 14));
+  for (bool vm86 : {true, false}) {
+    auto add = [&](std::string name, Bytes code, unsigned vector = 3) {
+      Test t{(vm86 ? "vm86 " : "protected16 ") + name, std::move(code)};
+      if (!vm86) {
+        t.flags &= ~VM_FLAG;
+        t.vm86_frame = false;
+      }
+      t.has_serialize = serialize;
+      t.vector = vector;
+      ts.push_back(std::move(t));
+    };
+    add("RSM outside SMM", {0x0f,0xaa}, 6);
+    add("RSTORSSP over limit", {0xf3,0x0f,1,0x2e,0xff,0xff}, 6);
+    add("SAVEPREVSSP", {0xf3,0x0f,1,0xea}, 6);
+    add("SETSSBSY", {0xf3,0x0f,1,0xe8}, 6);
+    add("SENDUIPI", {0xf3,0x0f,0xc7,0xf7}, 6);
+    add("SERIALIZE", {0x0f,1,0xe8}, serialize ? 3 : 6);
+    add("66 SERIALIZE", {0x66,0x0f,1,0xe8}, 6);
+    add("LOCK SERIALIZE", {0xf0,0x0f,1,0xe8}, 6);
+
+    // The limit and base use separate address calculations. At
+    // FFFEh the second field starts at zero with a 16-bit address.
+    for (bool idt : {false, true}) for (bool wide : {false, true}) {
+      auto store = [&](u16 off, unsigned vec) {
+        Bytes code{0x36,0x0f,1,u8(idt ? 0x0e : 6),u8(off),u8(off >> 8)};
+        if (wide) code.insert(code.begin(), 0x66);
+        add(std::format("{} o{} ss:[{:04x}]", idt ? "SIDT" : "SGDT", wide ? 32 : 16, off),
+            code, vec);
+      };
+      store(0x0401, 3);
+      store(0xfffa, 3);
+      store(0xfffb, 12);
+      store(0xfffe, 3);
+      store(0xffff, 12);
+    }
+  }
+}
+
 static void add_invalidate_tests(std::vector<Test> &ts, bool model_only) {
   bool invpcid = model_only || (leaf(7).ebx & (1u << 10));
   for (bool vm86 : {true, false}) {
@@ -1608,6 +1652,7 @@ static void add_pusha_tests(std::vector<Test> &ts) {
 static std::vector<Test> tests(bool model_only) {
   std::vector<Test> ts;
   add_invalidate_tests(ts, model_only);
+  add_system_store_tests(ts, model_only);
   add_arithmetic_tests(ts, model_only);
   add_push_tests(ts);
   add_pusha_tests(ts);

@@ -83,6 +83,55 @@ static void add_invalidate_tests(std::vector<TestCase> &tests) {
 // implementation: INVD and WBINVD are emulated as no-ops, MOV to CR0/CR4/CR8
 // is validated by KVM's own checks (which agree with the SDM for every case
 // below), and RDPMC is answered by the virtual PMU.
+// SDM Vol. 2B pp. 4-592, 4-598, 4-611, 4-620, 4-622, 4-626,
+// 4-629 and 4-655. The guest runs outside SMM with CET, UINTR and
+// UMIP disabled. A missing feature must win over any operand fault.
+static void add_system_store_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState input = {}, int fault = -1) {
+      tests.push_back({.name = (compat ? "32 " : "64 ") + name,
+                       .category = "System stores and controls", .code = std::move(code),
+                       .initial = input, .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    add("RSM outside SMM", {0x0F,0xAA}, {}, 6);
+    add("LOCK RSM", {0xF0,0x0F,0xAA}, {}, 6);
+    add("RSTORSSP aligned", {0xF3,0x0F,1,0x2F}, {.rdi = DATA_ADDR}, 6);
+    add("RSTORSSP unmapped unaligned", {0xF3,0x0F,1,0x2F}, {.rdi = GUEST_MEM_SIZE + 1}, 6);
+    add("SAVEPREVSSP", {0xF3,0x0F,1,0xEA}, {}, 6);
+    add("SETSSBSY", {0xF3,0x0F,1,0xE8}, {}, 6);
+    add("SENDUIPI", {0xF3,0x0F,0xC7,0xF0}, {.rax = 1}, 6);
+    add("66 SENDUIPI", {0x66,0xF3,0x0F,0xC7,0xF7}, {.rdi = 2}, 6);
+    if (!compat) add("SENDUIPI r15", {0xF3,0x41,0x0F,0xC7,0xF7}, {.r15 = 3}, 6);
+    if (compat)
+      add("SERIALIZE", {0x0F,1,0xE8}, {}, host_has(feature::SERIALIZE) ? -1 : 6);
+
+    for (bool idt : {false, true}) for (bool prefix : {false, true}) {
+      std::string tag = std::string(idt ? "SIDT " : "SGDT ") + (prefix ? "66h " : "");
+      u8 store = idt ? 0x0F : 0x07;
+      std::vector<u8> code{0x0F,1,store};
+      if (prefix) code.insert(code.begin(), 0x66);
+      u64 last = GUEST_MEM_SIZE - (compat ? 6 : 10);
+      add(tag + "unaligned", code, {.rdi = DATA_ADDR + 1});
+      add(tag + "last byte", code, {.rdi = last});
+      add(tag + "split base", code, {.rdi = last + 1}, 14);
+      add(tag + "only limit", code, {.rdi = GUEST_MEM_SIZE - 2}, 14);
+      add(tag + "split limit", code, {.rdi = GUEST_MEM_SIZE - 1}, 14);
+      auto locked = code;
+      locked.insert(locked.begin(), 0xF0);
+      add(tag + "LOCK", locked, {.rdi = GUEST_MEM_SIZE}, 6);
+
+      // Load with the default width. A 66h store still writes the
+      // top byte of a dword in compatibility mode and all ten bytes
+      // in long mode. Keep the load and store destinations disjoint.
+      std::vector<u8> seq{0x0F,1,u8(store | 0x10), 0x83,0xC7,0x10};
+      seq.insert(seq.end(), code.begin(), code.end());
+      add(tag + "full base", seq, {.rdi = DATA_ADDR});
+      tests.back().init_data = {0xEF,0x01,0x76,0x54,0x32,0xA1,0xCD,0x12,0,0};
+    }
+  }
+}
+
 void add_system_tests(std::vector<TestCase> &tests) {
   // SDM Vol. 2B p. 4-549. With CR4.PKE clear even invalid input
   // registers give #UD. The same rule applies to WRPKRU.
@@ -93,6 +142,7 @@ void add_system_tests(std::vector<TestCase> &tests) {
                        .category = "PKRU disabled", .code = {0x0F,0x01,u8(write ? 0xEF : 0xEE)},
                        .initial = {.rax = 0, .rcx = ecx, .rdx = edx},
                        .expect_fault = true, .expected_vector = 6, .compat_mode = compat});
+  add_system_store_tests(tests);
   std::string cat;
 
   // SDM Vol. 2B pp. 4-271, 4-280–281. With PCONFIG absent from
