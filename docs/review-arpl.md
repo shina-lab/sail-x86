@@ -90,9 +90,31 @@ wrap failures per CPU and 24 additional #BR versus #SS differences on
 the Xeon. [The regression](../kvm/test-vm86.cpp) tests wrapping, 67h
 and a lower limit that straddles the segment boundary.
 
-## Limits
+## Related far pointer loads
 
-The hardware observations above use a Ryzen Threadripper 7980X and
-a Xeon Platinum 8562Y+ under KVM. Real mode was inspected in the
-shared decode and memory paths. CPL3 #AC is outside the model. No
-formal proof or coverage of every addressing expression is claimed.
+The compact far pointers consumed by LES, LDS, LSS, LFS, LGS, indirect
+far CALL and indirect far JMP had the same wide-read problem as BOUND.
+The [16-bit tests](../kvm/test-vm86.cpp) place offset 0400h at SS:FFFEh
+or SS:FFFCh and the selector at SS:0000h. With 16-bit addressing both
+hosts load the selector from SS:0000h. CALL and JMP reach an INT3 at
+CS:0400h. With 67h both hosts raise #SS(0) on the selector instead.
+
+Each host disagreed with `2d77217` in all 56 cases with 16-bit addressing
+and agreed in all 56 cases with 32-bit addressing. These counts cover
+both offset sizes, 16-bit protected and virtual-8086 modes, and both
+initial fills. [read_far_pointer](../model/mem.sail) now uses the same
+offset calculation as BOUND outside 64-bit mode.
+
+## Real mode and limits
+
+A separate KVM probe in real mode used SS = 2000h, a 64 KiB limit and
+HLT handlers to identify exceptions. With and without each of 66h and
+67h it tested ARPL, BOUND with indices −4, −3, 2 and 3 against [−3, 2],
+and all seven far pointer loads above. Both hosts gave #UD for ARPL.
+The BOUND and pointer outcomes matched those in virtual-8086 mode,
+including the vendor difference for #BR versus #SS. These 48 real-mode
+cases per host were hardware observations only.
+
+The observations above use a Ryzen Threadripper 7980X and a Xeon
+Platinum 8562Y+ under KVM. CPL3 #AC is outside the model. No formal
+proof or coverage of every addressing expression is claimed.
