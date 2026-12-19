@@ -3179,9 +3179,11 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     // widening conversion takes two singles from the last eight bytes.
     if (avx512) for (auto op : packed_conversions) {
       if (op.needs_dq() && !(ebx7 & bit_AVX512DQ)) continue;
+      bool unavailable = op.map() == 5 && !model_only && !(leaf(7).edx & bit_AVX512FP16);
       for (int ll = (ebx7 & bit_AVX512VL) ? 0 : 2; ll <= 2; ++ll) {
         std::string name = std::format("conversion {}.{}", op.name, 128 << ll);
-        Bytes code{0x62,0xf1,u8((op.src == 8 ? 0xfc : 0x7c) | op.pp),
+        size_t start = ts.size();
+        Bytes code{0x62,u8(0xf0 | op.map()),u8((op.src == 8 ? 0xfc : 0x7c) | op.pp),
                    u8(8 | (ll << 5)), op.opcode, 0xc2};
         add(name + " reg", code, false, false, false);
         code.back() = 5; // [di]
@@ -3194,6 +3196,11 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
                 code, false, false, true, {0xbf,u8(pos),0xff}, pos);
             if (over && !vm86) ts.back().vector = 13;
           }
+        }
+        // An unavailable FP16 conversion takes #UD before a segment fault.
+        if (unavailable) for (size_t i = start; i < ts.size(); ++i) {
+          ts[i].has_avx512_fp16 = false;
+          ts[i].vector = 6;
         }
       }
     }

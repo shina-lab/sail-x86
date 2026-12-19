@@ -164,6 +164,43 @@ static void add_conversion_forms(std::vector<TestCase> &tests) {
   }
 }
 
+// Test each width with its own register, tuple and broadcast encodings.
+// The first lane is inexact (except for exact UDQ->PD), the second exact.
+static ZmmVal packed_conversion_input(PackedConversion op, int n) {
+  ZmmVal v{};
+  if (op.from_half()) {
+    // Fractions of either sign, SNaN, signed word limits, subnormals,
+    // infinities, QNaN and the largest finite magnitudes.
+    constexpr u16 a[] = {0x3e00, 0x4000, 0x7c01, 0xb800, 0x7800, 0xf800, 0xbc00, 1,
+                         0xfe01, 0x8000, 0x7c00, 0xfc00, 0x7bff, 0xfbff, 0x8001, 0xbe00};
+    for (int i = 0; i < n; ++i) v.set<u16>(i, a[i % 16]);
+  } else if (op.dst == 2) {
+    constexpr u64 a[] = {2049, 2048, 65520, 65519, 65504, 65536, 32768, ~0ULL,
+                         2051, 0, 65505, 65535, 32767, 32769, 63487, 63485};
+    for (int i = 0; i < n; ++i)
+      memcpy(reinterpret_cast<u8 *>(v.q) + i * op.src, &a[i % 16], op.src);
+  } else if (op.source != PackedSource::Unsigned) {
+    u64 tie = (1ULL << (op.dst == 8 ? 53 : 24)) + 1;
+    for (int i = 0; i < n; ++i) {
+      if (op.from_integer())
+        v.q[i] = i == 0 ? tie : i == 1 ? -2ULL : -tie - 2 * i;
+      else if (op.src == 8)
+        v.set<double>(i, i == 1 ? 2.0 : 1.5 + i);
+      else
+        v.set<float>(i, i == 1 ? 2.0f : 1.5f + i);
+    }
+  } else if (op.src == 4) {
+    constexpr u32 a[] = {0x80000081, 0x80000000, ~0u, 0x80000080, 0, 1, 16777217, 16777219};
+    for (int i = 0; i < n; ++i) v.set<u32>(i, a[i % 8]);
+  } else {
+    // One above the halfway point for a single. Rounding via double
+    // would lose that low bit and give the wrong nearest-even result.
+    u64 half = (1ULL << 63) + (1ULL << (op.dst == 4 ? 39 : 10));
+    v = {{half + 1, 1ULL << 63, ~0ULL, half, half - 1, 0, 1, (1ULL << 53) + 3}};
+  }
+  return v;
+}
+
 // VL names the wider operand. Check the effective source width and
 // the inactive high destination bits independently at every length.
 static void add_packed_conversions(std::vector<TestCase> &tests) {
@@ -171,22 +208,12 @@ static void add_packed_conversions(std::vector<TestCase> &tests) {
   for (auto op : packed_conversions) {
     if (op.needs_dq() && !host_has(feature::AVX512DQ)) continue;
     for (int ll = host_has(feature::AVX512VL) ? 0 : 2; ll <= 2; ll++) {
-      Evex e{.pp = op.pp, .W = op.src == 8, .LL = ll, .rm = 2, .opcode = op.opcode};
+      Evex e{.mm = op.map(), .pp = op.pp, .W = op.src == 8, .LL = ll, .rm = 2, .opcode = op.opcode};
       int n = op.lanes(ll);
       u64 last = 1ULL << (n - 1);
       int bytes = n * op.src;
-      // 1.5 and the first integer beyond the exact range exercise
-      // ties. Lane one is exact, including with PE unmasked.
-      u64 tie = (1ULL << (op.dst == 8 ? 53 : 24)) + 1;
-      ZmmVal input{};
-      for (int i = 0; i < n; ++i) {
-        if (op.from_integer())
-          input.q[i] = i == 0 ? tie : i == 1 ? -2ULL : -tie - 2 * i;
-        else if (op.src == 8)
-          input.set<double>(i, i == 1 ? 2.0 : 1.5 + i);
-        else
-          input.set<float>(i, i == 1 ? 2.0f : 1.5f + i);
-      }
+      ZmmVal input = packed_conversion_input(op, n);
+      bool exact = op.src == 4 && op.dst == 8 && op.from_integer(); // UDQ -> PD
       for (bool compat : {false, true}) {
         auto add = [&](std::string label, std::vector<u8> code, int vector = -1) -> TestCase & {
           TestCase t{std::format("{} {}.{} {}", compat ? 32 : 64, op.name, 128 << ll, label),
@@ -202,9 +229,9 @@ static void add_packed_conversions(std::vector<TestCase> &tests) {
         auto alias = e;
         alias.reg = 2;
         alias.aaa = 1;
-        add("alias merge", alias.encode_rr()).initial.kregs[1] = 0x5555;
+        add("alias merge", alias.encode_rr()).initial.kregs[1] = 0x55555555;
         alias.z = true;
-        add("alias zero", alias.encode_rr()).initial.kregs[1] = 0xaaaa;
+        add("alias zero", alias.encode_rr()).initial.kregs[1] = 0xaaaaaaaa;
         auto bad = e;
         bad.vvvv = 1;
         add("reserved vvvv", bad.encode_rm_mem(), 6).initial.rdi = GUEST_MEM_SIZE;
@@ -233,7 +260,7 @@ static void add_packed_conversions(std::vector<TestCase> &tests) {
           mem("last inactive", cross).initial.kregs[1] = broadcast ? last << 1 : last - 1;
           m.z = true;
           mem("empty", GUEST_MEM_SIZE).initial.kregs[1] = 0;
-          auto &ex = mem("precision", DATA_ADDR, 19);
+          auto &ex = mem("precision", DATA_ADDR, exact ? -1 : 19);
           ex.initial.mxcsr = 0x0f84;
           ex.initial.kregs[1] = broadcast ? last : 1;
           ex.init_data.resize(size);
@@ -242,12 +269,13 @@ static void add_packed_conversions(std::vector<TestCase> &tests) {
         auto masked = e;
         masked.aaa = 1;
         for (bool active : {false, true}) {
-          auto &t = add(active ? "precision" : "masked precision", masked.encode_rr(), active ? 19 : -1);
+          auto &t = add(active ? "precision" : "masked precision",
+                        masked.encode_rr(), active && !exact ? 19 : -1);
           t.initial.mxcsr = 0x0fa4; // PE and ZE already set
           t.initial.kregs[1] = active ? 1 : 2;
         }
         if (ll != 2) continue;
-        auto &ud = add("OSXMMEXCPT clear", e.encode_rr(), 6);
+        auto &ud = add("OSXMMEXCPT clear", e.encode_rr(), exact ? -1 : 6);
         ud.initial.mxcsr = 0x0f84;
         ud.cr4_override = guest_cr4() & ~(1ULL << 10);
         // All four L'L values with register b select 512 bits. CVTT
@@ -259,6 +287,7 @@ static void add_packed_conversions(std::vector<TestCase> &tests) {
           add(std::format("SAE {}", rc), er.encode_rr()).initial.mxcsr = 4 | ((rc ^ 3) << 13);
           auto &t = add(std::format("RC {}", rc), e.encode_rr());
           t.initial.mxcsr = 0x1f84 | (rc << 13);
+          if (op.map() == 5 || op.source == PackedSource::Unsigned) continue;
           if (op.from_integer()) {
             t.initial.xmm[2].q[2] = 0x7fffffffffffffffULL;
             t.initial.xmm[2].q[3] = 0x8000000000000000ULL;
@@ -274,6 +303,24 @@ static void add_packed_conversions(std::vector<TestCase> &tests) {
               t.initial.xmm[2].set<float>(1, -1.5f);
             }
           }
+        }
+        if (op.map() == 5) {
+          auto check = [&](const char *label, u32 unmask, u64 mask, bool fault = true) {
+            auto &t = add(label, masked.encode_rr(), fault ? 19 : -1);
+            t.initial.mxcsr = 0x1f84 & ~(unmask << 7);
+            t.initial.kregs[1] = mask;
+          };
+          check("inactive exceptions", 0x29, 2, false);
+          if (op.from_half()) {
+            check("invalid", 1, 4);
+            check("invalid and inexact", 0x21, 5);
+            check("subnormal with DAZ FTZ", 0x20, 0x80);
+            tests.back().initial.mxcsr |= 0x8040;
+          } else if (op.source == PackedSource::Unsigned) {
+            check("overflow", 8, 4);
+            check("overflow with unmasked precision", 0x20, 4);
+          }
+          continue;
         }
         if (op.from_integer()) continue;
         // Adjacent FP values around each positive limit, the negative
@@ -746,10 +793,7 @@ void add_avx_conv_tests(std::vector<TestCase> &tests) {
   // =====================================================================
   // Narrowing/widening: i64↔f32
   // VCVTQQ2PS:  EVEX.NP.0F.W1 5B /r  (i64→f32)
-  // VCVTUQQ2PS: EVEX.F2.0F.W1 7A /r  (u64→f32) — wait, this is same opcode as VCVTUQQ2PD?
-  // Actually: VCVTQQ2PS uses EVEX.NP.0F.W1 5B, VCVTUQQ2PS uses EVEX.F2.0F.W1 7A
-  // No, checking SDM: VCVTUQQ2PS: EVEX.F2.0F.W1 7A — but that's VCVTUQQ2PD with pp=F3.
-  // Let me just test the ones I'm sure about.
+  // VCVTUQQ2PS uses EVEX.F2.0F.W1 7A and is covered above.
   // =====================================================================
   {
     ArchState s = {};
