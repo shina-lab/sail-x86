@@ -367,6 +367,85 @@ function dispatch_x87_d8(modrm, src, _) = {
   }
 }
 
+// Legacy x87 images (SDM Vol.1 §8.1.10, Vol.2A pp.3-358, 3-373,
+// 3-375 and FSTENV/FNSTENV). Each field has its own effective
+// address. A 16-bit address can wrap between two fields. A field
+// straddling the limit faults, leaving earlier transfers visible.
+// Keep RIP-relative fixup in seg_linear_at for long mode.
+val x87_field_addr : (MemRef, address_size, int, int, SegAccess) -> qword
+function x87_field_addr(m, asz, pos, width, access) =
+  if cur_mode == LongMode then seg_linear_at(m, pos, width, access)
+  else seg_linear_at(next_mem_field(m, asz, pos), 0, width, access)
+
+// Zen 4 and Emerald Rapids check the first word or doubleword and
+// then the last byte before the transfer. CR2 identifies the first
+// missing byte in that first field, otherwise the image's last byte.
+// This preflight also prevents a partial save on a missing page.
+val x87_check_image : (MemRef, address_size, {2, 4}, bool, bool) -> unit
+function x87_check_image(m, asz, stride, regs, store) = {
+  let size = stride * 7 + (if regs then 80 else 0);
+  let seg = if store then Seg_Write else Seg_Read;
+  let pt = if store then PT_Write else PT_Read;
+  check_crossing_pages(x87_field_addr(m, asz, 0, stride, seg), stride, pt);
+  let _ = translate_addr(x87_field_addr(m, asz, size - 1, 1, seg), pt);
+  ()
+}
+
+// Each saved register follows the environment in logical ST(i) order.
+// The significand and sign/exponent are separate memory fields.
+val x87_save_image : (MemRef, Prefixes, bool) -> unit
+function x87_save_image(m, pfx, regs) = {
+  let asz = get_address_size(pfx);
+  let stride : {2, 4} = if opsize(pfx) == 16 then 2 else 4;
+  x87_check_image(m, asz, stride, regs, true);
+  if stride == 2 then {
+    let env = x87_save_env16();
+    foreach (i from 0 to 6) {
+      write_mem(x87_field_addr(m, asz, 2 * i, 2, Seg_Write), env[16 * i + 15 .. 16 * i])
+    }
+  } else {
+    let env = x87_save_env();
+    foreach (i from 0 to 6) {
+      write_mem(x87_field_addr(m, asz, 4 * i, 4, Seg_Write), env[32 * i + 31 .. 32 * i])
+    }
+  };
+  if regs then foreach (i from 0 to 7) {
+    let pos = stride * 7 + 10 * i;
+    let x = x87_read_st(i);
+    write_mem(x87_field_addr(m, asz, pos, 8, Seg_Write), x[63..0]);
+    write_mem(x87_field_addr(m, asz, pos + 8, 2, Seg_Write), x[79..64])
+  }
+}
+
+// A segment fault during FLDENV or FRSTOR can leave the loaded FSW
+// and FTW visible. Both hosts commit the pointers as a group, then
+// each complete register, and the new control word only on success.
+val x87_load_image : (MemRef, Prefixes, bool) -> unit
+function x87_load_image(m, pfx, regs) = {
+  let asz = get_address_size(pfx);
+  let stride : {2, 4} = if opsize(pfx) == 16 then 2 else 4;
+  x87_check_image(m, asz, stride, regs, false);
+  var env : bits(224) = zeros();
+  foreach (i from 0 to 6) {
+    let addr = x87_field_addr(m, asz, stride * i, stride, Seg_Read);
+    let field : dword = if stride == 2 then zero_extend((read_mem(addr) : word))
+                        else read_mem(addr);
+    if i == 1 then x87_set_sw(field[15..0]);
+    if i == 2 then x87_tw = field[15..0];
+    if stride == 2 then env[16 * i + 15 .. 16 * i] = field[15..0]
+    else env[32 * i + 31 .. 32 * i] = field
+  };
+  if stride == 2 then x87_load_pointers16(env[111..0])
+  else x87_load_pointers(env);
+  if regs then foreach (i from 0 to 7) {
+    let pos = stride * 7 + 10 * i;
+    let lo : qword = read_mem(x87_field_addr(m, asz, pos, 8, Seg_Read));
+    let hi : word = read_mem(x87_field_addr(m, asz, pos + 8, 2, Seg_Read));
+    x87_ST[x87_physical(i)] = hi @ lo
+  };
+  x87_set_cw(env[15..0])
+}
+
 // =========================================================================
 // D9: FLD/FST/FSTP/FLDENV/FLDCW/FNSTENV/FNSTCW (f32 mem) or misc register ops
 // =========================================================================
@@ -385,14 +464,12 @@ function dispatch_x87_d9(modrm, operand, pfx) = {
         // FLDENV and FNSTENV use the 14-byte environment for a 16-bit
         // operand size, the 28-byte one otherwise (SDM Vol.1 §8.1.10;
         // in 64-bit mode REX.W selects the latter over 66h).
-        4 => if opsize(pfx) == 16 then x87_load_env16(read_mem(m))
-             else x87_load_env(read_mem(m)),
+        4 => x87_load_image(m, pfx, false),
         5 => x87_set_cw(v(m)),
         // FNSTENV stores the environment, "then masks all floating-point
         // exceptions" (SDM FSTENV/FNSTENV), the rest of FCW unchanged
         6 => {
-          if opsize(pfx) == 16 then write_mem(m, x87_save_env16())
-          else write_mem(m, x87_save_env());
+          x87_save_image(m, pfx, false);
           x87_cw = x87_cw | 0x003F;
           x87_update_es()
         },
@@ -677,23 +754,10 @@ function dispatch_x87_dd(modrm, operand, pfx) = {
         3 => { v(m) = x87_store_result(__f80_to_f64(x87_operand(0))); let _ = x87_pop() },
         // FRSTOR and FNSAVE: the environment (14 bytes for a 16-bit
         // operand size, 28 otherwise), then the registers.
-        4 => if opsize(pfx) == 16 then {
-          let image : bits(752) = read_mem(m);
-          x87_load_env16(image[111..0]);
-          x87_load_regs(image[751..112])
-        } else {
-          let image : bits(864) = read_mem(m);
-          x87_load_env(image[223..0]);
-          x87_load_regs(image[863..224])
-        },
+        4 => x87_load_image(m, pfx, true),
         5 => raise_UD(),
-        // FNSAVE — save state, then reinitialize.
-        // write_mem before x87_init_env so that x87 state is unchanged on fault.
-        6 => {
-          if opsize(pfx) == 16 then write_mem(m, x87_save_regs() @ x87_save_env16())
-          else write_mem(m, x87_save_regs() @ x87_save_env());
-          x87_init_env()
-        },
+        // Reinitialize only after a successful save.
+        6 => { x87_save_image(m, pfx, true); x87_init_env() },
         7 => v(m) = x87_sw,
       }
     },
@@ -1020,7 +1084,8 @@ function dispatch_x87(encoded_opcode, pfx) = {
   // A fault leaves the status word as it was: the stack-fault flags an
   // operand read may have set before a store faults are undone.  An
   // unmasked operand fault ends the instruction with its flags set and no
-  // register changed.
+  // register changed. FLDENV and FRSTOR are exceptions to the rollback
+  // rule because a segment fault can leave their loaded FSW visible.
   // An earlier faulting store may have evaluated its conversion.
   let _ = __take_x87_flags();
   let saved_sw = x87_sw;
@@ -1040,7 +1105,7 @@ function dispatch_x87(encoded_opcode, pfx) = {
     true
   } catch {
     X87Unmasked() => false,
-    e => { x87_sw = saved_sw; throw e },
+    e => { if kind == X87_Operation then x87_sw = saved_sw; throw e },
   };
   if completed then x87_finish_cc(opcode, modrm);
   // Numerical exceptions are sticky. A stack fault takes priority and

@@ -383,45 +383,38 @@ function x87_real_pointer(offset, selector) = offset[31..0] + zero_extend(select
 // then FIP[31:0], FCS with FOP in bits 26:16 and 00000b above it,
 // FDP[31:0], and FDS.  The high halves of the FCW, FSW, FTW and FDS
 // doublewords are reserved ("Reserved, IGN" in the APM) with no value
-// given, so they are written undefined.
+// given. Use the all-ones value stored on both tested CPUs.
 val x87_save_env : unit -> bits(224)
 function x87_save_env() = {
   var buf : bits(224) = zeros();
   buf[15..0] = x87_cw;
   buf[47..32] = x87_sw;
   buf[79..64] = x87_tag_word();
+  buf[31..16] = 0xFFFF;
+  buf[63..48] = 0xFFFF;
+  buf[95..80] = 0xFFFF;
   if x87_real_env() then {
     let ip = x87_real_pointer(x87_fip, x87_fcs);
     let dp = x87_real_pointer(x87_fdp, x87_fds);
-    // Both test hosts store ones in the five reserved halfwords.
-    buf[31..16] = 0xFFFF;
-    buf[63..48] = 0xFFFF;
-    buf[95..80] = 0xFFFF;
     buf[127..96] = 0xFFFF @ ip[15..0];
     buf[159..128] = 0x0 @ ip[31..16] @ bitzero @ x87_fop;
     buf[191..160] = 0xFFFF @ dp[15..0];
     buf[223..192] = 0x0 @ dp[31..16] @ 0x000
   } else {
-    buf[31..16] = (undefined : word);
-    buf[63..48] = (undefined : word);
-    buf[95..80] = (undefined : word);
     buf[127..96] = x87_fip[31..0];
     buf[143..128] = x87_saved_selector(x87_fcs);
     buf[154..144] = x87_fop;
     buf[191..160] = x87_fdp[31..0];
     buf[207..192] = x87_saved_selector(x87_fds);
-    buf[223..208] = (undefined : word)
+    buf[223..208] = 0xFFFF
   };
   buf
 }
 
-// Load the 28-byte x87 environment from bits(224), the inverse of
-// x87_save_env.  FCW is loaded first, so that FSW.ES reflects its masks.
-val x87_load_env : bits(224) -> unit
-function x87_load_env(buf) = {
-  x87_set_cw(buf[15..0]);
-  x87_set_sw(buf[47..32]);
-  x87_tw = buf[79..64];
+// The pointer and opcode fields of the 28-byte x87 environment.
+// x87_load_image restores the three leading fields separately.
+val x87_load_pointers : bits(224) -> unit
+function x87_load_pointers(buf) = {
   if x87_real_env() then {
     x87_fip = zero_extend(buf[155..140] @ buf[111..96]);
     x87_fcs = zeros();
@@ -455,11 +448,8 @@ function x87_save_env16() =
     x87_saved_selector(x87_fds) @ x87_fdp[15..0] @ x87_saved_selector(x87_fcs) @ x87_fip[15..0]
     @ x87_tag_word() @ x87_sw @ x87_cw
 
-val x87_load_env16 : bits(112) -> unit
-function x87_load_env16(buf) = {
-  x87_set_cw(buf[15..0]);
-  x87_set_sw(buf[31..16]);
-  x87_tw = buf[47..32];
+val x87_load_pointers16 : bits(112) -> unit
+function x87_load_pointers16(buf) = {
   if x87_real_env() then {
     x87_fip = zero_extend(buf[79..76] @ buf[63..48]);
     x87_fcs = zeros();
@@ -472,26 +462,6 @@ function x87_load_env16(buf) = {
     x87_fop = undefined;
     x87_fdp = zero_extend((undefined : word) @ buf[95..80]);
     x87_fds = buf[111..96]
-  }
-}
-
-// The eight registers that follow the environment in an FSAVE image, in
-// stack order: DEST[ST(i)] := ST(i) (SDM Vol.2A FSAVE/FNSAVE, Operation).
-val x87_save_regs : unit -> bits(640)
-function x87_save_regs() = {
-  var buf : bits(640) = zeros();
-  foreach (i from 0 to 7) {
-    buf[(i * 80 + 79) .. (i * 80)] = x87_read_st(i)
-  };
-  buf
-}
-
-// ST(i) := SRC[ST(i)] (SDM Vol.2A FRSTOR, Operation), relative to the TOP
-// of the environment loaded first.
-val x87_load_regs : bits(640) -> unit
-function x87_load_regs(buf) = {
-  foreach (i from 0 to 7) {
-    x87_ST[x87_physical(i)] = buf[(i * 80 + 79) .. (i * 80)]
   }
 }
 

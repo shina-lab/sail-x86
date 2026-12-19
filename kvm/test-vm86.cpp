@@ -903,6 +903,45 @@ static void add_x87_tests(std::vector<Test> &ts) {
             {0xd9,0xeb, op,modrm,1});
       }
     }
+    if (!vm86) {
+      // Load TOP=7 and mark R7 occupied. FRSTOR also loads +1.
+      // A 94-byte FSAVE then fits exactly at FFA2h. An o32 save
+      // faults in the middle of a field and leaves a partial image.
+      for (bool wide : {false, true}) {
+        Bytes prefix;
+        if (wide) prefix.push_back(0x66);
+        int stride = wide ? 4 : 2;
+        Bytes image(7 * stride + 80);
+        image[0] = 0x7f; image[1] = 3;
+        image[stride + 1] = 0x38;
+        image[2 * stride] = 0xff; image[2 * stride + 1] = 0x3f;
+        image[7 * stride + 7] = 0x80;
+        image[7 * stride + 8] = 0xff; image[7 * stride + 9] = 0x3f;
+        auto restore = [&](const char *name, u8 op) {
+          Bytes code = prefix;
+          code.insert(code.end(), {op,0x25, 0x9b,0xdd,0x36,0xa2,0xff});
+          add(std::format("{} o{}; fsave", name, wide ? 32 : 16), code)
+              .patches.push_back({VM_STACK + 0x400, image});
+        };
+        restore("fldenv", 0xd9);
+        restore("frstor", 0xdd);
+      }
+      // A field starting at offset 10000h wraps to 0, including
+      // the high word of a register after its low eight bytes.
+      add("o16 fnstenv wrap", {0xd9,0x36,0xfe,0xff});
+      add("o16 fnsave wrap", {0xdd,0x36,0xea,0xff});
+      add("o32 fnsave wrap", {0x66,0xdd,0x36,0xe4,0xff});
+      // Load FSW before a fault in FTW. FCW must retain its old value.
+      for (u8 op : {0xd9,0xdd}) {
+        auto &partial = add(op == 0xd9 ? "fldenv partial" : "frstor partial",
+                            {op,0x26,0xfb,0xff});
+        partial.patches.push_back({VM_STACK + 0xfffb, {0x7f,7,0,0x38,0xff}});
+        partial.vector = 13;
+      }
+      add("o16 fnstenv; fnsave", {0xd9,0x35, 0xdd,0x75,14});
+      add("o32 fnsave segment limit", {0x66,0xdd,0x36,0xa2,0xff}).vector = 13;
+      add("o32 fnstenv segment limit", {0x66,0xd9,0x36,0xf2,0xff}).vector = 13;
+    }
     operands(0xdf, 0x25).patches.push_back({VM_STACK + 0x400,
                                           {0x21,0x43,0x65,0x87,9,0,0,0,0,0x80}});
     operands(0xdf, 0x35);

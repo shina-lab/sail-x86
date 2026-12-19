@@ -2455,6 +2455,36 @@ void add_x87_avx_tests(std::vector<TestCase> &tests) {
       check("o32 fsave", {0x9B, 0xDD, 0x37});
     }
 
+    // The first field and the last byte are checked before a state
+    // transfer. Keep ST(0) nonempty so an early reinitialization or
+    // a partial restore is visible in the fault snapshot.
+    for (bool compat : {false, true}) {
+      for (int stride : {2, 4}) {
+        for (u8 op : {0xD9, 0xDD}) {
+          int bytes = 7 * stride + (op == 0xDD ? 80 : 0);
+          for (bool save : {false, true}) {
+            const char *name = op == 0xD9 ? (save ? "fnstenv" : "fldenv")
+                                          : (save ? "fnsave" : "frstor");
+            for (int avail : {0, stride - 1, stride, bytes - 1}) {
+              TestCase tc;
+              tc.name = std::format("{} m{} with {} bytes mapped ({})",
+                                    name, bytes, avail, compat ? "compat" : "long");
+              tc.category = "x87 image faults";
+              tc.code = FLD1;
+              if (stride == 2) tc.code.push_back(0x66);
+              tc.code.insert(tc.code.end(), {op, u8(save ? 0x37 : 0x27)});
+              tc.initial.rdi = GUEST_MEM_SIZE - avail;
+              tc.compat_mode = compat;
+              tc.enable_paging = true;
+              tc.expect_fault = true;
+              tc.expected_vector = 14;
+              tests.push_back(std::move(tc));
+            }
+          }
+        }
+      }
+    }
+
     cat = "x87 numeric boundaries";
     for (bool compat : {false, true}) {
       auto check = [&](const std::string &name, std::vector<u8> code, std::vector<u8> data = {}) {
