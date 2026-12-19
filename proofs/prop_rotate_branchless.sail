@@ -1,14 +1,9 @@
-// Equivalence proof: ROL/ROR/RCL/RCR branchless conversion
+// Local identities used by the branchless rotates. See prop_rotate.sail
+// for the check of exec_shift_rm through register writeback.
 //
-// Same pattern as SHL: compute result and flags unconditionally,
-// blend with old values based on is_nonzero(count).
-//
-// ROL/ROR: only CF and OF affected (SF, ZF, AF, PF unchanged).
-//   rotl(a, 0) == a, rotr(a, 0) == a — rotate by zero is identity.
-//   CF and OF computed from result, blended with old when count==0.
-//
-// RCL/RCR: c = masked % (os+1). When c==0, rotl(a@CF, 0) == a@CF.
-//   Same blend pattern for CF and OF.
+// ROL/ROR restore CF and OF when the masked count is zero. For RCL/RCR
+// the rotation itself produces CF, including on a full turn. The OF
+// blend still uses the masked count before reduction modulo (os + 1).
 
 $include "../model/prelude.sail"
 
@@ -42,8 +37,8 @@ $property
 function prop_rotr_zero(a : bits(32)) -> bool =
   ((a >> 0) | (a << (32 - 0))) == a
 
-// OF computed unconditionally: valid for count==1, undefined otherwise (any value ok)
-// When count==0, blend restores old OF
+// For a masked count of zero the blend restores old OF. The caller
+// supplies new_of for a count of one and leaves it undefined above one.
 $property
 function prop_of_blend(old_of : bit, new_of : bit, count : bits(6)) -> bool = {
   let nz = is_nonzero(count);
