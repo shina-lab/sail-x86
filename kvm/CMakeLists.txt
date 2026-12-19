@@ -89,3 +89,7 @@ foreach(slice RANGE ${last_slice})
   add_test(NAME kvm_vm86_${n}of${vm86_slices} COMMAND kvm_vm86 --slice=${slice}/${vm86_slices})
   set_tests_properties(kvm_vm86_${n}of${vm86_slices} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 endforeach()
+
+# Compare a sample with a second, newly created machine for each input.
+add_test(NAME kvm_check_vm_reuse COMMAND kvm_vm86 --check-reuse --slice=0/1024)
+set_tests_properties(kvm_check_vm_reuse PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)

@@ -3,6 +3,7 @@
 // monitor. Compare registers, saved frames and application memory.
 // --model-only also runs without /dev/kvm, checking the expected exit vector.
 // --slice=K/N runs every Nth test from the Kth on.
+// --check-reuse also compares the raw hardware state with a fresh VM.
 
 #include "sail_x86_model.h"
 #include "x86-helpers.h"
@@ -34,6 +35,7 @@
 #include <fcntl.h>
 #include <format>
 #include <linux/kvm.h>
+#include <optional>
 #include <string>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -404,6 +406,11 @@ class Kvm {
   int kvm, vm, cpu, run_size;
   u8 *mem;
   kvm_run *run;
+  kvm_sregs reset_sregs{};
+  kvm_vcpu_events reset_events{};
+  kvm_xcrs reset_xcrs{};
+  size_t xsave_size = sizeof(kvm_xsave);
+  bool used = false;
 public:
   Kvm() {
     kvm = open("/dev/kvm", O_RDWR | O_CLOEXEC);
@@ -425,6 +432,13 @@ public:
     run = static_cast<kvm_run *>(mmap(nullptr, run_size, PROT_READ | PROT_WRITE,
                                     MAP_SHARED, cpu, 0));
     assert(run != MAP_FAILED);
+    checked(ioctl(cpu, KVM_GET_SREGS, &reset_sregs), "get initial sregs");
+    checked(ioctl(cpu, KVM_GET_VCPU_EVENTS, &reset_events), "get initial events");
+    if (ioctl(vm, KVM_CHECK_EXTENSION, KVM_CAP_XCRS) > 0) {
+      checked(ioctl(cpu, KVM_GET_XCRS, &reset_xcrs), "get initial XCR0");
+      int size = ioctl(vm, KVM_CHECK_EXTENSION, KVM_CAP_XSAVE2);
+      xsave_size = std::max<int>(size, sizeof(kvm_xsave));
+    }
   }
   ~Kvm() {
     munmap(run, run_size);
@@ -432,6 +446,13 @@ public:
     close(cpu); close(vm); close(kvm);
   }
   Result execute(const Test &t, const Bytes &img, u32 fill) {
+    // Every program exits at HLT. Drop the previous translations by
+    // disabling paging before installing a new image at the same CR3.
+    if (used) {
+      checked(ioctl(cpu, KVM_SET_SREGS, &reset_sregs), "reset paging");
+      checked(ioctl(cpu, KVM_SET_VCPU_EVENTS, &reset_events), "reset events");
+    }
+    used = true;
     memcpy(mem, img.data(), MEM_SIZE); // includes tables and accessed bits
     kvm_sregs s{};
     s.efer = t.star != 0;
@@ -455,14 +476,16 @@ public:
       xcrs.nr_xcrs = 1;
       xcrs.xcrs[0].value = t.xcr0;
       checked(ioctl(cpu, KVM_SET_XCRS, &xcrs), "set XCR0");
-      int size = ioctl(vm, KVM_CHECK_EXTENSION, KVM_CAP_XSAVE2);
-      xs.resize(std::max<int>(size, sizeof(kvm_xsave)));
+      xs.resize(xsave_size);
       store<u16>(xs, 0, 0x037f);
       store<u64>(xs, 512, t.xcr0);
       Simd regs = simd_inputs(t, fill);
       transfer_simd(xs, regs, t.xcr0, true);
       checked(ioctl(cpu, KVM_SET_XSAVE, xs.data()), "set XSAVE");
-    } else if (t.x87) {
+    } else {
+      if (reset_xcrs.nr_xcrs)
+        checked(ioctl(cpu, KVM_SET_XCRS, &reset_xcrs), "reset XCR0");
+      // Explicitly reset the x87 stack. An empty XSAVE image can leave it live.
       kvm_fpu fpu{};
       fpu.fcw = 0x037f;
       fpu.mxcsr = 0x1f80;
@@ -4594,19 +4617,23 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
 }
 
 int main(int argc, char **argv) {
-  bool model_only = false;
+  bool model_only = false, check_reuse = false;
   unsigned slice = 0, slices = 1;
   for (int i = 1; i < argc; i++) {
     std::string arg = argv[i];
     if (arg == "--model-only") {
       model_only = true;
+    } else if (arg == "--check-reuse") {
+      check_reuse = true;
     } else if (!arg.starts_with("--slice=") ||
                sscanf(argv[i] + 8, "%u/%u", &slice, &slices) != 2 || slice >= slices) {
-      fprintf(stderr, "usage: %s [--model-only] [--slice=K/N]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--model-only] [--check-reuse] [--slice=K/N]\n", argv[0]);
       return 2;
     }
   }
   if (!model_only && access("/dev/kvm", R_OK | W_OK)) return 77;
+  std::optional<Kvm> guest;
+  if (!model_only) guest.emplace();
   unsigned passed = 0, failed = 0, index = 0;
   auto all = tests(model_only);
   add_simd_tests(all, model_only);
@@ -4652,8 +4679,18 @@ int main(int argc, char **argv) {
         ok &= saved == t.error;
       }
       if (!model_only) {
-        Kvm kvm; // independent VM and fresh memory for each run
-        Result hw = kvm.execute(t, mem, fill);
+        Result hw = guest->execute(t, mem, fill);
+        if (check_reuse) {
+          // Check the reset before normalizing any undefined fields.
+          Result fresh = Kvm().execute(t, mem, fill);
+          if (fresh.gpr != hw.gpr || fresh.ip != hw.ip || fresh.flags != hw.flags ||
+              fresh.seg != hw.seg || fresh.cr2 != hw.cr2 || fresh.mem != hw.mem ||
+              fresh.simd.mxcsr != hw.simd.mxcsr || fresh.simd.zmm != hw.simd.zmm ||
+              fresh.simd.k != hw.simd.k || memcmp(&fresh.fpu, &hw.fpu, sizeof(hw.fpu))) {
+            fprintf(stderr, "%s: fresh and reused KVM states differ\n", t.name.c_str());
+            ok = false;
+          }
+        }
         check_env(hw, hardware_writes, "hardware");
         if (t.vector == 3 && m.ip == HANDLERS + 3 * 16 + 1 && hw.ip == m.ip) {
           m.gpr[0] &= ~t.undefined_eax;
@@ -4711,12 +4748,11 @@ int main(int argc, char **argv) {
         }
         // Ignore page-table A/D bits and descriptor-cache accessed bits.
         // Everything the test or exception handler can write is compared.
-        for (u32 addr = ENTRY_SP; addr < MEM_SIZE; addr++) {
-          if (m.mem[addr] != hw.mem[addr]) {
-            fprintf(stderr, "%s: memory[%x] model=%02x hardware=%02x\n",
-                    t.name.c_str(), addr, m.mem[addr], hw.mem[addr]);
-            same = false; break;
-          }
+        if (memcmp(m.mem.data() + ENTRY_SP, hw.mem.data() + ENTRY_SP, MEM_SIZE - ENTRY_SP)) {
+          auto [a, b] = std::mismatch(m.mem.begin() + ENTRY_SP, m.mem.end(), hw.mem.begin() + ENTRY_SP);
+          fprintf(stderr, "%s: memory[%x] model=%02x hardware=%02x\n",
+                  t.name.c_str(), unsigned(a - m.mem.begin()), *a, *b);
+          same = false;
         }
         if (!same) {
           fprintf(stderr, "%s: ip=%x/%x flags=%x/%x cr2=%x/%x (model/hardware)\n",
