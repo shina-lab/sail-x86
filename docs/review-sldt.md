@@ -27,11 +27,19 @@ writes one word to memory.
 
 0F 01 /4 stores CR0. Register writes take the low 16, 32 or 64
 bits at the selected size. Memory receives exactly 16 bits. In
-non-64-bit mode the SDM leaves bits 31:16 of a dword result open.
-The APM specifies all 32. Sail now uses the APM result in these
-modes. Both hosts copied CR0.PG into bit 31 of EAX, including in
-VM86. Previously the model used an undefined word which the C++
-backend filled with zeros. See [SDM-323](intel-sdm-issues.md#sdm-323).
+non-64-bit mode the SDM leaves bits 31:16 of a dword result
+undefined, while APM Vol. 3 p. 479 specifies all 32. Both hosts
+copied CR0.PG into bit 31 of EAX, including in VM86. Sail uses
+`undefined` for those 16 bits on Intel and copies them from CR0
+on AMD. See [SDM-323](intel-sdm-issues.md#sdm-323).
+
+The KVM comparison excludes only bits 31:16 of the written
+register on Intel after a completed SMSW r32 outside 64-bit mode.
+In a separate comparison check using `f9a0035`, flipping these
+bits in the model output passed on Intel and failed on AMD.
+Flipping a low bit, a bit in another GPR or a destination bit on
+LOCK #UD or UMIP #GP failed on both hosts. Changing bit 31 in
+64-bit mode also failed on both.
 
 ## Privilege and faults
 
@@ -54,12 +62,20 @@ or LTR exposes selectors with RPL 3. With the initial model both
 Threadripper 7980X and Xeon Platinum 8562Y+ disagreed in 42 of 250
 System store cases and 38 of 128 protected 16-bit and VM86 cases.
 Of the 80 differences per host, 42 were selector widths, six were
-SMSW high words and 32 were UMIP.
+SMSW high words and 32 were UMIP. The six Intel high-word
+differences fall within the SDM's undefined range.
 
 With the regenerated model at `f9a0035`, both hosts passed all 250
 and 128 cases respectively. For each fill, iced-x86 decoded both
 register and memory cases for all nine indexed keys in 64-bit mode
 and all six applicable keys in compatibility mode.
+
+An additional real-mode KVM probe against `f9a0035` passed 148
+cases per host. It checked the vector, EAX, arithmetic flags and
+memory around the segment limit. The 144 group 6 and 7 cases used
+both address and operand sizes, both fills, register, DS and SS
+destinations, offsets FFFE and FFFF and a locked SS form. The
+other four cases checked that STUI and STTILECFG raised #UD.
 
 ## VMX
 
@@ -123,5 +139,4 @@ recognizes F3 before WRPKRU and raises #UD. Both hosts confirmed
 and 64-bit code. Enabled STUI, enclave execution and transaction
 abort behavior remain outside scope.
 
-Real-mode execution, CPL1–2 and CPL3 #AC were not tested. Sail
-does not implement #AC.
+CPL1–2 and CPL3 #AC were not tested. Sail does not implement #AC.
