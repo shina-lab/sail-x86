@@ -5372,11 +5372,15 @@ TEST(real_mode_int_limit) {
   model.zsystem_mode = true;
   model.zGPR.data[4] = 0x8000;
   model.zIDTR_base = 0x1000;
+  model.zAC_flag = 1;
   model.zIDTR_limit = 0x21 * 4 + 2;  // last byte of INT 21h is outside
   model.phys_mem.write32(0x1000 + 13 * 4, 0x600);
   const u8 code[] = {0xCD, 0x21};
   ASSERT_EQ(run_code(model, 0x2000, code, sizeof(code), 1), RUN_OK);
   ASSERT_EQ(model.zRIP, 0x600UL);
+  // The first instruction of the #GP handler sees AC and RF clear.
+  ASSERT_EQ(model.zAC_flag, 0u);
+  ASSERT_EQ(model.zRF, 0u);
   ASSERT_EQ(model.zGPR.data[4], 0x7FFAUL);
   ASSERT_EQ(model.phys_mem.read16(0x7FFA), 0x2000U);  // retry INT
   model.model_fini();
@@ -5405,6 +5409,8 @@ TEST(real_mode_int_iret_preserves_regs) {
   init_model_16(model);
   model.zsystem_mode = true;
 
+  // The 16-bit IRET cannot restore AC after INT clears it.
+  model.zAC_flag = 1;
   // Relocate the IVT and put the selected vector at its limit.
   model.zIDTR_base = 0x1000;
   model.zIDTR_limit = 0x21 * 4 + 3;
@@ -5425,6 +5431,7 @@ TEST(real_mode_int_iret_preserves_regs) {
   };
   int kind = run_code(model, 0x2000, code, sizeof(code));
   ASSERT_EQ(kind, RUN_HALTED);
+  ASSERT_EQ(model.zAC_flag, 0u);
   // AX should still be 0x1234 (handler didn't change it)
   ASSERT_EQ((u64)(model.zGPR.data[0] & 0xFFFF), 0x1234UL);
   // BX should be 0xBEEF (set by handler)

@@ -353,7 +353,7 @@ function deliver_exception_inner_32(vec, err_code, kind) = {
 
 // Real mode interrupt delivery via IVT (SDM Vol.3A §7.9).
 // IDTR addresses a table of 4-byte entries (IP:CS, little-endian).
-// Pushes FLAGS, CS, IP (16-bit each). Clears IF and TF.
+// Pushes FLAGS, CS, IP (16-bit each). Clears IF, TF, AC and RF.
 // No error codes, no privilege checks.
 val deliver_exception_real : (exception_vector) -> unit
 function deliver_exception_real(vec) = {
@@ -380,9 +380,12 @@ function deliver_exception_real(vec) = {
   load_segment_register(CS, new_cs);
   RIP = zero_extend(new_ip);
 
-  // Clear IF and TF
+  // SDM Vol.2A p.3-470, APM Vol.3 INT_N_REAL. Neither AC nor
+  // RF has a slot in the 16-bit FLAGS image.
   IF_flag = 0b0;
   TF = 0b0;
+  AC_flag = 0b0;
+  RF = 0b0;
 }
 
 // Top-level inner delivery: dispatches by mode.
