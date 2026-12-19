@@ -1,0 +1,168 @@
+# Interrupts, returns and jumps
+
+The table accounts for 124 indexed forms in Intel SDM 093 Vol. 2A.
+The AMD references use APM 4.11, Vol. 3 unless indicated otherwise.
+
+| SDM | APM PDF | Forms | Encodings |
+| --- | --- | ---: | --- |
+| 3-467 | 1717, 1521, 1529 | 4 | CC INT3, CD ib INT n, CE INTO, F1 INT1 |
+| 3-490 | 1729 | 3 | CF IRET, IRETD, IRETQ |
+| 3-499 | 1530, 1534 | 103 | 70–7F cb, 0F 80–8F cw/cd, E3 cb |
+| 3-504 | 1535, 1537 | 14 | EB cb, E9 cw/cd, FF /4, EA cd/cp, FF /5 |
+
+## INT n, INTO, INT3 and INT1
+
+[Dispatch](../model/insn_dispatch.sail) saves the address following
+the instruction for successful software delivery. CD consumes the
+immediate even when it names vector 1 or 3. INT3 is one byte. INTO
+takes vector 4 only with OF set, and raises #UD regardless of OF in
+64-bit code. INT1 (ICEBP) has no separate indexed APM entry. APM
+Vol. 2 p. 250 lists F1 as a #DB source. It bypasses the gate DPL
+check that applies to CD 01. LOCK gives #UD for all four opcodes.
+
+[Event delivery](../model/interrupts.sail) previously treated the
+real-mode IVT as fixed at zero and in IA-32e mode used the gate
+without checking its type, bounds or target descriptor. It also
+changed CPL to 0 before checking the gate. The updated paths cover
+the following cases.
+
+* Real mode checks the entire four-byte IVT slot against IDTR.limit
+  and reads it relative to IDTR.base. The frame has FLAGS, CS and
+  IP in push order. Tests relocate the table and place the last
+  byte of the selected vector exactly at and just past the limit.
+* A protected-mode or VM86 gate uses eight bytes. IA-32e gates use
+  sixteen. Bad bounds or type, S = 1 or insufficient gate DPL give
+  #GP. A valid gate with P clear gives #NP. The high dword of the
+  16-byte IDT gate is ignored (APM Vol. 2 Figure 4-24). The error
+  code uses vector times eight plus two for an IDT reference or
+  the selector without RPL for a segment reference. EXT is one
+  during delivery of INT1 and zero for the three software events.
+* The IA-32e handler needs present 64-bit code with L = 1 and D = 0.
+  The destination CPL depends on DPL and whether the code conforms.
+  The IST entry or the target level's TSS stack pointer has to fit
+  in the TSS. The stack and handler addresses must be canonical.
+  The handler loads the CS cache and sets the accessed bit.
+* A 64-bit frame saves SS, RSP, RFLAGS, CS and RIP in eight-byte
+  slots after aligning RSP down to 16 bytes. Software vector numbers
+  alone neither request a hardware error code nor classify the first
+  event as a contributory exception. An interrupt gate clears IF,
+  a trap gate preserves it, and delivery clears TF, NT and RF.
+  In VM86 the monitor frame also carries the other segment selectors.
+  The [VM86 helper](../model/vm86.sail) handles VME redirection of CD.
+
+On an absent gate for INT1 both hosts raised #NP(000Bh). The Xeon
+saved the IP following F1 and the Ryzen saved the IP of F1. The
+model retains the Intel return address during this nested delivery.
+See [SDM-93](intel-sdm-issues.md#sdm-93) and
+[SDM-94](intel-sdm-issues.md#sdm-94).
+
+## IRET, IRETD and IRETQ
+
+[exec_iret](../model/insn_dispatch.sail) separates frame size from
+slot width. Previously CF and 66 CF in 64-bit code could leave the
+saved stack pointer and SS on the stack. The 64-bit operand path
+read GDT entries without checking the selectors. The common path
+now validates CS and any return SS before changing the segment
+caches, flags or privilege. It shares these descriptor checks with
+legacy RETF.
+
+* The three mandatory slots are IP, CS and FLAGS. In 64-bit code
+  the default width is 32, 66h selects 16 and REX.W selects 64.
+  All three widths also pop SP and SS, including at the same CPL.
+  Outside 64-bit code the default follows CS.D and 66h reverses
+  it. A protected return to an outer level also pops SP and SS.
+  Real-mode IRETD checks EIP against CS.limit.
+* A null CS, an out-of-bounds descriptor, invalid type or privilege,
+  and IA-32e L = D = 1 give #GP. A non-present CS gives #NP. A
+  non-null SS must be writable data at the return privilege. Its
+  absence gives #SS with the selector. In 64-bit mode at CPL 0
+  the Xeon rejected null SS selectors 1–3 and Zen 4 accepted them.
+  Both rejected a null return SS for CPL 3 or compatibility code.
+* On IRETQ to compatibility mode Intel used the low 32 bits of the
+  target. AMD rejected all three tested high parts with #GP(0),
+  including canonical 0000000100010010h and FFFFFFFF00010010h.
+  Both rejected a noncanonical 64-bit code target.
+* The original CPL controls IF and IOPL restoration. Arithmetic
+  flags, TF, DF and NT come from the image. Wider frames also
+  restore RF, AC and ID and at protected CPL 0 restore VIF and VIP.
+  The VM bit cannot enter VM86 in IA-32e mode. A legacy CPL 0
+  IRETD entering VM86 also restores ES, DS, FS and GS. The
+  monitor tests distinguish entering VM86 from an IRET within it
+  and exercise VME, IOPL, IF, VIF, VIP and TF.
+
+See [SDM-95](intel-sdm-issues.md#sdm-95),
+[SDM-96](intel-sdm-issues.md#sdm-96) and
+[SDM-97](intel-sdm-issues.md#sdm-97).
+
+## Jcc, JCXZ, JECXZ and JRCXZ
+
+The 16 predicate codes have three indexed short forms and three
+indexed near forms each. The even predicates in opcode order are
+OF, CF, ZF, CF or ZF, SF, PF, SF unequal to OF, and ZF or SF
+unequal to OF. Each adjacent odd code inverts its even partner.
+[eval_cc](../model/rflags.sail) supplies the same bit to the
+[short](../model/insn_dispatch.sail) and [near](../model/insn_baseline.sail)
+decoders. Alternate spellings such as JA and JNBE share that code.
+
+The seven E3 forms select CX at a16, ECX at a32 and RCX at a64.
+The a16 and a64 cases each have two target widths and a32 has three.
+They test zero without decrementing. Only a taken branch validates
+the target. None of these instructions alters flags. The KVM cases
+enumerate every assignment to the flags each predicate reads, and
+separate address and target widths with counts containing bits 16
+and 32. See [SDM-98](intel-sdm-issues.md#sdm-98).
+
+## JMP
+
+Each of EB, E9 and FF /4 has three near widths. The
+[near branch helpers](../model/operands.sail) add the signed
+displacement to the next IP for EB, E9 and Jcc. FF /4 takes a
+register or a memory offset. In 64-bit code Intel ignores 66h
+on near transfers. On AMD it requests 16-bit targets and, for E9
+and 0F 8x, 16-bit displacement fields. REX.W overrides 66h. The
+16-bit result wraps before checking CS.limit. An unmapped valid
+target faults on fetch. See [SDM-99](intel-sdm-issues.md#sdm-99).
+
+EA has two immediate far forms, with a 16- or 32-bit offset and a
+16-bit selector, and gives #UD in 64-bit code. [FF /5](../model/insn_groups.sail)
+requires memory. The default in 64-bit code is m16:32, 66h selects
+m16:16 and REX.W selects m16:64 on Intel and m16:32 on AMD. The
+[far transfer helpers](../model/mem.sail) read offset then selector,
+check code access, presence and the target limit or canonicality,
+and load CS and the new IP without pushing a frame or modifying
+flags. Like [CALL](review-call.md), a far jump to compatibility code
+uses the low dword of the offset. Legacy call-gate JMP keeps CPL.
+LOCK gives #UD on the conditional and unconditional branches.
+
+## Evidence and limits
+
+The first KVM run of the inherited 312 interrupt and return cases
+had 234 failures on the Ryzen Threadripper 7980X and 242 on the
+Xeon Platinum 8562Y+. These counts include wrong test expectations.
+The original test treated a reserved high byte of an IDT entry as
+a type field and expected high canonical compatibility return
+addresses to succeed on both CPUs. The descriptor diagram and
+measurements above explain the corrected expectations. The
+comparisons of fault vectors, error codes, saved IP, SP and flags
+remain in place.
+
+* [KVM encoding tests](../kvm/kvm-tests-encoding.cpp) passed 320/320
+  interrupt and return cases on each host. The jump cases passed
+  1,246/1,246 on AMD and 1,248/1,248 on Intel. Only Intel has the
+  additional m16:64 compatibility target with a high offset.
+* [The 16-bit monitor](../kvm/test-vm86.cpp) compares registers,
+  flags, memory and saved frames in protected mode and VM86. The
+  focused control-transfer and IRET run passed 524/524 per host.
+  The complete monitor at this revision passed all 32 KVM slices
+  on each host plus the 32 model-only slices on AMD.
+* [Basic tests](../system-emu/tests/test-basic.cpp) passed 129/129
+  and [exception tests](../system-emu/tests/test-exceptions.cpp)
+  passed 28/28 on each host. These include a conforming target,
+  an undersized TSS and failure while delivering #DF.
+
+Real-mode evidence here comes from the system model. These tests
+do not implement or validate hardware task switches, 64-bit call
+gates, FRED or CET. They do not establish NMI unblocking, every
+nested fault priority, every page crossing during a stack switch
+or a formal equivalence proof. No undefined arithmetic flag was
+masked for these transfers.
