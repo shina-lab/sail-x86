@@ -654,6 +654,75 @@ void add_system_tests(std::vector<TestCase> &tests) {
     }
   }
 
+  // Load the same selector from each far pointer layout. Read the
+  // visible selector back after a successful load.
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string category, std::string name, std::vector<u8> code,
+                   ArchState in, int fault = -1, std::vector<u8> data = {}) {
+      tests.push_back({.name = (compat ? "32 " : "64 ") + name,
+                       .category = category, .code = std::move(code),
+                       .initial = in, .init_data = std::move(data),
+                       .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    for (int bits : {16, 32, 64}) {
+      if (bits == 64 && compat) continue;
+      auto size_prefix = [&](std::vector<u8> &code) {
+        if (bits == 16) code.push_back(0x66);
+        if (bits == 64) code.push_back(0x48);
+      };
+      struct Form { const char *name; u8 op, seg; };
+      for (auto f : {Form{"les",0xC4,0}, {"lds",0xC5,3}, {"lss",0xB2,2},
+                     {"lfs",0xB4,4}, {"lgs",0xB5,5}}) {
+        bool legacy = f.op >= 0xC4;
+        if (legacy && !compat) continue;
+        for (u8 sel : {0x10, 1, 2, 3}) {
+          if (sel != 0x10 && f.seg != 2) continue;
+          std::vector<u8> code;
+          size_prefix(code);
+          if (!legacy) code.push_back(0x0F);
+          code.insert(code.end(), {f.op,0x07, 0x8C,u8(0xC3 | (f.seg << 3))});
+          // REX.W selects a dword offset on Zen 4, a qword on
+          // Emerald Rapids. Put the same selector at both positions.
+          std::vector<u8> data = {0x34,0x12,0xAB,0xCD,sel,0,0xEF,0x98,sel,0};
+          if (bits == 16) { data[2] = sel; data[3] = 0; }
+          bool fault = sel != 0x10 && (compat || !amd_host());
+          add("Far pointer loads", std::format("{}{} sel={:x}", f.name, bits, sel),
+              code, {.rdi = DATA_ADDR}, fault ? 13 : -1, data);
+        }
+        if (!legacy) {
+          std::vector<u8> code;
+          size_prefix(code);
+          code.insert(code.end(), {0x0F,f.op,0xC7});
+          add("Far pointer loads", std::format("{}{} register", f.name, bits), code, {}, 6);
+        }
+      }
+      for (bool mem : {false, true}) {
+        auto label = std::format("{} {}", bits, mem ? "memory" : "register");
+        if (compat || !host_has(7, 1, CPUID_EAX, 18)) {
+          std::vector<u8> code = {0xF2};
+          size_prefix(code);
+          code.insert(code.end(), {0x0F,0,u8(mem ? 0x37 : 0xF3)});
+          add("System selector inputs", "lkgs disabled " + label, code,
+              mem ? ArchState{.rdi = GUEST_MEM_SIZE} : ArchState{}, 6);
+        }
+        // SMSW to memory observes all low CR0 bits without changing
+        // flags. PE stays set even when the source is even.
+        for (u8 value : {0, 2, 4, 8, 15}) {
+          std::vector<u8> code;
+          size_prefix(code);
+          code.insert(code.end(), {0x0F,1,u8(mem ? 0x37 : 0xF3), 0x0F,1,0x67,8});
+          ArchState in{.rdi = DATA_ADDR};
+          if (!mem) in.rbx = 0xABCD0000ULL | value;
+          add("System selector inputs", std::format("lmsw {} value={}", label, value), code,
+              in, -1, mem ? std::vector<u8>{value,0xFF} : std::vector<u8>{});
+        }
+      }
+    }
+    add("System selector inputs", "lmsw split", {0x0F,1,0x37}, {.rdi = GUEST_MEM_SIZE - 1}, 14);
+    add("System selector inputs", "lock lmsw", {0xF0,0x0F,1,0x37}, {}, 6);
+  }
+
   // =====================================================================
   // LTR r/m16 (0F 00 /3) and STR (0F 00 /1)
   // =====================================================================
