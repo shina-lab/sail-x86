@@ -380,26 +380,23 @@ function x87_field_addr(m, asz, pos, width, access) =
 // then the last byte before the transfer. CR2 identifies the first
 // missing byte in that first field, otherwise the image's last byte.
 // This preflight also prevents a partial save on a missing page.
-val x87_image_base : (MemRef, address_size, {2, 4}, bool, bool) -> MemRef
-function x87_image_base(operand, asz, stride, regs, store) = {
-  // Resolve EIP/RIP first, so fixup_addr cannot discard field offsets.
-  let m = {operand with addr = fixup_addr(operand.addr)};
-  rip_rel_pending = false;
+val x87_check_image : (MemRef, address_size, {2, 4}, bool, bool) -> unit
+function x87_check_image(m, asz, stride, regs, store) = {
   let size = stride * 7 + (if regs then 80 else 0);
   let seg = if store then Seg_Write else Seg_Read;
   let pt = if store then PT_Write else PT_Read;
   check_crossing_pages(x87_field_addr(m, asz, 0, stride, seg), stride, pt);
   let _ = translate_addr(x87_field_addr(m, asz, size - 1, 1, seg), pt);
-  m
+  ()
 }
 
 // Each saved register follows the environment in logical ST(i) order.
 // The significand and sign/exponent are separate memory fields.
 val x87_save_image : (MemRef, Prefixes, bool) -> unit
-function x87_save_image(operand, pfx, regs) = {
+function x87_save_image(m, pfx, regs) = {
   let asz = get_address_size(pfx);
   let stride : {2, 4} = if opsize(pfx) == 16 then 2 else 4;
-  let m = x87_image_base(operand, asz, stride, regs, true);
+  x87_check_image(m, asz, stride, regs, true);
   if stride == 2 then {
     let env = x87_save_env16();
     foreach (i from 0 to 6) {
@@ -423,10 +420,10 @@ function x87_save_image(operand, pfx, regs) = {
 // and FTW visible. Both hosts commit the pointers as a group, then
 // each complete register, and the new control word only on success.
 val x87_load_image : (MemRef, Prefixes, bool) -> unit
-function x87_load_image(operand, pfx, regs) = {
+function x87_load_image(m, pfx, regs) = {
   let asz = get_address_size(pfx);
   let stride : {2, 4} = if opsize(pfx) == 16 then 2 else 4;
-  let m = x87_image_base(operand, asz, stride, regs, false);
+  x87_check_image(m, asz, stride, regs, false);
   var env : bits(224) = zeros();
   foreach (i from 0 to 6) {
     let addr = x87_field_addr(m, asz, stride * i, stride, Seg_Read);
