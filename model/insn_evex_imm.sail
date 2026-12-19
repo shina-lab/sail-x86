@@ -188,6 +188,16 @@ function avx_shuf_f32x4_512(src1, src2, imm) = {
 // For 64-bit element variant (VSHUFF64X2 / VSHUFI64X2): same operation, just different element interpretation
 // Use the same functions above since it's identical at the bitvector level.
 
+// EVEX VEXTRACTF* and VEXTRACTI* use E6NF (SDM Table 2-56).
+// Even an empty writemask checks the entire memory destination.
+// Probe it first so CR2 refers to the first missing byte, then
+// store only the enabled elements.
+val evex_extract_store : (MemRef, zmmword, kreg_idx, {16, 32}, {4, 8}) -> unit
+function evex_extract_store(m, data, aaa, nbytes, elem) = {
+  check_crossing_pages(seg_linear_write(m, nbytes), nbytes, PT_Write);
+  evex_masked_mem_store(m, data, aaa, nbytes, elem)
+}
+
 /* ---- VDBPSADBW: double-block packed sum of absolute differences ---- */
 
 // Extract byte i (0-15) from a 128-bit vector
@@ -551,7 +561,7 @@ function dispatch_evex_imm(op, pfx) = {
           },
           XRM_mem(m) => {
             let elem : {4, 8} = if pfx.vex_w then 8 else 4;
-            evex_masked_mem_store(m, zero_extend(extracted), pfx.evex_aaa, 16, elem)
+            evex_extract_store(m, zero_extend(extracted), pfx.evex_aaa, 16, elem)
           },
         }
       },
@@ -571,7 +581,7 @@ function dispatch_evex_imm(op, pfx) = {
           },
           XRM_mem(m) => {
             let elem : {4, 8} = if pfx.vex_w then 8 else 4;
-            evex_masked_mem_store(m, zero_extend(extracted), pfx.evex_aaa, 16, elem)
+            evex_extract_store(m, zero_extend(extracted), pfx.evex_aaa, 16, elem)
           },
         }
       },
@@ -618,7 +628,7 @@ function dispatch_evex_imm(op, pfx) = {
           },
           XRM_mem(m) => {
             let elem : {4, 8} = if pfx.vex_w then 8 else 4;
-            evex_masked_mem_store(m, zero_extend(extracted), pfx.evex_aaa, 32, elem)
+            evex_extract_store(m, zero_extend(extracted), pfx.evex_aaa, 32, elem)
           },
         }
       },
@@ -803,7 +813,7 @@ function dispatch_evex_imm(op, pfx) = {
           },
           XRM_mem(m) => {
             let elem : {4, 8} = if pfx.vex_w then 8 else 4;
-            evex_masked_mem_store(m, zero_extend(extracted), pfx.evex_aaa, 16, elem)
+            evex_extract_store(m, zero_extend(extracted), pfx.evex_aaa, 16, elem)
           },
         }
       },
@@ -823,7 +833,7 @@ function dispatch_evex_imm(op, pfx) = {
           },
           XRM_mem(m) => {
             let elem : {4, 8} = if pfx.vex_w then 8 else 4;
-            evex_masked_mem_store(m, zero_extend(extracted), pfx.evex_aaa, 16, elem)
+            evex_extract_store(m, zero_extend(extracted), pfx.evex_aaa, 16, elem)
           },
         }
       },
@@ -869,7 +879,7 @@ function dispatch_evex_imm(op, pfx) = {
           },
           XRM_mem(m) => {
             let elem : {4, 8} = if pfx.vex_w then 8 else 4;
-            evex_masked_mem_store(m, zero_extend(extracted), pfx.evex_aaa, 32, elem)
+            evex_extract_store(m, zero_extend(extracted), pfx.evex_aaa, 32, elem)
           },
         }
       },

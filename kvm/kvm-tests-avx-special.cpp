@@ -318,7 +318,76 @@ static void add_bf16_conversion_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM pp. 5-168–179. Exercise each memory footprint
+// with the same operands in compatibility mode and in 64-bit code.
+static void add_vector_operand_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    auto run = [&](std::string label, std::vector<u8> code, u64 addr = 0,
+                   u64 mask = 0, int fault = -1, bool store = false) {
+      TestCase t{std::format("{} {}", compat ? 32 : 64, label), "Vector operands", code};
+      t.compat_mode = compat;
+      t.initial.mxcsr = 0x4004; // upward, traps enabled, sticky ZE
+      t.initial.kregs[1] = mask;
+      for (int i = 0; i < 64; ++i) {
+        t.initial.xmm[1].set<u8>(i, i * 71 + 0xf8);
+        t.initial.xmm[2].set<u8>(i, i * 29 + 0x17);
+      }
+      if (addr) {
+        t.initial.rdi = addr;
+        t.enable_paging = true;
+        t.init_data.assign(64, 0xa5);
+        if (!store) memcpy(t.init_data.data(), t.initial.xmm[2].q, 64);
+      }
+      t.expect_fault = fault >= 0;
+      t.expected_vector = fault;
+      tests.push_back(std::move(t));
+    };
+    auto disp8 = [&](int n, bool immediate) {
+      auto &t = tests.back();
+      t.name += " disp8";
+      t.initial.rdi -= n;
+      auto it = t.code.end() - int(immediate);
+      it[-1] |= 0x40;
+      t.code.insert(it, 1);
+    };
+
+    for (bool integer : {false, true}) {
+      std::string family = integer ? "vextracti" : "vextractf";
+      u8 op = integer ? 0x39 : 0x19;
+      Vex v{.mm = 3, .pp = 1, .L = true, .reg = 1, .rm = 2, .opcode = op};
+      run(family + "128 reg", v.encode_rr_imm(0xfe));
+      run(family + "128 store", v.encode_rm_mem_imm(0xff), DATA_ADDR, 0, -1, true);
+      run(family + "128 split", v.encode_rm_mem_imm(1), GUEST_MEM_SIZE - 15, 0, 14, true);
+      v.L = false;
+      run(family + "128 L=0", v.encode_rm_mem_imm(1), GUEST_MEM_SIZE, 0, 6, true);
+      for (int ll : {1, 2}) for (int bytes : {16, 32}) for (bool w : {false, true}) {
+        if (bytes == 32 && ll == 1) continue;
+        int elem = w ? 8 : 4;
+        u64 last = 1ULL << (bytes / elem - 1);
+        auto name = family + std::format("{}x{} VL={}", 8 * elem, bytes / elem, 128 << ll);
+        Evex e{.mm = 3, .pp = 1, .W = w, .LL = ll, .reg = 1, .rm = 2,
+               .opcode = u8(op + (bytes == 32 ? 2 : 0))};
+        run(name + " reg", e.encode_rr_imm(0xff));
+        run(name + " store", e.encode_rm_mem_imm(0xfe), DATA_ADDR, 0, -1, true);
+        disp8(bytes, true);
+        e.aaa = 1;
+        run(name + " merge", e.encode_rr_imm(0xfe), 0, last);
+        run(name + " sparse store", e.encode_rm_mem_imm(0xff), DATA_ADDR, last, -1, true);
+        // E6NF checks all bytes before applying the store mask.
+        run(name + " inactive", e.encode_rm_mem_imm(0xff), GUEST_MEM_SIZE, last << 1, 14, true);
+        run(name + " first", e.encode_rm_mem_imm(0xff), GUEST_MEM_SIZE - elem, 1, 14, true);
+        run(name + " split", e.encode_rm_mem_imm(0xff), GUEST_MEM_SIZE - elem, last | 1, 14, true);
+        e.z = true;
+        e.rm = 1;
+        run(name + " zero alias", e.encode_rr_imm(0xff), 0, last);
+        run(name + " reserved z", e.encode_rm_mem_imm(0xff), GUEST_MEM_SIZE, 1, 6, true);
+      }
+    }
+  }
+}
+
 void add_avx_special_tests(std::vector<TestCase> &tests) {
+  add_vector_operand_tests(tests);
   add_bf16_conversion_tests(tests);
   add_aes_operand_tests(tests);
   add_gfni_page_tests(tests);
