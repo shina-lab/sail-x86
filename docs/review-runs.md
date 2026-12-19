@@ -121,6 +121,14 @@ enabled.
   fetch checked the CS limit in VM86 only. A truncated TEST without
   LOCK reproduced the same problem. Commit `09a94fb` checks the
   limit outside 64-bit mode and tests complete and truncated forms.
+* At `7a429ad` AMD passed 1,051/1,051 tests and Intel 1,113/1,113.
+  All 801,393 AMD and 883,099 Intel KVM harness inputs passed. The
+  16-bit and VM86 suites passed 26,636 cases on AMD and 26,736 on
+  Intel, with 26,736 in the model-only run on each. Both machines
+  passed all 1,448 [vector operand tests](review-vexpand.md#runs),
+  including the 128 cases per host that failed before the extract
+  destination checks. See the [TEST and UD runs](review-test.md)
+  for the instruction-fetch comparisons.
 
 The per-template variant generator can select a different starting
 instruction from the whole suite. For one such divergence, see the
