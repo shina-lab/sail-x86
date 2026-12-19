@@ -1,7 +1,98 @@
 #include "kvm-avx-encoder.h"
 #include <cpuid.h>
 
+// Register forms reuse the r/m input as the destination. Memory forms
+// have distinct bytes throughout the operand, including across lanes.
+static void add_aes_operand_tests(std::vector<TestCase> &tests) {
+  struct Op { const char *name; u8 map, opcode; bool round; };
+  constexpr Op ops[] = {
+    {"AESENC", 2, 0xDC, true}, {"AESENCLAST", 2, 0xDD, true},
+    {"AESDEC", 2, 0xDE, true}, {"AESDECLAST", 2, 0xDF, true},
+    {"AESIMC", 2, 0xDB, false}, {"AESKEYGENASSIST", 3, 0xDF, false},
+  };
+  enum Encoding { Legacy, VEX, EVEX };
+  for (auto op : ops) {
+    auto check = [&](Encoding enc, int bytes, std::vector<u8> rr, std::vector<u8> mem) {
+      if (op.map == 3) {
+        rr.push_back(0xA5);
+        mem.push_back(0xA5);
+      }
+      const char *kind = enc == Legacy ? "legacy" : enc == VEX ? "VEX" : "EVEX";
+      for (bool compat : {false, true}) {
+        auto name = std::format("{}{} {}.{} mode{} ", enc == Legacy ? "" : "V",
+                                op.name, kind, 8 * bytes, compat ? 32 : 64);
+        ArchState init;
+        if (op.round)
+          for (int i = 0; i < bytes; i++)
+            init.xmm[enc == Legacy ? 0 : 1].set<u8>(i, 0xC3 - 3 * i);
+
+        TestCase reg = {name + "dst = r/m", "AES operands", rr, init};
+        reg.compat_mode = compat;
+        if (enc != Legacy || !op.round)
+          for (int i = 0; i < bytes; i++)
+            reg.initial.xmm[0].set<u8>(i, 0x43 + i);
+        tests.push_back(std::move(reg));
+
+        auto memory = [&](const char *label, u64 addr, int fault = -1) {
+          TestCase tc = {name + label, "AES operands", mem, init};
+          tc.compat_mode = compat;
+          tc.initial.rdi = addr;
+          tc.enable_paging = true;
+          tc.expect_fault = fault >= 0;
+          tc.expected_vector = fault;
+          for (int i = 0; i <= bytes; i++) tc.init_data.push_back(0x43 + i);
+          tests.push_back(std::move(tc));
+        };
+        memory("data", DATA_ADDR + (enc != Legacy));
+        if (enc == Legacy) {
+          memory("misaligned", DATA_ADDR + 1, 13);
+          if (host_mxcsr_mask() & (1u << 17)) {
+            memory("misaligned with MXCSR.MM", DATA_ADDR + 1);
+            tests.back().initial.mxcsr |= 1u << 17;
+          }
+        }
+        // No fault suppression. Leave just the last byte unmapped for
+        // VEX and EVEX, and use an aligned unmapped address for legacy.
+        memory("ends at page boundary", GUEST_MEM_SIZE - bytes);
+        memory("unmapped", enc == Legacy ? GUEST_MEM_SIZE : GUEST_MEM_SIZE - bytes + 1, 14);
+      }
+      if (enc != Legacy) {
+        TestCase tc = {std::format("V{} {}.{} disabled", op.name, kind, 8 * bytes),
+                       "AES operands", mem, {.rdi = GUEST_MEM_SIZE}};
+        tc.xcr0_override = enc == VEX ? 3 : 7;
+        tc.enable_paging = true;
+        tc.expect_fault = true;
+        tc.expected_vector = 6;
+        tests.push_back(std::move(tc));
+      }
+    };
+
+    if (host_has(feature::AESNI)) {
+      u8 escape = op.map == 2 ? 0x38 : 0x3A;
+      check(Legacy, 16, {0x66, 0x0F, escape, op.opcode, 0xC0},
+                        {0x66, 0x0F, escape, op.opcode, 0x07});
+    }
+    if (host_has(feature::AVX)) {
+      Vex v;
+      v.mm = op.map; v.pp = 1; v.opcode = op.opcode; v.vvvv = op.round;
+      if (host_has(feature::AESNI))
+        check(VEX, 16, v.encode_rr(), v.encode_rm_mem());
+      if (op.round && host_has(feature::VAES)) {
+        v.L = true;
+        check(VEX, 32, v.encode_rr(), v.encode_rm_mem());
+      }
+    }
+    if (op.round) {
+      Evex e;
+      e.mm = op.map; e.pp = 1; e.opcode = op.opcode; e.vvvv = 1;
+      for (e.LL = 0; e.LL <= 2; e.LL++)
+        check(EVEX, 16 << e.LL, e.encode_rr(), e.encode_rm_mem());
+    }
+  }
+}
+
 void add_avx_special_tests(std::vector<TestCase> &tests) {
+  add_aes_operand_tests(tests);
   std::string cat = "AVX special";
 
   // VPMADD52 reads a qword for every selected accumulator.
