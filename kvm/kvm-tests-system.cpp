@@ -506,8 +506,10 @@ void add_system_tests(std::vector<TestCase> &tests) {
       tests.back().compat_mode = compat;
 
       // Observe the full CR3 value at a fault, before any masking.
+      // CMP defines the arithmetic flags left undefined by MOV CR on
+      // Intel, without changing either copy of the page table root.
       add_fault(mode + "mov rdx,cr3 before invalid LOCK OR",
-                {0x0F,0x20,0xDA, 0x89,0xD0, 0xF0,0x83,0xC8,7}, {}, 6);
+                {0x0F,0x20,0xDA, 0x89,0xD0, 0x39,0xD0, 0xF0,0x83,0xC8,7}, {}, 6);
       tests.back().compat_mode = compat;
 
       // Preserve the guest's page table base and restore CR3 before
