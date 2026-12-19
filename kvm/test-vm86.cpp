@@ -537,6 +537,84 @@ static void clear_undefined_flags(Test &t, u16 bits) {
       0x9d, 0x5d});                            // popf; pop bp
 }
 
+// Operand, address and stack sizes are independent in 16-bit code.
+static void add_legacy_size_tests(std::vector<Test> &ts, bool model_only) {
+  for (bool vm86 : {true, false}) {
+    auto add = [&](std::string name, Bytes code, unsigned vec = 3) -> Test & {
+      Test t{std::string(vm86 ? "vm86 " : "protected16 ") + name, std::move(code)};
+      if (!vm86) {
+        t.flags &= ~VM_FLAG;
+        t.vm86_frame = false;
+      }
+      t.vector = vec;
+      ts.push_back(std::move(t));
+      return ts.back();
+    };
+    add("lahf", {0x9f});
+    add("lea ax,[bx+si]", {0xbb,0xf0,0xff, 0xbe,0x23,1, 0x8d,0});
+    add("lea eax,[disp16]", {0x66,0x8d,6,0xfe,0xff});
+    add("lea ax,[disp32]", {0x67,0x8d,5,0x45,0x23,1,0});
+    add("lea eax,[disp32]", {0x67,0x66,0x8d,5,0x45,0x23,1,0});
+    add("lock add ss:[0400],ax", {0xf0,0x36,0x01,6,0,4});
+    add("lock add cx,ax", {0xf0,0x01,0xc1}, 6);
+    add("mov eax,cr0 #GP", {0x0f,0x20,0xc0}, 13);
+    add("mov cr2,eax #GP", {0x0f,0x22,0xd0}, 13);
+
+    // SS.B selects the source of the stack offset. The operand size
+    // controls the pop. A word can end at FFFFh, a dword would cross.
+    for (bool wide : {false, true}) {
+      for (bool stack32 : {false, true}) {
+        if (vm86 && stack32) continue;
+        Bytes code = {0x66,0xbd,0xfc,0xff,0,u8(stack32 ? 0 : 0x12)};
+        if (wide) code.push_back(0x66);
+        code.insert(code.end(), {0x67,0xc9});
+        auto &t = add(std::format("leave o{} ss{}", wide ? 32 : 16, stack32 ? 32 : 16), code);
+        t.user_stack32 = stack32;
+        t.patches.push_back({VM_STACK + 0xfffc, {0x33,0x44,0x55,0x66}});
+      }
+      if (model_only || (leaf(0x80000001).ecx & (1u << 5))) {
+        for (bool mem : {false, true}) {
+          Bytes code = {0x66,0xb9,0x80,0,0,1};
+          if (wide) code.push_back(0x66);
+          if (mem) code.push_back(0x36);
+          code.insert(code.end(), {0xf3,0x0f,0xbd,u8(mem ? 6 : 0xc1)});
+          if (mem) code.insert(code.end(), {0xfc,0xff});
+          auto &t = add(std::format("lzcnt{} {}", wide ? 32 : 16, mem ? "memory" : "reg"), code);
+          t.patches.push_back({VM_STACK + 0xfffc, {0x80,0,0,1}});
+          clear_undefined_flags(t, ARITH & ~0x41); // only ZF and CF are defined
+        }
+      }
+    }
+    add("leave word ss:fffe", {0xbd,0xfe,0xff, 0xc9});
+    add("leave dword ss:fffe #SS", {0xbd,0xfe,0xff, 0x66,0xc9}, 12);
+
+    for (bool addr : {false, true}) {
+      for (int size : {1, 2, 4}) for (bool df : {false, true}) {
+        Bytes code = {0x66,0xbe,0,4,0,0, 0x66,0xb9,2,0,0,0};
+        if (addr) code.push_back(0x67);
+        if (size == 4) code.push_back(0x66);
+        code.insert(code.end(), {0xf3,0x36,u8(size == 1 ? 0xac : 0xad)});
+        auto &t = add(std::format("rep lods{} 67={} DF={}", size * 8, addr, df), code);
+        if (df) t.flags |= 0x400;
+        t.patches.push_back({VM_STACK + 0x3fc, {1,2,3,4,5,6,7,8,9,10,11,12}});
+      }
+      for (u8 op : {0xe0, 0xe1, 0xe2}) for (bool wide : {false, true}) {
+        Bytes code = {0x66,0xb9,1,0,1,0}; // ECX=10001h, CX=1
+        if (addr) code.push_back(0x67);
+        if (wide) code.push_back(0x66);
+        code.insert(code.end(), {op,2, 0xb0,0x55});
+        add(std::format("loop {:x} 67={} 66={}", op, addr, wide), code);
+      }
+    }
+    // 66h permits a target beyond FFFFh. With just 67h the target
+    // wraps even though the counter is ECX.
+    add("loop o32 beyond CS #GP", {0xb9,2,0, 0x66,0xe2,0x10}, 13).ip = 0xfff0;
+    auto &t = add("loop a32 wrap IP", {0x66,0xb9,2,0,0,0, 0x67,0xe2,0x10});
+    t.ip = 0xfff0;
+    t.patches.push_back({VM_CODE + 9, {0xcc}});
+  }
+}
+
 // Exercise all bit-test forms with CS.D clear. The register index -1
 // wraps a base of zero to the last whole unit of SS. F8h as an immediate
 // stays in the first unit, selecting bit 8 or 24.
@@ -1214,6 +1292,7 @@ static std::vector<Test> tests(bool model_only) {
   ts.push_back({"32-bit arithmetic", {0x66,0xb8,0xff,0xff,0xff,0x7f, 0x66,0x40}});
   ts.push_back({"DS memory", {0xa1,0x00,0x01}});
   add_compare_tests(ts);
+  add_legacy_size_tests(ts, model_only);
   ts.push_back({"32-bit address/operand", {0x67,0x66,0xa1,0x00,0x01,0,0}});
   ts.push_back({"null data segment", {0xb8,0,0, 0x8e,0xd8, 0xa1,0,0}});
   ts.push_back({"segment low bits are address bits", {0xb8,0x07,0x50, 0x8e,0xd8, 0xa1,0x90,0}});
