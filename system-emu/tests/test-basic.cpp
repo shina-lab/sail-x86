@@ -1100,6 +1100,35 @@ TEST(cpuid_avx_state) {
   model.model_fini();
 }
 
+// SDM Vol. 1 Table 21-90 and APM Vol. 3 Fn8000_0001_EDX. SYSCALL
+// follows the execution mode on Intel. NX stays set on both vendors.
+TEST(cpuid_syscall_mode) {
+  for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
+    for (auto mode : {x86::zRealMode, x86::zProtectedMode, x86::zCompatibilityMode, x86::zLongMode}) {
+      x86::Model model;
+      init_model(model);
+      model.zvendor = vendor;
+      model.zcur_mode = mode;
+      auto &cs = model.zSegCache.data[x86::SEG_CS];
+      cs.zseg_l = mode == x86::zLongMode;
+      cs.zseg_db = mode == x86::zProtectedMode || mode == x86::zCompatibilityMode;
+      cs.zseg_limit = 0xFFFF;
+      if (mode == x86::zRealMode || mode == x86::zProtectedMode) {
+        model.zCR0 = mode == x86::zRealMode ? 0x30 : 0x31;
+        model.zCR4 = model.zEFER = 0;
+      }
+      const u8 cpuid[] = {0x0F, 0xA2};
+      model.zGPR.data[0] = 0xFFFFFFFF80000001;
+      model.zGPR.data[1] = model.zGPR.data[2] = model.zGPR.data[3] = ~0ULL;
+      ASSERT_EQ(run_code(model, 0x5000, cpuid, sizeof(cpuid), 1), RUN_OK);
+      ASSERT_EQ((model.zGPR.data[2] >> 11) & 1, vendor == x86::zVendor_AMD || mode == x86::zLongMode);
+      ASSERT_EQ((model.zGPR.data[2] >> 20) & 1, 1UL);
+      for (int i = 0; i < 4; i++) ASSERT_EQ(model.zGPR.data[i] >> 32, 0UL);
+      model.model_fini();
+    }
+  }
+}
+
 TEST(cpuid_profile_reset) {
   x86::Model model;
   init_model(model);
@@ -4268,6 +4297,7 @@ int main() {
   run_test_swapgs();
   run_test_cli_sti();
   run_test_cpuid_avx_state();
+  run_test_cpuid_syscall_mode();
   run_test_cpuid_profile_reset();
   run_test_crc32_sse42();
   run_test_wbinvd();

@@ -283,8 +283,10 @@ function cpuid(leaf, subleaf) = {
       if has_sse4a     then ecx = ecx | 0x00000040;  // bit 6 (AMD APM Vol.3 Appendix E)
       if has_misalignsse then ecx = ecx | 0x00000080;  // bit 7 (APM Vol.3 Appendix E)
       if has_prefetchw then ecx = ecx | 0x00000100;  // bit 8
-      // EDX: SYSCALL(11), NX(20), LM(29)
-      let edx : dword = 0x20100800;
+      // SDM Vol. 1 Table 21-90 enumerates SYSCALL only in 64-bit
+      // code. AMD also supports SYSCALL in compatibility mode.
+      var edx : dword = 0x20100000;  // NX(20), LM(29)
+      edx[11] = bool_to_bit(cur_mode == LongMode) | bool_to_bit(vendor == Vendor_AMD);
       (0x00000000, 0x00000000, ecx, edx)
     },
 
