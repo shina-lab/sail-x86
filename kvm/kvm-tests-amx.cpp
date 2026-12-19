@@ -1,10 +1,10 @@
 // Intel AMX (AMX-TILE, AMX-INT8, AMX-BF16): LDTILECFG, STTILECFG,
 // TILERELEASE, TILEZERO, TILELOADD/TILELOADDT1, TILESTORED, the TDPB*D
-// byte dot products and TDPBF16PS.  Constructed only where the guest has
-// AMX as the model implements it (host_has_amx), and the AMX-INT8 and
-// AMX-BF16 cases where it has those (CPUID.(7,0):EDX[25], EDX[22]).
+// byte dot products and TDPBF16PS.
+// All guests check the disabled encodings. Enabled cases require
+// host_has_amx() and the relevant AMX-INT8 or AMX-BF16 feature.
 //
-// Every test enables the tile components in XCR0 (bits 17 and 18) through
+// Enabled tests set XCR0 bits 17 and 18 through
 // xcr0_override, which also makes the harness compare the TILECFG image and
 // all eight tiles after the run.  Tests start in the INIT tile state, load a
 // configuration from DATA_ADDR and tile data from the rest of the page:
@@ -154,6 +154,43 @@ struct Page {
 }  // namespace
 
 void add_amx_tests(std::vector<TestCase> &tests) {
+  // With XCR0[18:17] clear every AMX opcode must raise #UD, including
+  // on guests without AMX. Point memory operands at a missing page.
+  auto disabled = [&](const char *name, std::vector<u8> code) {
+    auto fault = [&](std::string why, bool compat, u64 xcr0, u64 cr4 = 0) {
+      TestCase tc{std::format("{} {}", name, why), "AMX disabled", code};
+      tc.initial.rsi = GUEST_MEM_SIZE;
+      tc.initial.rcx = 64;
+      tc.compat_mode = compat;
+      tc.enable_paging = true;
+      tc.xcr0_override = xcr0;
+      tc.cr4_override = cr4;
+      tc.expect_fault = true;
+      tc.expected_vector = 6;
+      tests.push_back(std::move(tc));
+    };
+    fault("XCR0 tiles clear", false, guest_xcr0());
+    fault("compatibility", true, host_has_amx() ? amx_xcr0() : guest_xcr0());
+    if (host_has_amx())
+      fault("OSXSAVE clear", false, amx_xcr0(), guest_cr4() & ~CR4_OSXSAVE);
+  };
+  const auto imag = AmxEnc{.pp = 1, .vvvv = 2, .opcode = 0x6c}.bytes(0xc1);
+  const auto real = AmxEnc{.pp = 0, .vvvv = 2, .opcode = 0x6c}.bytes(0xc1);
+  const auto fp16 = AmxEnc{.pp = 3, .vvvv = 2, .opcode = 0x5c}.bytes(0xc1);
+  disabled("tcmmimfp16ps", imag);
+  disabled("tcmmrlfp16ps", real);
+  disabled("tdpbf16ps", tdpbf16ps(0, 1, 2));
+  disabled("tdpbssd", tdpb(SSD, 0, 1, 2));
+  disabled("tdpbsud", tdpb(SUD, 0, 1, 2));
+  disabled("tdpbusd", tdpb(USD, 0, 1, 2));
+  disabled("tdpbuud", tdpb(UUD, 0, 1, 2));
+  disabled("tdpfp16ps", fp16);
+  disabled("tileloadd", tileloadd(0, RSI, RCX));
+  disabled("tileloaddt1", tileloadd(0, RSI, RCX, 1, true));
+  disabled("tilerelease", tilerelease());
+  disabled("tilestored", tilestored(0, RSI, RCX));
+  disabled("tilezero", tilezero(0));
+
   if (!host_has_amx()) return;
   const bool has_int8 = host_has(feature::AMX_INT8);
   const bool has_bf16 = host_has(feature::AMX_BF16);
@@ -232,6 +269,40 @@ void add_amx_tests(std::vector<TestCase> &tests) {
     invalid("L", AmxEnc{.pp = 1, .L = true, .opcode = 0x49}.bytes(0));
     for (u8 prefix : {0xf0, 0x66, 0xf2, 0xf3, 0x48})
       invalid("prefix " + std::to_string(prefix), cat({{prefix}, sttilecfg_rax()}));
+  }
+
+  category = "AMX operand checks";
+  {
+    Page p; p.cfg(cfg_full());
+    fill_bytes(p.data, A_OFF, 16, 64, pat_a);
+    // Check unsupported extensions in isolation with all three tiles
+    // configured to valid matrix shapes and the AMX state enabled.
+    if (!host_has(7, 1, CPUID_EDX, 8)) {
+      add_fault("tcmmimfp16ps without AMX-COMPLEX", cat({ldtilecfg_rdi(), imag}), p, 6);
+      add_fault("tcmmrlfp16ps without AMX-COMPLEX", cat({ldtilecfg_rdi(), real}), p, 6);
+    }
+    if (!host_has(feature::AMX_FP16))
+      add_fault("tdpfp16ps without AMX-FP16", cat({ldtilecfg_rdi(), fp16}), p, 6);
+
+    // CR0.TS and EM do not disable AMX. Set them after LDTILECFG,
+    // then CMP to define the arithmetic flags before the operation.
+    for (u32 control : {4, 8}) {
+      ArchState r = base_regs;
+      r.rax = 0x80000011 | control;
+      auto enabled = [&](const char *name, std::vector<u8> code) {
+        add(std::format("{} CR0.{}", name, control == 4 ? "EM" : "TS"),
+            cat({ldtilecfg_rdi(), tileloadd(1, RSI, RCX), tileloadd(2, RSI, RCX),
+                 {0x0f,0x22,0xc0, 0x39,0xc9}, code}), p, PAGE, &r);
+        tests.back().enable_paging = true;
+      };
+      enabled("tileloadd", tileloadd(0, RSI, RCX));
+      enabled("tileloaddt1", tileloadd(0, RSI, RCX, 1, true));
+      enabled("tilestored", tilestored(1, RBX, RCX));
+      enabled("tilezero", tilezero(1));
+      enabled("tilerelease", tilerelease());
+      if (has_bf16) enabled("tdpbf16ps", tdpbf16ps(0, 1, 2));
+      if (has_int8) enabled("tdpbssd", tdpb(SSD, 0, 1, 2));
+    }
   }
 
   // =====================================================================
@@ -395,6 +466,31 @@ void add_amx_tests(std::vector<TestCase> &tests) {
     add("ldtilecfg start_row=4; tilestored tmm0 (zero tile) rows 4-15",
         cat({ldtilecfg_rdi(), tilestored(0, RBX, RCX)}), p, PAGE);
   }
+  // Use a real displacement with a stack or data base, a32 address
+  // truncation and a negative stride. Check #SS(0) vs #GP(0) when
+  // the high address bits are retained.
+  {
+    Page p; p.cfg(tilecfg(1, 0, {12}, {3}));
+    fill_bytes(p.data, A_OFF, 3, 12, pat_a);
+    fill_bytes(p.data, C_OFF, 3, 12, pat_b);
+    ArchState r = base_regs;
+    r.rbp = r.rbx = (1ULL << 60) + DATA_ADDR + C_OFF + 136;
+    r.rdx = -16;
+    for (int base : {RBX, RBP}) {
+      auto check = [&](const char *name, int pp) {
+        auto op = AmxEnc{.pp = pp, .opcode = 0x4b}.bytes(0x44, {sib(4, RDX, base), 0xf8});
+        const char *seg = base == RBP ? "ss" : "ds";
+        add(std::format("{} a32 {} negative stride", name, seg),
+            cat({ldtilecfg_rdi(), tileloadd(0, RSI, RCX), {0x67}, op}), p, PAGE, &r);
+        add_fault(std::format("{} noncanonical {}", name, seg),
+                  cat({ldtilecfg_rdi(), tileloadd(0, RSI, RCX), op}), p,
+                  base == RBP ? 12 : 13, amx_xcr0(), &r);
+      };
+      check("tileloadd", 3);
+      check("tileloaddt1", 1);
+      check("tilestored", 2);
+    }
+  }
   // Preserve complete rows on #PF. A fault within a row commits none of
   // its stores. Compare the last mapped page, TILECFG.start_row and TMM
   // for faults in the first, second and third row.
@@ -551,6 +647,22 @@ void add_amx_tests(std::vector<TestCase> &tests) {
                tdpbf16ps(0, 1, 2)}), p);
     }
     {
+      // DAZ, FTZ and rounding are fixed. Leave all exceptions
+      // unmasked and pre-set PE to detect MXCSR changes.
+      Page p; p.cfg(tilecfg(1, 0, {16, 4, 16}, {1, 1, 1}));
+      const u16 a[] = {0x0080, 0x3f80};
+      const u16 b[] = {0x3f00, 0, 0x7f81, 0, 0x3f80, 1, 0, 0x3f80};
+      const u32 c[] = {0, 0, 0, 0x4b800000};
+      memcpy(p.data.data() + A_OFF, a, sizeof(a));
+      memcpy(p.data.data() + B_OFF, b, sizeof(b));
+      memcpy(p.data.data() + C_OFF, c, sizeof(c));
+      ArchState r = base_regs;
+      r.mxcsr = 0x4020; // round up
+      add("tdpbf16ps fixed DAZ FTZ RNE and no SIMD exceptions",
+          cat({ldtilecfg_rdi(), tileloadd(0, RBX, RCX), tileloadd(1, RSI, RCX), tileloadd(2, RDX, RCX),
+               tdpbf16ps(0, 1, 2)}), p, 0, &r);
+    }
+    {
       // Rounding order: even and odd products are summed separately, the two
       // sums added, then added to C (SDM pseudocode).  A = (2^24, 1), B =
       // (1, 1), C = -2^24: the pseudocode gives 2^24 + 1 -> 2^24 (RNE), then
@@ -581,7 +693,7 @@ void add_amx_tests(std::vector<TestCase> &tests) {
   }
 
   // =====================================================================
-  // Faults: the AMX exception classes (SDM Vol.2 Table 1-67)
+  // Faults: the AMX exception classes (SDM Vol.2 Table 2-67)
   // =====================================================================
   category = "AMX faults";
   {
@@ -711,12 +823,6 @@ void add_amx_tests(std::vector<TestCase> &tests) {
     add_fault("tdpbf16ps unconfigured #UD", tdpbf16ps(0, 1, 2), p, 6);
     add_fault("tdpbf16ps C.colsb != B.colsb #UD", cat({ldtilecfg_rdi(), tdpbf16ps(0, 1, 3)}), p, 6);
     add_fault("tdpbf16ps srcdest == src1 #UD", cat({ldtilecfg_rdi(), tdpbf16ps(1, 1, 2)}), p, 6);
-    // 0F38 5C with the F2 prefix is TDPFP16PS (AMX-FP16,
-    // CPUID.(7,1):EAX[21]), which the model does not implement: #UD where
-    // the guest does not have it either.
-    if (!host_has(feature::AMX_FP16))
-      add_fault("0F38 5C F2 (TDPFP16PS, not supported) #UD",
-                cat({ldtilecfg_rdi(), AmxEnc{.pp = 3, .vvvv = 2, .opcode = 0x5C}.bytes(0xC1)}), p, 6);
   }
 
   // =====================================================================
@@ -755,7 +861,27 @@ void add_amx_tests(std::vector<TestCase> &tests) {
     add_fault("wrmsr IA32_XFD bit 17 (TILECFG, no XFD) #GP", wrmsr(0x1C4, 1u << 17), p, 13);
     add_fault("wrmsr IA32_XFD bit 0 #GP", wrmsr(0x1C4, 1), p, 13);
     add_fault("wrmsr IA32_XFD_ERR bit 17 #GP", wrmsr(0x1C5, 1u << 17), p, 13);
+    // Unconfigured tiles and invalid TMUL operands give #UD even
+    // with TILEDATA disabled.
+    add_fault("xfd: unconfigured tileloadd", cat({xfd_on, tileloadd(0, RSI, RCX)}), p, 6);
+    add_fault("xfd: unconfigured tilezero", cat({xfd_on, tilezero(0)}), p, 6);
+    if (has_int8) {
+      add_fault("xfd: unconfigured tdpbssd", cat({xfd_on, tdpb(SSD, 0, 1, 2)}), p, 6);
+      add_fault("xfd: tdpbssd alias", cat({ldtilecfg_rdi(), xfd_on, tdpb(SSD, 0, 0, 2)}), p, 6);
+      auto tmm8 = AmxEnc{.pp = 3, .vvvv = 2, .R = true, .opcode = 0x5e}.bytes(0xc1);
+      add_fault("xfd: tdpbssd tmm8", cat({ldtilecfg_rdi(), xfd_on, tmm8}), p, 6);
+    }
     // #NM on TILEDATA accesses; IA32_XFD_ERR gets bit 18.
+    ArchState unmapped = base_regs;
+    unmapped.rsi = GUEST_MEM_SIZE;
+    add_fault("xfd: tileloaddt1 #NM before #PF",
+              cat({ldtilecfg_rdi(), xfd_on, tileloadd(0, RSI, RCX, 1, true)}), p, 7, amx_xcr0(), &unmapped);
+    tests.back().enable_paging = true;
+    if (has_int8) {
+      add_fault("xfd: tdpbsud #NM", cat({ldtilecfg_rdi(), xfd_on, tdpb(SUD, 0, 1, 2)}), p, 7);
+      add_fault("xfd: tdpbusd #NM", cat({ldtilecfg_rdi(), xfd_on, tdpb(USD, 0, 1, 2)}), p, 7);
+      add_fault("xfd: tdpbuud #NM", cat({ldtilecfg_rdi(), xfd_on, tdpb(UUD, 0, 1, 2)}), p, 7);
+    }
     add_fault("xfd: tileloadd #NM", cat({ldtilecfg_rdi(), xfd_on, tileloadd(0, RSI, RCX)}), p, 7);
     add_fault("xfd: tilestored #NM", cat({ldtilecfg_rdi(), xfd_on, tilestored(0, RBX, RCX)}), p, 7);
     add_fault("xfd: tilezero #NM", cat({ldtilecfg_rdi(), xfd_on, tilezero(0)}), p, 7);
