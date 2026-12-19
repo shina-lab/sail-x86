@@ -7,6 +7,84 @@ CTest run covers the cases registered on that host. An instruction
 that raises #UD because a feature is absent supplies no evidence for
 the enabled operation.
 
+## Control transfers, MSRs and virtualization
+
+At `4b9eaf5b` and `039cbaf7` the totals remained 742 reviewed,
+45 partial and 94 out of scope. The second integration added
+[VMX fixed-bit checks](review-cpuid.md#control-registers-capability-msrs-and-cmpccxadd),
+[AMD segment-cache checks](review-control.md#data-segments-on-outer-returns)
+and [VEX fetch cases](review-wrmsr.md#wrmsrns). Running the new basic
+tests against the first model reproduced two failures. CR4 retained
+unsupported bits (213620h instead of 10620h) and a far return lost
+the DS base (zero instead of 12003h).
+
+At `039cbaf7` both machines passed all 180 basic, 48 VMX and eight
+SMM system tests. The 16-bit monitor passed 35,484 KVM cases on AMD,
+35,584 on Intel and 35,632 in the model on each host. These include
+[144 parameter copies](review-call.md#copying-parameters) per host.
+The direct `time ctest -j128` repeat passed 698/698 in 29.10 s
+on AMD and 737/737 in 25.13 s on Intel. Test names and per-test
+counts matched, including the counts of the parallel child processes.
+
+The [index](../verify/instructions/README.md) gained six MSR fault
+markers per host with no lost markers. The decoder, both pinned
+manual inventories and all 18 index tests passed. Z3 proved the
+[WRMSR predicates](review-wrmsr.md#pat-and-mtrr-writes) over the full
+input range. Removing type 5 from a temporary reference produced a
+counterexample. With the machine profiles unchanged, the extra
+MTRR sweep retained 208 address-width differences per host.
+The [CPUID probe](review-cpuid.md#control-registers-capability-msrs-and-cmpccxadd)
+also retained eight differences on the Xeon. Neither comparison
+was used to change the advertised features.
+
+### Raw differential results at 039cbaf7
+
+These commands run from the build directory. A mismatch returns 1.
+The separate CTest observation tests compare each side against a
+specific expected result. They passed the 48 RF, 32 gather and
+16 VERW cases per host. None of those observations counts as a
+successful comparison between different results.
+
+| Command | AMD | Intel |
+| --- | --- | --- |
+| [`kvm/kvm_vm86 --gate-rf`](review-control.md#legacy-gate-stack-faults) | 40/48 differed | 48/48 agreed |
+| [`kvm/kvm_harness --gather-mask`](review-gather.md#second-pass-on-vex-mask-dwords) | 32/32 agreed | 32/32 differed |
+| [`kvm/kvm_vm86 --verw`](review-verr.md#second-pass) | 12/16 differed | 16/16 agreed |
+| [`kvm/kvm_rep_io_probe`](review-io.md#open-kvm-difference) | 376/2,286 differed | 376/2,286 differed |
+| [`kvm/kvm_waitpkg_probe --category='WAITPKG deadline probe'`](review-wait.md#guest-deadline-discrepancy) | Unavailable, exit 77 | 4/16 differed |
+
+The last two targets require an explicit build. The seven Intel
+KVM internal errors for [TDX](review-extra-profiles.md#intel-extensions)
+remain open. The new model-only checks cannot resolve them.
+
+### Linux compatibility
+
+The separate Linux 6.19.6 check used the local x86-64 bzImage
+and initramfs.cpio (SHA-256 prefixes `1d16564d5830` and
+`6af1c70770ba`) on the Threadripper. The test ran the system
+emulator with the MOV CR, PTWRITE and MSR changes from the
+second pass. It is outside the default CTest suite.
+
+At the default virtual speed of one million instructions per
+emulated second, the console banner did not appear within the
+900-second diagnostic run. The last kernel line reported a
+signal frame size of 11,952 bytes. A pre-change binary (SHA-256
+prefix `9a0f95ed6cda`) reached the same line. Samples from
+37 to 38.5 million instructions in that binary showed timer
+interrupt and scheduling code. With the changes, a sample at
+161,578,705 instructions was in `sysvec_apic_timer_interrupt`.
+The 250 Hz kernel has only 4,000 guest instructions between
+ticks at that rate. These samples suggest timer load. They do
+not establish whether the default run would eventually finish.
+
+With `-ips 4` and the same images the kernel started /init. BusyBox
+then faulted at 481A48h on a write to FS:611h. The linear fault
+address was 611h. After the [outer return fix](review-control.md#data-segments-on-outer-returns)
+in the focused build (integrated as `b662b4c5`), the same invocation
+reached the Linux console banner and shell help text. The diagnostic
+stopped there after 83,152,859 guest instructions. The default-speed
+boot remains unverified.
+
 ## Second pass through partial entries
 
 At `dd82f278`, 742 of the 881 [entries](instruction-review.md)
@@ -227,6 +305,8 @@ The suite grew between revisions. These are individual measurements.
 | `e3f65f27` | 693/693 | 47.08 | 732/732 | 33.92 | 945,634 / 1,044,231 |
 | `fed5daf2` | 693/693 | 29.63 | 732/732 | 32.12 | 945,634 / 1,044,231 |
 | `dd82f278` | 696/696 | 54.87 | 735/735 | 28.23 | 945,987 / 1,044,584 |
+| `4b9eaf5b` | 698/698 | 31.60 | 737/737 | 27.81 | 946,486 / 1,045,063 |
+| `039cbaf7` | 698/698 | 28.98 | 737/737 | 29.70 | 946,778 / 1,045,355 |
 
 At `3a9d2486` all 32 AMD KVM shards of the separate 16-bit runner
 hit their 300-second timeout. Only 24,704 passes were recorded.
@@ -325,6 +405,12 @@ the defined bits, the extent of every write and all fault outcomes.
   for parts of the pointer state. Commit `c393a3a` restores the
   undefined fields. The FXSAVE address changes retain the previous
   undefined padding and reserved bits.
+* [XBEGIN](review-wrss.md#xbegin) writes EAX on an abort. Outside
+  64-bit mode the high half of RAX remains undefined. The
+  [VMCS check](review-vmx-extra.md#vmcs-fields-and-capability-checks)
+  leaves the four I/O register fields undefined for ordinary exits.
+  The [ANDN prefix comparison](review-wrmsr.md#wrmsrns) retained
+  AMD's observed parity differences without fixing PF in Sail.
 * [Segment PUSH](review-push.md) distinguishes two permitted store
   widths. The distinction affects which addresses must be writable.
   The [system call review](review-syscall.md#undefined-values-and-mode-changes)
