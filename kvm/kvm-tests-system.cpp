@@ -1,6 +1,64 @@
 #include "kvm-harness.h"
 #include <cpuid.h>
 
+// SLDT, STR and SMSW always store a word to memory. A register
+// destination uses the selected operand size, including REX.W.
+static void add_selector_store_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    for (int op : {0, 1, 4}) {
+      const char *mnemonic = op == 0 ? "sldt" : op == 1 ? "str" : "smsw";
+      for (int bits : {16, 32, 64}) {
+        if (compat && bits == 64) continue;
+        auto add = [&](std::string name, u8 rm, u64 addr = DATA_ADDR, int fault = -1, u8 rex = 0) {
+          TestCase t{std::format("{} {}{} {}", compat ? 32 : 64, mnemonic, bits, name), "System store"};
+          if (bits == 16) t.code.push_back(0x66);
+          if (bits == 64) rex |= 0x48;
+          if (rex) t.code.push_back(rex);
+          t.code.insert(t.code.end(), {0x0f, u8(op == 4), u8(rm | (op << 3))});
+          if (rm == 0x45) t.code.push_back(0);
+          t.initial.rax = 0x89abcdef12345678;
+          t.initial.r8 = 0x7654321089abcdef;
+          t.initial.rdi = t.initial.rbp = addr;
+          t.init_data.assign(16, 0xa5);
+          t.compat_mode = compat;
+          t.enable_paging = true;
+          t.expect_fault = fault >= 0;
+          t.expected_vector = fault;
+          tests.push_back(std::move(t));
+        };
+        add("reg", 0xc0);
+        if (!compat) {
+          add("REX.B", 0xc0, DATA_ADDR, -1, 0x41);
+          add("REX.R", 0xc0, DATA_ADDR, -1, 0x44);
+          add("noncanonical DS", 7, 0x0100000000000000, 13);
+          add("noncanonical SS", 0x45, 0x0100000000000000, 12);
+        }
+        add("mem", 7, DATA_ADDR + 1);
+        add("last word", 7, GUEST_MEM_SIZE - 2);
+        add("split", 7, GUEST_MEM_SIZE - 1, 14);
+        add("locked", 7, GUEST_MEM_SIZE, 6);
+        auto &code = tests.back().code;
+        code.insert(code.begin(), 0xf0);
+        if (op != 4) {
+          add("RPL=3", 0xc0);
+          auto &t = tests.back();
+          t.initial.rbx = op == 0 ? 3 : 0x1b;
+          t.code.insert(t.code.begin(), {0x0f, 0, u8(op == 0 ? 0xd3 : 0xdb)});
+        }
+      }
+    }
+    for (bool lock : {false, true}) {
+      TestCase t{std::string(compat ? "32 " : "64 ") + (lock ? "lock stui" : "stui"),
+                 "System store", {0xf3,0x0f,1,0xef}};
+      if (lock) t.code.insert(t.code.begin(), 0xf0);
+      t.compat_mode = compat;
+      t.expect_fault = true;
+      t.expected_vector = 6;
+      tests.push_back(std::move(t));
+    }
+  }
+}
+
 static void add_invalidate_tests(std::vector<TestCase> &tests) {
   for (bool compat : {false, true}) {
     auto add = [&](std::string name, std::vector<u8> code, ArchState input, int fault = -1) {
@@ -225,6 +283,7 @@ void add_system_tests(std::vector<TestCase> &tests) {
                        .expect_fault = true, .expected_vector = 6, .compat_mode = compat});
   add_system_store_tests(tests);
   add_register_read_tests(tests);
+  add_selector_store_tests(tests);
   std::string cat;
 
   // SDM Vol. 2B pp. 4-271, 4-280–281. With PCONFIG absent from

@@ -1054,6 +1054,34 @@ static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
       ts.back().has_enqcmd = supported;
       ts.back().vector = supported ? 13 : 6;
     }
+    // Compare 16- and 32-bit register writes with a memory destination
+    // ending exactly at the SS limit. VM86 rejects all of group 6.
+    for (int op : {0, 1, 4}) {
+      std::string name = std::string("system store ") + (op == 0 ? "sldt" : op == 1 ? "str" : "smsw");
+      for (bool wide : {false, true}) {
+        auto store = [&](std::string suffix, int offset, bool umip = false) {
+          Bytes code;
+          if (offset >= 0) code.push_back(0x36);
+          if (wide) code.push_back(0x66);
+          code.insert(code.end(), {0x0f, u8(op == 4), u8(op * 8 + (offset >= 0 ? 6 : 0xc0))});
+          if (offset >= 0) code.insert(code.end(), {u8(offset), u8(offset >> 8)});
+          add(name + (wide ? "32 " : "16 ") + suffix, code);
+          if (umip) ts.back().cr4 |= 1u << 11;
+          ts.back().vector = vm86 && op != 4 ? 6 : umip ? 13 : offset == 0xffff ? 12 : 3;
+        };
+        store("reg", -1);
+        store("ss:fffe", 0xfffe);
+        store("ss:ffff", 0xffff);
+        if (model_only || (leaf(7).ecx & (1u << 2))) {
+          store("UMIP reg", -1, true);
+          store("UMIP ss:ffff", 0xffff, true);
+        }
+      }
+    }
+    add("system store stui", {0xf3,0x0f,1,0xef});
+    ts.back().vector = 6;
+    add("system store sttilecfg", {0xc4,0xe2,0x79,0x49,0x06,0,1});
+    ts.back().vector = 6;
     // PTWRITE executes natively even when KVM omits the CPUID bit.
     // No 66h is needed for a dword read in 16-bit code.
     bool ptwrite = model_only || (__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) &&
