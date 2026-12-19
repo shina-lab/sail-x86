@@ -1165,6 +1165,66 @@ void add_system_tests(std::vector<TestCase> &tests) {
     }
   }
 
+  // VERR and VERW have a fixed word source. The o32 and o64
+  // spellings ignore all high register bits and read no extra bytes.
+  for (bool compat : {false, true}) for (bool write : {false, true}) {
+    const std::string op = write ? "verw" : "verr";
+    const u8 group = write ? 0x28 : 0x20;
+    auto add = [&](std::string name, std::vector<u8> code, ArchState in,
+                   int fault = -1, std::vector<u8> data = {}) {
+      tests.push_back({.name = std::format("{} {} {}", compat ? 32 : 64, op, name),
+                       .category = "Segment verification operands", .code = std::move(code),
+                       .initial = in, .init_data = std::move(data),
+                       .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    for (int bits : {16, 32, 64}) {
+      if (compat && bits == 64) continue;
+      auto code = [&](u8 rm) {
+        std::vector<u8> bytes;
+        if (bits == 16) bytes.push_back(0x66);
+        if (bits == 64) bytes.push_back(0x48);
+        bytes.insert(bytes.end(), {0x0F,0,u8(group | rm)});
+        return bytes;
+      };
+      std::string size = std::format("o{} ", bits);
+      add(size + "register", code(0xC3), {.rbx = 0xFEDCBA9876540010});
+      add(size + "memory", code(7), {.rdi = DATA_ADDR}, -1, {0x10,0});
+      add(size + "last word", code(7), {.rdi = GUEST_MEM_SIZE - 2});
+      add(size + "split word", code(7), {.rdi = GUEST_MEM_SIZE - 1}, 14);
+    }
+    u8 reg = group | 0xC3, mem = group | 7;
+    if (!compat) {
+      add("REX.RB r11w", {0x45,0x0F,0,reg}, {.rbx = 0, .r11 = 0xFFFF0010});
+      add("noncanonical DS", {0x0F,0,mem}, {.rdi = 1ULL << 56}, 13);
+      add("noncanonical SS", {0x0F,0,u8(group | 4),0x24}, {.rsp = 1ULL << 56}, 12);
+    }
+    // A null GDT selector fails even if entry zero looks writable.
+    add("null index", {0xC6,0x46,5,0xF2, 0x0F,0,reg}, {.rbx = 3, .rsi = GDT_ADDR});
+    add("invalid LDT", {0x0F,0,reg}, {.rbx = 4});
+    // LLDT loads a table at DATA_ADDR. Selector 7 names its first
+    // entry with RPL 3. All eight bytes must lie within the limit.
+    for (u8 limit : {6, 7}) {
+      add(std::format("LDT limit {}", limit),
+          {0xC7,6,limit,0,u8(DATA_ADDR),u8(DATA_ADDR >> 8),
+           0xC7,0x46,4,u8(DATA_ADDR >> 16),0x82,0,0, 0x0F,0,0xD0, 0x0F,0,reg},
+          {.rax = 0x18, .rbx = 7, .rsi = GDT_ADDR + 0x18}, -1, {0,0,0,0,0,0xF2,0,0});
+    }
+    // Move the GDT so entry 18h starts on an unmapped page.
+    // A short limit suppresses the implicit read. Otherwise #PF
+    // must restore the initial flags even when ZF was set.
+    for (u8 limit : {30, 31}) {
+      const u64 base = GUEST_MEM_SIZE - 24;
+      std::vector<u8> table(10);
+      table[0] = limit;
+      memcpy(table.data() + 2, &base, sizeof(base));
+      add(std::format("GDT limit {}", limit),
+          {0xC7,0x46,8,0xFF,0xFF,0,0, 0xC7,0x46,12,0,0x9B,0xAF,0,
+           0x0F,1,0x17, 0x0F,0,reg}, {.rbx = 0x18, .rsi = base, .rdi = DATA_ADDR},
+          limit == 31 ? 14 : -1, std::move(table));
+    }
+  }
+
   // Verify permissions without loading the segment. Changing P
   // alone must not change ZF (APM Vol. 3 VERR and VERW).
   for (bool compat : {false, true}) for (bool write : {false, true}) {

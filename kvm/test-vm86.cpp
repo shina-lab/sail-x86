@@ -2685,6 +2685,34 @@ static std::vector<Test> tests(bool model_only) {
       t.vector = vector;
       ts.push_back(std::move(t));
     };
+    // The protected-mode monitor runs at CPL 3. RPL zero alone
+    // cannot grant access to DPL 0 data. Readable conforming code
+    // bypasses both comparisons. Use SS for a valid data segment.
+    for (bool write : {false, true}) {
+      const std::string op = write ? "verw" : "verr";
+      u8 group = write ? 0x28 : 0x20;
+      if (vm) {
+        if (!write) add("verr invalid memory", {0x36,0x0f,0,0x26,0xff,0xff}, 6);
+        continue;
+      }
+      for (bool wide : {false, true}) {
+        Bytes code{0x66,0xbb,0x30,0,0xcd,0xab};  // EBX = ABCD0030h
+        if (wide) code.push_back(0x66);
+        code.insert(code.end(), {0x0f,0,u8(group | 0xc3)});
+        std::string name = op + (wide ? " o32" : " o16");
+        for (u8 access : {0x92,0xf2,0x9e}) {
+          add(std::format("{} access={:x}", name, access), code, 3);
+          ts.back().patches.push_back({GDT + 48, {0,0,0,0,0,access,0,0}});
+        }
+        for (u16 off : {0xfffe, 0xffff}) {
+          Bytes mem{0x36};
+          if (wide) mem.push_back(0x66);
+          mem.insert(mem.end(), {0x0f,0,u8(group | 6),u8(off),u8(off >> 8)});
+          add(std::format("{} ss:{:x}", name, off), mem, off == 0xfffe ? 3 : 12);
+          ts.back().patches.push_back({VM_STACK + off, {0x2b, 0}});
+        }
+      }
+    }
     // The displacement ends at byte 16. This precedes #UD in
     // virtual-8086 mode and the CPL check on LLDT at CPL 3.
     for (u8 op : {0, 2, 3}) {
