@@ -2169,6 +2169,44 @@ static void init_model_16(x86::Model &model, u64 ram_size = 4 * 1024 * 1024) {
   model.zKERNEL_GS_BASE = 0;
 }
 
+// SDM Vol. 2B pp. 4-523, 4-526–529. Both hosts deliver #SS for a
+// store spanning FFFFh. At SP=1, 3 or 5 the six-byte real-mode
+// exception frame also faults. A word push at SP=0 wraps cleanly.
+TEST(real_push_stack_limit) {
+  for (u8 op : {0x54, 0x60, 0x9c}) for (unsigned slot : {2u, 4u}) {
+    unsigned size = op == 0x60 ? 8 * slot : slot;
+    for (unsigned sp = 0; sp <= size + 1; sp++) {
+      x86::Model model;
+      init_model_16(model, 0x40000);
+      model.zsystem_mode = true;
+      model.zSegReg.data[x86::SEG_SS] = 0x1000;
+      model.zSegCache.data[x86::SEG_SS].zseg_base = 0x10000;
+      model.zGPR.data[4] = 0x12340000 + sp;
+      model.phys_mem.write32(12 * 4, 0x200c);
+      const u8 code[] = {0x66, op, 0xf4};
+      unsigned skip = slot == 2;
+      int result = run_code(model, 0x1000, code + skip, sizeof(code) - skip, 1);
+      if (sp < size && sp % slot != 0) {
+        if (sp == 1 || sp == 3 || sp == 5) {
+          // The system model reports a triple fault as a terminal #MC.
+          ASSERT_EQ(result, RUN_FAULTED);
+          ASSERT_EQ(model.zfault_vector, model.zEXN_MC);
+        } else {
+          ASSERT_EQ(result, RUN_OK);
+          ASSERT_EQ(model.zRIP, 0x200c);
+          ASSERT_EQ(model.zGPR.data[4], 0x12340000u + u16(sp - 6));
+          ASSERT_EQ(model.phys_mem.read16(0x10000 + u16(sp - 6)), 0x1000);
+        }
+      } else {
+        ASSERT_EQ(result, RUN_OK);
+        ASSERT_EQ(model.zRIP, 0x1002 - skip);
+        ASSERT_EQ(model.zGPR.data[4], 0x12340000u + u16(sp - size));
+      }
+      model.model_fini();
+    }
+  }
+}
+
 TEST(invpcid_16bit_code) {
   // Real-mode KVM on both hosts reads EAX, including bit 16.
   x86::Model model;
@@ -4824,6 +4862,7 @@ int main() {
   run_test_umonitor_byte_access();
   run_test_fxrstor_mxcsr_without_osfxsr();
   run_test_invalidation_effects();
+  run_test_real_push_stack_limit();
   run_test_invpcid_16bit_code();
   run_test_smap_profile_reset();
   run_test_prefixed_clac();
