@@ -194,7 +194,6 @@ u64 Model::z__rdmsr(u64 addr) {
   case 0xC0000082: return 0;      // IA32_LSTAR (64-bit SYSCALL target RIP)
   case 0xC0000083: return 0;      // IA32_CSTAR (compat-mode SYSCALL target RIP)
   case 0xC0000084: return 0;      // IA32_FMASK (SYSCALL RFLAGS mask)
-  case 0xC0010117: return 0;      // AMD MSR_VIRT_SPEC_CTRL (not applicable on Intel)
   default:
     { static int rdmsr_warn = 0;
       if (rdmsr_warn++ < 10)

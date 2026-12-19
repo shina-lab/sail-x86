@@ -1027,8 +1027,7 @@ function msr_unavailable(idx, writing) = {
                  idx == 0x00000034 | idx == 0x00000048 | idx == 0x0000008B |
                  idx == 0x000000CE | idx == 0x00000140 | idx == 0x0000017A |
                  idx == 0x000001A0 | idx == 0x000001D9 | idx == 0x00000277 |
-                 (vendor == Vendor_Intel & (idx == 0x00000122 | idx == 0x00000600)) |
-                 idx == 0xC0010117;
+                 (vendor == Vendor_Intel & (idx == 0x00000122 | idx == 0x00000600));
   let features = (has_vmx & idx == 0x0000003A) |
                  (has_waitpkg & idx == 0x000000E1) |
                  (has_xfd & (idx == 0x000001C4 | idx == 0x000001C5)) |

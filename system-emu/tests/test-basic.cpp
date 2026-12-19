@@ -1907,6 +1907,17 @@ TEST(msr_addresses) {
     access(index, true, true);
     ASSERT_EQ(m.z__rdmsr(index), 0x1234);
   }
+  // VM_HSAVE_PA and VIRT_SPEC_CTRL are distinct. Neither extension
+  // exists in the model's CPU profiles (APM Vol. 2 Appendix A).
+  for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
+    m.zvendor = vendor;
+    for (u32 index : {0xC0010117u, 0xC001011Fu}) {
+      m.z__wrmsr(index, 0x1234);
+      access(index, false, true);
+      access(index, true, true);
+      ASSERT_EQ(m.z__rdmsr(index), 0x1234);
+    }
+  }
   for (u32 index : {0xFE, 0x179}) {
     u64 initial = m.z__rdmsr(index);
     access(index, false, false);
