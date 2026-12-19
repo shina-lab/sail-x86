@@ -203,7 +203,7 @@ function cpuid(leaf, subleaf) = {
       }
     },
 
-    // Leaf 0xD: XSAVE state component info (SDM Table 21-36, Vol.1 §13.2)
+    // Leaf 0xD: XSAVE state component info (SDM Tables 21-34 to 21-36)
     13 => match (has_xsave, sub_val) {
       // EAX/EDX = XCR0_SUPPORTED
       // EBX = standard size for currently enabled components (dynamic)
@@ -242,7 +242,7 @@ function cpuid(leaf, subleaf) = {
       _ => (0x00000000, 0x00000000, 0x00000000, 0x00000000)
     },
 
-    // Leaf 0x1D: AMX tile information (SDM Table 21-65, 21-66).  Sub-leaf 0
+    // Leaf 0x1D: AMX tile information (SDM Tables 21-67, 21-68).  Sub-leaf 0
     // gives the highest palette, 1; sub-leaf 1 describes palette 1: 8192
     // bytes of tiles, 1024 per tile, 64 per row, 8 tile names, 16 rows.
     29 => match (has_amx_tile, sub_val) {
@@ -251,12 +251,12 @@ function cpuid(leaf, subleaf) = {
       _ => (0x00000000, 0x00000000, 0x00000000, 0x00000000)
     },
 
-    // Leaf 0x1E: TMUL information (SDM Table 21-67): tmul_maxk = 16 rows,
+    // Leaf 0x1E: TMUL information (SDM Table 21-69): tmul_maxk = 16 rows,
     // tmul_maxn = 64 column bytes.
     30 => if has_amx_tile & sub_val == 0 then (0x00000000, 0x00004010, 0x00000000, 0x00000000)
           else (0x00000000, 0x00000000, 0x00000000, 0x00000000),
 
-    // Leaf 0x14: Intel PT (SDM Table 21-49), valid with CPUID.07H:EBX[25].
+    // Leaf 0x14: Intel PT (SDM Table 21-51), valid with CPUID.07H:EBX[25].
     // Sub-leaf 0: EAX the highest sub-leaf, EBX[4] PTWRITE; no trace
     // output scheme (ECX = 0).
     20 => if has_ptwrite & sub_val == 0 then (0x00000000, 0x00000010, 0x00000000, 0x00000000)
