@@ -387,7 +387,7 @@ function cpuid(leaf, subleaf) = {
       ecx[29] = bool_to_bit(has_monitorx);
       // SDM Vol. 1 Table 21-90 enumerates SYSCALL only in 64-bit
       // code. AMD also supports SYSCALL in compatibility mode.
-      var edx : dword = 0x20100000;  // NX(20), LM(29)
+      var edx : dword = 0x24100000;  // NX(20), PAGE_1GB(26), LM(29)
       edx[27] = bool_to_bit(has_rdtscp);
       edx[11] = bool_to_bit(cur_mode == LongMode) | bool_to_bit(vendor == Vendor_AMD);
       (0x00000000, 0x00000000, ecx, edx)

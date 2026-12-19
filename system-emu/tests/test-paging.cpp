@@ -294,11 +294,14 @@ TEST(huge_page_1gb) {
   // PDPT[0] = 1GB page mapping physical 0 (PS=1, P+RW)
   model.phys_mem.write64(pdpt_addr, 0x00000000 | 0x83); // PS=1, P+RW
 
-  // mov rax, 0x42; hlt (code at 0x100000, which is within the 1GB page)
-  u8 code[] = { 0xB8, 0x42, 0x00, 0x00, 0x00, 0xF4 };
+  // Fetch CPUID through the same 1GB page it advertises
+  // (SDM Vol. 1 Table 21-90, APM Vol. 3 Fn8000_0001_EDX).
+  model.zGPR.data[0] = 0x80000001;
+  const u8 code[] = {0x0F, 0xA2, 0xB8, 0x42, 0x00, 0x00, 0x00, 0xF4};
   int kind = run_code(model, 0x100000, code, sizeof(code));
   ASSERT_EQ(kind, RUN_HALTED);
   ASSERT_EQ((u64)model.zGPR.data[0], 0x42UL);
+  ASSERT_EQ((model.zGPR.data[2] >> 26) & 1, 1UL);
 
   model.model_fini();
 }
@@ -602,11 +605,14 @@ TEST(la57_1gb_huge_page) {
   // PDPT[0] = 1GB page mapping physical 0 (PS=1, P+RW)
   model.phys_mem.write64(pdpt_addr, 0x00000000 | 0x83);
 
-  // mov rax, 0x42; hlt
-  u8 code[] = { 0xB8, 0x42, 0x00, 0x00, 0x00, 0xF4 };
+  // Fetch CPUID through the same 1GB page it advertises
+  // (SDM Vol. 1 Table 21-90, APM Vol. 3 Fn8000_0001_EDX).
+  model.zGPR.data[0] = 0x80000001;
+  const u8 code[] = {0x0F, 0xA2, 0xB8, 0x42, 0x00, 0x00, 0x00, 0xF4};
   int kind = run_code(model, 0x100000, code, sizeof(code));
   ASSERT_EQ(kind, RUN_HALTED);
   ASSERT_EQ((u64)model.zGPR.data[0], 0x42UL);
+  ASSERT_EQ((model.zGPR.data[2] >> 26) & 1, 1UL);
 
   model.model_fini();
 }
