@@ -1676,21 +1676,37 @@ const Kind KINDS[] = {
 void for_each_variant(const std::vector<TestCase> &tests,
                       bool (*wanted)(const std::string &category),
                       const std::function<void(TestCase &&)> &fn) {
+  // The first case of each form supplies all variant kinds. Only the
+  // immediate sweep has a different equivalence rule. Keep both lists
+  // lazy so an explicit category still decodes only the cases it needs.
+  struct Source {
+    const TestCase &tc;
+    std::vector<Insn> insns;
+    bool movable;
+    u64 seed;
+  };
+  std::vector<Source> sources[2];
   for (const Kind &k : KINDS) {
     std::string cat = k.name;
     if (!wanted(cat)) continue;
-    Emit emit{cat, fn};
-    std::unordered_set<std::string> seen, seen_insns;
-    for (const TestCase &tc : tests) {
-      // System-mode cases set up their own descriptor tables and handlers.
-      if (tc.compat_mode || tc.system_mode) continue;
-      std::vector<Insn> insns;
-      if (!decode_all(tc.code, &insns) || !seen.insert(forms(insns, !k.sweeps_imm)).second)
-        continue;
-      bool movable = true;
-      for (const Insn &in : insns) movable &= !position_dependent(in);
-      k.make(Base{tc, insns, movable, std::hash<std::string>{}(tc.name), &seen_insns}, emit);
+    auto &inputs = sources[k.sweeps_imm];
+    if (inputs.empty()) {
+      std::unordered_set<std::string> seen;
+      for (const TestCase &tc : tests) {
+        // System-mode cases set up their own descriptor tables and handlers.
+        if (tc.compat_mode || tc.system_mode) continue;
+        std::vector<Insn> insns;
+        if (!decode_all(tc.code, &insns) || !seen.insert(forms(insns, !k.sweeps_imm)).second)
+          continue;
+        bool movable = true;
+        for (const Insn &in : insns) movable &= !position_dependent(in);
+        inputs.push_back({tc, std::move(insns), movable, std::hash<std::string>{}(tc.name)});
+      }
     }
+    Emit emit{cat, fn};
+    std::unordered_set<std::string> seen_insns;
+    for (const auto &s : inputs)
+      k.make(Base{s.tc, s.insns, s.movable, s.seed, &seen_insns}, emit);
   }
 }
 
