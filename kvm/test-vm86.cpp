@@ -1141,10 +1141,14 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     forms("andnps", 1, 0, 0x55, false);
     forms("andpd", 1, 1, 0x54, true);
     forms("andps", 1, 0, 0x54, false);
+    forms("divpd", 1, 1, 0x5e, true);
+    forms("divps", 1, 0, 0x5e, false);
+    forms("divsd", 1, 3, 0x5e, true, true);
+    forms("divss", 1, 2, 0x5e, false, true);
 
     // BLENDVPS/PD use XMM0 as both mask and destination here. In a
     // 16-bit code segment the VEX /is4 byte BFh names mask register 3.
-    auto blend = [&](std::string name, u8 sse, u8 vex, bool variable) {
+    auto binary_3a = [&](std::string name, u8 sse, u8 vex, bool variable) {
       for (bool mem : {false, true}) {
         u8 rm = mem ? 5 : 0xc2;
         std::string suffix = mem ? " [di]" : " reg";
@@ -1156,6 +1160,7 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         }
         if (avx) {
           for (bool wide : {false, true}) {
+            if (wide && vex == 0x41) continue; // VDPPD is 128-bit only.
             Bytes code = {0xc4, 0xe3, u8(wide ? 0x75 : 0x71), vex, rm, u8(variable ? 0xbf : 0x95)};
             add((wide ? "VEX.256 " : "VEX.128 ") + name + suffix, code, false, true, mem);
             if (variable && !vm86) ts.back().blend_mask = 3;
@@ -1163,10 +1168,12 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         }
       }
     };
-    blend("blendpd", 0x0d, 0x0d, false);
-    blend("blendps", 0x0c, 0x0c, false);
-    blend("blendvpd", 0x15, 0x4b, true);
-    blend("blendvps", 0x14, 0x4a, true);
+    binary_3a("blendpd", 0x0d, 0x0d, false);
+    binary_3a("blendps", 0x0c, 0x0c, false);
+    binary_3a("blendvpd", 0x15, 0x4b, true);
+    binary_3a("blendvps", 0x14, 0x4a, true);
+    binary_3a("dppd", 0x41, 0x41, false);
+    binary_3a("dpps", 0x40, 0x40, false);
 
     // Legacy scalar operations only check four or eight bytes against
     // the segment limit. With OSFXSR clear, #UD takes priority over #GP.
