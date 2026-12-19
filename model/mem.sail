@@ -576,8 +576,9 @@ function validate_far_jmp_cs(selector) = {
   if desc.seg_s == 0b0 then {
     throw Fault(EXN_GP, selector_error_code(selector))
   };
-  // Must be a code segment (type bit 3 set)
-  if desc.seg_type[3] == 0b0 then {
+  // IA-32e code cannot have both L and D set (SDM Vol.2A CALL,
+  // CONFORMING-CODE-SEGMENT and NONCONFORMING-CODE-SEGMENT).
+  if desc.seg_type[3] == 0b0 | (EFER[10] == bitone & desc.seg_l == bitone & desc.seg_db == bitone) then {
     throw Fault(EXN_GP, selector_error_code(selector))
   };
 
@@ -610,11 +611,15 @@ function validate_far_jmp_cs(selector) = {
 // Complete a far transfer in protected mode: load CS from a validated
 // descriptor, update execution mode, and set RIP.
 // Shared by exec_far_jmp and exec_far_call.
-val finish_far_transfer : (SegDescCache, word, qword, {16, 32, 64}) -> unit
-function finish_far_transfer(desc, selector, offset, os) = {
-  // On a far CALL with an m16:64 pointer, the return frame can be
-  // written even though the target faults. step() restores RSP.
-  check_branch_target(offset);
+val finish_far_transfer : (SegDescCache, word, qword) -> unit
+function finish_far_transfer(desc, selector, offset) = {
+  // An m16:64 pointer into compatibility mode uses only the low
+  // dword, even for a non-canonical original offset. Both hosts
+  // leave the far CALL frame in memory on a target fault.
+  let long_target = EFER[10] & desc.seg_l;
+  let target : qword = offset & (sign_extend(long_target) | 0x00000000FFFFFFFF);
+  if ~(is_canonical_linear(target)) |
+     (long_target == bitzero & unsigned(target) > unsigned(desc.seg_limit)) then raise_GP0();
   let desc = access_segment_descriptor(selector, desc);
   let adj_sel : word = (selector & 0xFFFC) | zero_extend(to_bits(2, cur_cpl));
   write_segreg(CS, adj_sel);
@@ -622,18 +627,14 @@ function finish_far_transfer(desc, selector, offset, os) = {
   if EFER[10] == 0b1 then {
     set_mode(if desc.seg_l == 0b1 then LongMode else CompatibilityMode)
   };
-  next_rip = Some(match os {
-    16 => zero_extend(offset[15..0]),
-    32 => zero_extend(offset[31..0]),
-    _  => offset,
-  })
+  next_rip = Some(target)
 }
 
 // Execute far JMP: load CS:RIP from selector:offset.
 val exec_far_jmp : (word, qword, {16, 32, 64}) -> unit
 function exec_far_jmp(selector, offset, os) = match cur_mode {
   m if m == RealMode | m == Virtual8086Mode => {
-    if cur_mode == Virtual8086Mode & os == 32 & unsigned(offset[31..0]) > 65535 then raise_GP0();
+    if unsigned(offset) > unsigned(SegCache[CS].seg_limit) then raise_GP0();
     load_segment_register(CS, selector);
     next_rip = Some(match os {
       16 => zero_extend(offset[15..0]),
@@ -662,15 +663,11 @@ function exec_far_jmp(selector, offset, os) = match cur_mode {
       let width : {16, 32} = if desc.seg_type == 0x4 then 16 else 32;
       let dest : qword = if width == 16 then zero_extend(gate[15..0])
                          else zero_extend(gate[63..48] @ gate[15..0]);
-      if unsigned(dest) > unsigned(target.seg_limit) then raise_GP0();
-      finish_far_transfer(target, target_sel, dest, width)
-    } else finish_far_transfer(validate_far_jmp_cs(selector), selector, offset, os)
+      finish_far_transfer(target, target_sel, dest)
+    } else finish_far_transfer(validate_far_jmp_cs(selector), selector, offset)
   },
 }
 
-// Execute far CALL: push CS:RIP, then load CS:RIP from selector:offset.
-// In protected mode, the descriptor is validated before pushing so that
-// a fault does not modify the stack.
 // Stack selection for a legacy inter-privilege transfer. SDM Vol.2A CALL,
 // MORE-PRIVILEGE; Vol.3A section 10.6, Figure 10-10 (16-bit TSS).
 val read_privilege_stack : cpl_t -> (qword, word)
@@ -799,17 +796,22 @@ function exec_legacy_call_gate(selector, gate_desc) = {
   let sas = stack_addr_size();
   v(RSP) = new_sp[sas - 1 .. 0];
   cur_cpl = level;
-  finish_far_transfer(accessed_target, target_sel, offset, width)
+  finish_far_transfer(accessed_target, target_sel, offset)
+}
+
+// The two writes are separately observable. A fault on the first
+// reports the address of the CS slot. A fault on the second leaves
+// that slot written. In either case step() restores the original SP.
+val push_far_return : {16, 32, 64} -> unit
+function push_far_return(os) = {
+  push(os, zero_extend(read_segreg(CS)));
+  push(os, decode_pos[os - 1 .. 0])
 }
 
 val exec_far_call : (word, qword, {16, 32, 64}) -> unit
 function exec_far_call(selector, offset, os) = match cur_mode {
   m if m == RealMode | m == Virtual8086Mode => {
-    if cur_mode == Virtual8086Mode & os == 32 & unsigned(offset[31..0]) > 65535 then raise_GP0();
-    match os {
-      16 => push(32, read_segreg(CS) @ decode_pos[15..0]),
-      _  => push(64, zero_extend(32, read_segreg(CS)) @ decode_pos[31..0]),
-    };
+    push_far_return(os);
     exec_far_jmp(selector, offset, os)
   },
   _ => {
@@ -821,11 +823,7 @@ function exec_far_call(selector, offset, os) = match cur_mode {
       }
     };
     let desc = validate_far_jmp_cs(selector);
-    match os {
-      16 => push(32,  read_segreg(CS) @ decode_pos[15..0]),
-      32 => push(64,  zero_extend(32, read_segreg(CS)) @ decode_pos[31..0]),
-      64 => push(128, zero_extend(64, read_segreg(CS)) @ decode_pos),
-    };
-    finish_far_transfer(desc, selector, offset, os)
+    push_far_return(os);
+    finish_far_transfer(desc, selector, offset)
   },
 }

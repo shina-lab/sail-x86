@@ -1541,16 +1541,7 @@ function decode_execute() = {
         assert(os <= 32);
         let offset : qword = zero_extend(fetch(if os == 16 then 2 else 4));
         let selector : word = fetch(2);
-        match cur_mode {
-          RealMode => {
-            // Push old CS:IP/EIP
-            push(zero_extend(os, read_segreg(CS)) @ decode_pos[os - 1 .. 0]);
-            load_segment_register(CS, selector);
-            let target : qword = zero_extend(offset[os - 1 .. 0]);
-            next_rip = Some(target)
-          },
-          _ => exec_far_call(selector, offset, os),
-        }
+        exec_far_call(selector, offset, os)
       },
 
       // 9B: FWAIT/WAIT: #NM if CR0.MP and CR0.TS are both set, whatever
@@ -2232,17 +2223,7 @@ function decode_execute() = {
         let os = opsize(pfx);
         let offset : qword = zero_extend(fetch(if os == 16 then 2 else 4));
         let selector : word = fetch(2);
-        match cur_mode {
-          RealMode => {
-            load_segment_register(CS, selector);
-            let target : qword = match os {
-              16 => zero_extend(offset[15..0]),
-              _  => zero_extend(offset[31..0]),
-            };
-            next_rip = Some(target)
-          },
-          _ => exec_far_jmp(selector, offset, os),
-        }
+        exec_far_jmp(selector, offset, os)
       },
 
       // EB: JMP rel8 (forced64)
