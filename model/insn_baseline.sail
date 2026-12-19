@@ -1254,8 +1254,7 @@ function dispatch_2byte_gpr(op, pfx) = {
 
             // 0F 01 /4: SMSW. Outside 64-bit mode the SDM leaves
             // bits 31:16 of an r32 result undefined (Vol. 2B p. 4-659).
-            // Use the APM Vol. 3 p. 479 result, also observed on
-            // Emerald Rapids in compatibility, protected and VM86 modes.
+            // APM Vol. 3 p. 479 defines all 32 bits on AMD.
             4 => {
               if CR4[11] == bitone & cur_cpl != 0 then raise_GP0();
               // A VMX guest sees host-owned bits through the read
@@ -1267,7 +1266,9 @@ function dispatch_2byte_gpr(op, pfx) = {
               match dest {
                 RM_reg(r) => {
                   let os = opsize(pfx);
-                  v(r) = visible[(os - 1) .. 0]
+                  if os == 32 & cur_mode != LongMode & vendor == Vendor_Intel then
+                    v(r) = (undefined : word) @ visible[15..0]
+                  else v(r) = visible[(os - 1) .. 0]
                 },
                 RM_mem(m) => v(m) = visible[15..0],
               }

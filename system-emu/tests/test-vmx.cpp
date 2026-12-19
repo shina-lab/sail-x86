@@ -943,6 +943,7 @@ TEST(mov_cr3_exits) {
 TEST(smsw_read_shadow) {
   x86::Model model;
   init_vmx_model(model);
+  model.zvendor = x86::zVendor_Intel;
   const u8 guest[] = {
     0x66,0x0f,1,0xe0, // smsw ax
     0x0f,1,0xe3,      // smsw ebx
@@ -969,6 +970,32 @@ TEST(smsw_read_shadow) {
   ASSERT_EQ(model.zGPR.data[3], u32(visible));
   ASSERT_EQ(model.zGPR.data[1], visible);
   ASSERT_EQ(model.phys_mem.read64(DATA_ADDR), visible | ~0xffffULL);
+  model.model_fini();
+}
+
+// In compatibility mode the read shadow still supplies the low
+// word of SMSW r32. The SDM leaves bits 31:16 undefined.
+TEST(smsw_compat_shadow) {
+  x86::Model model;
+  init_vmx_model(model);
+  model.zvendor = x86::zVendor_Intel;
+  const u8 guest[] = {
+    0x66,0x0f,1,0xe0, // smsw ax
+    0x0f,1,0xe3,      // smsw ebx
+    0x0f,0xa2,        // cpuid
+  };
+  setup_guest_vmcs(model, guest, sizeof(guest));
+  model.zvmcs.zguest_cs_access = 0xc09b;
+  model.zvmcs.zcr0_guest_host_mask = 0x8000000a;
+  model.zvmcs.zcr0_read_shadow = 2;
+  const u16 visible = (model.zvmcs.zguest_cr0 & ~0xaULL) | 2;
+  model.zGPR.data[0] = model.zGPR.data[3] = ~0ULL;
+  const u8 launch[] = {0x0f,0x01,0xc2, 0xf4};
+  ASSERT_EQ(run_code(model, CODE_ADDR, launch, sizeof(launch)), RUN_HALTED);
+  ASSERT_EQ(model.zvmcs.zexit_reason, 10U);
+  ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE + sizeof(guest) - 2);
+  ASSERT_EQ(u32(model.zGPR.data[0]), visible | 0xffff0000U);
+  ASSERT_EQ(u16(model.zGPR.data[3]), visible);
   model.model_fini();
 }
 
@@ -1449,6 +1476,7 @@ int main() {
   run_test_mov_cr_shadow();
   run_test_mov_cr3_exits();
   run_test_smsw_read_shadow();
+  run_test_smsw_compat_shadow();
   run_test_pause_exiting();
   run_test_invalidation_exits();
   run_test_io_exit();

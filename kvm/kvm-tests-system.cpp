@@ -24,9 +24,20 @@ static void add_selector_store_tests(std::vector<TestCase> &tests) {
           t.enable_paging = true;
           t.expect_fault = fault >= 0;
           t.expected_vector = fault;
+          // SDM Vol. 2B p. 4-659 leaves just the upper word of a
+          // completed non-64-bit SMSW r32 undefined. APM Vol. 3
+          // p. 479 specifies all 32 bits.
+          if (compat && op == 4 && bits == 32 && rm >= 0xc0 && fault < 0 && !amd_host())
+            t.undefined.gpr[rm & 7] = 0xffff0000U;
           tests.push_back(std::move(t));
         };
         add("reg", 0xc0);
+        if (op == 4 && bits == 32) {
+          add("ecx", 0xc1);
+          add("lock ecx", 0xc1, DATA_ADDR, 6);
+          auto &code = tests.back().code;
+          code.insert(code.begin(), 0xf0);
+        }
         if (!compat) {
           add("REX.B", 0xc0, DATA_ADDR, -1, 0x41);
           add("REX.R", 0xc0, DATA_ADDR, -1, 0x44);

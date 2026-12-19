@@ -81,6 +81,7 @@ struct Test {
   bool has_ptwrite = false;
   bool has_serialize = true;
   bool has_waitpkg = true;
+  u32 undefined_eax = 0; // only on normal completion
 
   u16 gdt_limit() const { return (flags & VM_FLAG) ? 31 : 55; }
 };
@@ -1291,6 +1292,9 @@ static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
           if (offset >= 0) code.insert(code.end(), {u8(offset), u8(offset >> 8)});
           add(name + (wide ? "32 " : "16 ") + suffix, code);
           if (umip) ts.back().cr4 |= 1u << 11;
+          // SMSW EAX outside 64-bit mode, SDM Vol. 2B p. 4-659.
+          if (op == 4 && wide && offset < 0 && !umip && !__builtin_cpu_is("amd"))
+            ts.back().undefined_eax = 0xffff0000U;
           ts.back().vector = vm86 && op != 4 ? 6 : umip ? 13 : offset == 0xffff ? 12 : 3;
         };
         store("reg", -1);
@@ -3683,6 +3687,10 @@ int main(int argc, char **argv) {
       if (!model_only) {
         Kvm kvm; // independent VM and fresh memory for each run
         Result hw = kvm.execute(t, mem, fill);
+        if (t.vector == 3 && m.ip == HANDLERS + 3 * 16 + 1 && hw.ip == m.ip) {
+          m.gpr[0] &= ~t.undefined_eax;
+          hw.gpr[0] &= ~t.undefined_eax;
+        }
         bool same = m.gpr == hw.gpr && m.ip == hw.ip && m.flags == hw.flags &&
                     m.seg == hw.seg && m.cr2 == hw.cr2;
         if (t.xcr0) {
