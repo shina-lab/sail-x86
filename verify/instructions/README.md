@@ -31,7 +31,7 @@ updating a review.
   [iced-x86 1.21.0](https://pypi.org/project/iced-x86/1.21.0/)
   ([license](iced-LICENSE.txt)). It also records separate prefixes,
   REP strings, GETSEC leaves, additional SDM and APM entries, and raw
-  inputs that require vendor or mode context. The 5,011 keys include
+  inputs that require vendor or mode context. The 5,013 keys include
   historical encodings and features outside the model. Use the stable
   **Code** key when citing results. The row position can change.
 
@@ -56,8 +56,9 @@ host may lack the features to run. They exclude the separate VM86 runner.
 
 The third numeric column counts keys with an R, M, B or P marker.
 Across both hosts 3,680 keys occur and 2,880 have such a marker.
-The 17 raw keys include 15 AMD encodings and two IRET sequences that
-switch bitness. An S marker only records membership in a linear
+The 19 raw keys include 17 AMD encodings and two IRET sequences that
+switch bitness. They separate the [AMD CLAC aliases](../../docs/review-enter.md#erets-and-eretu)
+in compatibility mode from the 64-bit FRED opcodes. An S marker only records membership in a linear
 disassembly. An earlier branch or fault may prevent that instruction
 from executing. Undecodable negative tests and variants remain separate
 and earn no coverage for the nearest valid opcode.

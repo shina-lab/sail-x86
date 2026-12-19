@@ -4615,6 +4615,8 @@ RAO-INT	-	-	F3 0F 38 FC !(11):rrr:bbb	AXOR m32, r32	16,32,64	AXOR_M32_R32	-	-
 RAO-INT	-	-	F3 o64 0F 38 FC !(11):rrr:bbb	AXOR m64, r64	64	AXOR_M64_R64	-	-
 RAO-INT	-	-	F2 0F 38 FC !(11):rrr:bbb	AOR m32, r32	16,32,64	AOR_M32_R32	-	-
 RAO-INT	-	-	F2 o64 0F 38 FC !(11):rrr:bbb	AOR m64, r64	64	AOR_M64_R64	-	-
+Vendor encodings	-	1707	F20F01CA	CLAC with F2 prefix	32	RAW32_F20F01CA	-	-
+Vendor encodings	-	1707	F30F01CA	CLAC with F3 prefix	32	RAW32_F30F01CA	-	-
 Vendor encodings	-	-	C57890CA	kmovw k1,k2 VEX.R	64	RAW64_C57890CA	64?,64X	64?,64F
 Vendor encodings	-	-	C57441DA	kandw k3,k1,k2 VEX.R	64	RAW64_C57441DA	64?,64X	64?,64F
 Vendor encodings	-	-	C5B441DA	kandw k3,k1,k2 vvvv bit 3	64	RAW64_C5B441DA	64X	64F

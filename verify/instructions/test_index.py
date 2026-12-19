@@ -14,6 +14,16 @@ class IndexTests(unittest.TestCase):
         rows = [row for row in check.read_index()[0].values() if row['Review'] == '3-45']
         self.assertEqual([row['APM'] for row in rows], ['2119'] * 6)
 
+    def test_clac_aliases(self):
+        indexed = check.read_index()[0]
+        for prefix, opcode in [('F2', 'ERETS'), ('F3', 'ERETU')]:
+            data = bytes.fromhex(prefix + '0F01CA')
+            self.assertFalse(decode(32, data, True))
+            self.assertEqual(decode(64, data, False), ((opcode, 'R'),))
+            alias = indexed['RAW32_' + prefix + '0F01CA']
+            self.assertEqual(alias['Review'], 'Vendor encodings')
+            self.assertEqual(alias['Modes'], '32')
+
     def test_addps(self):
         rows = [row for row in check.read_index()[0].values() if row['Review'] == '3-19']
         self.assertEqual(len(rows), 6)
