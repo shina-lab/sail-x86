@@ -456,6 +456,38 @@ void add_xsave_tests(std::vector<TestCase> &tests) {
     const std::vector<u8> fxrstor64 = {0x48, 0x0F, 0xAE, 0x0F};  // fxrstor64 [rdi]
     const std::vector<u8> fxsave = {0x0F, 0xAE, 0x07};           // fxsave [rdi]
 
+    // The last byte is part of the operand even though software owns
+    // bytes 464-511. Both hosts report base+511 in CR2 before changing
+    // any state, also when no byte of the image is mapped.
+    for (bool compat : {false, true}) {
+      for (bool rex_w : {false, true}) {
+        if (compat && rex_w) continue;
+        for (bool save : {false, true}) {
+          auto code = save ? fxsave : fxrstor;
+          if (rex_w) code.insert(code.begin(), 0x48);
+          auto name = std::format("{} {}{}", compat ? 32 : 64,
+                                  save ? "fxsave" : "fxrstor", rex_w ? "64" : "");
+          for (unsigned mapped : {0, 16, 288, 416, 496, 512}) {
+            auto seq = code;
+            if (!save && mapped == 512) {
+              auto init = code;
+              init.back() = 0x07; // initialize this image with FXSAVE
+              seq.insert(seq.begin(), init.begin(), init.end());
+            }
+            fx(std::format("{} {} bytes mapped", name, mapped), seq,
+               {.rdi = GUEST_MEM_SIZE - mapped}, {}, mapped < 512 ? 14 : -2);
+            tests.back().enable_paging = true;
+            tests.back().compat_mode = compat;
+          }
+          if (compat) {
+            code.insert(code.begin(), 0x2E); // A readable code segment
+            fx(name + " through CS", code, {.rdi = DATA_ADDR}, image(0x1F80), save ? 13 : -2);
+            tests.back().compat_mode = true;
+          }
+        }
+      }
+    }
+
     // Bits 511:128 of the registers are inputs: FXRSTOR must keep them.
     ArchState s = {.rdi = DATA_ADDR};
     for (int i = 0; i < 16; i++)

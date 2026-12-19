@@ -272,6 +272,10 @@ function check_image_mxcsr(base) = {
   if (mxcsr & ~(mxcsr_mask())) != zeros() then raise_GP0()
 }
 
+// Both Zen 4 and Emerald Rapids check byte 511 before touching the
+// image, even when its first byte is also unmapped. Translate that
+// byte without reading or writing the software-owned tail. This also
+// prevents partial restoration if a later field is on a missing page.
 // FXSAVE and FXRSTOR m512byte (SDM Vol.2A): the x87 and SSE components of
 // the legacy region.  As non-VEX instructions on XMM state they do not
 // access bits 511:128 of the registers (Vol.1 §14.8).
@@ -283,6 +287,7 @@ function check_image_mxcsr(base) = {
 // restore MXCSR as observed by an immediate FXSAVE.
 val exec_fxsave : (qword, bool) -> unit
 function exec_fxsave(base, w) = {
+  let _ = translate_addr(base + 511, PT_Write);
   xsave_x87(base, w, true);
   if CR4[9] == bitone then xsave_sse(base)
   else xsave_mxcsr(base)
@@ -290,6 +295,7 @@ function exec_fxsave(base, w) = {
 
 val exec_fxrstor : (qword, bool) -> unit
 function exec_fxrstor(base, w) = {
+  let _ = translate_addr(base + 511, PT_Read);
   check_image_mxcsr(base);
   xrstor_x87(base, w, true);
   xrstor_mxcsr(base);
