@@ -85,6 +85,33 @@ void add_system_tests(std::vector<TestCase> &tests) {
     for (size_t i = first; i < tests.size(); i++) tests[i].compat_mode = compat;
   }
 
+  cat = "System halt and disabled extensions";
+  for (bool compat : {false, true}) {
+    const size_t first = tests.size();
+    std::string mode = compat ? "32 " : "64 ";
+    // Check that HLT commits RIP and leaves the following UD2 unexecuted.
+    add_paged(mode + "hlt", {0xF4}, {});
+    add_paged(mode + "66 hlt before ud2", {0x66, 0xF4, 0x0F, 0x0B}, {});
+    add_fault(mode + "lock hlt", {0xF0, 0xF4}, {}, 6);
+    // The guest has CR4.CET clear, even on a host with CET_SS.
+    for (u64 count : {0ULL, 0x1FFULL}) {
+      auto name = std::format("{}count={:#x} ", mode, count);
+      add_fault(name + "incsspd ecx", {0xF3, 0x0F, 0xAE, 0xE9}, {.rcx = count}, 6);
+      if (!compat)
+        add_fault(name + "incsspq r9", {0xF3, 0x49, 0x0F, 0xAE, 0xE9}, {.r9 = count}, 6);
+    }
+    add_fault(mode + "lock incsspd", {0xF0, 0xF3, 0x0F, 0xAE, 0xE9}, {}, 6);
+    // HRESET is absent from the model. Exercise its #UD path only on
+    // processors lacking CPUID.(7,1):EAX[22] (SDM Vol. 2A p. 3-440).
+    if (!host_has(7, 1, CPUID_EAX, 22)) {
+      for (u8 imm : {0, 0xFF}) {
+        auto name = std::format("{}hreset {:#x}", mode, imm);
+        add_fault(name, {0xF3, 0x0F, 0x3A, 0xF0, 0xC0, imm}, {}, 6);
+      }
+    }
+    for (size_t i = first; i < tests.size(); i++) tests[i].compat_mode = compat;
+  }
+
   cat = "System cache operands";
   for (bool compat : {false, true}) {
     const size_t first = tests.size();
@@ -479,6 +506,12 @@ void add_system_tests(std::vector<TestCase> &tests) {
       sys("sysretq then swapgs at CPL 3 (#GP)", layout(sysretq, {0x0F, 0x01, 0xF8}), s, to_cpl3, 13);
       sys("sysretq then clac at CPL 3 (#UD)", layout(sysretq, {0x0F, 0x01, 0xCA}), s, to_cpl3, 6);
       sys("sysretq then stac at CPL 3 (#UD)", layout(sysretq, {0x0F, 0x01, 0xCB}), s, to_cpl3, 6);
+
+      sys("sysretq then hlt at CPL 3", layout(sysretq, {0xF4}), s, to_cpl3, 13);
+      sys("sysret then hlt at CPL 3", layout({0x0F, 0x07}, {0xF4}), s, to_cpl3, 13);
+      sys("sysretq then lock hlt at CPL 3", layout(sysretq, {0xF0, 0xF4}), s, to_cpl3, 6);
+      sys("sysretq then incsspd at CPL 3", layout(sysretq, {0xF3, 0x0F, 0xAE, 0xE9}), s, to_cpl3, 6);
+      sys("sysretq then incsspq at CPL 3", layout(sysretq, {0xF3, 0x48, 0x0F, 0xAE, 0xE9}), s, to_cpl3, 6);
 
       // CLI at CPL 3 clears IF at IOPL 3, otherwise clears VIF with
       // CR4.PVI set or raises #GP. A following UD2 captures both bits
