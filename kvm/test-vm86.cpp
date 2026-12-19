@@ -10,6 +10,7 @@
 #include <array>
 #include <cassert>
 #include <cerrno>
+#include <cpuid.h>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
@@ -58,6 +59,11 @@ struct Test {
   bool vm86_frame = true;
   // Stack descriptor for an IRETD into protected mode (initial VM=0).
   bool user_stack32 = false;
+
+  // SIMD cases enable enough state to check upper bits even on #UD.
+  u32 xcr0 = 0;
+  u8 simd_reads = 0; // bit i selects a vector input
+  u8 xmm0_bytes = 16;
 
   u16 gdt_limit() const { return (flags & VM_FLAG) ? 31 : 55; }
 };
@@ -134,11 +140,39 @@ static Bytes image(const Test &t, u32 fill) {
   return mem;
 }
 
+struct Simd {
+  std::array<std::array<u8, 64>, 8> zmm{};
+  std::array<u64, 8> k{};
+  u32 mxcsr = 0x1f80;
+};
+
+// Normal values in both single and double precision.
+static std::array<u8, 64> simd_operand(int reg) {
+  std::array<u8, 64> bytes;
+  for (int i = 0; i < 64; i += 4) {
+    u32 v = (reg == 2 ? 0x402bcdef : 0x3fc01234) + 0x100 * i;
+    memcpy(&bytes[i], &v, 4);
+  }
+  return bytes;
+}
+
+static Simd simd_inputs(const Test &t, u32 fill) {
+  Simd s;
+  s.k.fill(u64(fill) << 32 | fill);
+  for (int i = 0; i < 8; i++) {
+    s.zmm[i].fill(fill);
+    if (t.simd_reads & (1 << i))
+      memcpy(s.zmm[i].data(), simd_operand(i).data(), i == 0 ? t.xmm0_bytes : 64);
+  }
+  return s;
+}
+
 struct Result {
   std::array<u32, 8> gpr;
   u32 ip, flags, cr2;
   std::array<u16, 6> seg;
   Bytes mem;
+  Simd simd;
 };
 
 static u32 monitor_stack_addr(const Test &t, const Result &r) {
@@ -167,6 +201,15 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill) {
   m.zCR2 = 0;
   m.zCR3 = PD;
   m.zCR4 = t.cr4;
+  if (t.xcr0) {
+    m.zXCR0 = t.xcr0;
+    Simd s = simd_inputs(t, fill);
+    m.z__ldmxcsr(s.mxcsr);
+    for (int i = 0; i < 8; i++) {
+      m.zKREG.data[i] = s.k[i];
+      x86::bytes_to_bits(&m.zZMM.data[i], s.zmm[i].data(), 64, 512);
+    }
+  }
   m.zEFER = 0;
   m.zRIP = ENTRY;
   m.zwrite_rflags(2);
@@ -216,6 +259,13 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill) {
   r.ip = m.zRIP;
   r.flags = m.zread_rflags(UNIT);
   r.cr2 = m.zCR2;
+  if (t.xcr0) {
+    r.simd.mxcsr = m.z__stmxcsr(UNIT);
+    for (int i = 0; i < 8; i++) {
+      r.simd.k[i] = m.zKREG.data[i];
+      x86::bits_to_bytes(m.zZMM.data[i], r.simd.zmm[i].data(), 64);
+    }
+  }
   r.mem.resize(MEM_SIZE);
   m.phys_mem.read_bytes(0, r.mem.data(), MEM_SIZE);
   m.model_fini();
@@ -224,6 +274,52 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill) {
 
 static void checked(int ret, const char *what) {
   if (ret < 0) { perror(what); exit(1); }
+}
+
+// Use the same guest CPUID for the tests and the installed VM.
+static const kvm_cpuid2 &guest_cpuid() {
+  static const Bytes data = [] {
+    int fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
+    checked(fd, "open /dev/kvm");
+    Bytes buf(sizeof(kvm_cpuid2) + 256 * sizeof(kvm_cpuid_entry2));
+    auto *cpuid = reinterpret_cast<kvm_cpuid2 *>(buf.data());
+    cpuid->nent = 256;
+    checked(ioctl(fd, KVM_GET_SUPPORTED_CPUID, cpuid), "get CPUID");
+    close(fd);
+    return buf;
+  }();
+  return *reinterpret_cast<const kvm_cpuid2 *>(data.data());
+}
+
+static kvm_cpuid_entry2 leaf(u32 fn, u32 index = 0) {
+  const auto &cpuid = guest_cpuid();
+  for (unsigned i = 0; i < cpuid.nent; i++) {
+    const auto &e = cpuid.entries[i];
+    if (e.function == fn && e.index == index) return e;
+  }
+  return {};
+}
+
+// Standard-format XSAVE offsets for the eight vector registers visible
+// with CS.L = 0 (SDM Vol. 1 §13.4.3). Transfer the same fields both ways.
+static void transfer_simd(Bytes &xs, Simd &s, u32 xcr0, bool write) {
+  auto transfer = [&](unsigned pos, void *reg, size_t n) {
+    assert(pos + n <= xs.size());
+    if (write) memcpy(xs.data() + pos, reg, n);
+    else memcpy(reg, xs.data() + pos, n);
+  };
+  transfer(24, &s.mxcsr, 4);
+  auto component = [&](unsigned id, unsigned start, unsigned bytes) {
+    if (!(xcr0 & (1 << id))) return;
+    unsigned pos = id == 1 ? 160 : leaf(0xd, id).ebx;
+    assert(pos);
+    for (int i = 0; i < 8; i++)
+      transfer(pos + i * bytes, &s.zmm[i][start], bytes);
+  };
+  component(1, 0, 16);
+  component(2, 16, 16);
+  component(6, 32, 32);
+  if (xcr0 & 0x20) transfer(leaf(0xd, 5).ebx, s.k.data(), sizeof(s.k));
 }
 
 class Kvm {
@@ -245,11 +341,7 @@ public:
     checked(ioctl(vm, KVM_SET_USER_MEMORY_REGION, &region), "set memory");
     cpu = ioctl(vm, KVM_CREATE_VCPU, 0);
     checked(cpu, "create VCPU");
-    Bytes cpuid_bytes(sizeof(kvm_cpuid2) + 256 * sizeof(kvm_cpuid_entry2));
-    auto *cpuid = reinterpret_cast<kvm_cpuid2 *>(cpuid_bytes.data());
-    cpuid->nent = 256;
-    checked(ioctl(kvm, KVM_GET_SUPPORTED_CPUID, cpuid), "get CPUID");
-    checked(ioctl(cpu, KVM_SET_CPUID2, cpuid), "set CPUID");
+    checked(ioctl(cpu, KVM_SET_CPUID2, &guest_cpuid()), "set CPUID");
     run_size = ioctl(kvm, KVM_GET_VCPU_MMAP_SIZE, 0);
     checked(run_size, "get run size");
     run = static_cast<kvm_run *>(mmap(nullptr, run_size, PROT_READ | PROT_WRITE,
@@ -278,6 +370,20 @@ public:
     s.tr = {.base=TSS, .limit=TSS_LIMIT, .selector=24, .type=11, .present=1};
     s.ldt = {.type=2, .unusable=1};
     checked(ioctl(cpu, KVM_SET_SREGS, &s), "set sregs");
+    Bytes xs;
+    if (t.xcr0) {
+      kvm_xcrs xcrs{};
+      xcrs.nr_xcrs = 1;
+      xcrs.xcrs[0].value = t.xcr0;
+      checked(ioctl(cpu, KVM_SET_XCRS, &xcrs), "set XCR0");
+      int size = ioctl(vm, KVM_CHECK_EXTENSION, KVM_CAP_XSAVE2);
+      xs.resize(std::max<int>(size, sizeof(kvm_xsave)));
+      store<u16>(xs, 0, 0x037f);
+      store<u64>(xs, 512, t.xcr0);
+      Simd regs = simd_inputs(t, fill);
+      transfer_simd(xs, regs, t.xcr0, true);
+      checked(ioctl(cpu, KVM_SET_XSAVE, xs.data()), "set XSAVE");
+    }
     struct {
       kvm_msrs header;
       kvm_msr_entry entries[3];
@@ -311,11 +417,17 @@ public:
     }
     checked(ioctl(cpu, KVM_GET_REGS, &regs), "get regs");
     checked(ioctl(cpu, KVM_GET_SREGS, &s), "get sregs");
-    return {{u32(regs.rax), u32(regs.rcx), u32(regs.rdx), u32(regs.rbx),
-             u32(regs.rsp), u32(regs.rbp), u32(regs.rsi), u32(regs.rdi)},
-            u32(regs.rip), u32(regs.rflags), u32(s.cr2),
-            {s.es.selector, s.cs.selector, s.ss.selector, s.ds.selector,
-             s.fs.selector, s.gs.selector}, Bytes(mem, mem + MEM_SIZE)};
+    Result r{{u32(regs.rax), u32(regs.rcx), u32(regs.rdx), u32(regs.rbx),
+              u32(regs.rsp), u32(regs.rbp), u32(regs.rsi), u32(regs.rdi)},
+             u32(regs.rip), u32(regs.rflags), u32(s.cr2),
+             {s.es.selector, s.cs.selector, s.ss.selector, s.ds.selector,
+              s.fs.selector, s.gs.selector}, Bytes(mem, mem + MEM_SIZE)};
+    if (t.xcr0) {
+      auto request = xs.size() > sizeof(kvm_xsave) ? KVM_GET_XSAVE2 : KVM_GET_XSAVE;
+      checked(ioctl(cpu, request, xs.data()), "get XSAVE");
+      transfer_simd(xs, r.simd, t.xcr0, false);
+    }
+    return r;
   }
 };
 
@@ -676,6 +788,142 @@ static std::vector<Test> tests() {
   return ts;
 }
 
+// 16-bit code segments with 16-bit addressing. VM86 permits legacy SSE but
+// must reject VEX and EVEX even with the corresponding state enabled.
+static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
+  u32 ecx1 = model_only ? ~0u : leaf(1).ecx;
+  u32 ebx7 = model_only ? ~0u : leaf(7).ebx;
+  u32 xstate = model_only ? ~0u : leaf(0xd).eax;
+  if (!(ecx1 & bit_XSAVE)) {
+    fprintf(stderr, "vm86: skipping SIMD register checks without XSAVE\n");
+    return;
+  }
+  const bool avx = (ecx1 & bit_AVX) && (xstate & 7) == 7;
+  const bool avx512 = avx && (ebx7 & bit_AVX512F) && (xstate & 0xe0) == 0xe0;
+  const bool vaes = model_only || (leaf(7).ecx & bit_VAES);
+  for (bool vm86 : {true, false}) {
+    auto add = [&](std::string name, Bytes op, bool legacy, bool binary, bool memory,
+                   Bytes setup = {0xbf, 0, 4}, u32 pos = 0x400) {
+      Test t{(vm86 ? "vm86 " : "protected16 ") + name, {}};
+      if (!vm86) {
+        t.flags &= ~VM_FLAG;
+        t.vm86_frame = false;
+        t.code = {0x0e, 0x1f};  // push cs; pop ds
+      }
+      t.cr4 = 0x40600; // OSXSAVE, OSXMMEXCPT, OSFXSR
+      t.xcr0 = avx512 ? 0xe7 : avx ? 7 : 3;
+      if (vm86 && !legacy)
+        t.vector = 6;
+      else
+        t.simd_reads = (binary ? (legacy ? 1 : 2) : 0) | (memory ? 0 : 4);
+      if (memory) {
+        auto source = simd_operand(2);
+        t.patches.push_back({(vm86 ? 0x50000 : VM_CODE) + pos,
+                             Bytes(source.begin(), source.end())});
+        t.code.insert(t.code.end(), setup.begin(), setup.end()); // default mov di,0x400
+      }
+      t.code.insert(t.code.end(), op.begin(), op.end());
+      ts.push_back(std::move(t));
+    };
+    // Encode each form twice, once with register 2 and once with [DI].
+    // In 32-bit addressing r/m=5 would consume an absolute disp32 instead.
+    auto forms = [&](std::string name, u8 map, u8 pp, u8 op, bool w, bool scalar = false) {
+      bool binary = !(map == 3 || op == 0xdb);
+      for (bool mem : {false, true}) {
+        auto emit = [&](const std::string &tag, Bytes code, bool legacy = false) {
+          code.insert(code.end(), {op, u8(mem ? 5 : 0xc2)});
+          if (map == 3) code.push_back(0x1b); // AESKEYGENASSIST imm8
+          add(tag + name + (mem ? " [di]" : " reg"), code, legacy, binary, mem);
+          if (scalar && legacy) ts.back().xmm0_bytes = w ? 8 : 4;
+        };
+        constexpr u8 prefix[] = {0, 0x66, 0xf3, 0xf2};
+        Bytes code;
+        if (pp) code.push_back(prefix[pp]);
+        code.push_back(0x0f);
+        if (map > 1) code.push_back(map == 2 ? 0x38 : 0x3a);
+        emit("legacy ", code, true);
+        u8 p = (binary ? 0x70 : 0x78) | pp;
+        if (avx) {
+          emit("VEX.128 ", {0xc4, u8(0xe0 | map), p});
+          if (!scalar && binary && (map == 1 || vaes))
+            emit("VEX.256 ", {0xc4, u8(0xe0 | map), u8(p | 4)});
+        }
+        if (!avx512 || !binary || op == 0xd0 || (map == 2 && !vaes)) continue;
+        if ((op == 0x54 || op == 0x55) && !(ebx7 & bit_AVX512DQ)) continue;
+        for (int ll = 0; ll <= (scalar ? 0 : 2); ll++) {
+          if (ll < 2 && !scalar && !(ebx7 & bit_AVX512VL)) continue;
+          std::string tag = "EVEX." + std::to_string(128 << ll) + " ";
+          Bytes evex = {0x62, u8(0xf0 | map), u8(p | 4 | (w ? 128 : 0)), u8(8 | ll << 5)};
+          emit(tag, evex);
+          if (mem && !scalar && map == 1) {
+            evex[3] |= 0x10;
+            emit(tag + "broadcast ", evex);
+          }
+        }
+      }
+    };
+    forms("addpd", 1, 1, 0x58, true);
+    forms("addps", 1, 0, 0x58, false);
+    forms("addsd", 1, 3, 0x58, true, true);
+    forms("addss", 1, 2, 0x58, false, true);
+    if (ecx1 & bit_SSE3) {
+      forms("addsubpd", 1, 1, 0xd0, false);
+      forms("addsubps", 1, 3, 0xd0, false);
+    }
+    if (ecx1 & bit_AES) {
+      forms("aesdec", 2, 1, 0xde, false);
+      forms("aesdeclast", 2, 1, 0xdf, false);
+      forms("aesenc", 2, 1, 0xdc, false);
+      forms("aesenclast", 2, 1, 0xdd, false);
+      forms("aesimc", 2, 1, 0xdb, false);
+      forms("aeskeygenassist", 3, 1, 0xdf, false);
+    }
+    forms("andnpd", 1, 1, 0x55, true);
+    forms("andnps", 1, 0, 0x55, false);
+    forms("andpd", 1, 1, 0x54, true);
+    forms("andps", 1, 0, 0x54, false);
+
+    // Legacy scalar operations only check four or eight bytes against
+    // the segment limit. With OSFXSR clear, #UD takes priority over #GP.
+    for (int bytes : {4, 8}) for (bool over : {false, true}) {
+      int pos = 0x10000 - bytes + over;
+      add(std::string(bytes == 4 ? "addss" : "addsd") + (over ? " over limit" : " at limit"),
+          {u8(bytes == 4 ? 0xf3 : 0xf2), 0x0f, 0x58, 5}, true, true, true,
+          {0xbf, u8(pos), 0xff}, pos);
+      ts.back().xmm0_bytes = bytes;
+      if (over) ts.back().vector = 13;
+    }
+    add("addps OSFXSR=0", {0x0f, 0x58, 5}, true, true, true, {0xbf, 1, 4});
+    ts.back().cr4 &= ~0x200;
+    ts.back().vector = 6;
+
+    if (vm86 || !avx512) continue;
+    // SDM Vol. 2A Table 2-1 and §2.7.5. A 16-bit address has no SIB.
+    // BP bases select SS. Only disp8 scales with the EVEX tuple size.
+    auto address = [&](const char *name, Bytes setup, Bytes rm, bool broadcast = false,
+                       u32 pos = 0x400) {
+      Bytes op = {0x62, 0xf1, 0x74, u8(broadcast ? 0x58 : 0x48), 0x58};
+      op.insert(op.end(), rm.begin(), rm.end());
+      add(std::string("vaddps zmm ") + name, op, false, true, true, setup, pos);
+    };
+    address("[bx+si] wrap", {0xbb,0xf0,0xff, 0xbe,0x10,4}, {0x00});
+    address("[si]", {0xbe,0,4}, {0x04});
+    address("[disp16]", {}, {0x06,0,4});
+    address("[bx+di+333h]", {0xbb,0x4d,0, 0xbf,0x80,0}, {0x81,0x33,3});
+    address("[bp+si+440h] wrap", {0xbd,0,0xff, 0xbe,0xc0,0}, {0x42,0x11}, false,
+            VM_STACK - VM_CODE + 0x400);
+    address("[bx-4] broadcast", {0xbb,4,4}, {0x47,0xff}, true);
+    address("[di] over limit", {0xbf,0xc1,0xff}, {0x05});
+    ts.back().vector = 13;
+    address("[bp+di] over limit", {0xbd,0x80,0xff, 0xbf,0x41,0}, {0x03});
+    ts.back().vector = 12;
+    add("vmovups [bp-64],zmm1", {0x62,0xf1,0x7c,0x48,0x11,0x4e,0xff},
+        false, true, true, {0xbd,0x40,4});
+    add("vaddps zmm [disp32]", {0x67,0x62,0xf1,0x74,0x48,0x58,5,0,4,0,0},
+        false, true, true, {});
+  }
+}
+
 int main(int argc, char **argv) {
   bool model_only = false;
   unsigned slice = 0, slices = 1;
@@ -691,7 +939,9 @@ int main(int argc, char **argv) {
   }
   if (!model_only && access("/dev/kvm", R_OK | W_OK)) return 77;
   unsigned passed = 0, failed = 0, index = 0;
-  for (const auto &t : tests()) {
+  auto all = tests();
+  add_simd_tests(all, model_only);
+  for (const auto &t : all) {
     if (index++ % slices != slice) continue;
     for (u32 fill : {0U, ~0U}) {
       Bytes mem = image(t, fill);
@@ -720,6 +970,27 @@ int main(int argc, char **argv) {
         Result hw = kvm.execute(t, mem, fill);
         bool same = m.gpr == hw.gpr && m.ip == hw.ip && m.flags == hw.flags &&
                     m.seg == hw.seg && m.cr2 == hw.cr2;
+        if (t.xcr0) {
+          if (m.simd.mxcsr != hw.simd.mxcsr) {
+            fprintf(stderr, "%s: mxcsr=%x/%x\n", t.name.c_str(), m.simd.mxcsr, hw.simd.mxcsr);
+            same = false;
+          }
+          int bytes = t.xcr0 & 64 ? 64 : t.xcr0 & 4 ? 32 : 16;
+          for (int i = 0; i < 8; i++) {
+            if ((t.xcr0 & 0x20) && m.simd.k[i] != hw.simd.k[i]) {
+              fprintf(stderr, "%s: k%d=%lx/%lx\n", t.name.c_str(), i, m.simd.k[i], hw.simd.k[i]);
+              same = false;
+            }
+            auto &a = m.simd.zmm[i];
+            auto &b = hw.simd.zmm[i];
+            for (int j = 0; j < bytes; j++) {
+              if (a[j] == b[j]) continue;
+              fprintf(stderr, "%s: zmm%d[%d]=%02x/%02x\n", t.name.c_str(), i, j, a[j], b[j]);
+              same = false;
+              break;
+            }
+          }
+        }
         if (t.check_descriptor_accessed) {
           for (u32 addr : {GDT + 13, GDT + 21}) {
             if (!(m.mem[addr] & 1) || m.mem[addr] != hw.mem[addr]) {
