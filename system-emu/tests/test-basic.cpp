@@ -949,11 +949,16 @@ TEST(mov_cr_reserved_bits) {
   ASSERT_EQ(m.zCR3, cr3 | 7);
 
   m.zcur_mode = x86::zCompatibilityMode;
-  m.zSegCache.data[x86::SEG_CS].zseg_l = 0;
-  m.zSegCache.data[x86::SEG_CS].zseg_db = 1;
+  auto &cs = m.zSegCache.data[x86::SEG_CS];
+  cs.zseg_l = 0;
+  cs.zseg_db = 1;
+  cs.zseg_limit = 0xFFFFFFFF; // Keep the fetch at 100000h in range.
   ASSERT_EQ(write(0xC0, cr0 & ~(1ULL << 31)), RUN_FAULTED);
   ASSERT_EQ(m.zfault_vector, 13);
   ASSERT_EQ(m.zCR0, cr0);
+  m.zCR4 = cr4;
+  ASSERT_EQ(write(0xC0, cr0 & ~(1ULL << 31)), RUN_OK);
+  ASSERT_EQ(m.zcur_mode, x86::zProtectedMode);
   m.model_fini();
 }
 
