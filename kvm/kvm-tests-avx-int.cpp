@@ -1,4 +1,5 @@
 #include "kvm-avx-encoder.h"
+#include "packed-select.h"
 #include "packed-arithmetic.h"
 
 // SDM Type E4NF for packs, E4 for element-wise operations. Compare
@@ -106,6 +107,122 @@ static void add_packed_arithmetic_tests(std::vector<TestCase> &tests) {
         add("broadcast inactive", GUEST_MEM_SIZE, op.pack() ? 14 : -1, 0x11);
         add("broadcast last", GUEST_MEM_SIZE - op.element, -1, 0x91, ~0ULL);
         add("broadcast crosses page", GUEST_MEM_SIZE - op.element + 1, 14, 0x91, ~0ULL);
+      }
+    });
+  }
+}
+
+static void add_packed_select_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    packed_select_forms(!compat, host_has(feature::SSE4_1), host_has(feature::AVX),
+                        host_has(feature::AVX2), host_has_avx512(),
+                        host_has(feature::AVX512VL), host_has(feature::AVX512BW),
+        [&](PackedSelect op, std::string name, std::vector<u8> prefix, int bytes) {
+      const bool mmx = bytes == 8;
+      const bool vex = prefix[0] == 0xc4;
+      const bool evex = prefix[0] == 0x62;
+      const bool aligned = !mmx && !vex && !evex && op.compare();
+      const char *cat = op.mask() ? "PMOVMSKB forms"
+                      : op.compare() ? "Packed minmax forms" : "PMOV extension forms";
+      // Reverse the order across the sign boundary. All masks and byte
+      // comparisons must be independent of the neighboring byte.
+      ZmmVal a, b;
+      for (int i = 0; i < 8; i++) {
+        a.q[i] = 0x7fff80000001fe80ULL ^ (u64(i) << 56);
+        b.q[i] = 0x80007ffffffe817fULL ^ (u64(i) << 8);
+        if (i & 1) std::swap(a.q[i], b.q[i]);
+      }
+      auto add = [&](std::string label, u64 addr = 0, int fault = -1,
+                     bool mm7 = false) -> TestCase & {
+        TestCase tc{std::format("{} {} {}", compat ? 32 : 64, name, label), cat, prefix};
+        tc.compat_mode = compat;
+        tc.enable_paging = true;
+        tc.code.push_back(addr ? 7 : 0xc2);
+        if (addr) {
+          tc.initial.rdi = addr;
+          if (addr >= DATA_ADDR && addr < DATA_ADDR + 64) {
+            tc.init_data.resize(128);
+            memcpy(tc.init_data.data() + (addr - DATA_ADDR), b.q, 64);
+          }
+        }
+        if (mm7) {
+          // FLDPI leaves TOP=7 and MM7 nonempty. A preceding MOVQ would
+          // hide a premature transition to MMX state on a load fault.
+          tc.code.back() = op.mask() ? 0xc7 : 0x3f;
+          tc.code.insert(tc.code.begin(), {0xd9, 0xeb});
+        } else if (mmx) {
+          // Keep MMX inputs separate from the [RDI] page boundary.
+          tc.initial.rsi = DATA_ADDR + 128;
+          tc.init_data.resize(144);
+          memcpy(tc.init_data.data() + 128, a.q, 8);
+          memcpy(tc.init_data.data() + 136, b.q, 8);
+          if (!addr) tc.code.insert(tc.code.begin(), {0x0f, 0x6f, 0x56, 8});
+          if (op.compare()) tc.code.insert(tc.code.begin(), {0x0f, 0x6f, 6});
+        } else {
+          if (!addr) tc.initial.xmm[2] = b;
+          if (op.compare()) memcpy(tc.initial.xmm[vex || evex ? 1 : 0].q, a.q, bytes);
+        }
+        tc.expect_fault = fault >= 0;
+        tc.expected_vector = fault;
+        tests.push_back(std::move(tc));
+        return tests.back();
+      };
+      add("register");
+      if (mmx) {
+        if (op.mask()) add("mm7", 0, -1, true);
+        else add("mm7 page fault", GUEST_MEM_SIZE - 7, 14, true);
+      }
+      if (!op.compare() && (vex || evex))
+        add("reserved vvvv", GUEST_MEM_SIZE, 6).code[2] &= ~8;
+      if (op.mask()) {
+        add("invalid memory source", GUEST_MEM_SIZE, 6);
+        if (!compat && !mmx && !vex && prefix.size() == 3) {
+          // Distinguish REX.R (destination) from REX.B (source).
+          for (u8 rex : {0x44, 0x41}) {
+            TestCase &tc = add(rex == 0x44 ? "r8d,xmm2" : "eax,xmm10");
+            tc.code.insert(tc.code.begin() + 1, rex);
+            if (rex == 0x41) std::swap(tc.initial.xmm[2], tc.initial.xmm[10]);
+          }
+        }
+        return;
+      }
+      int lanes = bytes / op.dst;
+      int size = lanes * op.src;
+      add("memory", DATA_ADDR + !aligned);
+      if (aligned) add("misaligned", DATA_ADDR + 1, 13);
+      add("end of page", GUEST_MEM_SIZE - size);
+      add("page fault", GUEST_MEM_SIZE - (aligned ? 0 : size - 1), 14);
+      if (!evex) return;
+
+      auto mask = [&](TestCase &tc, u64 bits, bool zero = false) {
+        tc.code[3] |= zero ? 0x81 : 1;
+        tc.initial.kregs[1] = bits;
+      };
+      mask(add("merge"), 0xa596a596a596a596);
+      mask(add("zero"), 0xa596a596a596a596, true);
+      // With the last input off page, enable or disable just that
+      // element. For widening operations it is smaller than the result.
+      u64 last = 1ULL << (lanes - 1);
+      u64 edge = GUEST_MEM_SIZE - size + op.src;
+      mask(add("last masked", edge), ~last);
+      mask(add("last active", edge, 14), last);
+      mask(add("empty mask", GUEST_MEM_SIZE), 0, true);
+      auto &scaled = add("disp8", DATA_ADDR + size);
+      scaled.initial.rdi -= size;
+      scaled.code.back() |= 0x40;
+      scaled.code.push_back(1);
+
+      if (op.compare() && op.src >= 4) {
+        add("broadcast", DATA_ADDR + 1).code[3] |= 0x10;
+        add("broadcast page end", GUEST_MEM_SIZE - op.src).code[3] |= 0x10;
+        for (bool active : {false, true}) {
+          auto &tc = add(active ? "broadcast active" : "broadcast masked",
+                         GUEST_MEM_SIZE - op.src + 1, active ? 14 : -1);
+          tc.code[3] |= 0x10;
+          mask(tc, active ? last : last << 1);
+        }
+      } else {
+        add("reserved EVEX.b", GUEST_MEM_SIZE, 6).code[3] |= 0x10;
       }
     });
   }
@@ -265,6 +382,7 @@ static void add_horizontal_int_tests(std::vector<TestCase> &tests) {
 void add_avx_int_tests(std::vector<TestCase> &tests) {
   add_packed_arithmetic_tests(tests);
   add_horizontal_int_tests(tests);
+  add_packed_select_tests(tests);
   std::string cat;
 
   // Helper: fill ZMM with byte pattern

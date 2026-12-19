@@ -8,6 +8,7 @@
 #include "x86-helpers.h"
 #include "packed-arithmetic.h"
 #include "vector-moves.h"
+#include "packed-select.h"
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -2233,6 +2234,34 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     if (avx && (ebx7 & bit_AVX2))
       add("vmpsadbw ymm", {0xc4,0xe3,0x75,0x42,0x05,0x26}, false, true, true);
 
+    // MMX destinations are visible in the physical x87 registers.
+    // Each widening load ends at the segment limit, so reading the
+    // destination width for the memory operand would fault.
+    packed_select_forms(false, ecx1 & bit_SSE4_1, avx, avx && (ebx7 & bit_AVX2),
+                        avx512, ebx7 & bit_AVX512VL, ebx7 & bit_AVX512BW,
+        [&](PackedSelect op, std::string name, Bytes prefix, int bytes) {
+      bool legacy = prefix[0] != 0xc4 && prefix[0] != 0x62;
+      bool bcast = prefix[0] == 0x62 && op.compare() && op.src >= 4;
+      for (int kind = 0; kind <= (op.mask() ? 0 : bcast ? 2 : 1); kind++) {
+        Bytes code;
+        if (bytes == 8) {
+          code = {0xd9, 0xeb}; // FLDPI puts a value in MM7
+          if (!kind) code.insert(code.end(), {0xf2, 0x0f, 0xd6, 0xd2}); // mm2 from xmm2
+        }
+        if (kind == 2) prefix[3] |= 0x10;
+        code.insert(code.end(), prefix.begin(), prefix.end());
+        int reg = bytes == 8 && op.compare() ? 7 : 0;
+        code.push_back((reg << 3) | (kind ? 5 : 0xc2));
+        int pos = 0x400;
+        if (kind && !op.compare()) pos = 0x10000 - bytes / op.dst * op.src;
+        add(name + (kind == 2 ? " broadcast" : kind ? " [di]" : " reg"),
+            code, legacy, op.compare(), kind, {0xbf, u8(pos), u8(pos >> 8)}, pos);
+        if (bytes == 8) {
+          ts.back().x87 = true;
+          ts.back().simd_reads = kind ? 0 : 4;
+        }
+      }
+    });
     // For MMX destinations copy both dwords to XMM3 for comparison.
     for (bool pd : {false, true}) {
       for (u8 opcode : {0x2a, 0x2c, 0x2d}) {
