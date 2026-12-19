@@ -783,28 +783,6 @@ TEST(invalidation_effects) {
   model.model_fini();
 }
 
-TEST(invpcid_16bit_code) {
-  // Real-mode KVM on both hosts reads EAX, including bit 16.
-  x86::Model model;
-  init_model(model);
-  model.zcur_mode = x86::zRealMode;
-  model.zCR0 = 0x10;
-  model.zCR4 = model.zEFER = 0;
-  auto &cs = model.zSegCache.data[x86::SEG_CS];
-  cs.zseg_l = cs.zseg_db = 0;
-  cs.zseg_limit = 0xFFFF;
-  const u8 code[] = {0x66, 0x0F, 0x38, 0x82, 0x06, 0, 0x0A};
-  model.phys_mem.write64(0xA00, 0);
-  model.phys_mem.write64(0xA08, 0);
-  for (u32 type : {0, 1, 2, 3, 4, 65536}) {
-    model.zGPR.data[0] = 0xFFFFFFFF00000000 | type;
-    ASSERT_EQ(run_code(model, 0x8000, code, sizeof(code), 1),
-              type <= 3 ? RUN_OK : RUN_FAULTED);
-    if (type > 3) ASSERT_EQ(model.zfault_vector, 13);
-  }
-  model.model_fini();
-}
-
 TEST(smap_profile_reset) {
   x86::Model model;
   init_model(model);
@@ -1921,6 +1899,22 @@ static void init_model_16(x86::Model &model, u64 ram_size = 4 * 1024 * 1024) {
   model.zIDTR_base = 0;
   model.zIDTR_limit = 0;
   model.zKERNEL_GS_BASE = 0;
+}
+
+TEST(invpcid_16bit_code) {
+  // Real-mode KVM on both hosts reads EAX, including bit 16.
+  x86::Model model;
+  init_model_16(model);
+  const u8 code[] = {0x66, 0x0F, 0x38, 0x82, 0x06, 0, 0x0A};
+  model.phys_mem.write64(0xA00, 0);
+  model.phys_mem.write64(0xA08, 0);
+  for (u32 type : {0, 1, 2, 3, 4, 65536}) {
+    model.zGPR.data[0] = 0xFFFFFFFF00000000 | type;
+    ASSERT_EQ(run_code(model, 0x8000, code, sizeof(code), 1),
+              type <= 3 ? RUN_OK : RUN_FAULTED);
+    if (type > 3) ASSERT_EQ(model.zfault_vector, 13);
+  }
+  model.model_fini();
 }
 
 // KVM does not expose a writable IA32_PASID. Test a valid PASID here
