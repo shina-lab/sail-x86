@@ -49,25 +49,26 @@ every immediate, address expression, prefix permutation or invalid byte
 sequence.
 
 The [first-fault tests](../../kvm/kvm-tests-misc.cpp) include F2 on
-INSB, LODSB, MOVSB, OUTSB and STOSB. The five additional keys in
-4-563 have no SDM table row. Their REPNE_ prefix identifies the F2
+INSB, LODSB, MOVSB, OUTSB and STOSB. The [repetition tests](../../docs/review-rep.md)
+also cover the wider operands. These 18 additional keys in 4-563 have
+no SDM table row. Their REPNE_ prefix identifies the F2
 byte in the input, without implying a ZF termination condition or
 claiming coverage of the documented F3 encoding.
 
 ## KVM snapshot
 
 The inputs come from the same `kvm_harness` binary on a Ryzen Threadripper
-7980X and a Xeon Platinum 8562Y+ at the model revision in `2e1fb2d`.
+7980X and a Xeon Platinum 8562Y+ at `05eaaf09`.
 The listings include both register fills, variants and cases that the
 host may lack the features to run. They exclude the separate VM86 runner.
 
 | Listing | Inputs | Forms mentioned | Normal single-instruction forms | Undecoded fault or variant inputs |
 | --- | ---: | ---: | ---: | ---: |
-| AMD | 473,534 | 3,545 | 2,777 | 89,087 |
-| Intel | 500,564 | 3,808 | 3,024 | 100,972 |
+| AMD | 700,582 | 3,969 | 3,204 | 141,643 |
+| Intel | 726,332 | 4,212 | 3,449 | 153,378 |
 
 The third numeric column counts keys with an R, M, B or P marker.
-Across both hosts 3,814 keys occur and 3,033 have such a marker.
+Across both hosts 4,219 keys occur and 3,461 have such a marker.
 The 87 raw keys include 85 AMD encodings and two IRET sequences that
 switch bitness. The 60 AMD register forms with EVEX.b set are listed
 separately for [comparisons](../../docs/review-pcmp.md),
