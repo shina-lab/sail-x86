@@ -1948,6 +1948,36 @@ void add_fp_edge_tests(std::vector<TestCase> &tests) {
     }
   }
 
+  // Adding three quarters of an ulp with both signs distinguishes
+  // the four rounding modes. Give MXCSR a different RC, a sticky ZE
+  // and unmasked precision. Embedded rounding must also imply SAE.
+  static constexpr const char *add_names[] = {"vaddps", "vaddpd", "vaddss", "vaddsd"};
+  for (int pp = 0; pp < 4; pp++) {
+    bool dbl = pp == 1 || pp == 3;
+    for (int rc = 0; rc < 4; rc++) {
+      Evex e{.pp = pp, .W = dbl, .LL = rc, .b = true, .vvvv = 1, .rm = 2, .opcode = 0x58};
+      for (int sign : {-1, 1}) {
+        ArchState s;
+        s.mxcsr = 0x0F84 | ((rc ^ 3) << 13);
+        for (int i = 0; i < (dbl ? 8 : 16); i++) {
+          if (dbl) {
+            s.xmm[1].set<double>(i, sign);
+            s.xmm[2].set<double>(i, sign * 0x1.8p-53);
+          } else {
+            s.xmm[1].set<float>(i, sign);
+            s.xmm[2].set<float>(i, sign * 0x1.8p-24f);
+          }
+        }
+        for (bool compat : {false, true}) {
+          auto name = std::format("{} {} sign={} RC={} SAE", compat ? 32 : 64, add_names[pp], sign, rc);
+          TestCase tc{name, "SIMD add rounding", e.encode_rr(), s};
+          tc.compat_mode = compat;
+          tests.push_back(std::move(tc));
+        }
+      }
+    }
+  }
+
   // Synchronous SIMD exceptions. Check each operation with the exception
   // masked, unmasked, already sticky and with OS exception support off.
   // The fault comparison checks the saved RIP, RFLAGS, MXCSR and the
@@ -2075,6 +2105,52 @@ void add_fp_edge_tests(std::vector<TestCase> &tests) {
       f.xmm[0].lo = 0x7BFF;
       f.xmm[1].lo = 0x4000;
       check("vmulsh exact overflow", {0x62, 0xF5, 0x7E, 0x08, 0x59, 0xC1}, f, 8);
+    }
+
+    // An unmasked invalid operation in one lane suppresses overflow
+    // from another. The subtract lanes of ADDSUB need equal infinities.
+    for (bool dbl : {false, true}) {
+      ArchState x;
+      if (dbl) {
+        x.xmm[0] = xmm_from_u64(0x7FF0000000000000, 0x7FEFFFFFFFFFFFFF);
+        x.xmm[1] = xmm_from_u64(0xFFF0000000000000, 0x7FEFFFFFFFFFFFFF);
+        check("addpd invalid and overflow", {0x66, 0x0F, 0x58, 0xC1}, x, 1);
+      } else {
+        x.xmm[0] = xmm_from_u32(0x7F800000, 0x7F7FFFFF, 0, 0);
+        x.xmm[1] = xmm_from_u32(0xFF800000, 0x7F7FFFFF, 0, 0);
+        check("addps invalid and overflow", {0x0F, 0x58, 0xC1}, x, 1);
+      }
+      x.xmm[1] = x.xmm[0];
+      const char *name = dbl ? "addsubpd" : "addsubps";
+      if (host_has(feature::SSE3)) {
+        u8 prefix = dbl ? 0x66 : 0xF2;
+        check(std::format("{} invalid and overflow", name), {prefix, 0x0F, 0xD0, 0xC1}, x, 1);
+      }
+      if (host_has(feature::AVX)) {
+        Vex v{.pp = dbl ? 1 : 3, .L = true, .reg = 2, .vvvv = 0, .rm = 1, .opcode = 0xD0};
+        check(std::format("v{} invalid and overflow", name), v.encode_rr(), x, 1);
+      }
+    }
+    // A masked-off SNaN must neither report IE nor trigger a fault.
+    for (int pp = 0; pp < 4; pp++) {
+      bool dbl = pp == 1 || pp == 3;
+      bool scalar = pp >= 2;
+      Evex e{.pp = pp, .W = dbl, .LL = scalar ? 0 : 2, .aaa = 1, .z = true,
+             .vvvv = 1, .rm = 2, .opcode = 0x58};
+      ArchState x;
+      x.xmm[1] = xmm_from_u64(dbl ? 0x7FF0000000000001 : 0x7F800001, 0x0123456789ABCDEF);
+      x.xmm[2] = {};
+      x.kregs[1] = ~u64(0);
+      check(std::format("{} active SNaN", add_names[pp]), e.encode_rr(), x, 1);
+      x.kregs[1] &= ~u64(1);
+      check(std::format("{} inactive SNaN", add_names[pp]), e.encode_rr(), x, 1, true);
+      if (!scalar) {
+        // EVEX.b on a memory operand selects broadcast without SAE.
+        x.rdi = DATA_ADDR;
+        x.kregs[1] = 1;
+        check(std::format("{} broadcast SNaN", add_names[pp]), e.encode_rm_bcast(),
+              with_vector_inputs(x, 0x2), 1);
+      }
     }
 
     // If the first lane traps before computation, the last lane's
