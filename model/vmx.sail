@@ -982,31 +982,36 @@ function vmx_exit_if_rdtscp() = {
   }
 }
 
-// CR access exit: SDM §25.1 bits 15-16 (CR3-load/store exiting)
-// and guest/host masks for CR0/CR4.
-// Simplified: CR0/CR4 writes that change bits in the guest/host mask
-// cause VM exit. CR3 exits are controlled by bits 15-16.
-val vmx_exit_if_cr_write : (range(0, 15), qword) -> unit
-function vmx_exit_if_cr_write(cr_idx, new_val) = {
-  if in_vmx_non_root then {
-    let should_exit : bool = match cr_idx {
-      // CR0: exit if changing any bit in guest/host mask
-      0 => (new_val & vmcs.cr0_guest_host_mask) != (CR0 & vmcs.cr0_guest_host_mask),
-      // CR3: exit if bit 15 set and new value doesn't match any target
-      3 => vmcs.primary_proc_controls[15] == 0b1,
-      // CR4: exit if changing any bit in guest/host mask
-      4 => (new_val & vmcs.cr4_guest_host_mask) != (CR4 & vmcs.cr4_guest_host_mask),
-      _ => false,
-    };
-    if should_exit then {
-      // Qualification: SDM Table 28-3
-      // Bits 3:0 = CR number, Bits 5:4 = access type (0=MOV to CR),
-      // Bits 11:8 = source register
-      let qual : qword = zero_extend(to_bits(4, cr_idx));
-      vmcs.exit_instr_length = (decode_pos - insn_start)[31..0];
-      throw VMExit(VMEXIT_CR_ACCESS, qual)
-    }
-  }
+// SDM Vol. 3C §§28.1.3, 28.3. Compare the source to the read shadow
+// before validating the guest-owned bits. Preserve host-owned bits
+// from the actual CR, even when the shadow presents a different value.
+val vmx_prepare_cr_write : (range(0, 15), gpr_idx, qword) -> qword
+function vmx_prepare_cr_write(cr_idx, reg, source) = {
+  if ~(in_vmx_non_root) then return source;
+  let (owned, shadow_val, actual) : (qword, qword, qword) = match cr_idx {
+    0 => (vmcs.cr0_guest_host_mask, vmcs.cr0_read_shadow, CR0),
+    4 => (vmcs.cr4_guest_host_mask, vmcs.cr4_read_shadow, CR4),
+    _ => (zeros(), zeros(), zeros()),
+  };
+  let cr3_exit = cr_idx == 3 & vmcs.primary_proc_controls[15] == bitone;
+  if cr3_exit | ((source ^ shadow_val) & owned) != zeros() then {
+    // Table 30-3. MOV to CR has access type zero.
+    let qual : qword = zero_extend(to_bits(4, reg) @ 0x0 @ to_bits(4, cr_idx));
+    vmcs.exit_instr_length = (decode_pos - insn_start)[31..0];
+    throw VMExit(VMEXIT_CR_ACCESS, qual)
+  };
+  let value = (source & ~(owned)) | (actual & owned);
+  // Use the same mandatory bits as VM entry. Unrestricted guests
+  // can clear PE and PG, subject to the ordinary paging checks.
+  let unrestricted = vmcs.primary_proc_controls[31] == bitone &
+                     vmcs.secondary_proc_controls[7] == bitone;
+  let required : qword = match cr_idx {
+    0 => if unrestricted then 0x0000000000000020 else 0x0000000080000021,
+    4 => 0x0000000000002000,
+    _ => zeros(),
+  };
+  if (value & required) != required then raise_GP0();
+  value
 }
 
 // CR read: for CR0/CR4, return shadow value for masked bits (SDM §28.3).

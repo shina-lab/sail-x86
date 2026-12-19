@@ -1474,8 +1474,7 @@ function dispatch_2byte_gpr(op, pfx) = {
     // REX.R extends reg field to access CR8
     34 => {
       let (cr_idx, rm_idx) = decode_mov_cr(pfx);
-      let cr_val = read_system_gpr(rm_idx);
-      vmx_exit_if_cr_write(cr_idx, cr_val);
+      let cr_val = vmx_prepare_cr_write(cr_idx, rm_idx, read_system_gpr(rm_idx));
       if (cr_val & cr_reserved_mask(cr_idx)) != zeros() then raise_GP0();
       match cr_idx {
         0 => {

@@ -868,6 +868,49 @@ TEST(clts_exits) {
   }
 }
 
+// A MOV to CR0 or CR4 compares host-owned bits to the shadow.
+// Both tests change an unmasked bit and retain a masked one.
+TEST(mov_cr_shadow) {
+  const u8 launch[] = {0x0f,1,0xc2, 0xf4};
+  for (bool cr4 : {false, true}) for (bool exiting : {false, true}) {
+    x86::Model model;
+    init_vmx_model(model);
+    const u8 guest[] = {0x41,0x0f,0x22,u8(cr4 ? 0xe1 : 0xc1), 0x0f,0xa2}; // MOV CRn,R9
+    setup_guest_vmcs(model, guest, sizeof(guest));
+    auto &vmcs = model.zvmcs;
+    const u64 original = cr4 ? vmcs.zguest_cr4 : vmcs.zguest_cr0;
+    // A guest sees a reserved high bit and cannot see VMXE or NE.
+    const u64 mask = (1ULL << 63) | (cr4 ? 0x2000 : 0x20);
+    const u64 shadow = 1ULL << 63;
+    (cr4 ? vmcs.zcr4_guest_host_mask : vmcs.zcr0_guest_host_mask) = mask;
+    (cr4 ? vmcs.zcr4_read_shadow : vmcs.zcr0_read_shadow) = shadow;
+    const u64 change = cr4 ? 8 : 2;
+    model.zGPR.data[9] = (original | change) ^ (exiting ? 0 : mask);
+    ASSERT_EQ(run_code(model, CODE_ADDR, launch, sizeof(launch)), RUN_HALTED);
+    ASSERT_EQ(vmcs.zexit_reason, exiting ? 28U : 10U);
+    ASSERT_EQ(vmcs.zguest_rip, GUEST_CODE + (exiting ? 0 : 4));
+    ASSERT_EQ(cr4 ? vmcs.zguest_cr4 : vmcs.zguest_cr0, original | (exiting ? 0 : change));
+    if (exiting) {
+      ASSERT_EQ(vmcs.zexit_instr_length, 4U);
+      ASSERT_EQ(vmcs.zexit_qualification, cr4 ? 0x904U : 0x900U);
+    }
+    model.model_fini();
+  }
+  // Attempts to clear unmasked VMXE or NE must fault.
+  for (bool cr4 : {false, true}) {
+    x86::Model model;
+    init_vmx_model(model);
+    const u8 guest[] = {0x0f,0x22,u8(cr4 ? 0xe0 : 0xc0), 0x0f,0xa2};
+    setup_guest_vmcs(model, guest, sizeof(guest));
+    model.zGPR.data[0] = cr4 ? model.zvmcs.zguest_cr4 & ~0x2000ULL
+                             : model.zvmcs.zguest_cr0 & ~0x20ULL;
+    ASSERT_EQ(run_code(model, CODE_ADDR, launch, sizeof(launch)), RUN_FAULTED);
+    ASSERT_EQ(model.zfault_vector, 13L);
+    ASSERT_EQ(model.zRIP, GUEST_CODE);
+    model.model_fini();
+  }
+}
+
 // The VMCS owns only the masked bits of a guest read. Exercise
 // every SMSW width, including a bit that CR0 itself cannot hold.
 TEST(smsw_read_shadow) {
@@ -1376,6 +1419,7 @@ int main() {
   run_test_hlt_exit();
   run_test_machine_status_exits();
   run_test_clts_exits();
+  run_test_mov_cr_shadow();
   run_test_smsw_read_shadow();
   run_test_pause_exiting();
   run_test_invalidation_exits();
