@@ -452,6 +452,39 @@ static void clear_undefined_flags(Test &t, u16 bits) {
       0x9d, 0x5d});                            // popf; pop bp
 }
 
+// Exercise all bit-test forms with CS.D clear. The register index -1
+// wraps a base of zero to the last whole unit of SS. F8h as an immediate
+// stays in the first unit, selecting bit 8 or 24.
+static void add_bit_string_tests(std::vector<Test> &ts) {
+  struct Op { const char *name; u8 opcode; u8 digit; };
+  constexpr Op ops[] = {{"bt", 0xa3, 4}, {"btc", 0xbb, 7}, {"btr", 0xb3, 6}, {"bts", 0xab, 5}};
+  for (bool vm86 : {true, false}) for (auto op : ops)
+  for (bool wide : {false, true}) for (bool imm : {false, true}) {
+    Test t{std::string(vm86 ? "vm86 " : "protected16 ") + op.name +
+           (wide ? " dword" : " word") + (imm ? " imm8" : " index"),
+           {0x66,0xb8,0x12,0x5a,0x04,0x52, 0xbd,0,0}}; // mov eax,52045a12h; mov bp,0
+    if (!vm86) {
+      t.flags &= ~VM_FLAG;
+      t.vm86_frame = false;
+    }
+    if (!imm) t.code.insert(t.code.end(), {0x66,0xb9,0xff,0xff,0xff,0xff}); // mov ecx,-1
+    for (bool mem : {false, true}) {
+      if (wide) t.code.push_back(0x66);
+      u8 rm = mem ? 0x46 : 0xc0; // [bp+disp8] or (E)AX
+      t.code.insert(t.code.end(), {0x0f, u8(imm ? 0xba : op.opcode),
+                                   u8(rm | ((imm ? op.digit : 1) << 3))});
+      if (mem) t.code.push_back(0);
+      if (imm) t.code.push_back(0xf8);
+      // Save the defined register-form flags before testing memory.
+      if (!mem) t.code.insert(t.code.end(), {0x0f,0x92,0xc2, 0x0f,0x94,0xc6}); // setc dl; setz dh
+    }
+    t.patches.push_back({VM_STACK, {0,1,0,1}});
+    t.patches.push_back({VM_STACK + 0xffff, {0x80}});
+    clear_undefined_flags(t, 0x894); // OF, SF, AF and PF
+    ts.push_back(std::move(t));
+  }
+}
+
 static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
   // Both entries use a 16-bit code segment. The two background fills
   // exercise both values of the input AF, CF and OF in the IRETD frame.
@@ -532,6 +565,7 @@ static std::vector<Test> tests(bool model_only) {
 
   ts.push_back({"VIF/VIP survive monitor entry", {0x90}});
   ts.back().flags |= VIF_FLAG | VIP_FLAG;
+  add_bit_string_tests(ts);
   ts.push_back({"16-bit arithmetic", {0xb8,0xff,0x7f, 0x05,0x01,0x00}});
   ts.push_back({"32-bit arithmetic", {0x66,0xb8,0xff,0xff,0xff,0x7f, 0x66,0x40}});
   ts.push_back({"DS memory", {0xa1,0x00,0x01}});
