@@ -1,0 +1,65 @@
+import csv
+import io
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import check
+from cases import decode, index_cases
+
+
+class IndexTests(unittest.TestCase):
+    def test_addps(self):
+        rows = [row for row in check.read_index()[0].values() if row['Review'] == '3-19']
+        self.assertEqual(len(rows), 6)
+        for row, opcode in zip(rows, ['0f58c1', 'c5f858c1', 'c5fc58c1',
+                                      '62f1740858c2', '62f1742858c2', '62f1744858c2']):
+            self.assertEqual(decode(64, bytes.fromhex(opcode), False), ((row['Code'], 'R'),))
+        self.assertEqual(decode(64, bytes.fromhex('62f174585800'), False),
+                         ((rows[-1]['Code'], 'B'),))
+
+    def test_omitted_form(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'forms.tsv'
+            path.write_text(''.join(line for line in check.FORMS.read_text().splitlines(True)
+                                    if not line.startswith('3-19\t3\t')))
+            with patch.object(check, 'FORMS', path):
+                with self.assertRaisesRegex(ValueError, 'Missing decoder form'):
+                    check.read_index()
+
+    def test_prefixes_and_modes(self):
+        self.assertEqual(decode(32, b'\x40', False), (('INC_R32', 'R'),))
+        self.assertEqual(decode(64, b'\x40', False), ())
+        self.assertEqual(decode(64, b'\xf3\xa4', False), (('REP_MOVSB_M8_M8', 'M'),))
+        self.assertEqual(decode(64, b'\xa4', False), (('MOVSB_M8_M8', 'M'),))
+        self.assertIn(('LOCK', 'P'), decode(64, b'\xf0\x01\x08', False))
+
+    def listing(self, cases, rejected=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'listing.tsv'
+            with path.open('w') as f:
+                f.write(f'# kvm_harness case listing: {len(cases)} cases\n')
+                f.write('# host vendor: GenuineIntel\n')
+                f.write('template\tname\tcode\tcompat_mode\texpect_fault\tmay_fault\n')
+                for code, fault, either in cases:
+                    f.write(f'file\tinput\t{code}\t0\t{fault}\t{either}\n')
+            return index_cases(path, 'GenuineIntel', {'ADDPS_XMM_XMMM128', 'UD2'}, rejected)
+
+    def test_case_kinds(self):
+        rejected = io.StringIO()
+        records = self.listing([('0f5801', 0, 0), ('0f58c1', 1, 0), ('0f58c1', 0, 1),
+                                ('0f0b0f58c1', 1, 0), ('0f', 1, 0)], csv.writer(rejected))
+        self.assertEqual(records['ADDPS_XMM_XMMM128'], '64?,64F,64M,64S')
+        self.assertEqual(records['UD2'], '64S')
+        self.assertIn('GenuineIntel,64,0f,1,0', rejected.getvalue())
+
+    def test_unmapped_normal_input(self):
+        with self.assertRaisesRegex(ValueError, 'Unmapped normal input'):
+            self.listing([('0f', 0, 0)])
+        with self.assertRaisesRegex(ValueError, 'Unmapped cases'):
+            self.listing([('90', 0, 0)])
+
+
+if __name__ == '__main__':
+    unittest.main()

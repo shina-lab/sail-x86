@@ -1,0 +1,66 @@
+"""Check review keys against the outlines and table rules in the pinned PDFs."""
+
+import re
+from collections import Counter
+
+import pymupdf
+
+
+# Volume 2D starts each chapter's printed page numbers at 1.
+CHAPTERS = [('2a', 3, 118, 697), ('2b', 4, 8, 771), ('2c', 5, 6, 782),
+            ('2d', 6, 3, 76), ('2d', 7, 76, 119), ('2d', 8, 119, 158)]
+
+
+def opcode_rows(page):
+    # Count bands in the first column. A single left border can consist
+    # of several segments and some headings span several columns.
+    words = page.get_text('words')
+    headers = [w for w in words if w[0] < 110 and w[4].startswith('Opcode')]
+    if not headers:
+        return 0
+    lines = [d['rect'] for d in page.get_drawings()]
+    left = [r for r in lines if r.x0 < 70 and r.width < 2 and r.height > 10]
+    rules = sorted({round(r.y0, 1) for r in lines
+                    if r.x0 < 70 and r.width > 45 and r.height < 2})
+    rows = 0
+    active = False
+    for y, end in zip(rules, rules[1:]):
+        if not any(r.y0 <= y + 2 and r.y1 >= end - 2 for r in left):
+            active = False
+        elif any(y < (w[1] + w[3]) / 2 < end for w in headers):
+            active = True
+        elif active:
+            rows += 1
+    return rows
+
+
+def check_manuals(directory, expected, refs, pages):
+    headings = {}
+    counts = Counter()
+    for volume, chapter, offset, end in CHAPTERS:
+        with pymupdf.open(directory / (volume + '.pdf')) as pdf:
+            titles = {p: title.split('—')[0].strip().replace('/ ', '/')
+                      for _, title, p in pdf.get_toc() if '—' in title}
+            key = None
+            for p in range(offset + 1, end + 1):
+                if p in titles:
+                    key = f'{chapter}-{p - offset}'
+                    headings[key] = titles[p]
+                if key:
+                    counts[key] += opcode_rows(pdf[p - 1])
+    if list(headings) != list(refs):
+        raise ValueError('SDM page order differs from review order')
+    for key, title in headings.items():
+        if expected[key] != title:
+            raise ValueError(f'{key} is {title}, indexed {expected[key]}')
+    for key, count in counts.items():
+        if count != len(refs[key]):
+            raise ValueError(f'{key} has {count} opcode rows, indexed {len(refs[key])}')
+
+    with pymupdf.open(directory / 'apm.pdf') as pdf:
+        # Vol. 3 general-purpose and system, Vol. 4 SIMD, Vol. 5 MMX and x87.
+        starts = {p for level, _, p in pdf.get_toc() if level == 3 and (
+            1406 <= p < 1849 or 2091 <= p < 3853 or 4018 <= p < 4350)}
+    if starts != pages:
+        raise ValueError(f'APM references differ on PDF pages {sorted(starts ^ pages)}')
+    print('Checked SDM table sizes and APM instruction start pages')

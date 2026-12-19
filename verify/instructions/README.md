@@ -60,3 +60,90 @@ switch bitness. An S marker only records membership in a linear
 disassembly. An earlier branch or fault may prevent that instruction
 from executing. Undecodable negative tests and variants remain separate
 and earn no coverage for the nearest valid opcode.
+
+## Running the checks
+
+Run from the repository root. Only the PDF comparison needs PyMuPDF.
+These checks are independent of the emulator build and CTest.
+
+```sh
+python3 -m pip install --target build/index-python iced-x86==1.21.0 PyMuPDF==1.27.1
+export PYTHONPATH="$PWD/build/index-python"
+python3 verify/instructions/check.py
+python3 verify/instructions/test_index.py
+```
+
+The default check requires unique codes, consecutive review groups in
+document order, all iced instruction codes with their opcode, operands and
+bitness, and continuous SDM row numbers. The cross-references are curated.
+When updating them, match opcode map, prefix, width and operands, then
+check aliases and reused mnemonics such as MOVSD against the source.
+
+### Manuals
+
+Put Intel revision 093 volumes
+[2A](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf),
+[2B](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf),
+[2C](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf) and
+[2D](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf)
+in one directory as `2a.pdf` through `2d.pdf`, with the combined APM
+as `apm.pdf`.
+
+```sh
+python3 verify/instructions/check.py --manuals build/inventory
+```
+
+This compares the SDM outline with the review headings and counts
+opcode rows by the rules in the first column of each table. It also
+compares the set of APM start pages with the PDF outline. A change in
+layout or edition requires checking page offsets and table extraction.
+These are structural checks. They cannot establish that a row points
+to the right operand variant or that every APM opcode has an SDM match.
+
+### Sail decoder
+
+Build the helper against a current CMake build of `x86_model`. The
+example uses the default build directory and the same Sail installation
+and C++ compiler as the build.
+
+```sh
+cmake --build build --target x86_model
+c++ -std=c++23 -O2 -Ibuild -Iemu-shared -Iusermode-emu -I"$(sail --dir)/lib" \
+    verify/instructions/forms.cpp build/usermode-emu/libx86_model.a \
+    build/libsail_runtime.a -lgmp -o build/instruction-forms
+python3 verify/instructions/check.py --decoder build/instruction-forms
+```
+
+The scalar pass reads outer opcode arms in `decode_execute` and
+`dispatch_2byte_gpr` and the non-SIMD comparisons in the 0F 38 map.
+It depends on their Sail source layout. The helper queries the generated
+model directly for x87 opcode/ModR/M pairs and the MMX/SSE, VEX and
+EVEX map, prefix and opcode combinations. The current snapshot has
+372 scalar keys, 1,860 x87 pairs and 359, 395 and 525 SIMD keys,
+respectively. Keys can overlap. The four unassigned AMX prefixes
+listed by the check reach [dispatch_amx](../../model/insn_amx.sail),
+which rejects them.
+
+The pass looks for keys with no catalog entry. It does not infer
+implementation from a matching key. Subopcodes, W, vector length,
+effective address, masking, CPUID checks and handler behavior still
+need review. For example, the broad VEX dispatch for 0F 38 5C also
+reaches the AMX handler for TDPFP16PS, which the handler rejects.
+
+### KVM inputs
+
+Run the first command on AMD and the second on Intel using matching
+builds. Collect both listings in the same directory for the check.
+
+```sh
+KVM_LIST=amd.tsv build/kvm/kvm_harness
+KVM_LIST=intel.tsv build/kvm/kvm_harness
+python3 verify/instructions/check.py --cases amd.tsv intel.tsv \
+    --undecoded build/undecoded.tsv
+```
+
+The check decodes the full byte strings in the initial mode and rejects
+unmapped normal inputs. It writes undecodable fault and variant inputs
+to the optional report with case names and bytes. No case is removed
+from the KVM suite. Expect differences on other CPU profiles. Inspect
+them before using `--update` to refresh both snapshot columns.
