@@ -70,6 +70,14 @@ It also tries one set bit at every position of the first and last
 variable pairs and the default-type MSR. A failed write must give
 #GP(0) at the original RIP and preserve the whole old register.
 
+Run [check-memory-types.py](../proofs/check-memory-types.py) with
+Sail and Z3 to check the model predicates for every 32-bit MSR
+index and 64-bit value. The reference enumerates the legal type
+bytes and checks each reserved field at the model's physical
+address width. It also checks the set of indices requiring an MTRR
+flush. The proof covers the predicates. The tests check exception
+delivery, atomicity and the flush itself.
+
 SDM Vol. 2D p. 6-8 and Vol. 3A §14.9 require a TLB flush on MTRR
 writes, including global mappings. With CR4.PGE set, the old model
 still mapped linear 209123h to physical 209123h after a page-table
