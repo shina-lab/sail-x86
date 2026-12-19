@@ -7,6 +7,7 @@
 val scan_prefixes : unit -> (Prefixes, byte)
 function scan_prefixes() = {
   var pfx : Prefixes = default_prefixes();
+  var last_seg : option(segreg_idx) = None();
   var opcode : byte = 0x00;
   var done : bool = false;
 
@@ -46,30 +47,22 @@ function scan_prefixes() = {
       // F3 = REP / mandatory prefix
       243 => pfx = {pfx with has_rep = true, has_repne = false, has_rex = false,
                rex_w = false, rex_r = 0b0, rex_x = 0b0, rex_b = 0b0},
-      // 26 = ES override.  In 64-bit mode, "the CS, DS, ES, and SS
+      // In 64-bit mode, "the CS, DS, ES, and SS
       // segment-override prefixes have no effect" and "are treated as null
       // prefixes" (AMD64 APM Vol.3 §1.2.4): they leave the segment, and an
       // FS or GS override before them, as they are.  So does the SDM:
       // "Other segment override prefixes (CS, DS, ES, and SS) are ignored"
       // (Vol.1 §3.3.7.1 p.3-10), and a non-canonical ds:[rbp] is #SS(0),
       // as without the prefix.
-      38 => pfx = {pfx with seg_override = if cur_mode == LongMode then pfx.seg_override else Some(ES),
-              has_rex = false, rex_w = false, rex_r = 0b0, rex_x = 0b0, rex_b = 0b0},
-      // 2E = CS override
-      46 => pfx = {pfx with seg_override = if cur_mode == LongMode then pfx.seg_override else Some(CS),
-              has_rex = false, rex_w = false, rex_r = 0b0, rex_x = 0b0, rex_b = 0b0},
-      // 36 = SS override
-      54 => pfx = {pfx with seg_override = if cur_mode == LongMode then pfx.seg_override else Some(SS),
-              has_rex = false, rex_w = false, rex_r = 0b0, rex_x = 0b0, rex_b = 0b0},
-      // 3E = DS override
-      62 => pfx = {pfx with seg_override = if cur_mode == LongMode then pfx.seg_override else Some(DS),
-              has_rex = false, rex_w = false, rex_r = 0b0, rex_x = 0b0, rex_b = 0b0},
-      // 64 = FS override
-      100 => pfx = {pfx with seg_override = Some(FS), has_rex = false,
-               rex_w = false, rex_r = 0b0, rex_x = 0b0, rex_b = 0b0},
-      // 65 = GS override
-      101 => pfx = {pfx with seg_override = Some(GS), has_rex = false,
-               rex_w = false, rex_r = 0b0, rex_x = 0b0, rex_b = 0b0},
+      n if n == 38 | n == 46 | n == 54 | n == 62 | n == 100 | n == 101 => {
+        let seg : segreg_idx = match n {
+          38 => ES, 46 => CS, 54 => SS, 62 => DS, 100 => FS, _ => GS,
+        };
+        last_seg = Some(seg);
+        let selected = if cur_mode == LongMode & seg < FS then pfx.seg_override else last_seg;
+        pfx = {pfx with seg_override = selected, has_rex = false,
+               rex_w = false, rex_r = 0b0, rex_x = 0b0, rex_b = 0b0}
+      },
       // 66 = operand size override
       102 => pfx = {pfx with has_opsize = true, has_rex = false,
                rex_w = false, rex_r = 0b0, rex_x = 0b0, rex_b = 0b0},
@@ -92,6 +85,11 @@ function scan_prefixes() = {
       },
     }
   };
+  // KVM emulates intercepted OUTS using the last segment prefix,
+  // including 26/2E/36/3E in 64-bit mode. This changes both the
+  // source address and #SS vs #GP. See docs/review-out.md.
+  if kvm_guest & cur_mode == LongMode & (opcode == 0x6E | opcode == 0x6F) then
+    pfx = {pfx with seg_override = last_seg};
   (pfx, opcode)
 }
 

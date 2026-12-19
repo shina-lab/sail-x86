@@ -571,9 +571,18 @@ static void add_port_output_tests(std::vector<TestCase> &tests) {
           {.rcx = 0x100000005, .rdx = dx, .rsi = 0x200000000 | DATA_ADDR});
       constexpr u64 bad = 0x0100000000000000;
       add("outsb noncanonical", {0x6E}, {.rdx = dx, .rsi = bad}, 13);
-      // KVM handles an SS override differently on OUTS and LODS.
-      // See docs/review-out.md for the separate OUTS #SS reproducer.
+      // KVM emulates string I/O with the last segment override,
+      // even for prefixes ignored by ordinary 64-bit loads.
+      add("ss outsb noncanonical", {0x36, 0x6E}, {.rdx = dx, .rsi = bad}, 12);
       add("ss lodsb noncanonical", {0x36, 0xAC}, {.rsi = bad}, 13);
+      if (host_has(feature::FSGSBASE)) {
+        for (u8 op : {0x6E, 0x6F, 0xAC, 0xAD}) {
+          add(std::format("FS CS {:02x}", op), {0xF3,0x48,0x0F,0xAE,0xD3, 0x64,0x2E,op},
+              {.rbx = DATA_ADDR, .rdx = dx, .rsi = 3}, op < 0xAC ? 14 : -1);
+          add(std::format("CS FS {:02x}", op), {0xF3,0x48,0x0F,0xAE,0xD3, 0x2E,0x64,op},
+              {.rbx = DATA_ADDR, .rdx = dx, .rsi = 3});
+        }
+      }
       if (host_has(feature::FSGSBASE))
         add("outsd from fs:[rsi]", {0xF3, 0x48, 0x0F, 0xAE, 0xD3, 0x64, 0x6F},
             {.rbx = DATA_ADDR, .rdx = dx, .rsi = 3});

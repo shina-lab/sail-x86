@@ -1680,6 +1680,29 @@ TEST(outs_ignored_ss_override) {
   model.model_fini();
 }
 
+// Only the intercepted OUTS uses the last override. Native OUTS
+// and ordinary LODS both retain the earlier FS or GS base.
+TEST(outs_segment_order) {
+  for (bool guest : {false, true}) for (bool gs : {false, true})
+    for (bool reverse : {false, true}) for (u8 op : {0x6E, 0x6F, 0xAC, 0xAD}) {
+      x86::Model model;
+      init_model(model);
+      model.zkvm_guest = guest;
+      model.phys_mem.write64(0x3000, 0); // unmap the low 2 MiB
+      model.zSegCache.data[gs ? x86::SEG_GS : x86::SEG_FS].zseg_base = 0x300000;
+      model.zGPR.data[2] = 0x80;
+      model.zGPR.data[6] = 3;
+      const u8 seg = gs ? 0x65 : 0x64;
+      const u8 cs = 0x2E;
+      const u8 code[] = {reverse ? cs : seg, reverse ? seg : cs, op};
+      const bool fault = guest && !reverse && op < 0xAC;
+      ASSERT_EQ(run_code(model, 0x200000, code, sizeof(code), 1), fault ? RUN_FAULTED : RUN_OK);
+      if (fault) ASSERT_EQ(model.zfault_vector, 14);
+      ASSERT_EQ(model.zGPR.data[6], fault ? 3 : (op & 1) ? 7 : 4);
+      model.model_fini();
+    }
+}
+
 TEST(outs_reads_only_operand_width) {
   // SDM Vol.2B OUTS, pp.4-173--4-176: the source is exactly one byte,
   // word or dword. A valid final element must not read beyond its segment
@@ -4949,6 +4972,7 @@ int main() {
   run_test_insb_single();
   run_test_outsb_single();
   run_test_outs_ignored_ss_override();
+  run_test_outs_segment_order();
   run_test_outs_reads_only_operand_width();
   run_test_rep_insb();
   run_test_rep_outsb();
