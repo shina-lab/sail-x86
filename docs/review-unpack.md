@@ -88,15 +88,17 @@ records the fixed low-element indices in the masking pseudocode.
 
 ## Differential results and build identities
 
-The review started at `07281f9`. The Sail change is `55dfc6f` and
-the [shared tests](../kvm/packed-arithmetic.h) are `5e00931`.
+The review started at `07281f9`. The Sail change is `a1045cb` and
+the [shared tests](../kvm/packed-arithmetic.h) are `0d8f74e`.
 Sail 0.20.1 passed `--just-check --all-modules x86.sail_project`.
 The independent harness used copies of the A6b libraries generated
 at `210dbf3`. A second experiment changed only the low MMX memory
 read in a separate copy of that build's generated C++ to 32 bits.
-The latter isolates the fault cause. The results below do not
-establish that the Sail change has been regenerated. See
-[the integration record](review-runs.md) for integrated builds.
+The latter isolates the fault cause. With the regenerated model
+at `ecbfcba`, the [integrated run](review-runs.md) passed all 1,964
+unpack and XOR inputs, 560 control inputs and 640 protected 16-bit
+and VM86 inputs on each host. The separate sweep below was run
+only with the two earlier builds.
 
 Both the Ryzen Threadripper 7980X and xeon3 (Xeon Platinum 8562Y+)
 gave these counts **per host**, with both initial register fills.

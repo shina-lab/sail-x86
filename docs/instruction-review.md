@@ -456,7 +456,7 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-498 | `PTEST` | Reviewed | [PTEST](review-psub.md#ptest) |
 | 4-500 | `PTWRITE` | Partial | [PTWRITE with tracing disabled](review-psub.md#ptwrite) |
 | 4-502 | `PUNPCKHBW/PUNPCKHWD/PUNPCKHDQ/PUNPCKHQDQ` | Reviewed | [High interleaves](review-unpack.md#interleave-and-memory-width) |
-| 4-512 | `PUNPCKLBW/PUNPCKLWD/PUNPCKLDQ/PUNPCKLQDQ` | Partial | [Low interleaves and MMX read width](review-unpack.md#interleave-and-memory-width) |
+| 4-512 | `PUNPCKLBW/PUNPCKLWD/PUNPCKLDQ/PUNPCKLQDQ` | Reviewed | [Low interleaves and MMX read width](review-unpack.md#interleave-and-memory-width) |
 | 4-522 | `PUSH` | Reviewed | [Stack slots and faults](review-push.md#push) |
 | 4-526 | `PUSHA/PUSHAD` | Reviewed | [PUSHA and PUSHAD](review-push.md#pusha-and-pushad) |
 | 4-528 | `PUSHF/PUSHFD/PUSHFQ` | Reviewed | [Flags on the stack](review-push.md#pushf-pushfd-and-pushfq) |
@@ -478,7 +478,7 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-563 | `REP` | Partial | [REP and unresolved I/O differences](review-rep.md#rep) · [SDM-04](intel-sdm-issues.md#sdm-04) |
 | 4-565 | `REPE/REPZ` | Reviewed | [REPE and REPNE](review-rep.md#repe-and-repne) · [SDM-04](intel-sdm-issues.md#sdm-04) |
 | 4-567 | `REPNE/REPNZ` | Reviewed | [REPE and REPNE](review-rep.md#repe-and-repne) · [SDM-04](intel-sdm-issues.md#sdm-04) |
-| 4-569 | `RET` | Pending |  |
+| 4-569 | `RET` | Reviewed | [RET across modes](review-ret.md) |
 | 4-582 | `RORX` | Reviewed | [RORX](review-rotate.md) |
 | 4-583 | `ROUNDPD` | Reviewed | [Rounding and exceptions](review-rcp.md#rounding-and-exceptions) |
 | 4-586 | `ROUNDPS` | Reviewed | [Rounding and exceptions](review-rcp.md#rounding-and-exceptions) |
@@ -510,15 +510,15 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-638 | `SHA256RNDS2` | Reviewed | [SHA instruction semantics and alignment](review-sha.md) |
 | 4-640 | `SHLD` | Reviewed | [Scalar shifts across modes](review-shift.md) · [Shift checks](shift-verification.md) |
 | 4-643 | `SHRD` | Reviewed | [Scalar shifts across modes](review-shift.md) · [Shift checks](shift-verification.md) |
-| 4-646 | `SHUFPD` | Pending |  |
-| 4-651 | `SHUFPS` | Pending |  |
+| 4-646 | `SHUFPD` | Reviewed | [SHUF and SQRT](review-shuf.md) |
+| 4-651 | `SHUFPS` | Reviewed | [SHUF and SQRT](review-shuf.md) |
 | 4-655 | `SIDT` | Reviewed | [SGDT and SIDT](review-system-s.md#sgdt-and-sidt) |
 | 4-657 | `SLDT` | Pending |  |
 | 4-659 | `SMSW` | Pending |  |
-| 4-661 | `SQRTPD` | Pending |  |
-| 4-664 | `SQRTPS` | Pending |  |
-| 4-667 | `SQRTSD` | Pending |  |
-| 4-669 | `SQRTSS` | Pending |  |
+| 4-661 | `SQRTPD` | Reviewed | [SHUF and SQRT](review-shuf.md) |
+| 4-664 | `SQRTPS` | Reviewed | [SHUF and SQRT](review-shuf.md) |
+| 4-667 | `SQRTSD` | Reviewed | [SHUF and SQRT](review-shuf.md) |
+| 4-669 | `SQRTSS` | Reviewed | [SHUF and SQRT](review-shuf.md) |
 | 4-671 | `STAC` | Pending |  |
 | 4-672 | `STC` | Pending |  |
 | 4-673 | `STD` | Pending |  |
