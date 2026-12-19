@@ -210,9 +210,10 @@ function avx_cvtpd2ph(n, src) = {
 val packed_fpclass : forall 'vl 'eb, 'vl in {128, 256, 512} & 'eb in {16, 32, 64}.
   (int('eb), bits('vl), byte) -> qword
 function packed_fpclass(eb, src, imm) = {
+  let daz = __stmxcsr()[6];
   var r : qword = zeros();
   foreach (i from 0 to ('vl / 'eb - 1)) {
-    r[i] = fpclass_elem(velem('eb, src, i), imm);
+    r[i] = fpclass_elem_daz(velem('eb, src, i), imm, daz);
   };
   r
 }

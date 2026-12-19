@@ -465,6 +465,40 @@ static void add_vector_operand_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// Exercise each immediate predicate on raw IEEE encodings. Invalid and
+// denormal exceptions are unmasked, and a pre-existing flag must survive.
+static void add_fpclass_tests(std::vector<TestCase> &tests) {
+  for (int bytes : {2, 4, 8}) {
+    const u64 sign = 1ULL << (8 * bytes - 1);
+    const u64 unit = 1ULL << (bytes == 2 ? 10 : bytes == 4 ? 23 : 52);
+    const u64 inf = sign - unit;
+    const u64 values[] = {1, sign | (unit - 1), 0, sign, inf, sign | inf,
+                          inf | (unit / 2), sign | inf | 1, unit, sign | unit};
+    for (bool scalar : {false, true}) for (int ll : {0, 1, 2}) {
+      if (scalar && ll) continue;
+      int n = scalar ? 1 : (16 << ll) / bytes;
+      Evex e{.mm=3, .pp=bytes != 2, .W=bytes == 8, .LL=ll,
+             .reg=1, .rm=2, .opcode=u8(scalar ? 0x67 : 0x66)};
+      auto label = std::format("VFPCLASS{}{} {} ", scalar ? 'S' : 'P',
+                               bytes == 2 ? 'H' : bytes == 4 ? 'S' : 'D', n);
+      for (bool daz : {false, true}) for (int base = 0; base < 10; base += n) {
+        ArchState s;
+        s.mxcsr = 0x1e04 | (daz << 6);
+        s.kregs[1] = ~0ULL;
+        for (int i = 0; i < n; ++i)
+          memcpy(reinterpret_cast<u8 *>(s.xmm[2].q) + i * bytes, &values[(base + i) % 10], bytes);
+        auto name = std::format("{}DAZ={} group={} ", label, daz, base);
+        for (u8 imm : {1, 2, 4, 8, 16, 32, 64, 128, 0, 255})
+          tests.push_back({name + std::format("imm={:#x}", imm), "VFPCLASS", e.encode_rr_imm(imm), s});
+        s.kregs[1] = 0x5555555555555554ULL;
+        e.aaa = 1;
+        tests.push_back({name + "k1{k1}", "VFPCLASS", e.encode_rr_imm(0xff), s});
+        e.aaa = 0;
+      }
+    }
+  }
+}
+
 // SDM Vol. 2C pp. 5-191–206 and APM Vol. 4 pp. 1024–1032.
 // The r/m input is a table, one nibble per class in its low dword.
 // In particular, only the vvvv input is subject to DAZ.
@@ -748,6 +782,7 @@ void add_avx_special_tests(std::vector<TestCase> &tests) {
   add_vector_operand_tests(tests);
   add_fixup_tests(tests);
   add_getmant_tests(tests);
+  add_fpclass_tests(tests);
   add_bf16_conversion_tests(tests);
   add_aes_operand_tests(tests);
   add_gfni_page_tests(tests);

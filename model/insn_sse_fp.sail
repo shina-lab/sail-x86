@@ -65,11 +65,11 @@ function sse_exec_fp_unop(op, xreg, src_xmm, mp) = {
 
 // VFPCLASS: classify IEEE 754 float against imm8 predicates.
 val fpclass : forall 'e 'f, 'e > 0 & 'f > 0 & 'e <= 64 & 'f <= 64.
-  (bit, bits('e), bits('f), byte) -> bit
-function fpclass(sign, exp, frac, imm) = {
+  (bit, bits('e), bits('f), byte, bit) -> bit
+function fpclass(sign, exp, frac, imm, daz) = {
   let exp_all  : bit = is_zero(~(exp));
   let exp_zero : bit = is_zero(exp);
-  let frac_nz  : bit = is_nonzero(frac);
+  let frac_nz  : bit = is_nonzero(frac) & ~(exp_zero & daz);
   let frac_zero : bit = ~(frac_nz);
   let is_qnan  : bit = exp_all & frac_nz & frac['f - 1];
   let is_snan  : bit = exp_all & frac_nz & ~(frac['f - 1]);
@@ -83,13 +83,18 @@ function fpclass(sign, exp, frac, imm) = {
   (imm[7] & is_snan)
 }
 
-// Per-element fpclass: extract sign/exp/frac fields by element width.
-val fpclass_elem : forall 'eb, 'eb in {16, 32, 64}. (bits('eb), byte) -> bit
-function fpclass_elem(v, imm) = match 'eb {
-  16 => fpclass(v[15], v[14..10], v[9..0], imm),
-  32 => fpclass(v[31], v[30..23], v[22..0], imm),
-  64 => fpclass(v[63], v[62..52], v[51..0], imm),
+// VFPCLASS treats a subnormal as signed zero with MXCSR.DAZ set.
+// Half precision ignores DAZ (SDM Vol. 2C pp. 5-346, 5-349, 5-351).
+val fpclass_elem_daz : forall 'eb, 'eb in {16, 32, 64}. (bits('eb), byte, bit) -> bit
+function fpclass_elem_daz(v, imm, daz) = match 'eb {
+  16 => fpclass(v[15], v[14..10], v[9..0], imm, bitzero),
+  32 => fpclass(v[31], v[30..23], v[22..0], imm, daz),
+  64 => fpclass(v[63], v[62..52], v[51..0], imm, daz),
 }
+
+// Comparisons and VRANGE handle DAZ separately from classification.
+val fpclass_elem : forall 'eb, 'eb in {16, 32, 64}. (bits('eb), byte) -> bit
+function fpclass_elem(v, imm) = fpclass_elem_daz(v, imm, bitzero)
 
 // An unordered pair reports invalid for either SNaN, and for a QNaN
 // only with a signaling predicate. The other operand of an unordered

@@ -1003,7 +1003,8 @@ function dispatch_evex_imm(op, pfx) = {
         let src = modrm_xrm_evex(modrm, pfx, if pfx.vex_w then 8 else 4);
         let imm = fetch(1);
         let result : bit =
-          fpclass_elem(evex_scalar_src(evex_elem(pfx), src, pfx), imm) & evex_kmask64(pfx)[0];
+          fpclass_elem_daz(evex_scalar_src(evex_elem(pfx), src, pfx), imm, __stmxcsr()[6]) &
+          evex_kmask64(pfx)[0];
         write_kreg(dst_k, zero_extend(result))
       },
       MP_NONE => {
