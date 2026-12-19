@@ -8728,6 +8728,40 @@ instruction `C4 E2 71 F7 C2` in 64-bit mode. Placing 48h
 immediately before C4 caused #UD. Inserting 67h between 48h
 and C4 allowed the instruction to execute again.
 
+<a name="sdm-849"></a>
+
+## Correct the busy TSS test for task gates and task returns
+
+[Vol. 2A INT, p. 3-471](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=589)
+identifies 00001b as busy. In
+[Vol. 3A Table 3-2](https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=102)
+that value describes an available 16-bit TSS. Check for an available
+16- or 32-bit TSS (types 1 and 9 with S clear). Busy types 3 and Bh
+give #GP. Both guests [rejected the busy types](review-call.md#task-descriptor-checks)
+and raised #NP for absent available descriptors.
+
+In the opposite direction, the IRET row of
+[Table 10-1](https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=307)
+requires the return task to be available. Please require a busy TSS
+for a nested task return, as in
+[§10.3 step 4](https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=304).
+
+<a name="sdm-850"></a>
+
+## Distinguish an inclusive TSS limit from the size in bytes
+
+[Vol. 3A Table 10-1, pp. 10-13–14](https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=307)
+gives minimum limits of 108 and 44, and repeats 108 for CR4.CET = 1.
+[§10.6](https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=312)
+gives 2Ch for a 16-bit task. The last byte of a 44-byte TSS is at
+offset 2Bh. Please give the inclusive minima as 2Bh for a 16-bit
+TSS and 67h for a 32-bit TSS with CR4.CET clear. With CR4.CET set,
+[§10.3 step 3](https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=304)
+requires the 32-bit format with a minimum limit of 6Bh.
+
+[Direct CALL probes](review-call.md#task-descriptor-checks) reached
+the new task at exactly 2Bh and 67h with CR4.CET clear on both guests.
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the

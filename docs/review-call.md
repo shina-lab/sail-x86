@@ -163,9 +163,47 @@ caller's registers intact. Both processors showed the same ordering.
   use a guest IDT. The remaining difference for a rejected SS1
   is recorded [with INT](review-control.md#legacy-gate-stack-faults).
 
+## Task descriptor checks
+
+For legacy CALL and JMP, [the far transfer helpers](../model/mem.sail)
+compare CPL and RPL with the DPL of the descriptor named by the
+instruction. A task gate supplies a second selector. Its RPL and
+the destination TSS DPL do not restrict entry. For INT 80h,
+[the IDT path](../model/interrupts.sail) checks the gate DPL against
+CPL, including from VM86. SDM Vol. 3A §10.3 explicitly covers INT n.
+[APM Vol. 2 p. 383](https://kib.kiev.ua/x86docs/AMD/AMD64/40332-r4.11.pdf#page=845)
+exempts software interrupts here, but both guests raised #GP(402h)
+for the low-DPL gate even with an absent TSS behind it.
+
+An inaccessible gate or a missing gate reports the gate index.
+Once through it, the error code names the TSS selector. The target
+must name an available 16- or 32-bit TSS in the GDT. A wrong type
+or a busy TSS gives #GP, an absent TSS gives #NP, and a short TSS
+gives #TS before saving the old task. See
+[SDM-849](intel-sdm-issues.md#sdm-849) and
+[SDM-850](intel-sdm-issues.md#sdm-850).
+
+The [legacy monitor](../kvm/test-vm86.cpp) tests both immediate
+offset widths of CALL and JMP, protected-mode and VM86 INT, and
+two initial fills. Of 184 gate and descriptor checks, 136 differed
+on each host when Sail rejected every task transfer with #GP.
+A separate direct CALL sweep with a valid ring 0 destination and
+CR4.CET clear covered limits 29h–30h and 65h–6Ch. The first limits
+to reach the target HLT were 2Bh and 67h on both guests.
+
+For the 40 short-TSS cases, the Xeon guest takes #TS at IP 100h.
+On AMD under KVM the next INT3 runs without entering the target
+task. This observation cannot distinguish virtualization from
+processor behavior. Sail follows the documented #TS on both profiles.
+`kvm_vm86 --task-limit` retains the direct comparison.
+`--check-task-limit` independently checks each saved frame,
+including the old IP, RF and the presence or absence of an error code.
+
 ## Outstanding work
 
-The model rejects legacy task gates and TSS transfers. This pass does not cover CET shadow stacks or IBT, FRED,
+After the descriptor checks, Sail still raises #GP for a valid task
+switch. Saving and loading task state remain unimplemented. This
+pass does not cover CET shadow stacks or IBT, FRED,
 CPL 3 alignment checking, or every #TS, #SS and #PF combination on
 a stack switch. The [far-pointer tests](review-arpl.md#related-far-pointer-loads)
 exercise address-size wrap between the offset and selector reads of

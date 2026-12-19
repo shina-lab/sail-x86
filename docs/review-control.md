@@ -50,6 +50,9 @@ the following cases.
   In VM86 the monitor frame also carries the other segment selectors.
   The [VM86 helper](../model/vm86.sail) handles VME redirection of CD.
 
+See [task descriptor checks](review-call.md#task-descriptor-checks)
+for INT through a legacy task gate and its selector error codes.
+
 On an absent gate for INT1 both hosts raised #NP(000Bh). The Xeon
 saved the IP following F1 and the Ryzen saved the IP of F1. The
 model retains the Intel return address during this nested delivery.
@@ -204,6 +207,8 @@ flags. Like [CALL](review-call.md), a far jump to compatibility code
 uses the low dword of the offset. JMP through a [call gate](review-call.md#ia-32e-call-gates)
 keeps CPL, leaves the stack untouched and rejects an inward transfer
 to a nonconforming segment. This holds for legacy and IA-32e gates.
+For legacy task gates and direct TSS selectors, JMP shares the
+[descriptor checks](review-call.md#task-descriptor-checks) with CALL.
 LOCK gives #UD on the conditional and unconditional branches.
 
 ## Evidence and limits

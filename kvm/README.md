@@ -240,6 +240,11 @@ and resetting CPU state between runs. `kvm_vm86 --check-reuse` compares
 the raw results with fresh guests before processing undefined fields.
 The regular CTest suite includes a sample of this slower check.
 
+Run `build/kvm/kvm_vm86 --task-limit` for the raw short-TSS comparison.
+On AMD under KVM the guest resumes at INT3 while Sail raises #TS.
+CTest also runs `--check-task-limit` to check the two predicted frames
+independently. See [the CALL review](../docs/review-call.md#task-descriptor-checks).
+
 The model has the AVX-512 features of the host, each extension its own CPUID
 bit, and a case runs only where the host has the features its instructions
 need: AVX512F, the extension of each EVEX or opmask instruction, and AVX512VL
