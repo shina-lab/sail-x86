@@ -923,7 +923,9 @@ TEST(mov_cr3_exits) {
     auto &vmcs = model.zvmcs;
     vmcs.zprimary_proc_controls = 1U << (read == exiting ? 16 : 15);
     const u64 original = vmcs.zguest_cr3;
-    const u64 other = original ^ 0x1000;
+    // A successful CR3 load must still map the following CPUID.
+    const u64 other = 0x4000;
+    model.phys_mem.write64(other, model.phys_mem.read64(original));
     model.zGPR.data[10] = other;
     ASSERT_EQ(run_code(model, CODE_ADDR, launch, sizeof(launch)), RUN_HALTED);
     ASSERT_EQ(vmcs.zexit_reason, exiting ? 28U : 10U);
