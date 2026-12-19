@@ -148,6 +148,19 @@ class IndexTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Missing decoder form'):
                     check.read_index()
 
+    def test_iret_to_compatibility_mode(self):
+        rows = check.read_index()[0]
+        prefix = bytes.fromhex('48BC001001000000000048CF')
+        for opcode, code in [(0x40, 'INC_R32'), (0x48, 'DEC_R32')]:
+            data = prefix + bytes([opcode])
+            key = 'RAW64_' + data.hex().upper()
+            self.assertEqual(rows[key]['Review'], 'Mode switches')
+            for amd in (False, True):
+                self.assertEqual(decode(64, data, amd), ())
+                self.assertEqual(decode(64, prefix, amd),
+                                 (('MOV_R64_IMM64', 'R'), ('IRETQ', 'R')))
+                self.assertEqual(decode(32, data[-1:], amd), ((code, 'R'),))
+
     def test_prefixes_and_modes(self):
         self.assertEqual(decode(32, b'\x40', False), (('INC_R32', 'R'),))
         self.assertEqual(decode(64, b'\x40', False), ())

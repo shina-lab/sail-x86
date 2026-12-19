@@ -974,8 +974,8 @@ Keep unimplemented families visible until their scope is recorded.
 | Intel | `GETSEC` | Pending | Shared encoding and EAX selection for the eight leaves in chapter 7 |
 | Intel | `TDX` | Pending | SEAMCALL, SEAMOPS, SEAMRET and TDCALL |
 | Intel | `RAO-INT` | Pending | AADD, AAND, AOR and AXOR |
-| KVM | `Vendor encodings` | Pending | Check reserved fields accepted on AMD separately from the canonical forms |
-| KVM | `Mode switches` | Pending | IRET into compatibility mode changes how the next byte decodes |
+| KVM | `Vendor encodings` | Reviewed | [Vendor-specific keys](review-encodings.md#vendor-encodings) |
+| KVM | `Mode switches` | Reviewed | [IRET into compatibility mode](review-encodings.md#mode-switches) |
 | Other | `Historical` | Pending | Early CPU revisions, test registers and withdrawn encodings |
 | Other | `Knights Corner` | Pending | Keep MVEX separate from EVEX |
 | Other | `Cyrix` | Pending | Reconcile overlapping vendor encodings |
