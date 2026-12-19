@@ -1,15 +1,17 @@
 #include "kvm-avx-encoder.h"
 
 // 0F C2 returns a vector with SSE or VEX and a k-register with EVEX.
-// 0F 2F writes only arithmetic flags. Exercise every width in long and
+// 0F 2E/2F write only arithmetic flags. Exercise every width in long and
 // compatibility mode with the first input in register 1 throughout.
 static void add_fp_compare_tests(std::vector<TestCase> &tests) {
-  static constexpr const char *names[] = {"cmpps", "cmppd", "cmpss", "cmpsd", "comiss", "comisd"};
+  static constexpr const char *names[] = {
+    "cmpps", "cmppd", "cmpss", "cmpsd", "comiss", "comisd", "ucomiss", "ucomisd",
+  };
   enum Encoding { Legacy, VEX, EVEX };
-  for (int op = 0; op < 6; ++op) {
-    bool comi = op >= 4, scalar = op >= 2, dbl = op & 1;
-    int pp = op % 4;
-    u8 opcode = comi ? 0x2F : 0xC2;
+  for (int op = 0; op < 8; ++op) {
+    bool comi = op >= 4, quiet = op >= 6, scalar = op >= 2, dbl = op & 1;
+    int pp = comi ? dbl : op;
+    u8 opcode = quiet ? 0x2E : comi ? 0x2F : 0xC2;
     int elem = dbl ? 8 : 4;
     u64 inf = dbl ? 0x7FF0000000000000ULL : 0x7F800000;
     u64 sign = dbl ? 1ULL << 63 : 1ULL << 31;
@@ -26,7 +28,7 @@ static void add_fp_compare_tests(std::vector<TestCase> &tests) {
         int bytes = scalar ? elem : 16 << ll;
         int lanes = bytes / elem;
         bool masked = enc == EVEX && !comi;
-        TestCase base{name, "FP comparison forms", code};
+        TestCase base{name, quiet ? "Unordered comparisons" : "FP comparison forms", code};
         base.compat_mode = compat;
         // VEX scalar compares also copy the rest of XMM1. Put a
         // signaling NaN there to catch unintended exception reporting.
@@ -66,6 +68,50 @@ static void add_fp_compare_tests(std::vector<TestCase> &tests) {
             put(tc.initial.xmm[1], 0, a[i]);
             put(tc.initial.xmm[2], 0, b[i]);
             check(tc, i == 1 ? "greater" : i == 2 ? "equal zeros" : "unordered");
+          }
+        }
+
+        if (quiet) {
+          // SDM pp. 4-733–736. Only an SNaN signals invalid.
+          // Unordered comparisons also suppress denormal reporting.
+          TestCase tc = reg;
+          tc.initial.mxcsr = 0x1E00; // unmask invalid and denormal
+          for (int src : {1, 2}) {
+            put(tc.initial.xmm[src], 0, qnan);
+            put(tc.initial.xmm[3 - src], 0, 1);
+            check(tc, std::format("QNaN in src{} with subnormal", src));
+            put(tc.initial.xmm[3 - src], 0, snan);
+            check(tc, std::format("QNaN in src{} with SNaN", src), 19);
+          }
+          tc.initial.mxcsr = 0x1F80;
+          check(tc, "masked SNaN");
+          tc.initial.mxcsr = 0x1F00;
+          tc.cr4_override = guest_cr4() & ~(1ULL << 10);
+          check(tc, "OSXMMEXCPT clear", 6);
+
+          tc = reg;
+          tc.initial.mxcsr = 0;
+          for (int src : {1, 2}) put(tc.initial.xmm[src], 1, snan);
+          check(tc, "upper SNaNs ignored");
+          tc.code.back() = 0xc9; // xmm1, xmm1
+          check(tc, "same register");
+          if (enc != Legacy) {
+            tc = reg;
+            tc.code[enc == EVEX ? 2 : tc.code.size() - 3] ^= 8;
+            check(tc, "reserved vvvv", 6);
+          }
+          if (enc == EVEX) {
+            tc = reg;
+            tc.code[3] |= 1;
+            check(tc, "reserved mask", 6);
+            // Zen 4 ignores z on this unmaskable form and V' in
+            // compatibility mode. Both cases still compare flags.
+            tc = reg;
+            tc.code[3] |= 0x80;
+            check(tc, "reserved z", amd_host() ? -1 : 6);
+            tc = reg;
+            tc.code[3] ^= 8;
+            check(tc, "reserved V prime", amd_host() && compat ? -1 : 6);
           }
         }
 
@@ -116,6 +162,20 @@ static void add_fp_compare_tests(std::vector<TestCase> &tests) {
           mem.init_data.resize(size);
           memcpy(mem.init_data.data(), reg.initial.xmm[2].q, size);
           check(mem, "memory");
+          if (quiet) {
+            TestCase tc = mem;
+            tc.initial.rdi++;
+            tc.initial.mxcsr = 0x1F00;
+            tc.init_data.resize(size + 1);
+            memcpy(tc.init_data.data() + 1, &qnan, size);
+            check(tc, "unaligned QNaN");
+            memcpy(tc.init_data.data() + 1, &snan, size);
+            check(tc, "unaligned SNaN", 19);
+            if (enc == EVEX) {
+              tc.code[3] |= 0x10;
+              check(tc, "reserved memory SAE", 6);
+            }
+          }
           mem.init_data.clear();
           mem.initial.rdi = GUEST_MEM_SIZE - size;
           check(mem, "page end");

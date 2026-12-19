@@ -3351,14 +3351,15 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     auto forms = [&](std::string name, u8 map, u8 pp, u8 op, bool w, bool scalar = false) {
       // AESKEYGENASSIST, AESIMC and PHMINPOSUW reserve vvvv.
       bool binary = !(map == 3 && op == 0xdf) && !(map == 2 && (op == 0xdb || op == 0x41));
+      bool comi = map == 1 && (op == 0x2e || op == 0x2f);
       bool madd = (map == 1 && op == 0xf5) || (map == 2 && op == 4);
       bool ph = map == 2 && op >= 1 && op <= 7 && !madd;
       bool aes_round = map == 2 && op >= 0xdc && op <= 0xdf;
       bool horizontal = map == 1 && (op == 0x7c || op == 0x7d);
       for (bool mem : {false, true}) {
         auto emit = [&](const std::string &tag, Bytes code, bool legacy = false) {
-          // VCOMISD/SS read XMM1 via ModR/M.reg and reserve vvvv.
-          u8 reg = op == 0x2f && !legacy ? 1 : 0;
+          // V(U)COMISD/SS read XMM1 via ModR/M.reg and reserve vvvv.
+          u8 reg = comi && !legacy ? 1 : 0;
           code.insert(code.end(), {op, u8((reg << 3) | (mem ? 5 : 0xc2))});
           if (op == 0xc2) code.push_back(legacy ? 1 : 0x11); // LT_OS or LT_OQ
           if (map == 3) code.push_back(0x1b); // AESKEYGENASSIST and GFNI affine
@@ -3371,7 +3372,7 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         code.push_back(0x0f);
         if (map > 1) code.push_back(map == 2 ? 0x38 : 0x3a);
         emit("legacy ", code, true);
-        u8 p = (binary && op != 0x2f ? 0x70 : 0x78) | pp;
+        u8 p = (binary && !comi ? 0x70 : 0x78) | pp;
         if (map == 3 && binary) p |= 0x80; // GFNI affine needs VEX.W=1
         if (avx) {
           emit("VEX.128 ", {0xc4, u8(0xe0 | map), p});
@@ -3431,6 +3432,8 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     forms("cmpss", 1, 2, 0xc2, false, true);
     forms("comisd", 1, 1, 0x2f, true, true);
     forms("comiss", 1, 0, 0x2f, false, true);
+    forms("ucomisd", 1, 1, 0x2e, true, true);
+    forms("ucomiss", 1, 0, 0x2e, false, true);
     if (model_only || (leaf(7).ecx & bit_GFNI)) {
       forms("gf2p8affineinvqb", 3, 1, 0xcf, true);
       forms("gf2p8affineqb", 3, 1, 0xce, true);
