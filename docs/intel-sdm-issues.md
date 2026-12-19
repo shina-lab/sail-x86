@@ -8099,6 +8099,60 @@ probe did not read IA32_TSX_CTRL.
 The first sentence of [WRUSS, p. 6-19](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=22)
 ends in “pag.” Please use “page.”
 
+<a name="sdm-730"></a>
+
+## Mark both XCHG operands as read and written
+
+The MR row on [p. 6-32](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=35)
+marks the ModR/M register field as read-only. The RM row marks it as
+write-only and the r/m field as read-only. Both operands are read and
+written in both rows. Reversing the spelling keeps the same bytes and
+the same exchange. The #UD entries on [p. 6-33](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=36)
+could likewise refer to the absence of a memory operand with LOCK.
+Referring to the destination is ambiguous when the memory operand
+comes second. Both hosts accepted `F0 66 87 3F` and exchanged DI with
+the word at the original address. They raised #UD on `F0 87 C8`.
+See also [the locking protocol](#sdm-114).
+
+<a name="sdm-731"></a>
+
+## Select the XLAT base by address size
+
+The opcode table on [p. 6-38](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=41)
+lists only (E)BX for plain D7 and gives RBX its own REX.W row.
+Could the table follow the operation on the same page and use BX,
+EBX or RBX according to address size for either spelling? Operand
+size is ignored, as [AMD APM Vol. 3, p. 372](https://kib.kiev.ua/x86docs/AMD/AMD64/40332-r4.11.pdf#page=1699)
+also explains. With bit 60 set in RBX and a mapped table in the low
+4 GiB, both 64-bit guests raised #GP on `D7` and loaded the expected
+byte on `67 48 D7`.
+
+<a name="sdm-732"></a>
+
+## Include the broadcast source in the VXORPD and VXORPS descriptions
+
+The descriptions on [p. 6-42](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=45)
+and [p. 6-45](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=48)
+list registers and full-width memory as the second source. Add the
+EVEX broadcast alternative at each vector length. The opcode tables
+and operations already specify m64bcst for PD and m32bcst for PS.
+Both hosts matched the broadcast with alternating enabled lanes.
+With an unmapped source, enabling only the last lane raised #PF and
+a mask with only bits above the vector length set suppressed the read.
+
+<a name="sdm-733"></a>
+
+## Supply both inputs to the masked VXORPD and VXORPS intrinsics
+
+The six masked signatures on [p. 6-43](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=46)
+and the six on [p. 6-47](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf#page=50)
+are each one vector argument short. The merging variants take
+`(src, k, a, b)` and the zeroing variants take `(k, a, b)` at all
+three lengths. The merge source supplies disabled elements. GCC
+13.3 with `-mavx512dq -mavx512vl -fsyntax-only` diagnosed too few
+arguments in all twelve calls using the printed arities and accepted
+all twelve with the additional vector.
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the

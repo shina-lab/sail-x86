@@ -93,3 +93,7 @@ Against 3a9d2486 the 108 new Register writes comparisons had
 On each host the [16-bit tests](../kvm/test-vm86.cpp) passed
 28/28 in hardware and 28/28 in Sail. The direct
 `wrmsr_bitmap` test passed all 15 combinations on both hosts.
+
+At `921ed118` the Register writes category passed 108/108 on
+each host. The full suite, including the control and interception
+regressions, passed on both. See the [integration record](review-runs.md).

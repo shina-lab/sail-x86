@@ -119,3 +119,7 @@ had 92 mismatches in 560 comparisons on AMD and 136 in 560 on
 Intel. All 336 HLE comparisons already matched on each host.
 Protected 16-bit and virtual-8086 tests had 0 mismatches in 52
 comparisons on AMD and 32 in 52 on Intel.
+
+At `921ed118` both hosts passed all 128 CET and TSX, 96 TSX fetch
+and 336 HLE hints comparisons. The full protected 16-bit and VM86
+suites also passed. See the [integration record](review-runs.md).

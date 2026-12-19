@@ -848,24 +848,24 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 6-2 | `WBINVD` | Reviewed | [Waiting, cache write-back and segment bases](review-wait-wb.md) |
 | 6-4 | `WBNOINVD` | Reviewed | [Waiting, cache write-back and segment bases](review-wait-wb.md) |
 | 6-6 | `WRFSBASE/WRGSBASE` | Reviewed | [Waiting, cache write-back and segment bases](review-wait-wb.md) |
-| 6-8 | `WRMSR` | Pending |  |
-| 6-10 | `WRMSRLIST` | Pending |  |
-| 6-12 | `WRMSRNS` | Pending |  |
-| 6-15 | `WRPKRU` | Pending |  |
-| 6-17 | `WRSSD/WRSSQ` | Pending |  |
-| 6-19 | `WRUSSD/WRUSSQ` | Pending |  |
-| 6-21 | `XABORT` | Pending |  |
-| 6-23 | `XACQUIRE/XRELEASE` | Pending |  |
-| 6-27 | `XADD` | Pending |  |
-| 6-29 | `XBEGIN` | Pending |  |
-| 6-32 | `XCHG` | Pending |  |
-| 6-34 | `XEND` | Pending |  |
+| 6-8 | `WRMSR` | Partial | [WRMSR](review-wrmsr.md#wrmsr) |
+| 6-10 | `WRMSRLIST` | Partial | [WRMSRLIST](review-wrmsr.md#wrmsrlist) |
+| 6-12 | `WRMSRNS` | Partial | [WRMSRNS](review-wrmsr.md#wrmsrns) |
+| 6-15 | `WRPKRU` | Partial | [WRPKRU](review-wrmsr.md#wrpkru) |
+| 6-17 | `WRSSD/WRSSQ` | Partial | [WRSS](review-wrss.md#wrss) |
+| 6-19 | `WRUSSD/WRUSSQ` | Partial | [WRUSS](review-wrss.md#wruss) |
+| 6-21 | `XABORT` | Partial | [RTM and XTEST](review-wrss.md#rtm-and-xtest) |
+| 6-23 | `XACQUIRE/XRELEASE` | Partial | [XACQUIRE and XRELEASE](review-wrss.md#xacquire-and-xrelease) |
+| 6-27 | `XADD` | Reviewed | [XADD](review-xadd.md#xadd) |
+| 6-29 | `XBEGIN` | Partial | [RTM and XTEST](review-wrss.md#rtm-and-xtest) |
+| 6-32 | `XCHG` | Reviewed | [XCHG](review-xadd.md#xchg) |
+| 6-34 | `XEND` | Partial | [RTM and XTEST](review-wrss.md#rtm-and-xtest) |
 | 6-36 | `XGETBV` | Pending |  |
-| 6-38 | `XLAT/XLATB` | Pending |  |
-| 6-40 | `XOR` | Pending |  |
-| 6-42 | `XORPD` | Pending |  |
-| 6-45 | `XORPS` | Pending |  |
-| 6-48 | `XRESLDTRK` | Pending |  |
+| 6-38 | `XLAT/XLATB` | Reviewed | [XLAT and XLATB](review-xadd.md#xlat-and-xlatb) |
+| 6-40 | `XOR` | Reviewed | [XOR](review-xadd.md#xor) |
+| 6-42 | `XORPD` | Reviewed | [XORPD and XORPS](review-xadd.md#xorpd-and-xorps) |
+| 6-45 | `XORPS` | Reviewed | [XORPD and XORPS](review-xadd.md#xorpd-and-xorps) |
+| 6-48 | `XRESLDTRK` | Partial | [XRESLDTRK and XSUSLDTRK](review-wrss.md#xresldtrk-and-xsusldtrk) |
 | 6-49 | `XRSTOR` | Pending |  |
 | 6-54 | `XRSTORS` | Pending |  |
 | 6-58 | `XSAVE` | Pending |  |
@@ -873,8 +873,8 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 6-64 | `XSAVEOPT` | Pending |  |
 | 6-67 | `XSAVES` | Pending |  |
 | 6-70 | `XSETBV` | Pending |  |
-| 6-72 | `XSUSLDTRK` | Pending |  |
-| 6-73 | `XTEST` | Pending |  |
+| 6-72 | `XSUSLDTRK` | Partial | [XRESLDTRK and XSUSLDTRK](review-wrss.md#xresldtrk-and-xsusldtrk) |
+| 6-73 | `XTEST` | Partial | [RTM and XTEST](review-wrss.md#rtm-and-xtest) |
 
 ## Chapter 7 · GETSEC leaves (8)
 
