@@ -1170,6 +1170,27 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       t.code.insert(t.code.end(), op.begin(), op.end());
       ts.push_back(std::move(t));
     };
+    // EXTRACTPS always writes a dword. Use the last four bytes of SS
+    // and then overrun by one byte. Only legacy SSE runs in VM86.
+    auto extract = [&](std::string name, Bytes prefix, bool legacy) {
+      for (int delta : {-1, 0, 1}) {
+        bool reg = delta < 0;
+        Bytes op;
+        if (!reg) op = {0xbd, u8(0xfc + delta), 0xff}; // mov bp,0xfffc or 0xfffd
+        op.insert(op.end(), prefix.begin(), prefix.end());
+        op.push_back(0x17);
+        if (reg) op.push_back(0xd0); // eax,xmm2
+        else op.insert(op.end(), {0x56, 0}); // [bp+0],xmm2
+        op.push_back(0xff);
+        add(name + (reg ? " eax" : delta ? " over SS limit" : " at SS limit"),
+            op, legacy, false, false);
+        if (delta == 1 && (!vm86 || legacy)) ts.back().vector = 12;
+      }
+    };
+    if (ecx1 & bit_SSE4_1) extract("extractps", {0x66,0x0f,0x3a}, true);
+    if (avx) extract("VEX vextractps", {0xc4,0xe3,0x79}, false);
+    if (avx512) extract("EVEX vextractps", {0x62,0xf3,0x7d,8}, false);
+
     // For MMX destinations copy both dwords to XMM3 for comparison.
     for (bool pd : {false, true}) {
       for (u8 opcode : {0x2a, 0x2c, 0x2d}) {

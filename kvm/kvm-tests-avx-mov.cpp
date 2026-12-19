@@ -1,6 +1,73 @@
 #include "kvm-avx-encoder.h"
 
+// SDM Vol. 2A pp. 3-305–306 and APM Vol. 4 pp. 170–171.
+static void add_extractps_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true})
+  for (bool w : {false, true})
+  for (std::string form : {"legacy", "VEX", "EVEX"}) {
+    std::vector<u8> prefix;
+    if (form == "legacy") {
+      if ((w && compat) || !host_has(feature::SSE4_1)) continue;
+      prefix = {0x66};
+      if (w) prefix.push_back(0x48);
+      prefix.insert(prefix.end(), {0x0F, 0x3A});
+    } else if (form == "VEX") {
+      if (!host_has(feature::AVX)) continue;
+      prefix = {0xC4, 0xE3, u8(w ? 0xF9 : 0x79)};
+    } else {
+      if (!host_has_avx512()) continue;
+      prefix = {0x62, 0xF3, u8(w ? 0xFD : 0x7D), 0x08};
+    }
+    auto add = [&](std::string name, u8 imm, u64 addr = 0, int fault = -1) {
+      auto code = prefix;
+      code.insert(code.end(), {0x17, u8(addr ? 0x0F : 0xC8), imm});
+      ArchState s;
+      if (addr) s.rdi = addr;
+      // Unmask all exceptions. Even a signaling NaN is copied verbatim.
+      s.mxcsr = 0;
+      s.xmm[1].lo = 0x800000007F800001;
+      s.xmm[1].hi = 0x00000001FFFFFFFF;
+      tests.push_back({.name = std::format("{} {} W{} extractps {} imm={:x}",
+                                           compat ? 32 : 64, form, int(w), name, imm),
+                       .category = "EXTRACTPS", .code = std::move(code), .initial = s,
+                       .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    for (u8 imm : {0xFC, 0xFD, 0xFE, 0xFF}) {
+      add("register", imm);
+      add("m32", imm, DATA_ADDR + 1);
+    }
+    add("last dword", 0, GUEST_MEM_SIZE - 4);
+    add("crosses page", 0, GUEST_MEM_SIZE - 3, 14);
+    if (w) continue;
+    add("disabled state", 0, GUEST_MEM_SIZE, 6);
+    if (form == "legacy") {
+      tests.back().cr4_override = guest_cr4() & ~CR4_OSFXSR;
+    } else {
+      tests.back().xcr0_override = form == "VEX" ? 3 : 7;
+      add("reserved vvvv", 0, GUEST_MEM_SIZE, 6);
+      tests.back().code[2] &= ~8;
+      add("reserved vector length", 0, GUEST_MEM_SIZE, 6);
+      if (form == "VEX") tests.back().code[2] |= 4;
+      else tests.back().code[3] |= 0x20;
+      if (form == "EVEX") {
+        add("opmask", 0, GUEST_MEM_SIZE, 6);
+        tests.back().code[3] |= 1;
+        // Both manuals specify #UD. In compatibility mode Zen 4
+        // ignores V' and raises #PF on the unmapped store.
+        add("reserved V'", 0, GUEST_MEM_SIZE, compat && amd_host() ? 14 : 6);
+        tests.back().code[3] &= ~8;
+        add("compressed displacement", 0, DATA_ADDR + 8);
+        auto &code = tests.back().code;
+        code[5] = 0x4F;
+        code.insert(code.end() - 1, 0xFE);
+      }
+    }
+  }
+}
+
 void add_avx_mov_tests(std::vector<TestCase> &tests) {
+  add_extractps_tests(tests);
   std::string cat = "AVX mov";
 
   std::vector<u8> adata(64, 0x42);
