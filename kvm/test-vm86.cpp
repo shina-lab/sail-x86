@@ -1425,10 +1425,54 @@ static void add_invalidate_tests(std::vector<Test> &ts, bool model_only) {
   }
 }
 
+// PUSHA and PUSHAD wrap between stack slots. A fault retains earlier
+// stores and the initial SP. A distinct pattern in each register also
+// checks the order and the full ESP saved with a 16-bit stack.
+static void add_pusha_tests(std::vector<Test> &ts) {
+  for (bool vm86 : {true,false}) for (bool ss32 : {false,true}) {
+    if (vm86 && ss32) continue;
+    for (int slot : {2,4}) {
+      auto add = [&](int sp, unsigned vector, int hole = -1) {
+        auto name = std::format("{} pushall {} SP={:04x} hole={}",
+                                vm86 ? "vm86" : ss32 ? "ss32" : "ss16", slot * 8, sp, hole);
+        Test t{name, {}};
+        if (!vm86) {
+          t.flags &= ~VM_FLAG;
+          t.vm86_frame = false;
+          t.user_stack32 = ss32;
+        }
+        t.sp = (ss32 ? 0 : 0x12340000) | sp;
+        for (int r = 0; r < 8; r++)
+          if (r != 4)
+            t.code.insert(t.code.end(), {0x66, u8(0xb8 + r), u8(0x10 + r), u8(0x20 + r),
+                                         u8(0x30 + r), u8(0x40 + r)});
+        if (slot == 4) t.code.push_back(0x66);
+        t.code.push_back(0x60);
+        t.vector = vector;
+        if (hole >= 0) {
+          t.error = 6; // user write to a nonpresent page
+          t.patches.push_back({PT + ((VM_STACK >> 12) + hole) * 4, Bytes(4)});
+        }
+        ts.push_back(std::move(t));
+      };
+      for (int sp = 0; sp <= 8 * slot; sp++) {
+        bool over = sp < 8 * slot && (ss32 || sp % slot != 0);
+        add(sp, over ? 12 : 3);
+      }
+      // Missing lower page, then a missing upper page. Include a
+      // store that straddles the boundary in each direction.
+      for (int i = 0; i < 8; i++) add(0x1000 + i * slot, 14, 0);
+      add(0x1001 + 4 * slot, 14, 0);
+      add(0x1001, 14, 1);
+    }
+  }
+}
+
 static std::vector<Test> tests(bool model_only) {
   std::vector<Test> ts;
   add_invalidate_tests(ts, model_only);
   add_arithmetic_tests(ts, model_only);
+  add_pusha_tests(ts);
   add_bound_tests(ts);
   add_far_pointer_wrap_tests(ts);
   add_extension_tests(ts, model_only);

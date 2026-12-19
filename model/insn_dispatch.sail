@@ -35,6 +35,21 @@ function exec_out(port, os) = {
   }
 }
 
+// PUSHA/PUSHAD (SDM Vol. 2B pp. 4-526–527). Walk the stack one
+// slot at a time so SP can wrap between stores and completed stores
+// survive a later fault. Commit SP only at the end. This also gives
+// the fifth store the original SP or ESP regardless of stack width.
+val exec_pusha : forall 'os, 'os in {16, 32}. int('os) -> unit
+function exec_pusha(os) = {
+  let 'sas = stack_addr_size();
+  var sp = v(sas, RSP);
+  foreach (i from 0 to 7) {
+    sp = sp - os / 8;
+    write_mem(stack_linear(zero_extend(sp), os / 8), v(os, i))
+  };
+  v(RSP) = sp
+}
+
 // POP — Pop a Value from the Stack
 val exec_pop_reg : (gpr_idx, {16, 32, 64}) -> unit
 function exec_pop_reg(dst, os) = {
@@ -1250,18 +1265,10 @@ function decode_execute() = {
         exec_pop_reg(reg, os)
       },
 
-      // 60: PUSHA/PUSHAD — Push All General-Purpose Registers
-      // #UD in 64-bit mode. Pushes AX..DI (16) or EAX..EDI (32).
-      // Push order: AX, CX, DX, BX, original SP, BP, SI, DI.
+      // 60: PUSHA/PUSHAD
       96 => {
         if cur_mode == LongMode then raise_UD();
-        let os = opsize(pfx);
-        match os {
-          32 => push(256, v(32, RAX) @ v(32, RCX) @ v(32, RDX) @ v(32, RBX) @
-                          v(32, RSP) @ v(32, RBP) @ v(32, RSI) @ v(32, RDI)),
-          _  => push(128, v(16, RAX) @ v(16, RCX) @ v(16, RDX) @ v(16, RBX) @
-                          v(16, RSP) @ v(16, RBP) @ v(16, RSI) @ v(16, RDI)),
-        }
+        if opsize(pfx) == 32 then exec_pusha(32) else exec_pusha(16)
       },
 
       // 61: POPA/POPAD — Pop All General-Purpose Registers
