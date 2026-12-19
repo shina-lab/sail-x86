@@ -225,6 +225,9 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill) {
     u32 mask;
     memcpy(&mask, image + 28, 4);
     m.zMXCSR_MASK = mask;
+    unsigned a, b, c, d;
+    __cpuid_count(7, 0, a, b, c, d);
+    m.zhas_fdp_excptn_only = (b >> 6) & 1;
   }
   if (t.xcr0) {
     m.zXCR0 = t.xcr0;
@@ -1047,6 +1050,23 @@ static void add_x87_tests(std::vector<Test> &ts) {
           Bytes{0x7f,3, 0,0, 0xff,0xff, 0xab,0xcd, 0x13,0x71, 0x12,0x34, 0,0x90} :
           Bytes{0x7f,3,0,0, 0,0,0,0, 0xff,0xff,0,0, 0xab,0xcd,0,0, 0x13,0x71,0x34,2,
                 0x12,0x34,0,0, 0,0x90,0x56,4};
+        // On Intel, FILD keeps the offset loaded by FLDENV but
+        // updates the selector. A subsequent FLD1 retains both.
+        for (bool load : {false, true}) {
+          Bytes seq;
+          if (load) {
+            if (!small) seq.push_back(0x66);
+            seq.insert(seq.end(), {0xd9,0xa5,0,1}); // fldenv [di+100h]
+          }
+          seq.insert(seq.end(), {0xdb,0x45,0x44, 0xd9,0xe8}); // fild [di+44h]; fld1
+          if (!small) seq.push_back(0x66);
+          seq.insert(seq.end(), {0xd9,0x35}); // fnstenv [di]
+          auto name = std::format("fnstenv o{} data pointer after {}",
+                                  small ? 16 : 32, load ? "fldenv" : "fninit");
+          auto &t = add(name, seq);
+          t.patches.push_back({VM_STACK + 0x444, {1,0,0,0}});
+          if (load) t.patches.push_back({VM_STACK + 0x500, env});
+        }
         env.resize(env.size() + 80, 0);
         for (bool regs : {false, true}) {
           for (bool convert : {false, true}) {
