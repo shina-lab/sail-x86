@@ -1311,6 +1311,20 @@ static std::vector<Test> tests(bool model_only) {
   add_extension_tests(ts, model_only);
   add_x87_tests(ts);
   ts.push_back({"nop", {0x90}});
+  for (bool vm86 : {true, false}) {
+    auto check = [&](std::string name, Bytes code, unsigned vector) {
+      Test t{(vm86 ? "vm86 " : "protected16 ") + name, code};
+      if (!vm86) {
+        t.flags &= ~VM_FLAG;
+        t.vm86_frame = false;
+      }
+      t.vector = vector;
+      ts.push_back(std::move(t));
+    };
+    check("pause", {0xf3,0x90}, 3);
+    check("lock pause", {0xf0,0xf3,0x90}, 6);
+    check("pbndkb", {0x0f,0x01,0xc7}, 6);
+  }
   // MOVNTI does not have a 16-bit data operand. Use four different
   // bytes to make a partial store visible even without a fault.
   for (bool vm86 : {false, true}) for (bool p66 : {false, true}) {

@@ -1653,19 +1653,15 @@ function decode_execute() = {
         }
       },
 
-      // 90: NOP / PAUSE (F3 90) / XCHG R8D,EAX (REX.B).  REX.B selects R8
-      // for 90 on both XCHG pages (SDM Vol.2D XCHG, 90+rd; APM Vol.3 XCHG:
-      // "Opcode 90h can still be used to exchange rAX and r8 if the
-      // appropriate REX prefix is used"), and PAUSE is F3 90 alone (SDM
-      // Vol.2B PAUSE).  F3 on the XCHG is a repeat prefix on a non-string
-      // instruction, which the model ignores (scan_prefixes).
+      // F3 90 is PAUSE. With REX.B, Zen 4 selects XCHG rAX,r8
+      // even with F3 (APM Vol.3 XCHG). Emerald Rapids recognizes
+      // PAUSE first. F2 has no such effect on either CPU, and the
+      // adjacent 91-97 encodings always select XCHG.
       144 => {
-        if pfx.rex_b == 0b1 then {
-          let os = opsize(pfx);
-          exec_xchg_reg_reg(RAX, R8, os)
-        } else {
-          if pfx.has_rep then vmx_exit_if_pause()
-        }
+        if pfx.has_rep & (pfx.rex_b == bitzero | vendor == Vendor_Intel) then
+          vmx_exit_if_pause()
+        else if pfx.rex_b == bitone then
+          exec_xchg_reg_reg(RAX, R8, opsize(pfx))
       },
 
       // 91-97: XCHG rAX, r

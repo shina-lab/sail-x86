@@ -43,6 +43,43 @@ void add_hint_tests(std::vector<TestCase> &tests) {
     tests.push_back(std::move(tc));
   };
 
+  cat = "PAUSE and PBNDKB";
+  for (bool compat : {false, true}) {
+    auto check = [&](std::string name, std::vector<u8> code, bool ud = false) {
+      auto title = std::format("{} {}", compat ? 32 : 64, name);
+      if (ud) add_ud(title, code);
+      else add(title, code);
+      tests.back().compat_mode = compat;
+    };
+    check("pause", {0xf3,0x90});
+    check("66 pause", {0x66,0xf3,0x90});
+    check("lock pause", {0xf0,0xf3,0x90}, true);
+    if (!compat) {
+      check("pause with REX.W", {0xf3,0x48,0x90});
+      // F3 and REX.B together select PAUSE on Emerald Rapids
+      // and XCHG on Zen 4. Cover all widths and both prefix orders.
+      check("F3 41 90", {0xf3,0x41,0x90});
+      check("F3 49 90", {0xf3,0x49,0x90});
+      check("F3 4F 90", {0xf3,0x4f,0x90});
+      check("66 F3 41 90", {0x66,0xf3,0x41,0x90});
+      check("F3 66 41 90", {0xf3,0x66,0x41,0x90});
+      check("F2 41 90", {0xf2,0x41,0x90});
+      check("F2 49 90", {0xf2,0x49,0x90});
+      check("F2 F3 41 90", {0xf2,0xf3,0x41,0x90});
+      check("F3 F2 41 90", {0xf3,0xf2,0x41,0x90});
+      check("41 F3 90", {0x41,0xf3,0x90});
+      check("F3 41 91", {0xf3,0x41,0x91});
+      check("F3 49 91", {0xf3,0x49,0x91});
+      check("F3 41 97", {0xf3,0x41,0x97});
+      check("F3 66 41 91", {0xf3,0x66,0x41,0x91});
+    }
+    // PBNDKB requires CPUID.07H.01H:EBX[1] and 64-bit mode.
+    // Unaligned implicit addresses must not take priority over #UD.
+    if (compat || !host_has(7, 1, CPUID_EBX, 1))
+      check("pbndkb unavailable", {0x0f,0x01,0xc7}, true);
+    check("lock pbndkb", {0xf0,0x0f,0x01,0xc7}, true);
+  }
+
   // Without MPX, each form consumes its whole encoding as a NOP.
   // A data access would fault on the unmapped base even after adding
   // the SIB index and displacement. LOCK remains invalid.
