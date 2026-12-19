@@ -240,10 +240,19 @@ and resetting CPU state between runs. `kvm_vm86 --check-reuse` compares
 the raw results with fresh guests before processing undefined fields.
 The regular CTest suite includes a sample of this slower check.
 
-Run `build/kvm/kvm_vm86 --task-limit` for the raw short-TSS comparison.
-On AMD under KVM the guest resumes at INT3 while Sail raises #TS.
-CTest also runs `--check-task-limit` to check the two predicted frames
-independently. See [the CALL review](../docs/review-call.md#task-descriptor-checks).
+The following `build/kvm/kvm_vm86` options run the direct comparisons
+separately. They return 1 on a difference, including a known one.
+For a documented difference CTest checks each side against its own
+prediction, except for string I/O where it checks the model alone.
+
+| Raw comparison | CTest option | Evidence |
+| --- | --- | --- |
+| `--gate-rf` | `--check-gate-rf` | [Saved RF on a stack fault](../docs/review-control.md#legacy-gate-stack-faults) |
+| `--verw` | `--check-verw` | [VERW on AMD](../docs/review-verr.md#second-pass) |
+| `--int-target` | `--check-int-target --check-reuse` | [Rejected VM86 handlers](../docs/review-control.md#vm86-handler-checks) |
+| `--task-limit` | `--check-task-limit` | [Short task segments](../docs/review-call.md#task-descriptor-checks) |
+| `--pae` | `--check-pae` and `--model-only --pae` | [Legacy PAE reloads](../docs/review-l.md#legacy-pae-in-kvm) |
+| `--io-ac` | `--model-only --io-ac` | [String I/O alignment and split stores](../docs/review-io.md#string-io-alignment) |
 
 The model has the AVX-512 features of the host, each extension its own CPUID
 bit, and a case runs only where the host has the features its instructions

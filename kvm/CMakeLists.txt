@@ -141,3 +141,7 @@ set_tests_properties(kvm_task_limit_observations PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME system_pae_monitor COMMAND kvm_vm86 --model-only --pae)
 add_test(NAME kvm_pae_observations COMMAND kvm_vm86 --check-pae)
 set_tests_properties(kvm_pae_observations PROPERTIES SKIP_RETURN_CODE 77)
+
+# Retain all alignment and segment checks, including the cases where
+# KVM handles the port access itself. Run --io-ac for the raw comparison.
+add_test(NAME system_string_io_alignment COMMAND kvm_vm86 --model-only --io-ac)
