@@ -334,27 +334,27 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-58 | `MOVDQ2Q` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
 | 4-59 | `MOVDQA,VMOVDQA32/64` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
 | 4-64 | `MOVDQU,VMOVDQU8/16/32/64` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
-| 4-72 | `MOVHLPS` | Pending |  |
-| 4-74 | `MOVHPD` | Pending |  |
-| 4-76 | `MOVHPS` | Pending |  |
-| 4-78 | `MOVLHPS` | Pending |  |
-| 4-80 | `MOVLPD` | Pending |  |
-| 4-82 | `MOVLPS` | Pending |  |
-| 4-84 | `MOVMSKPD` | Pending |  |
-| 4-86 | `MOVMSKPS` | Pending |  |
-| 4-88 | `MOVNTDQ` | Pending |  |
-| 4-90 | `MOVNTDQA` | Pending |  |
-| 4-92 | `MOVNTI` | Pending |  |
-| 4-94 | `MOVNTPD` | Pending |  |
-| 4-96 | `MOVNTPS` | Pending |  |
-| 4-98 | `MOVNTQ` | Pending |  |
+| 4-72 | `MOVHLPS` | Reviewed | [Lane, scalar and streaming moves](review-move-lanes.md) |
+| 4-74 | `MOVHPD` | Reviewed | [Lane, scalar and streaming moves](review-move-lanes.md) |
+| 4-76 | `MOVHPS` | Reviewed | [Lane, scalar and streaming moves](review-move-lanes.md) |
+| 4-78 | `MOVLHPS` | Reviewed | [Lane, scalar and streaming moves](review-move-lanes.md) |
+| 4-80 | `MOVLPD` | Reviewed | [Lane, scalar and streaming moves](review-move-lanes.md) |
+| 4-82 | `MOVLPS` | Reviewed | [Lane, scalar and streaming moves](review-move-lanes.md) |
+| 4-84 | `MOVMSKPD` | Reviewed | [Lane, scalar and streaming moves](review-move-lanes.md) |
+| 4-86 | `MOVMSKPS` | Reviewed | [Lane, scalar and streaming moves](review-move-lanes.md) |
+| 4-88 | `MOVNTDQ` | Reviewed | [Lane, scalar and streaming moves](review-move-lanes.md) |
+| 4-90 | `MOVNTDQA` | Reviewed | [Lane, scalar and streaming moves](review-move-lanes.md) |
+| 4-92 | `MOVNTI` | Reviewed | [Lane, scalar and streaming moves](review-move-lanes.md) |
+| 4-94 | `MOVNTPD` | Reviewed | [Lane, scalar and streaming moves](review-move-lanes.md) |
+| 4-96 | `MOVNTPS` | Reviewed | [Lane, scalar and streaming moves](review-move-lanes.md) |
+| 4-98 | `MOVNTQ` | Reviewed | [Lane, scalar and streaming moves](review-move-lanes.md) |
 | 4-99 | `MOVQ` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
 | 4-102 | `MOVQ2DQ` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
 | 4-104 | `MOVS/MOVSB/MOVSW/MOVSD/MOVSQ` | Reviewed | [MOVS](review-extend.md#movs) |
-| 4-108 | `MOVSD` | Pending |  |
-| 4-111 | `MOVSHDUP` | Pending |  |
-| 4-114 | `MOVSLDUP` | Pending |  |
-| 4-117 | `MOVSS` | Pending |  |
+| 4-108 | `MOVSD` | Reviewed | [Lane, scalar and streaming moves](review-move-lanes.md) |
+| 4-111 | `MOVSHDUP` | Reviewed | [Lane, scalar and streaming moves](review-move-lanes.md) |
+| 4-114 | `MOVSLDUP` | Reviewed | [Lane, scalar and streaming moves](review-move-lanes.md) |
+| 4-117 | `MOVSS` | Reviewed | [Lane, scalar and streaming moves](review-move-lanes.md) |
 | 4-120 | `MOVSX/MOVSXD` | Reviewed | [MOVSX and MOVSXD](review-extend.md#movsx-movsxd-and-movzx) |
 | 4-122 | `MOVUPD` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
 | 4-126 | `MOVUPS` | Reviewed | [Vector and MMX moves](review-vector-move.md) |
@@ -434,34 +434,34 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-403 | `POPA/POPAD` | Pending |  |
 | 4-405 | `POPCNT` | Pending |  |
 | 4-407 | `POPF/POPFD/POPFQ` | Pending |  |
-| 4-411 | `POR` | Pending |  |
-| 4-414 | `PREFETCHh` | Pending |  |
-| 4-416 | `PREFETCHW` | Pending |  |
-| 4-418 | `PSADBW` | Pending |  |
-| 4-422 | `PSHUFB` | Pending |  |
-| 4-426 | `PSHUFD` | Pending |  |
-| 4-430 | `PSHUFHW` | Pending |  |
-| 4-433 | `PSHUFLW` | Pending |  |
-| 4-436 | `PSHUFW` | Pending |  |
-| 4-437 | `PSIGNB/PSIGNW/PSIGND` | Pending |  |
-| 4-441 | `PSLLDQ` | Pending |  |
-| 4-443 | `PSLLW/PSLLD/PSLLQ` | Pending |  |
-| 4-455 | `PSRAW/PSRAD/PSRAQ` | Pending |  |
-| 4-465 | `PSRLDQ` | Pending |  |
-| 4-467 | `PSRLW/PSRLD/PSRLQ` | Pending |  |
-| 4-479 | `PSUBB/PSUBW/PSUBD` | Pending |  |
-| 4-487 | `PSUBQ` | Pending |  |
-| 4-490 | `PSUBSB/PSUBSW` | Pending |  |
-| 4-494 | `PSUBUSB/PSUBUSW` | Pending |  |
-| 4-498 | `PTEST` | Pending |  |
-| 4-500 | `PTWRITE` | Pending |  |
-| 4-502 | `PUNPCKHBW/PUNPCKHWD/PUNPCKHDQ/PUNPCKHQDQ` | Pending |  |
-| 4-512 | `PUNPCKLBW/PUNPCKLWD/PUNPCKLDQ/PUNPCKLQDQ` | Pending |  |
+| 4-411 | `POR` | Reviewed | [Packed OR, prefetch and shuffles](review-shuffle.md) |
+| 4-414 | `PREFETCHh` | Reviewed | [Packed OR, prefetch and shuffles](review-shuffle.md) |
+| 4-416 | `PREFETCHW` | Reviewed | [Packed OR, prefetch and shuffles](review-shuffle.md) |
+| 4-418 | `PSADBW` | Reviewed | [Packed OR, prefetch and shuffles](review-shuffle.md) |
+| 4-422 | `PSHUFB` | Reviewed | [Packed OR, prefetch and shuffles](review-shuffle.md) |
+| 4-426 | `PSHUFD` | Reviewed | [Packed OR, prefetch and shuffles](review-shuffle.md) |
+| 4-430 | `PSHUFHW` | Reviewed | [Packed OR, prefetch and shuffles](review-shuffle.md) |
+| 4-433 | `PSHUFLW` | Reviewed | [Packed OR, prefetch and shuffles](review-shuffle.md) |
+| 4-436 | `PSHUFW` | Reviewed | [Packed OR, prefetch and shuffles](review-shuffle.md) |
+| 4-437 | `PSIGNB/PSIGNW/PSIGND` | Reviewed | [Packed OR, prefetch and shuffles](review-shuffle.md) |
+| 4-441 | `PSLLDQ` | Reviewed | [Packed shifts](review-packed-shifts.md) |
+| 4-443 | `PSLLW/PSLLD/PSLLQ` | Reviewed | [Packed shifts](review-packed-shifts.md) |
+| 4-455 | `PSRAW/PSRAD/PSRAQ` | Reviewed | [Packed shifts](review-packed-shifts.md) |
+| 4-465 | `PSRLDQ` | Reviewed | [Packed shifts](review-packed-shifts.md) |
+| 4-467 | `PSRLW/PSRLD/PSRLQ` | Reviewed | [Packed shifts](review-packed-shifts.md) |
+| 4-479 | `PSUBB/PSUBW/PSUBD` | Reviewed | [Packed subtraction](review-psub.md#packed-subtraction) |
+| 4-487 | `PSUBQ` | Reviewed | [Packed subtraction](review-psub.md#packed-subtraction) |
+| 4-490 | `PSUBSB/PSUBSW` | Reviewed | [Packed subtraction](review-psub.md#packed-subtraction) |
+| 4-494 | `PSUBUSB/PSUBUSW` | Reviewed | [Packed subtraction](review-psub.md#packed-subtraction) |
+| 4-498 | `PTEST` | Reviewed | [PTEST](review-psub.md#ptest) |
+| 4-500 | `PTWRITE` | Partial | [PTWRITE with tracing disabled](review-psub.md#ptwrite) |
+| 4-502 | `PUNPCKHBW/PUNPCKHWD/PUNPCKHDQ/PUNPCKHQDQ` | Reviewed | [High interleaves](review-unpack.md#interleave-and-memory-width) |
+| 4-512 | `PUNPCKLBW/PUNPCKLWD/PUNPCKLDQ/PUNPCKLQDQ` | Partial | [Low interleaves and MMX read width](review-unpack.md#interleave-and-memory-width) |
 | 4-522 | `PUSH` | Pending |  |
 | 4-526 | `PUSHA/PUSHAD` | Pending |  |
 | 4-528 | `PUSHF/PUSHFD/PUSHFQ` | Pending |  |
-| 4-530 | `PXOR` | Pending |  |
-| 4-533 | `RCL/RCR/ROL/ROR` | Partial | [Rotate checks](rotate-verification.md) · [SDM-05](intel-sdm-issues.md#sdm-05), [SDM-06](intel-sdm-issues.md#sdm-06), [SDM-07](intel-sdm-issues.md#sdm-07), [SDM-08](intel-sdm-issues.md#sdm-08), [SDM-09](intel-sdm-issues.md#sdm-09), [SDM-10](intel-sdm-issues.md#sdm-10) |
+| 4-530 | `PXOR` | Reviewed | [PXOR](review-unpack.md#exclusive-or) |
+| 4-533 | `RCL/RCR/ROL/ROR` | Reviewed | [Rotate checks across modes](review-rotate.md) · [Flag proofs](rotate-verification.md) · [SDM-05](intel-sdm-issues.md#sdm-05) |
 | 4-538 | `RCPPS` | Pending |  |
 | 4-540 | `RCPSS` | Pending |  |
 | 4-542 | `RDFSBASE/RDGSBASE` | Pending |  |
@@ -475,11 +475,11 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-558 | `RDSSPD/RDSSPQ` | Pending |  |
 | 4-559 | `RDTSC` | Pending |  |
 | 4-561 | `RDTSCP` | Pending |  |
-| 4-563 | `REP` | Partial | [SDM-04](intel-sdm-issues.md#sdm-04) |
-| 4-565 | `REPE/REPZ` | Partial | [SDM-04](intel-sdm-issues.md#sdm-04) |
-| 4-567 | `REPNE/REPNZ` | Partial | [SDM-04](intel-sdm-issues.md#sdm-04) |
+| 4-563 | `REP` | Partial | [REP and unresolved I/O differences](review-rep.md#rep) · [SDM-04](intel-sdm-issues.md#sdm-04) |
+| 4-565 | `REPE/REPZ` | Reviewed | [REPE and REPNE](review-rep.md#repe-and-repne) · [SDM-04](intel-sdm-issues.md#sdm-04) |
+| 4-567 | `REPNE/REPNZ` | Reviewed | [REPE and REPNE](review-rep.md#repe-and-repne) · [SDM-04](intel-sdm-issues.md#sdm-04) |
 | 4-569 | `RET` | Pending |  |
-| 4-582 | `RORX` | Pending |  |
+| 4-582 | `RORX` | Reviewed | [RORX](review-rotate.md) |
 | 4-583 | `ROUNDPD` | Pending |  |
 | 4-586 | `ROUNDPS` | Pending |  |
 | 4-588 | `ROUNDSD` | Pending |  |
@@ -494,7 +494,7 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-609 | `SARX/SHLX/SHRX` | Pending |  |
 | 4-611 | `SAVEPREVSSP` | Pending |  |
 | 4-613 | `SBB` | Pending |  |
-| 4-616 | `SCAS/SCASB/SCASW/SCASD` | Pending |  |
+| 4-616 | `SCAS/SCASB/SCASW/SCASD` | Reviewed | [SCAS and STOS](review-rep.md#scas-and-stos) |
 | 4-620 | `SENDUIPI` | Pending |  |
 | 4-622 | `SERIALIZE` | Pending |  |
 | 4-623 | `SETcc` | Pending |  |
@@ -524,7 +524,7 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-673 | `STD` | Pending |  |
 | 4-674 | `STI` | Pending |  |
 | 4-676 | `STMXCSR` | Pending |  |
-| 4-677 | `STOS/STOSB/STOSW/STOSD/STOSQ` | Pending |  |
+| 4-677 | `STOS/STOSB/STOSW/STOSD/STOSQ` | Reviewed | [SCAS and STOS](review-rep.md#scas-and-stos) |
 | 4-680 | `STR` | Pending |  |
 | 4-682 | `STTILECFG` | Pending |  |
 | 4-684 | `STUI` | Pending |  |
