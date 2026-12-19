@@ -451,6 +451,71 @@ TEST(fp16_conversion_status) {
   model.model_fini();
 }
 
+// The AMD test machine has no FP16. Check its modeled arithmetic
+// against explicit results, including the register form of EVEX.b.
+TEST(fp16_add_compare) {
+  x86::Model m;
+  init_model(m);
+  m.zCR4 |= (1ULL << 18) | (1ULL << 10);
+  m.zXCR0 = 0xE7;
+  auto run = [&](std::initializer_list<u8> code) {
+    return run_code(m, 0x100000, code.begin(), code.size(), 1) == RUN_FAULTED
+        ? int(m.zfault_vector) : -1;
+  };
+  const u16 a[32] = {0x3C00, 0x4000, 0x7E12, 1};
+  const u16 b[32] = {0x3C00, 0x4000, 0, 0};
+  x86::bytes_to_bits(&m.zZMM.data[1], reinterpret_cast<const u8 *>(a), 64, 512);
+  x86::bytes_to_bits(&m.zZMM.data[2], reinterpret_cast<const u8 *>(b), 64, 512);
+  // VCMPPH k0,zmm1,zmm2,{sae},EQ_OQ. A broadcast of b[0] would
+  // also make the comparison in lane 1 false. SAE suppresses DE.
+  m.z__ldmxcsr(0x9EC0);
+  ASSERT_EQ(run({0x62,0xF3,0x74,0x18,0xC2,0xC2,0}), -1);
+  ASSERT_EQ(m.zKREG.data[0], 0xFFFFFFF3);
+  ASSERT_EQ(m.z__stmxcsr(UNIT), 0x9EC0);
+  // VCMPPH k0,zmm1,[rax]{1to32},EQ_OQ.
+  m.zGPR.data[0] = 0x110000;
+  m.phys_mem.write16(0x110000, b[0]);
+  m.z__ldmxcsr(0x9FC0);
+  ASSERT_EQ(run({0x62,0xF3,0x74,0x58,0xC2,0,0}), -1);
+  ASSERT_EQ(m.zKREG.data[0], 1);
+  ASSERT_EQ(m.z__stmxcsr(UNIT), 0x9FC2);
+
+  // VADDPH retains the least subnormal with both DAZ and FTZ set.
+  u16 out[32];
+  m.z__ldmxcsr(0x9FC0);
+  ASSERT_EQ(run({0x62,0xF5,0x74,0x08,0x58,0xC2}), -1);
+  x86::bits_to_bytes(m.zZMM.data[0], reinterpret_cast<u8 *>(out), 64);
+  ASSERT_EQ(out[0], 0x4000);
+  ASSERT_EQ(out[1], 0x4400);
+  ASSERT_EQ(out[2], 0x7E12);
+  ASSERT_EQ(out[3], 1);
+  ASSERT_EQ(m.z__stmxcsr(UNIT), 0x9FC2);
+
+  // The scalar forms do not require AVX512VL.
+  m.zhas_avx512vl = false;
+  ASSERT_EQ(run({0x62,0xF5,0x74,0x08,0x58,0xC2}), 6);
+  ASSERT_EQ(run({0x62,0xF3,0x74,0x28,0xC2,0xC2,0}), 6);
+  ASSERT_EQ(run({0x62,0xF5,0x76,0x08,0x58,0xC2}), -1);
+  x86::bits_to_bytes(m.zZMM.data[0], reinterpret_cast<u8 *>(out), 64);
+  ASSERT_EQ(out[0], 0x4000);
+  for (int i = 1; i < 32; i++) ASSERT_EQ(out[i], i < 8 ? a[i] : 0);
+  ASSERT_EQ(run({0x62,0xF3,0x76,0x08,0xC2,0xC2,0}), -1);
+  ASSERT_EQ(m.zKREG.data[0], 1);
+  ASSERT_EQ(run({0x62,0xF5,0x7C,0x08,0x2F,0xCA}), -1);
+  ASSERT_EQ(m.zZF, 1);
+  ASSERT_EQ(m.zPF, 0);
+  ASSERT_EQ(m.zCF, 0);
+
+  m.zhas_avx512_fp16 = false;
+  m.zGPR.data[0] = 0x400000;
+  ASSERT_EQ(run({0x62,0xF5,0x74,0x48,0x58,0}), 6);
+  ASSERT_EQ(run({0x62,0xF5,0x76,0x08,0x58,0}), 6);
+  ASSERT_EQ(run({0x62,0xF3,0x74,0x48,0xC2,0,0}), 6);
+  ASSERT_EQ(run({0x62,0xF3,0x76,0x08,0xC2,0,0}), 6);
+  ASSERT_EQ(run({0x62,0xF5,0x7C,0x08,0x2F,8}), 6);
+  m.model_fini();
+}
+
 TEST(fp16_arithmetic_status) {
   x86::Model model;
   init_model(model);
@@ -5039,6 +5104,7 @@ int main() {
   run_test_packed_multiply_controls();
   run_test_simd_unmasked_exceptions();
   run_test_fp16_conversion_status();
+  run_test_fp16_add_compare();
   run_test_fp16_arithmetic_status();
   run_test_mov_rax_imm64_hlt();
   run_test_add_rax_rbx_hlt();
