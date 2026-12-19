@@ -295,6 +295,25 @@ void add_compat_avx_tests(std::vector<TestCase> &tests) {
   // =====================================================================
   cat = "Compat EVEX";
   {
+    // 67h selects the 16-bit ModR/M table (SDM Vol. 2A Table 2-1).
+    // The low 64 KiB is unmapped. CR2 distinguishes DI from disp32 and
+    // checks both 16-bit wrapping and the scale of a signed EVEX disp8.
+    auto addr16 = [&](const char *name, std::vector<u8> code, ArchState input) {
+      input.xmm[1] = g.xmm[1];
+      add(name, code, input);
+      TestCase &tc = tests.back();
+      tc.enable_paging = true;
+      tc.expect_fault = true;
+      tc.expected_vector = 14;
+    };
+    addr16("vaddps zmm0,zmm1,[di]", {0x67,0x62,0xf1,0x74,0x48,0x58,0x05},
+           {.rdi = 0xabcd1234});
+    addr16("vaddps zmm0,zmm1,[bx+si+64]", {0x67,0x62,0xf1,0x74,0x48,0x58,0x40,1},
+           {.rbx = 0xff00, .rsi = 0x180});
+    addr16("vaddps zmm0,zmm1,[bx+si-4]{1to16}", {0x67,0x62,0xf1,0x74,0x58,0x58,0x40,0xff},
+           {.rbx = 0xff00, .rsi = 0x180});
+    addr16("vpextrd [1234h],xmm1,2", {0x67,0x62,0xf3,0x7d,0x08,0x16,0x0e,0x34,0x12,2}, {});
+
     ArchState s = g;
     s.kregs[1] = 0xFFFFFFFFFFFFFFF5ULL;
     // Zen 4 ignores V' for register sources, unused fields and VSIB.
