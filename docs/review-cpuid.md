@@ -275,6 +275,59 @@ at 1. Sail does not model the REP performance hints or those
 speculation controls. The platform MSR stub at 48h does not
 establish support for the controls.
 
+### PSE-36, physical width and range boundaries
+
+CPUID.1.EDX[17] reports PSE-36 at every level. SDM Vol. 3A §5.3,
+Table 5-4 and APM Vol. 2 Fig. 5-8 place bits 39–32 of the 4 MiB
+frame in PDE bits 20–13. The [non-PAE walk](../model/paging.sail)
+lost the entire field. For linear address 523456h and PDE 00C03083h
+it returned D23456h instead of 100D23456h. With the advertised
+39-bit physical width, PDE bits 21 and 20 are reserved. Setting
+either in a present large-page entry now gives #PF with P and RSVD
+set. With PSE clear the PDE continues to select a page table.
+
+The analogous checks on PAE PDEs and PTEs and four- and five-level
+paging entries follow SDM Vol. 3A §§5.4.2, 5.5.4 and 5.7. They cover
+the physical width, low reserved bits in large frames and XD when
+EFER.NXE is clear. PAE reserves bits 62–52 where IA-32e paging allows
+them. The [paging regressions](../system-emu/tests/test-paging.cpp)
+also check PAT, accessed and dirty bits, non-present entries and
+read versus write fault codes. Before the change a 2 MiB PDE with
+bit 13 set allowed the read. The tests inspect high translated
+addresses directly. They only access memory within the existing
+guest RAM. A temporary probe also varied all nine PDE bits 21–13,
+PAT, P, read versus write and both vendor settings. All 8,192
+translations per host yielded the expected 1,024 physical addresses
+and 7,168 page faults.
+
+Both hosts passed all 28 paging and 180 basic tests and all four
+user profiles. A temporary probe ran 25,625 CPUID instructions per
+host. It extended the previous checks across both vendor settings
+and all five levels, including CPUID limiting, the software range,
+extended holes, inputs beyond 80000008h and the limits of 7, D, 14
+and 1D. The 3,990 related instructions included 1,536 XSETBV
+and 1,536 XGETBV instructions. On v3, v4 and the full profile, these
+covered all 256 combinations of XCR0 bits 0–2, 5–7 and 17–18.
+The probe recomputed D.0 and D.1 sizes from component descriptors
+after both accepted and rejected writes.
+
+Native CPUID reported PSE-36 and 52 physical bits on both machines.
+Threadripper reported basic and extended maxima 10h and 80000028h,
+Xeon 20h and 80000008h. The sampled out-of-range queries returned
+zeros on both. On Xeon the highest basic leaf also returned zeros,
+so that observation cannot distinguish fallback from zero filling.
+
+The KVM rerun reproduced the counts above, including the eight
+Xeon differences at 7.1 and 7.2. A separate probe compared all
+four outputs for 80000009h, 80000023h, C0000000h and FFFFFFFFh with
+ECX set to 0, 1 and FFFFFFFFh, in both code widths with both fills.
+Threadripper matched 48/48 and Xeon **32/48**. All 16 differences
+occurred at ECX = 0. The Xeon guest fell back to topology leaf 1F
+(EBX = 0, EDX = 10h in this run). Sail fell back to TMUL leaf 1E
+(EBX = 4010h, EDX = 0). The full-register comparison retained both
+differences. These observations describe the profiles, including
+inputs for which software cannot assume a portable result.
+
 **Limits.** SDM Vol. 2A p. 3-203 and Vol. 1 §21.1.6 reserve results
 without a more specific rule. A reserved value need not be stable
 across processors. For example, 1E requires ECX = 0. With ECX = 1
