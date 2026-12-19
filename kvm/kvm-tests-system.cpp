@@ -378,6 +378,34 @@ void add_system_tests(std::vector<TestCase> &tests) {
     for (size_t i = first; i < tests.size(); i++) tests[i].compat_mode = compat;
   }
 
+  // SDM Vol. 2B, pp. 4-671–675. Exercise idempotence as well as
+  // changing the flag. The two register fills supply both CF values.
+  cat = "Set flags";
+  for (bool compat : {false, true}) {
+    const size_t first = tests.size();
+    std::string mode = compat ? "32 " : "64 ";
+    add(mode + "stc", {0xF9}, {.rflags = initial_flags() | FL_DF});
+    for (bool set : {false, true}) {
+      auto name = mode + (set ? "set " : "clear ");
+      add(name + "std", {0xFD}, {.rflags = initial_flags() | (u64(set) << 10)});
+      add(name + "sti", {0xFB}, {.rflags = initial_flags() | (u64(set) << 9)});
+      if (host_has(feature::SMAP))
+        add(name + "stac", {0x0F, 0x01, 0xCB}, {.rflags = initial_flags() | (u64(set) << 18)});
+    }
+    for (u8 op : {0xF9, 0xFB, 0xFD})
+      add_fault(std::format("{}lock {:02x}", mode, op), {0xF0, op}, {}, 6);
+    add_fault(mode + "lock stac", {0xF0, 0x0F, 0x01, 0xCB}, {}, 6);
+    if (host_has(feature::SMAP)) for (u8 prefix : {0x66, 0xF2, 0xF3})
+    for (u8 op : {0xCA, 0xCB}) {
+      if (op == 0xCA && prefix != 0x66) continue; // ERETS and ERETU tests
+      auto name = std::format("{}{:02x} {}", mode, prefix, op == 0xCA ? "clac" : "stac");
+      ArchState s = {.rflags = initial_flags() | (op == 0xCA ? 1U << 18 : 0)};
+      if (amd_host()) add(name, {prefix, 0x0F, 0x01, op}, s);
+      else add_fault(name, {prefix, 0x0F, 0x01, op}, s, 6);
+    }
+    for (size_t i = first; i < tests.size(); i++) tests[i].compat_mode = compat;
+  }
+
   cat = "System halt and disabled extensions";
   for (bool compat : {false, true}) {
     const size_t first = tests.size();
@@ -1212,6 +1240,17 @@ void add_system_tests(std::vector<TestCase> &tests) {
               layout(ret, {0x0F, 0x06}), {.rcx = TARGET, .r11 = 0x202 | (iopl << 12)},
               to_cpl3, 13);
           for (bool pvi : {false, true}) {
+            // Table 4-22 and the operation on p. 4-675 allow setting
+            // VIF only with VIP clear. UD2 captures the flags after STI.
+            for (bool vip : {false, true}) {
+              auto name = std::format("sysret to {} then sti IOPL={} PVI={} VIP={}",
+                                      mode, iopl, pvi, vip);
+              sys(name, layout(ret, {0xFB, 0x0F, 0x0B}),
+                  {.rcx = TARGET, .r11 = initial_flags() | (iopl << 12) | (u64(vip) << 20)},
+                  to_cpl3, iopl == 3 || (pvi && !vip) ? 6 : 13);
+              if (pvi) tests.back().cr4_override = CR4_GUEST | 2;
+              tests.back().category = "Set flags";
+            }
             for (u64 flag : {1ULL << 19, 1ULL << 20}) {
               auto name = std::format("sysret to {} then cli IOPL={} PVI={} {}",
                                       mode, iopl, pvi, flag == (1ULL << 19) ? "VIF" : "VIP");

@@ -1185,25 +1185,14 @@ function dispatch_2byte_gpr(op, pfx) = {
           }
         },
 
-        // 0F 01 CA: CLAC — Clear AC flag (SMAP). Intel reserves F2 and F3
-        // for ERETS and ERETU, both #UD with FRED disabled. AMD ignores
-        // these prefixes on CLAC (APM Vol.3 Table A-8, 0F 01 /1).
-        // CLAC and STAC are #UD "If the CPL > 0", "If
-        // CPUID.07H.00H:EBX.SMAP[20] = 0", and in virtual-8086 mode, "not
-        // recognized" there (SDM Vol.2A CLAC 3-139, Vol.2B STAC 4-670); the
-        // APM has the same three (Vol.3 CLAC p.381, STAC p.477: "Instruction
-        // not supported by CPUID", "Instruction is not supported in virtual
-        // mode", "CPL was not 0").
-        202 => {
-          if vendor == Vendor_Intel & (pfx.has_rep | pfx.has_repne) then raise_UD();
+        // NP 0F 01 CA/CB: CLAC/STAC (SDM Vol.2A p.3-139 and Vol.2B
+        // p.4-671, APM Vol.3 pp.381 and 480). Intel rejects 66, F2
+        // and F3 here. F2/F3 on CA select ERETS/ERETU, both #UD
+        // without FRED. Zen 4 ignores all three prefixes on CA/CB.
+        op if op == 202 | op == 203 => {
+          if vendor == Vendor_Intel & get_mandatory_prefix(pfx) != MP_NONE then raise_UD();
           if ~(has_smap) | cur_mode == Virtual8086Mode | cur_cpl != 0 then raise_UD();
-          AC_flag = 0b0
-        },
-
-        // 0F 01 CB: STAC — Set AC flag (SMAP)
-        203 => {
-          if ~(has_smap) | cur_mode == Virtual8086Mode | cur_cpl != 0 then raise_UD();
-          AC_flag = 0b1
+          AC_flag = modrm[0]
         },
 
         // NP 0F 01 E8: SERIALIZE has no further effect in a sequential
