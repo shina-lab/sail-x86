@@ -39,7 +39,8 @@ the checks below are source comparisons unless a test is named.
   CLFLUSH line size 8 × 8 bytes ([SDM-47](intel-sdm-issues.md#sdm-47)).
   2 returns fixed descriptors and 4 terminates cache enumeration.
   7.0 reports the maximum subleaf and the feature bits. 7.1 reports
-  AVX-VNNI and AVX512_BF16 when configured.
+  AVX-VNNI, AVX512_BF16 and [CMPCCXADD](review-cmov.md#cmpccxadd)
+  when configured.
 * The AVX bit in 1.ECX and AVX2 bit in 7.0.EBX incorrectly tracked
   XCR0.YMM. Both now follow hardware support for YMM. All current
   YMM profiles support both features. Only 1.ECX.OSXSAVE follows

@@ -67,27 +67,77 @@ for LOCK.
 
 ## CMPccXADD
 
-**Partial.** SDM pp. 3-163–167 and Table 2-31 describe 32 forms with
-VEX.128.66.0F38 E0–EF. The low nibble has the same conditions as CMOVcc.
-W selects 32 or 64 bits. ModR/M.r/m must be memory in 64-bit mode.
-Compare old memory minus ModR/M.reg, update flags from the comparison,
-store either the sum with VEX.vvvv or the original memory value under
-the implicit lock, and put old memory in ModR/M.reg. Explicit LOCK
-is invalid. See [SDM-31](intel-sdm-issues.md#sdm-31).
+The 32 forms in [SDM Vol. 2A pp. 3-163–167](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=281)
+use VEX.128.66.0F38 E0–EF. W selects 32 or 64 bits. The APM
+has no corresponding entry. [CPUID.7.1:EAX[7]](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=469)
+selects this instruction independently of AVX. The [profiles](../model/regs.sail)
+clear the feature through v4 and set it in `enable_features_all`.
+The [CPUID implementation](../model/insn_baseline.sail) also reports
+subleaf 1 when this is its only feature. The [KVM harness](../kvm/kvm-harness.cpp)
+requires the bit in both the host and the configured guest.
 
-The APM has no corresponding entry. The Sail profile leaves
-CPUID.(07H,1):EAX[7] clear and
-[vex_forms_0f38](../model/insn_vex_dispatch.sail) rejects the opcodes.
-The `CMPccXADD` tests exercise #UD ahead of an unmapped operand, also
-in compatibility mode. The supported operation, including its store
-on a false condition, remains unimplemented and untested. Concurrency
-is outside the sequential model.
+The [decoder](../model/insn_vex_dispatch.sail) requires 64-bit mode
+and memory. The [Type 14 table](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=66)
+gives #UD for a missing feature, an unsupported mode, and LOCK,
+REX, F2, F3 or 66 preceding VEX. Only the instruction bytes are
+needed for these checks. These GPR operations need no SIMD state
+and incur no #NM for TS. See [SDM-31](intel-sdm-issues.md#sdm-31).
+
+The low nibble selects the same condition as CMOVcc. The operation
+compares old memory minus ModR/M.reg, updating CF, PF, AF, ZF, SF
+and OF. [eval_cc](../model/rflags.sail) and [blend](../model/branchless.sail)
+select the sum with VEX.vvvv or the original value without a
+data-dependent branch. Both cases write memory. ModR/M.reg receives
+the old memory value, zero-extended for a dword. The effective
+address and both inputs are read before writeback, even when all
+three use the same register. See [SDM-791](intel-sdm-issues.md#sdm-791).
+The model checks write permission before modifying flags. It does
+not model bus locking or interprocessor atomicity.
+
+Noncanonical SS and other addresses cause #SS and #GP respectively.
+A dword or qword requires natural alignment when CPL=3, CR0.AM=1
+and RFLAGS.AC=1 (SDM Vol. 3A Table 7-7). The model checks this
+after forming the linear address and before paging. Table 7-2
+does not specify priority between execution-time #AC and #PF.
+For this choice we tested the related locked XADD on each host
+at CPL3 with unaligned addresses in a mapped page, in an inaccessible
+page and straddling the two. With AC enabled all three cases took
+#AC. Clearing AC gave success, #PF and #PF respectively. This is
+indirect evidence for the choice. Neither host can run an enabled
+CMPccXADD. Split-lock detection is outside this test.
+
+The [system tests](../system-emu/tests/test-basic.cpp) exercise all
+32 forms against six operand pairs each, checking both outcomes
+of each condition, every arithmetic flag and the high dword next to
+a 32-bit memory operand. No arithmetic flag is undefined.
+They also check extended and aliased registers, 67h addressing,
+CPUID, operation with TS and EM set and OSXSAVE disabled, rejected
+encodings and modes, noncanonical addresses, alignment and page
+faults. A false CMPZXADD against a read-only page must still report
+a write fault with the original comparison register, memory and ZF.
+
+In the repeat runs, CPUID.7.1:EAX was 00000020H on Threadripper and
+00001C30H on Xeon, with identical host and guest values. Both leave
+bit 7 clear. All 138 [CMPccXADD cases](../kvm/kvm-tests-misc.cpp)
+passed on each CPU. The 128 width and mode cases check #UD ahead of
+a data page fault. Ten more cases cover ModR/M.mod=3, L=1, explicit
+LOCK and noncanonical addresses via DS and SS. The isolated template
+variants passed 12,213/12,213 on AMD and 11,910/11,910 on Intel,
+including other instructions from the same file.
+
+Both machines passed 169/169 system tests in `system_test_basic`,
+including the synthetic CMPccXADD configuration and VINSERT
+alignment controls. The [16-bit comparison](../kvm/test-vm86.cpp)
+also passed on each, with four CMPOXADD #UD cases in VM86 and
+protected mode and 168 VINSERT cases exercising the shared alignment
+check. Executing the enabled forms on a supporting processor remains
+a hardware coverage gap.
 
 ## Evidence and limits
 
 On both the AMD Ryzen Threadripper 7980X and Intel Xeon Platinum 8562Y+
-the focused KVM runs passed all 1,858 cases. They comprise 1,032 in
-64-bit mode, 694 in compatibility mode, four mode transitions and
+the original focused KVM runs passed all 1,858 cases. They comprise
+1,032 in 64-bit mode, 694 in compatibility mode, four mode transitions and
 128 feature-absence checks for CMPccXADD. With either vendor setting,
 iced-x86 identified all 221 applicable CMOVcc and CMP combinations of
 form, mode and operand kind plus 32 rejected CMPccXADD forms in each
