@@ -10,9 +10,11 @@ an active transaction or wrote an enabled shadow stack.
 
 SDM pp. 6-17–18, APM p. 518 (PDF 1844). Rows 1–2 use 0F 38 F6 /r
 with a memory destination. REX.W selects the qword store in
-64-bit mode. APM lists a 66h prefix on both rows. That encoding
-selects ADCX. The [decoder](../model/insn_dispatch.sail) separates
-unprefixed WRSS from 66h ADCX and F3h ADOX.
+64-bit mode. APM p. 518 lists a 66h prefix on both rows, but its
+own Table A-9 (p. 541) agrees with the SDM on unprefixed WRSS
+and 66h WRUSS. Both hosts execute 66 0F 38 F6 as ADCX. The
+[decoder](../model/insn_dispatch.sail) separates unprefixed WRSS
+from 66h ADCX and F3h ADOX.
 
 An enabled write requires CR4.CET and both the shadow-stack and
 write-enable bits in the CET MSR selected by CPL. The store uses
@@ -30,13 +32,51 @@ SDM pp. 6-19–20, APM p. 521 (PDF 1847). Rows 1–2 use 66 0F 38 F5
 CPL 0 and performs a user-mode shadow-stack store without changing
 flags. The same disabled-CET tests give #UD. Native CPL 3 probes
 on both hosts gave #UD for WRSSD and #GP for WRUSSD. The native
-probes ran under the host OS's CET configuration.
+probes ran under the host OS's CET configuration. With CR4.CET
+explicitly clear in KVM, both hosts gave #UD for both instructions
+at CPL 0 and CPL 3, including after SYSRETD and SYSRETQ with
+alignment checking enabled. Both manuals check CR4.CET before CPL
+for WRUSS.
 
 Both instructions require natural alignment (#GP) and an
 appropriate shadow-stack page (#PF). Those enabled paths remain
 open. See [SDM-720](intel-sdm-issues.md#sdm-720) for qword
 alignment, [SDM-721](intel-sdm-issues.md#sdm-721) for compatibility
 mode and [SDM-725](intel-sdm-issues.md#sdm-725) for a typo.
+
+### Instruction fetch with CET disabled
+
+For 0F 38 F5 without 66h or with a conflicting F2h or F3h,
+Sail used to raise #UD before fetching a SIB or displacement.
+Both hosts fetch the entire encoding before rejecting it. This
+agrees with the priority of instruction fetch over decode in
+SDM Vol. 3A §7.9, Table 7-2. A missing instruction page gives
+#PF. Crossing the CS limit or exceeding 15 bytes gives #GP.
+With all bytes available, the invalid encodings give #UD even
+when a data access through SS would fault.
+
+The following counts are per host for AMD and xeon3. The first
+two probes varied prefixes, ModR/M and the position of the last
+accessible byte. All their mismatches involved 0F 38 F5. The
+last two swept all 256 opcodes without a mandatory prefix and
+with 66h, F2h or F3h in 64-bit mode.
+
+| KVM probe | Comparisons | Mismatches at `0db7b6e6` | After fix |
+| --- | ---: | ---: | ---: |
+| WRSS and WRUSS, compatibility and 64-bit modes | 9,828 | 870 | 0 |
+| WRSS and WRUSS, protected 16-bit mode and VM86 | 2,032 | 392 | 0 |
+| 0F 38 and 0F 3A, missing disp32 after SIB | 8,192 | 7,716 | 0 |
+| 0F 3A, missing imm8 with and without LOCK | 8,192 | 8,080 | 0 |
+
+A separate real-mode check matched Sail on both hosts in 184
+cases, including SS overrides and 32-bit addressing. The retained
+UD fetch and [16-bit](../kvm/test-vm86.cpp) regressions cover
+the malformed WRUSS encodings, reserved opcodes, F3h MOVBE and
+LOCK PALIGNR. Of the 72 added comparisons, 52 failed before
+the fix and 20 complete encodings passed as controls. All 72
+now pass on both hosts. The Move operands, MOVBE, CRC32,
+CRC32 operands and ADCX/ADOX groups also passed all 570
+comparisons on each host.
 
 ## RTM and XTEST
 
