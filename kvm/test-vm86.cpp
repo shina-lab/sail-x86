@@ -773,12 +773,13 @@ static std::vector<Test> tests(bool model_only) {
     add_call("call eax past CS", {0x66,0xb8,0,0,1,0, 0x66,0xff,0xd0}, 13);
     add_call("call far past CS", {0x66,0x9a,0,0,1,0,sel,high}, 13);
     add_call("call rel32 beyond SS", {0x66,0xe8,0,0,0,0}, 12).sp = 0x12340002;
-    // The 32-bit far frame uses a padded CS and a dword EIP. With
-    // SP=6 the CS push succeeds and the EIP write straddles FFFFh.
-    for (u8 room : {6, 8}) {
-      auto &t = add_call("call far ptr16:32 room=" + std::to_string(room),
-                         {0x66,0x9a,8,1,0,0,sel,high}, room == 8 ? 3 : 12);
-      t.sp = 0x12340000 + room;
+    // SP may wrap between the two dword pushes (SP=4). A single
+    // push crossing FFFFh raises #SS, on the CS slot for SP=1..3
+    // and after writing CS on the EIP slot for SP=5..7.
+    for (u8 sp = 0; sp <= 8; ++sp) {
+      auto &t = add_call("call far ptr16:32 sp=" + std::to_string(sp),
+                         {0x66,0x9a,8,1,0,0,sel,high}, sp % 4 == 0 ? 3 : 12);
+      t.sp = 0x12340000 + sp;
     }
   }
   ts.push_back({"IRET in vm86", {0x68,0x02,0x02, 0x68,0x01,0x20, 0x68,0,4, 0xcf}});

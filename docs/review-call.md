@@ -36,9 +36,9 @@ all the instructions after a mode change.
 
 With the corrected CS setup and the old model, the 138 trials including
 both initial fills had 30 mismatches on the AMD Threadripper 7980X and
-36 on the Intel Xeon Platinum 8562Y+. The 24 additional
+36 on the Intel Xeon Platinum 8562Y+. The 52 additional
 [protected 16-bit and virtual-8086 trials](../kvm/test-vm86.cpp)
-had 18 mismatches on each CPU. These measurements preceded the Sail
+had 36 mismatches on each CPU. These measurements preceded the Sail
 fixes. The monitor compares the saved exception frame, registers and
 application memory, including bytes written before a later fault.
 
@@ -65,8 +65,11 @@ application memory, including bytes written before a later fault.
 * A single combined write hid which slot faulted. The model now pushes
   the padded old CS and next IP separately. With both slots unmapped,
   CR2 names the CS slot. If the second push faults, the first store
-  survives and the faulting instruction retains its old SP. Both CPUs
-  also left both slots written for an offset beyond the new CS limit.
+  survives and the faulting instruction retains its old SP. With a
+  16-bit stack and two dword pushes, SP = 4 succeeds. CS goes to
+  SS:0000h and EIP to SS:FFFCh. SP = 1–3 faults on CS and SP = 5–7
+  faults on EIP. Both CPUs also left both slots written for a target
+  offset beyond the new CS limit.
   See [SDM-40](intel-sdm-issues.md#sdm-40) for the six-byte stack check
   and near CALL fault order.
 * Far CALL and JMP now check the destination code limit for a non-64-bit
@@ -88,7 +91,8 @@ stacks. The monitor also varies the legacy gate and stack widths.
 The model rejects 64-bit call gates and legacy task gates or TSS
 transfers. This pass does not cover CET shadow stacks or IBT, FRED,
 CPL 3 alignment checking, or every #TS, #SS and #PF combination on
-a stack switch. Far-pointer reads across address-size boundaries
-need separate testing. The hardware samples above do not exercise
+a stack switch. The [far-pointer tests](review-arpl.md#related-far-pointer-loads)
+exercise address-size wrap between the offset and selector reads of
+FF /3 in virtual-8086 and 16-bit protected mode. The samples do not cover
 every real-mode or legacy protected-mode addressing form. There is
 no independent equivalence proof.
