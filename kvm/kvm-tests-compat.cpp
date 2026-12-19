@@ -1828,6 +1828,61 @@ void add_compat_tests(std::vector<TestCase> &tests) {
     }
   }
 
+  // A selector may load successfully and still forbid a later access.
+  // SDM Vol. 2A ADD, Protected Mode Exceptions and APM Vol. 2 §§4.5, 4.7.
+  cat = "Compat segment access";
+  {
+    auto check = [&](std::string name, u16 ds, std::vector<u8> code, ArchState input,
+                     int vector = -1, bool compat = true) {
+      code.insert(code.begin(), {0x8E, 0xD8}); // mov ds,ax
+      input.rax = ds;
+      TestCase tc;
+      tc.name = std::format("{} ds={:#x} {}", compat ? "compat" : "long", ds, name);
+      tc.category = cat;
+      tc.code = std::move(code);
+      tc.initial = input;
+      tc.init_data = {0xFF, 0xFF, 0xFF, 0x7F};
+      tc.expect_fault = vector >= 0;
+      tc.expected_vector = vector;
+      tc.compat_mode = compat;
+      tc.enable_paging = true;
+      tests.push_back(std::move(tc));
+    };
+    ArchState s = {.rcx = 1, .rdi = DATA_ADDR};
+    // Readable data, read-only data, and readable code. The initial
+    // RMW read must check permission before paging or changing flags.
+    for (u16 ds : {0x10, 0x38, 0x48}) {
+      int denied = ds == 0x10 ? -1 : 13;
+      check("add ecx,[edi]", ds, {0x03,0x0F}, s);
+      check("add [edi],ecx", ds, {0x01,0x0F}, s, denied);
+      check("lock adc [edi],ecx", ds, {0xF0,0x11,0x0F},
+            {.rcx = 1, .rdi = DATA_ADDR, .rflags = initial_flags(FL_CF, FL_CF)}, denied);
+      check("mov [edi],ecx", ds, {0x89,0x0F}, s, denied);
+      check("add [unmapped],1", ds, {0x83,0x07,1}, {.rdi = GUEST_MEM_SIZE},
+            denied == 13 ? 13 : 14);
+    }
+    check("and [edi],ecx", 0x38, {0x21,0x0F}, s, 13);
+    check("add cs:[edi],ecx", 0x10, {0x2E,0x01,0x0F}, s, 13);
+    // Byte offset zero fits a segment with a limit of zero. It still
+    // faults with #GP for a null selector, even with a nonzero RPL.
+    for (u16 ds : {0, 3}) {
+      check("add cl,[0]", ds, {0x02,0x0F}, {.rcx = 1, .rdi = 0}, 13);
+      check("add [0],cl", ds, {0x00,0x0F}, {.rcx = 1, .rdi = 0}, 13);
+      check("lea ecx,[edi]", ds, {0x8D,0x0F}, {.rdi = DATA_ADDR});
+    }
+    // In 64-bit mode neither a null nor a read-only DS prevents a write.
+    for (u16 ds : {0, 0x38})
+      check("add [rdi],ecx", ds, {0x01,0x0F}, s, -1, false);
+
+    for (u64 mask : {0, 1}) {
+      ArchState v = {.rdi = DATA_ADDR};
+      v.kregs[1] = mask;
+      v.xmm[0] = xmm_from_u32(1, 2, 3, 4);
+      check(std::format("vmovups [edi]{{k1={}}},xmm0", mask), 0x38,
+            {0x62,0xF1,0x7C,0x09,0x11,0x07}, v, mask ? 13 : -1);
+    }
+  }
+
   // =====================================================================
   // PUSHA/PUSHAD and POPA/POPAD (60/61)
   // =====================================================================
