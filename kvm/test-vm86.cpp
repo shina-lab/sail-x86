@@ -3307,8 +3307,36 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         }
       }
     }
-    // VGETMANT and VREDUCE use the full memory tuple for packed inputs
-    // and just the low element for scalar inputs. The latter also read
+    // VSCALEF always takes the value from XMM1 or its wider aliases.
+    // The exponent may use a full tuple, scalar or broadcast at [DI].
+    if (avx512) for (int elem : {2, 4, 8}) {
+      for (bool scalar : {false, true}) {
+        for (int ll = 0; ll <= (scalar ? 0 : 2); ll++) {
+          if (!scalar && ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
+          for (bool broadcast : {false, true}) {
+            if (broadcast && scalar) continue;
+            int bytes = scalar || broadcast ? elem : 16 << ll;
+            for (int pos : {0, 65536 - bytes, 65537 - bytes}) {
+              bool mem = pos != 0;
+              if (broadcast && !mem) continue;
+              Bytes code{0x62, u8(elem == 2 ? 0xf6 : 0xf2), u8(elem == 8 ? 0xf5 : 0x75),
+                         u8(8 | (ll << 5) | (broadcast << 4)), u8(scalar ? 0x2d : 0x2c),
+                         u8(mem ? 0x05 : 0xc2)};
+              auto name = std::format("vscalef{}{} {}{} pos={:#x}", scalar ? 's' : 'p',
+                                      elem == 2 ? 'h' : elem == 4 ? 's' : 'd', 128 << ll,
+                                      broadcast ? " broadcast" : "", pos);
+              add(name, code, false, true, mem, {0xbf, u8(pos), u8(pos >> 8)}, pos);
+              auto &t = ts.back();
+              t.has_avx512_fp16 = fp16;
+              if (elem == 2 && !fp16) t.vector = 6;
+              else if (!vm86 && pos + bytes > 65536) t.vector = 13;
+            }
+          }
+        }
+      }
+    }
+    // VGETMANT and VREDUCE use the full memory tuple for packed inputs and
+    // just the low element for scalar inputs. The latter also read
     // the upper part of XMM1 through EVEX.vvvv.
     if (avx512) for (bool reduce : {false, true}) {
       for (int elem : {2, 4, 8}) {
