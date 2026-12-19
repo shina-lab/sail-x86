@@ -1,4 +1,5 @@
 #include "kvm-avx-encoder.h"
+#include "packed-multiply.h"
 #include "packed-select.h"
 #include "packed-arithmetic.h"
 
@@ -414,10 +415,144 @@ static void add_horizontal_int_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2B pp. 4-372–397. Keep odd dwords distinct from the even
+// inputs to PMUL{U}DQ. For PMULHRSW include -32768 squared, positive
+// and negative half-way products, and values on either side of a tie.
+static void add_pmul_tests(std::vector<TestCase> &tests) {
+  ZmmVal a{}, b{};
+  const u16 left[]  = {0x8000, 1, 0xFFFF, 0x7FFF, 1, 1, 0xFFFF, 0xFFFF};
+  const u16 right[] = {0x8000, 0x4000, 0x4000, 0x7FFF, 0x3FFF, 0x4001, 0x3FFF, 0x4001};
+  for (int i = 0; i < 8; i++) {
+    a.set<u16>(i, left[i]);
+    b.set<u16>(i, right[i]);
+  }
+  for (int i = 2; i < 8; i++) {
+    a.q[i] = 0xDEADBEEF80000000ULL + i;
+    b.q[i] = 0x13579BDEFFFFFFFFULL - i;
+  }
+  for (bool compat : {false, true}) for (auto [name, map, op, n, mmx] : packed_multiply_forms) {
+    bool q = op == 0x40 && n == 8;
+    if (op == 0x0B && !host_has(feature::SSSE3)) continue;
+    if (map == 2 && op != 0x0B && !host_has(feature::SSE4_1)) continue;
+    ZmmVal lhs = a, rhs = b;
+    if (n == 8) {
+      lhs.q[0] = 0x8000000180000000ULL;
+      rhs.q[0] = 0xBBBBBBBBFFFFFFFFULL;
+      lhs.q[1] = 0x33333333FFFFFFFFULL;
+      rhs.q[1] = 0xDDDDDDDD80000001ULL;
+    }
+    std::string label = std::string(compat ? "32 " : "64 ") + name + " ";
+    auto add = [&](std::string desc, std::vector<u8> code, u64 addr = DATA_ADDR,
+                   int fault = -1, u64 mask = 0) {
+      TestCase t{label + desc, "PMUL forms", std::move(code)};
+      t.compat_mode = compat;
+      t.enable_paging = true;
+      t.expect_fault = fault >= 0;
+      t.expected_vector = fault;
+      t.initial.rdi = addr;
+      if (t.code[0] == 0x66 || t.code[0] == 0xF2) t.initial.xmm[0] = lhs;
+      t.initial.xmm[1] = lhs;
+      t.initial.xmm[2] = rhs;
+      t.initial.kregs[1] = mask;
+      t.init_data.resize(128);
+      memcpy(t.init_data.data(), rhs.q, 64);
+      memcpy(t.init_data.data() + 64, lhs.q, 64);
+      tests.push_back(std::move(t));
+    };
+
+    if (!q) for (bool mm : {false, true}) {
+      if (mm && !mmx) continue;
+      auto legacy = [&](bool mem) {
+        std::vector<u8> code;
+        if (mm) {
+          // MOVDQ2Q mm0,xmm0 and MOVDQ2Q mm2,xmm2 in either mode.
+          code = {0xF2,0x0F,0xD6,0xC0, 0xF2,0x0F,0xD6,0xD2};
+        } else code.push_back(0x66);
+        code.push_back(0x0F);
+        if (map == 2) code.push_back(0x38);
+        code.insert(code.end(), {op, u8(mem ? 7 : 0xC2)});
+        return code;
+      };
+      std::string form = mm ? "mm " : "xmm ";
+      add(form + "reg", legacy(false));
+      add(form + "mem", legacy(true));
+      add(form + "unaligned", legacy(true), DATA_ADDR + 1, mm ? -1 : 13);
+      add(form + "unmapped", legacy(true), GUEST_MEM_SIZE, 14);
+      auto lock = legacy(true);
+      lock.insert(lock.begin() + (mm ? 8 : 0), 0xF0);
+      add(form + "LOCK", lock, GUEST_MEM_SIZE, 6);
+    }
+
+    if (!q && host_has(feature::AVX)) for (bool l : {false, true}) {
+      if (l && !host_has(feature::AVX2)) continue;
+      Vex v{.mm=map, .pp=1, .L=l, .vvvv=1, .rm=2, .opcode=op};
+      std::string form = l ? "VEX256 " : "VEX128 ";
+      add(form + "reg", v.encode_rr());
+      add(form + "mem", v.encode_rm_mem(), DATA_ADDR + 1);
+      add(form + "crossing", v.encode_rm_mem(), GUEST_MEM_SIZE - (l ? 31 : 15), 14);
+      v.W = true;
+      v.reg = 2;
+      add(form + "WIG alias", v.encode_rr());
+    }
+
+    if (!host_has(feature::AVX512F) || (q && !host_has(feature::AVX512DQ)) ||
+        (n == 2 && !host_has(feature::AVX512BW))) continue;
+    for (int ll : {0, 1, 2}) {
+      if (ll < 2 && !host_has(feature::AVX512VL)) continue;
+      int bytes = 16 << ll;
+      auto form = std::format("EVEX{} ", bytes * 8);
+      Evex e{.mm=map, .pp=1, .W=n == 8, .LL=ll, .vvvv=1, .rm=2, .opcode=op};
+      add(form + "reg", e.encode_rr());
+      add(form + "mem", e.encode_rm_mem(), DATA_ADDR + 1);
+      // A scaled displacement of one must select the second pattern.
+      auto disp8 = [&](bool broadcast) {
+        auto code = broadcast ? e.encode_rm_bcast() : e.encode_rm_mem();
+        code.back() |= 0x40;
+        code.push_back(1);
+        add(form + (broadcast ? "broadcast disp8" : "disp8"), code,
+            DATA_ADDR + 64 - (broadcast ? n : bytes));
+      };
+      disp8(false);
+      if (n > 2) disp8(true);
+      Evex bad = e;
+      bad.z = true;
+      add(form + "zero without mask", bad.encode_rm_mem(), GUEST_MEM_SIZE, 6);
+      bad = e;
+      bad.b = true;
+      // Zen 4 ignores b here only if the memory form allows broadcast.
+      add(form + "register b", bad.encode_rr(), DATA_ADDR, amd_host() && n > 2 ? -1 : 6);
+      if (n == 2) {
+        e.W = true;
+        add(form + "WIG", e.encode_rr());
+        add(form + "reserved b", e.encode_rm_bcast(), GUEST_MEM_SIZE, 6);
+      } else if (op != 0x40) {
+        bad = e;
+        bad.W = false;
+        add(form + "reserved W", bad.encode_rm_mem(), GUEST_MEM_SIZE, 6);
+      }
+      e.aaa = 1;
+      add(form + "merge", e.encode_rr(), DATA_ADDR, -1, 0x55555555);
+      add(form + "unmapped masked", e.encode_rm_mem(), GUEST_MEM_SIZE);
+      add(form + "only first", e.encode_rm_mem(), GUEST_MEM_SIZE - n, -1, 1);
+      add(form + "second faults", e.encode_rm_mem(), GUEST_MEM_SIZE - n, 14, 2);
+      add(form + "partial first", e.encode_rm_mem(), GUEST_MEM_SIZE - n + 1, 14, 1);
+      e.z = true;
+      add(form + "zero", e.encode_rm_mem(), DATA_ADDR, -1, 0xAAAAAAAA);
+      if (n > 2) {
+        add(form + "broadcast", e.encode_rm_bcast(), DATA_ADDR, -1, 0x55555555);
+        add(form + "broadcast masked", e.encode_rm_bcast(), GUEST_MEM_SIZE);
+        add(form + "broadcast last", e.encode_rm_bcast(), GUEST_MEM_SIZE - n, -1, 2);
+        add(form + "broadcast crosses", e.encode_rm_bcast(), GUEST_MEM_SIZE - n + 1, 14, 2);
+      }
+    }
+  }
+}
+
 void add_avx_int_tests(std::vector<TestCase> &tests) {
   add_packed_arithmetic_tests(tests);
   add_horizontal_int_tests(tests);
   add_packed_select_tests(tests);
+  add_pmul_tests(tests);
   std::string cat;
 
   // Helper: fill ZMM with byte pattern
