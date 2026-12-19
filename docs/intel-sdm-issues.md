@@ -3291,6 +3291,91 @@ multiplies its low dword by the destination's low dword. The same
 page also leaves off the closing square bracket on `SRC2[95:64]` in
 the VEX.256 operation.
 
+<a name="sdm-216"></a>
+
+## POP register extension and stack pointer destination
+
+[Vol. 2B p. 4-399](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=407)
+names REX.R for R8–R15. Both the opcode register and ModR/M.r/m
+are extended by REX.B. On both hosts, `41 58` and `41 8F C0` pop
+into R8. Replacing 41h with 44h selects RAX. The
+[8F /0 descriptions](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=406)
+mention only memory even though the mnemonic and operand table
+also allow registers.
+
+The operation writes DEST before incrementing the stack pointer.
+That ordering would add the slot size to a value popped into SP,
+ESP or RSP. The description gives the correct order for POP ESP.
+The register write wins on both hosts, for both opcodes.
+
+<a name="sdm-217"></a>
+
+## POP segment selector read width
+
+The [POP operation on pp. 4-399–400](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=407)
+implies a full operand-size read. The width matters at a page
+boundary. With two bytes left on the page and the following page
+unmapped, a valid selector suffices for a dword or qword POP FS
+on Emerald Rapids. It advances the stack pointer by four or eight.
+Zen 4 raises #PF. Both fault with only one byte left. POP GS gives
+the same result, as do the legacy dword pops of DS, ES and SS.
+
+An SS limit of FFFFh and SP = FFFEh distinguish the same behaviors
+in 16-bit protected and virtual-8086 code. POP DS with 66h succeeds
+on Intel and raises #SS(0) on AMD. The real-address and virtual-8086
+[exception lists on p. 4-402](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=410)
+omit #SS, even for a word pop at FFFFh.
+
+<a name="sdm-218"></a>
+
+## POP segment privilege checks
+
+The [protected-mode](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=409)
+and [64-bit](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=410)
+exception lists require both RPL and CPL to exceed DPL for a data
+or nonconforming code segment. The operation uses OR, consistent
+with APM Vol. 3 p. 286. With CPL = DPL = 0, popping a data
+selector 13h into FS raises #GP(10h) on both hosts.
+
+<a name="sdm-219"></a>
+
+## POPA access to the discarded stack pointer
+
+[Vol. 2B p. 4-403](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=411)
+shows only an increment of ESP for the saved SP or ESP. This
+misses an observable read. A read/write breakpoint on the first
+byte of the fourth slot produces #DB on both hosts, in both
+operand sizes. APM Vol. 3 p. 287 describes a pop and discard.
+The increment also uses SP when SS.B is clear, including when the
+16-bit stack wraps between two reads.
+
+<a name="sdm-220"></a>
+
+## POPCNT zero input
+
+The [flags paragraph on p. 4-405](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=413)
+first includes ZF among the cleared flags and then assigns ZF
+from the zero test. Only OF, SF, AF, CF and PF are cleared
+unconditionally. A zero source sets ZF in all three widths,
+as shown by the APM Vol. 3 p. 288 flags table and both hosts.
+
+<a name="sdm-221"></a>
+
+## POPF privilege and operand-size overrides
+
+The [description on p. 4-407](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=415)
+lists IF among the flags preserved at nonzero CPL even when
+CPL ≤ IOPL. The [word operation on p. 4-409](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=417)
+allows changing IF at any nonzero CPL. [Table 4-20](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=416)
+and APM Vol. 3 p. 291 agree on the actual test. IF is writable
+when CPL ≤ IOPL. At CPL 3 a word pop setting IF preserves a
+cleared IF with IOPL 0 and sets it with IOPL 3.
+
+The [virtual-8086 exception list on p. 4-410](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=418)
+also lists an operand-size override as an unconditional #GP.
+With IOPL 3, `66 9D` executes on both hosts. It raises #GP(0)
+for IOPL below 3, including with VME enabled.
+
 <a name="sdm-222"></a>
 
 ## POR source operands and the missing VPORQ operation
@@ -3397,6 +3482,400 @@ on [p. 4-437](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#p
 The [Packed shuffles tests](../kvm/kvm-tests-avx-int.cpp) execute
 `C4 E2 75 08 C2` and the corresponding 09h and 0Ah forms on
 both hosts, matching the 256-bit operations on p. 4-439.
+
+<a name="sdm-229"></a>
+
+## EVEX uniform shifts use all 64 low bits of the count
+
+The descriptions on
+[p. 4-446](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=454),
+[p. 4-458](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=466)
+and [p. 4-470](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=478)
+describe an eight-bit variable count. Only the immediate is eight
+bits. An XMM or m128 count supplies the same unsigned low qword to
+every element. Setting bit 63 alone produces zero or sign fill on
+both hosts. Changing the high qword has no effect on the result,
+but the memory form still needs the full 16 bytes even with an
+empty writemask. See [the packed shift tests](review-packed-shifts.md).
+
+<a name="sdm-230"></a>
+
+## EVEX.256 VPSLLW by an immediate shifts left
+
+In the VL = 256 branch of the immediate VPSLLW operation on
+[p. 4-449](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=457)
+the helper name says RIGHT. The other two vector lengths, the
+register-count form and APM Vol. 4 p. 652 all specify a left shift.
+Both hosts transform the low word CBA9h into 9752h with count one.
+
+<a name="sdm-231"></a>
+
+## The EVEX logical qword shifts need consistent vector bounds
+
+On [p. 4-451](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=459)
+the immediate VPSLLQ operation ends at the masked element loop.
+It omits clearing DEST[MAXVL-1:VL]. The register-count operation
+on p. 4-452 includes that step. Both forms cleared the upper bits
+on both CPUs, including with merging masking.
+
+On [p. 4-475](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=483)
+VPSRLQ with an XMM or m128 count computes both halves of a 512-bit
+temporary unconditionally before repeating the work for the chosen
+VL. The first two assignments refer to bits outside shorter source
+operands. The VL-specific assignments already supply every result.
+
+<a name="sdm-232"></a>
+
+## PSRLDQ uses REX.B for its XMM operand
+
+The REX.R sentence on
+[p. 4-465](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=473)
+conflicts with the /3 encoding. ModR/M.reg selects the operation
+and r/m selects the read-write register. On both processors
+66 41 0F 73 D9 03 shifted XMM9 and 66 44 0F 73 D9 03 shifted XMM1.
+The REX.R guidance in PSLL, PSRA and PSRL applies to their /r
+forms. Their immediate forms also use REX.B.
+
+<a name="sdm-233"></a>
+
+## MMX logical shifts clear a 64-bit result for oversized counts
+
+On [p. 4-446](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=454)
+and [pp. 4-470–471](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=478)
+six branches assign zero to DEST[64:0]. The destination is [63:0].
+The MMX write also sets physical x87 register bits [79:64] to ones,
+as verified with both register and immediate counts on both hosts.
+The count lists in the MMX paragraphs here and on
+[p. 4-457](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=465)
+omit the immediate alternative shown in the opcode tables.
+
+<a name="sdm-234"></a>
+
+## The VEX packed shift data source must be a register
+
+The VEX.256 paragraphs on
+[p. 4-446](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=454),
+[p. 4-457](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=465)
+and [p. 4-470](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=478)
+allow a memory data source. VEX permits memory only for an m128
+count. With an immediate, vvvv gives the destination and r/m must
+be a register. Several operation headings omit that source and give
+the legacy register-count forms an extra operand, for example on
+[p. 4-451](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=459).
+Both VEX lengths raised #UD on memory data sources on both CPUs.
+The immediate arithmetic shift note on
+[p. 4-458](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=466)
+also includes 73 /4. The opcodes are 71 /4 and 72 /4. VPSRAQ
+selects EVEX.W1 72 /4, as listed on p. 4-456.
+
+<a name="sdm-235"></a>
+
+## VPSUBD and VPSUBQ each have a single broadcast width
+
+[Vol. 2B, p. 4-481](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=489)
+and [p. 4-488](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=496)
+each mention both 32- and 64-bit memory sources for a broadcast.
+The opcode rows and operations specify a dword for VPSUBD and a
+qword for VPSUBQ. With a nonempty mask the last four or eight
+mapped bytes respectively suffice on both hosts. Moving the source
+one byte higher gives #PF.
+
+**Suggested correction.** Specify only m32bcst for VPSUBD and only
+m64bcst for VPSUBQ.
+
+<a name="sdm-236"></a>
+
+## Legacy PSUBQ opcode rows reverse the subtraction
+
+[Vol. 2B, p. 4-487](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=495)
+describes subtracting the MMX or XMM destination from the second
+operand in the first two opcode rows. The description below the
+table and the [operation on p. 4-488](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=496)
+use the opposite order. The APM and both hosts agree with the
+operation for distinct inputs.
+
+**Suggested correction.** Subtract the second operand from the
+first in both legacy rows.
+
+<a name="sdm-237"></a>
+
+## The signed saturating subtract loops omit or exceed elements
+
+[Vol. 2B, p. 4-492](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=500)
+mentions the seventh word of an MMX PSUBSW operand. There are
+only four words. The two 128-bit PSUBSB loops end the repetition
+at byte 14 and then assign byte 16, leaving byte 15 unspecified.
+Both hosts update the whole register at the selected width.
+
+**Suggested correction.** Use words 2 and 3 for the interior MMX
+results, and bytes 2 through 15 in the 128-bit loops.
+
+<a name="sdm-238"></a>
+
+## VPSUBUSB writes a 108-bit slice for its last byte
+
+[Vol. 2B, p. 4-496](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=504)
+assigns bits 255 through 148 from an eight-bit difference in the
+VEX.256 operation. The 128-bit byte operations also omit byte 15.
+This page and [p. 4-495](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=503)
+describe addition for the interior MMX results of PSUBUSW and
+PSUBUSB. The endpoint operations use subtraction.
+
+**Suggested correction.** Write bits 255 through 248, include
+byte 15 in the 128-bit loops and subtract throughout.
+
+<a name="sdm-239"></a>
+
+## The PTEST carry flag rule also applies to legacy SSE
+
+[Vol. 2B, p. 4-498](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=506)
+names both encodings for ZF but mentions only VPTEST for CF in
+the description. The legacy opcode row and the 128-bit operation
+specify both flags. The first operand is a read-only source.
+Both hosts set CF when the second operand has no set bits outside
+the first, including for legacy PTEST.
+
+**Suggested correction.** State the same CF test for PTEST and
+VPTEST, using the complement of the first source.
+
+<a name="sdm-240"></a>
+
+## PTWRITE reads the operand even when tracing is disabled
+
+[Vol. 2B, p. 4-500](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=508)
+conditions the operation on trace enables and records the payload
+size, but omits the source read and the payload value itself. The
+exception lists allow memory faults. With tracing off on the Xeon,
+an unmapped byte within the dword or qword produces #PF. A data
+breakpoint on the last source byte triggers #DB. One immediately
+past the end does not.
+
+**Suggested correction.** Read the source after the opcode checks.
+Condition generation of the PTW packet on the trace enables and
+specify the selected source bytes as its payload.
+
+<a name="sdm-241"></a>
+
+## A zero second source extends the low half in PUNPCKL
+
+The conversion example in
+[Vol. 2B, p. 4-514](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=522)
+says PUNPCKLBW and PUNPCKLWD zero-extend high-order bytes and
+words. It repeats the explanation of PUNPCKH on p. 4-504. Use the
+low half of each 128-bit lane for PUNPCKL, or the low dword for
+MMX. Figure 4-22 and the operations on p. 4-515 agree. Both CPUs
+produce the low-half results with a [zero second source](../kvm/kvm-tests-avx-int.cpp).
+
+<a name="sdm-242"></a>
+
+## PUNPCK and VPUNPCK write bit 127
+
+The upper ranges on
+[Vol. 2B, pp. 4-507–509](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=515)
+for HBW, HWD and HDQ, and on
+[pp. 4-517–518](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=525)
+for LBW and LWD, overlap the last bit of the result.
+Use DEST[MAXVL−1:128] for both the legacy preservation and the
+VEX.128 clear. The final byte, word or dword comes from source 2,
+including bit 127 of the result. Both hosts preserve this computed
+bit when set and leave higher vector bits unchanged only for legacy.
+
+<a name="sdm-243"></a>
+
+## Three low interleave operations overwrite the masked result
+
+After the mask loop, the EVEX operations for VPUNPCKLBW,
+VPUNPCKLWD and VPUNPCKLDQ on
+[Vol. 2B, pp. 4-518–520](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=526)
+write a second, unmasked 512-bit interleave to DEST. Delete these
+three assignments. They discard merging and zeroing, and for LDQ
+bypass the prepared broadcast operand. The LBW and LWD lines would
+also undo upper-bit clearing for VL below 512. The equivalent high
+operations have no such assignment.
+
+The LBW and LWD headings on p. 4-518 and VPUNPCKHDQ heading on
+p. 4-509 should cover all three EVEX lengths. Their KL and VL
+lists, opcode tables and the [KVM results](review-unpack.md) agree.
+
+<a name="sdm-244"></a>
+
+## The 512-bit byte and word interleaves take SRC2
+
+In the 512-bit helpers in
+[Vol. 2B, pp. 4-505–506](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=513)
+and [pp. 4-515–516](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=523),
+use slices of SRC2 for the second argument of the 256-bit helpers.
+The current SRC is undefined there. The dword and qword helpers
+use SRC2 as expected.
+
+The MMX word heading on p. 4-505 should read PUNPCKHWD. On
+[p. 4-511](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=519),
+the E4NF exception reference should name VPUNPCKHDQ and VPUNPCKHQDQ.
+The byte and word instructions use E4NF.nb.
+
+<a name="sdm-245"></a>
+
+## VPXORD and VPXORQ apply masking at the current element
+
+The merging and zeroing clauses on
+[Vol. 2B, pp. 4-531–532](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=539)
+always name the low dword or qword. Use DEST[i+31:i] for VPXORD
+and DEST[i+63:i] for VPXORQ in both clauses, with i calculated at
+the top of the loop. A mask with alternating bits set preserves
+the computed low element even when the next element is zeroed.
+Both CPUs agree at all three lengths.
+
+<a name="sdm-246"></a>
+
+## Masked unpack and XOR intrinsics use narrower argument types
+
+Checked these prototypes with G++ 13.3, `-mavx512f -mavx512bw
+-mavx512vl` and static assertions on the function pointer types.
+
+* On [Vol. 2B, p. 4-511](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=519)
+  the 128- and 256-bit masked and maskz unpackhi functions for
+  epi32 and epi64 should take vector arguments matching their
+  result type. They currently take `__m512i` arguments.
+* On p. 4-511 and
+  [p. 4-521](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=529)
+  replace `v s` by `__m128i s` in the 128-bit merging forms of
+  unpackhi and unpacklo for epi8 and epi16 and unpacklo for epi32.
+* On [p. 4-532](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=540)
+  the mask of `_mm_maskz_xor_epi32` should have type `__mmask8`.
+
+<a name="sdm-253"></a>
+
+## The rotate operand table omits the destination read
+
+The M1, MC and MI rows on [Vol. 2B, p. 4-534](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=542)
+mark operand 1 as `ModRM:r/m (w)`. All four operations on pp. 4-535–536
+initialize the temporary destination from this operand before rotating
+it. The original value also determines CF for a one-bit rotate.
+Mark operand 1 as read/write in all three rows.
+
+<a name="sdm-254"></a>
+
+## The rotate description wraps RCL and RCR directly within the operand
+
+The second paragraph on [Vol. 2B, p. 4-534](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=542)
+includes RCL and RCR when describing a bit moving directly from one
+end of the operand to the other. That description applies to ROL and
+ROR. For RCL and RCR the outgoing bit enters CF and the old CF enters
+the operand, as the next paragraph explains.
+
+With AL = F3h and CF clear, both hosts produced E6h for RCL AL,1 and
+79h for RCR AL,1, with CF set in each case. Direct wraparound would
+give E7h and F9h. APM Vol. 3 pp. 302 and 304 includes CF in the ring.
+
+<a name="sdm-255"></a>
+
+## The rotate exception lists refer to a nonwritable source
+
+The protected-mode #GP(0) condition on [Vol. 2B, p. 4-537](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=545)
+refers to the source. Only the destination can be a memory operand.
+APM Vol. 3 pp. 303, 305, 319 and 321 refer to the destination. In
+16-bit protected mode, both hosts raised #GP(0) for the four word
+rotates of CS:[0400h] by immediate 32, even though the masked count
+was zero. CS was a readable code segment.
+
+The 64-bit list repeats the same condition. With DS loaded from a
+read-only data descriptor, both hosts raised #GP(0) in compatibility
+mode and completed the four dword rotates in 64-bit mode on a writable
+page. Should the protected-mode entry name the destination and the
+64-bit list omit this segment check?
+
+<a name="sdm-275"></a>
+
+## F2 on the five count-only string operations
+
+The [REP table, Vol. 2B p. 4-563](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=571)
+lists F3 for INS, LODS, MOVS, OUTS and STOS. The
+[REPNE table, p. 4-567](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=575)
+lists F2 only for CMPS and SCAS. In 32- and 64-bit KVM guests,
+F2 before 6C, AC, A4, 6E or AA repeated three times with an
+initial count of three on both hosts. Initial ZF did not matter.
+These observations include KVM emulation of string I/O.
+
+**Question for Intel.** Are these F2 combinations reserved, or
+does Intel specify repetition by count alone for any of them?
+
+<a name="sdm-276"></a>
+
+## JECXZ can test the wrong count after a repeated comparison
+
+[REPE, p. 4-565](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=573)
+and [REPNE, p. 4-567](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=575)
+recommend JECXZ to test the remaining count. With 64-bit addresses,
+RCX = 100000001h, AL = 1 and a zero first byte, F3 AE stopped after
+one comparison on the Xeon and Ryzen. RCX was 100000000h and ECX
+was zero. F2 AE with AL = 0 gave the same counts.
+
+**Suggested correction.** Select JCXZ, JECXZ or JRCXZ to match
+the original string instruction's address size.
+
+<a name="sdm-277"></a>
+
+## A final comparison can meet both termination conditions
+
+The same paragraphs on
+[p. 4-565](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=573)
+and [p. 4-567](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=575)
+suggest either test can identify why the repetition stopped. With
+RCX = 1 and a zero memory byte, REPE SCASB leaves RCX = 0 both
+when AL = 0 (ZF = 1) and when AL = 1 (ZF = 0). With AL = 0,
+REPNE SCASB leaves RCX = 0 and ZF = 1. Both CPUs gave these
+results. A zero initial count preserves the incoming ZF.
+
+**Suggested correction.** Explain that the count reports how many
+elements remain and ZF reports the last comparison only if at least
+one ran. Both conditions can hold after the same comparison.
+
+<a name="sdm-278"></a>
+
+## The SCAS heading omits SCASQ and the block count depends on address size
+
+[Vol. 2B p. 4-616](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=624)
+lists SCASQ and SCAS m64 in the opcode table. The heading ends at
+SCASD. The first paragraph includes quadwords but lists only AL,
+AX and EAX, while [p. 4-617](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=625)
+names ECX for block comparisons. The operation on p. 4-618 correctly
+subtracts the quadword from RAX and advances or retreats by eight.
+
+**Suggested correction.** Include SCASQ in the heading and distinguish
+the REX.W form in the opening paragraph. Give the block count as CX,
+ECX or RCX according to address size.
+
+<a name="sdm-279"></a>
+
+## SCAS always reads through ES, including with a 36h prefix
+
+The real-address and virtual-8086 exception tables on
+[Vol. 2B p. 4-618](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=626)
+list limits for CS, DS, FS, GS and SS as well as ES.
+[Page 4-616](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=624)
+disallows a segment override. With DI = FFFFh and an ES limit of
+FFFFh, 36 AF gave #GP(0) on both hosts in VM86 and 16-bit protected
+code, even with the SS prefix. STOSW gave the same result.
+
+**Suggested correction.** List ES limit violations for the data
+operand as in STOS. Remove the SS data-operand condition or explain
+how it could apply to SCAS.
+
+<a name="sdm-280"></a>
+
+## REP STOSQ stores one quadword per iteration
+
+The short-form description on
+[Vol. 2B p. 4-677](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=685)
+mentions quadwords but stops at STOSD in the register and mnemonic
+lists. The block-store paragraph on
+[p. 4-678](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=686)
+uses ECX and stops at doublewords. In 64-bit code, F3 48 AB with DF
+clear and RCX = 2 wrote two copies of RAX, added 16 to RDI and left
+RCX = 0 on both hosts.
+
+**Suggested correction.** Include STOSQ with RAX and a step of eight
+bytes. State that the count is in CX, ECX or RCX by address size.
 
 ## Reviewed and set aside
 
