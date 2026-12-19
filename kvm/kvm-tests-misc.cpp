@@ -1140,7 +1140,7 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
     // EMMS must set x87 tag word to all empty (0xFFFF).
     // Test: MOVD MM0,EAX (marks tags valid), then EMMS, then
     // FXSAVE [RDI] to capture state. Compare the saved area —
-    // the abridged tag word at offset 4 should be 0xFF (all empty).
+    // the abridged tag word at offset 4 should be 0 (all empty).
     // The image includes MXCSR_MASK (bytes 28-31), which is implementation
     // specific (SDM Vol.1 §11.6.6); the harness gives the model the value
     // of the host's own FXSAVE, so the field is compared like the rest.
@@ -1154,6 +1154,33 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
         FL_ALL, 0, false, init_data, 512});
       fxsave_x87_undefined(tests.back(), 0, X87_FXSAVE_NO_ES | X87_MMX);
     }
+  }
+
+  // With IBT disabled both ENDBR opcodes are NOPs in either mode.
+  // There is no Key Locker state in this profile (CR4.KL = 0).
+  for (bool compat : {false, true}) {
+    auto check = [&](const char *name, std::vector<u8> code, bool ud = false) {
+      TestCase tc;
+      tc.name = std::format("{} mode{}", name, compat ? 32 : 64);
+      tc.category = "EMMS and branch markers";
+      tc.code = std::move(code);
+      tc.compat_mode = compat;
+      tc.expect_fault = ud;
+      if (ud) tc.expected_vector = 6;
+      tests.push_back(std::move(tc));
+    };
+    // FLD1 first leaves TOP=7. Check TOP and the tags after EMMS.
+    check("fld1; emms", {0xD9, 0xE8, 0x0F, 0x77});
+    check("fld1; LOCK emms", {0xD9, 0xE8, 0xF0, 0x0F, 0x77}, true);
+    if (compat) {
+      check("emms", {0x0F, 0x77});
+      check("endbr32", {0xF3, 0x0F, 0x1E, 0xFB});
+      check("endbr64", {0xF3, 0x0F, 0x1E, 0xFA});
+    }
+    check("LOCK endbr32", {0xF0, 0xF3, 0x0F, 0x1E, 0xFB}, true);
+    check("LOCK endbr64", {0xF0, 0xF3, 0x0F, 0x1E, 0xFA}, true);
+    check("encodekey128", {0xF3, 0x0F, 0x38, 0xFA, 0xC1}, true);
+    check("encodekey256", {0xF3, 0x0F, 0x38, 0xFB, 0xC1}, true);
   }
 
   // =====================================================================
