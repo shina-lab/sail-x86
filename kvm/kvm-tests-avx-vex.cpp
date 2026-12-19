@@ -165,7 +165,59 @@ static void add_vzero_modes(std::vector<TestCase> &tests) {
   }
 }
 
+// VTESTPS and VTESTPD reduce just the sign bits into ZF and CF.
+// The VTESTPS pseudocode on SDM p. 5-772 names bits 160 and 224.
+// Check the adjacent signs and the two printed bit positions.
+static void add_vtest_signs(std::vector<TestCase> &tests) {
+  if (!host_has(feature::AVX)) return;
+  for (bool compat : {false, true}) for (bool wide : {false, true}) {
+    for (bool dbl : {false, true}) {
+      Vex v{.mm=2, .pp=1, .L=wide, .reg=1, .rm=2, .opcode=u8(dbl ? 0x0f : 0x0e)};
+      int bytes = wide ? 32 : 16, elem = dbl ? 64 : 32;
+      auto name = std::format("{} vtest{}.{} ", compat ? 32 : 64, dbl ? "pd" : "ps", 8 * bytes);
+      auto add = [&](std::string suffix, bool mem, int fault = -1,
+                     u64 addr = DATA_ADDR + 1) -> TestCase & {
+        TestCase t{name + suffix, "VTEST signs", mem ? v.encode_rm_mem() : v.encode_rr()};
+        t.initial.rflags = 0x8d7;
+        t.initial.mxcsr = 0x1f04;
+        t.initial.rdi = addr;
+        t.compat_mode = compat;
+        t.enable_paging = true;
+        t.expect_fault = fault >= 0;
+        t.expected_vector = fault;
+        t.initial.xmm[1].q[0] = 0x8000000080000000ULL;
+        t.initial.xmm[2].q[0] = 0x8000000080000000ULL;
+        if (mem && addr == DATA_ADDR + 1) {
+          t.init_data.resize(bytes + 1, 0xff);
+          t.init_data[0] = 0;
+        }
+        return tests.emplace_back(std::move(t));
+      };
+      for (int pos = elem - 1; pos < bytes * 8; pos += elem) {
+        for (int bit : {pos, pos + 1}) for (bool common : {false, true}) {
+          auto &t = add(std::format("bit {} common={}", bit, common), false);
+          for (int reg : {1, 2}) {
+            // Keep the upper halves nonzero to detect an unintended write.
+            for (int i = 0; i < 8; ++i) t.initial.xmm[reg].q[i] = i < bytes / 8 ? 0 : ~0ULL;
+            if (common || reg == 2) t.initial.xmm[reg].q[bit / 64] |= 1ULL << (bit % 64);
+          }
+        }
+      }
+      add("unaligned", true);
+      add("last", true, -1, GUEST_MEM_SIZE - bytes);
+      add("split", true, 14, GUEST_MEM_SIZE - bytes + 1);
+      add("YMM disabled", true, 6, GUEST_MEM_SIZE).xcr0_override = 3;
+      v.W = true;
+      add("reserved W", true, 6, GUEST_MEM_SIZE);
+      v.W = false;
+      v.vvvv = 1;
+      add("reserved vvvv", true, 6, GUEST_MEM_SIZE);
+    }
+  }
+}
+
 void add_avx_vex_only_tests(std::vector<TestCase> &tests) {
+  add_vtest_signs(tests);
   add_vzero_modes(tests);
   add_vpmaskmov_tests(tests);
   add_blend_forms(tests);

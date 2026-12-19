@@ -3191,6 +3191,50 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     // then one byte beyond it. VM86 rejects both VEX and EVEX. The
     // MAP5/6 forms also give #UD without AVX-512 FP16.
     const bool fp16 = model_only || (leaf(7).edx & bit_AVX512FP16);
+    // SDM pp. 5-765–776. The FP16 forms require MAP5. With that
+    // feature disabled, #UD precedes a would-be segment-limit fault.
+    auto check_vector_limit = [&](std::string label, Bytes code, int bytes, bool binary, bool map5) {
+      size_t start = ts.size();
+      add(label + " reg", code, false, binary, false);
+      code.back() = (code.back() & 0x38) | 5; // [DI]
+      for (int over : {0, 1}) {
+        int pos = 65536 - bytes + over;
+        add(label + (over ? " over" : " end"), code, false, binary, true,
+            {0xbf, u8(pos), 0xff}, pos);
+        if (over && !vm86) ts.back().vector = 13;
+      }
+      if (map5 && bytes > 2) {
+        code[3] |= 0x10; // m16bcst
+        add(label + " broadcast", code, false, binary, true, {0xbf, 0xfe, 0xff}, 65534);
+      }
+      if (map5 && !fp16) for (size_t i = start; i < ts.size(); ++i) {
+        ts[i].has_avx512_fp16 = false;
+        ts[i].vector = 6;
+      }
+    };
+    if (avx512) {
+      check_vector_limit("vector tail vucomish", {0x62,0xf5,0x7c,8,0x2e,0xca}, 2, true, true);
+      for (u8 op : {0x51, 0x5c}) {
+        auto name = std::string("vector tail ") + (op == 0x51 ? "vsqrt" : "vsub");
+        check_vector_limit(name + "sh", {0x62,0xf5,0x76,8,op,0xc2}, 2, true, true);
+        for (int ll = (ebx7 & bit_AVX512VL) ? 0 : 2; ll <= 2; ++ll) {
+          u8 p1 = op == 0x51 ? 0x7c : 0x74;
+          check_vector_limit(name + "ph." + std::to_string(128 << ll),
+                   {0x62,0xf5,p1,u8(8 | (ll << 5)),op,0xc2}, 16 << ll, op == 0x5c, true);
+        }
+      }
+    }
+    if (avx) {
+      for (int l : {0, 1}) {
+        for (u8 op : {0x0e, 0x0f}) {
+          auto name = std::format("vector tail vtest{}.{}", op == 0x0e ? "ps" : "pd", 128 << l);
+          check_vector_limit(name, {0xc4,0xe2,u8(0x79 | (l << 2)),op,0xca}, 16 << l, true, false);
+        }
+        add(l ? "vector tail vzeroall" : "vector tail vzeroupper",
+            {0xc5,u8(0xf8 | (l << 2)),0x77}, false, false, false);
+        ts.back().simd_reads = 0;
+      }
+    }
     if (avx512) half_fma_forms([&](std::string name, u8 op, bool scalar, int ll) {
       if (!scalar && ll < 2 && !(ebx7 & bit_AVX512VL)) return;
       auto label = std::format("half FMA {}.{}", name, 128 << ll);

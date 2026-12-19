@@ -913,7 +913,141 @@ static void add_half_fma_tests(std::vector<TestCase> &tests) {
   });
 }
 
+// SDM pp. 5-765–770, 5-774. The packed square root reserves vvvv.
+// Both scalar arithmetic forms copy bits 127:16 from the first source.
+static void add_half_sqrt_sub_compare(std::vector<TestCase> &tests) {
+  struct Op { const char *name; u8 opcode; bool scalar; };
+  const Op ops[] = {
+    {"vsqrtph", 0x51, false}, {"vsqrtsh", 0x51, true},
+    {"vsubph", 0x5c, false}, {"vsubsh", 0x5c, true}, {"vucomish", 0x2e, true},
+  };
+  for (auto [name, op, scalar] : ops) for (bool compat : {false, true}) {
+    bool cmp = op == 0x2e, root = op == 0x51;
+    bool vsrc = !cmp && (!root || scalar);
+    for (int ll = 0; ll <= (scalar ? 0 : 2); ++ll) {
+      Evex e{.mm=5, .pp=scalar && !cmp ? 2 : 0, .LL=ll, .reg=cmp ? 1 : 0,
+             .vvvv=vsrc ? 1 : 0, .rm=2, .opcode=op};
+      int bytes = scalar ? 2 : 16 << ll;
+      u64 last = 1ULL << (bytes / 2 - 1);
+      auto label = std::format("{} {}.{} ", compat ? 32 : 64, name, 128 << ll);
+      auto add = [&](std::string desc, bool mem, u16 a, u16 b, u32 csr = 0x1f84,
+                     int fault = -1, u64 k = ~0ULL, u64 addr = DATA_ADDR + 1) -> TestCase & {
+        TestCase t{label + desc, "FP16 sqrt sub compare", mem ? e.encode_rm_mem() : e.encode_rr()};
+        t.initial.rflags = 0x8d7;
+        t.initial.mxcsr = csr;
+        t.initial.kregs[1] = k;
+        t.initial.rdi = addr;
+        t.compat_mode = compat;
+        t.enable_paging = true;
+        t.expect_fault = fault >= 0;
+        t.expected_vector = fault;
+        for (int i = 0; i < 32; ++i) {
+          t.initial.xmm[0].set<u16>(i, 0xc500 + i);
+          t.initial.xmm[1].set<u16>(i, 0x4500 + i);
+          t.initial.xmm[2].set<u16>(i, 0x4000 + i);
+        }
+        t.initial.xmm[1].set<u16>(0, a);
+        t.initial.xmm[2].set<u16>(0, b);
+        if (mem && addr == DATA_ADDR + 1) {
+          t.init_data.resize(65);
+          memcpy(t.init_data.data() + 1, t.initial.xmm[2].q, 64);
+          t.code.back() |= 0x40;
+          t.code.push_back(0xff);
+          t.initial.rdi += e.b ? 2 : bytes;
+        }
+        return tests.emplace_back(std::move(t));
+      };
+      auto page = [&](std::string desc, int left, int fault, u64 k = ~0ULL) -> TestCase & {
+        return add(desc, true, 0x3c00, 0x4000, 0x1f84, fault, k, GUEST_MEM_SIZE - left);
+      };
+      for (u16 b : {0, 0x8000, 1, 0x8001, 0x3ff, 0x400, 0x3c00, 0x4000, 0xbc00,
+                    0x7bff, 0x7c00, 0xfc00, 0x7e44, 0xfc11})
+        add(std::format("rhs={:04x}", b), false, 0x3c00, b, 0x9fc4);
+      add("signed zeros", false, 0, 0x8000);
+      add("two NaNs", false, 0xfe33, 0x7c55);
+      add("denormal", false, 0x3c00, 1, 0x9ec4, 19);
+      add("QNaN", false, 0x3c00, 0xfe33, 0x1f04);
+      add("SNaN", false, 0x3c00, 0xfc11, 0x1f04, 19);
+      add("OSXMMEXCPT clear", false, 0, 0x7c11, 0x1f04, 6).cr4_override =
+          guest_cr4() & ~(1ULL << 10);
+      if (!cmp) {
+        add("invalid", false, 0x7c00, root ? 0xbc00 : 0x7c00, 0x1f04, 19);
+        add("precision", false, 0x3c00, root ? 0x4000 : 0x0c00, 0x0f84, 19);
+        if (!root) {
+          add("exact tiny", false, 0x0401, 0x0400, 0x1784, 19);
+          add("overflow", false, 0x7bff, 0xfbff, 0x1b84, 19);
+        }
+      }
+      if (!compat && vsrc) {
+        e.vvvv = 17;
+        auto &t = add("extended source", false, 0x4000, 0x3c00);
+        t.initial.xmm[17] = t.initial.xmm[0];
+        e.vvvv = 1;
+      }
+      for (int rc = 0; rc < 4; ++rc) {
+        auto tag = std::format(" RC={}", rc);
+        u32 csr = 0x1f84 | (rc << 13);
+        u16 b = root ? 0x4000 : 0x0c00;
+        add("memory" + tag, true, 0x3c00, b, csr);
+        if (!scalar) {
+          e.b = true;
+          add("broadcast" + tag, true, 0x3c00, b, csr);
+          e.b = false;
+        }
+        if (scalar || ll == 2) {
+          e.b = true;
+          e.LL = rc;
+          add("SAE" + tag, false, 0, 0x7c11, 4);
+          if (!cmp) add("embedded" + tag, false, 0x3c00, b, 4 | ((rc ^ 3) << 13));
+          e.b = false;
+          if (scalar) add("LLIG" + tag, false, 0x4000, b, csr, rc == 3 ? 6 : -1);
+          e.LL = ll;
+        }
+      }
+      page("last", bytes, -1);
+      page("over", bytes - 1, 14);
+      page("missing state", 0, 6).xcr0_override = 7;
+      e.W = true;
+      page("reserved W", 0, 6);
+      e.W = false;
+      if (!vsrc) {
+        e.vvvv = 1;
+        page("reserved vvvv", 0, 6);
+        e.vvvv = 0;
+      }
+      if (scalar) {
+        e.b = true;
+        page("reserved b", 0, 6);
+        e.b = false;
+      }
+      e.aaa = 1;
+      if (cmp) {
+        page("reserved mask", 0, 6);
+        continue;
+      }
+      page("disabled", 0, -1, last << 1);
+      page("low only", 2, -1, 1);
+      page("last split", bytes - 1, 14, last);
+      for (bool z : {false, true}) {
+        e.z = z;
+        std::string tag = z ? "zero " : "merge ";
+        add(tag + "masked invalid", false, 0, 0x7c01, 0x1f04, -1, ~1ULL);
+        add(tag + "memory", true, 0x3c00, 0x4000, 0x1f84, -1, last);
+        if (!scalar) {
+          e.b = true;
+          page(tag + "broadcast off", 0, -1, 0);
+          page(tag + "broadcast split", 1, 14, last);
+          e.b = false;
+        }
+      }
+      e.aaa = 0;
+      page("reserved z", 0, 6);
+    }
+  }
+}
+
 void add_avx_fp16_tests(std::vector<TestCase> &tests) {
+  add_half_sqrt_sub_compare(tests);
   add_fp16_div_complex(tests);
   add_half_fma_tests(tests);
   add_fp16_add_compare(tests);
