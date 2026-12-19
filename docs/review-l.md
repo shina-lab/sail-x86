@@ -221,10 +221,54 @@ the page table root, the readback and the existing comparison mask.
 Running the [system template](../kvm/kvm-tests-system.cpp) with
 all its variants passed 8,698/8,698 on AMD and 8,526/8,526 on Intel.
 
-**Partial.** The modeled CPUID does not advertise PCID. Injected
-PCIDE state tests its CR3 and PG rules without proving PCID-tagged
-translation behavior. Legacy PAE loading and reserved PDPTE checks,
-unadvertised extensions, TME/SEAM address-width adjustments,
+### Legacy PAE control-register writes
+
+[SDM Vol. 3A §5.4.1, pp. 5-14–15](https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=126)
+and APM Vol. 2 §5.5.3 p. 163 (combined PDF p. 625) differ on the
+timing of a reserved-bit fault. The old [page walker](../model/paging.sail)
+read the selected entry from memory on every access and never
+checked its reserved bits.
+
+* Intel loads all four PDPTEs from the 32-byte table at CR3[31:5]
+  on every MOV to CR3 in legacy PAE, including a same-value write.
+  A change to CR0.PG, CD or NW or CR4.PAE, PGE, PSE or SMEP also
+  reloads them if the resulting mode uses legacy PAE. The model does
+  not advertise SMEP. A present entry with a reserved bit raises
+  #GP(0) before any entry or control register changes.
+* Modern AMD checks a PDPE when a translation uses it. A reserved
+  bit in a present entry raises #PF with P and RSVD set. CR2 receives
+  the linear address of the access. The model permits a fresh walk
+  on each access. The APM also describes older native AMD processors
+  that preloaded these entries. This profile models modern AMD.
+
+The reserved bits are 2–1, 8–5 and 63 down to MAXPHYADDR, including
+bit 63 even with NXE enabled (Table 5-8 and APM Vol. 2 Figure 5-10).
+The model follows the main SDM rule for nonpresent entries. Footnote
+2 on p. 5-14 notes that some Intel processors also check reserved
+bits with P clear.
+
+The four new [paging tests](../system-emu/tests/test-paging.cpp)
+exposed failures with the old model. They check every slot, the
+39-bit physical-address boundary, same-value reloads, changes to
+unrelated control bits, rollback after a bad last entry and the
+read and write fault codes. Both vendor profiles run on both hosts.
+The same Release binaries passed on the AMD 7980X and Intel 8562Y+.
+The paging suite passed 29/29 groups in 0.04 s and 0.07 s respectively.
+The basic (180/180), VMX (48/48) and SMM (8/8) suites passed on both
+hosts. These are software model checks. The KVM results above cover
+the earlier instruction cases.
+
+### Remaining coverage
+
+**Partial.** These checks cover MOV to CR0, CR3 and CR4. A VMX or
+RSM context switch discards the previous set of internal PDPTEs.
+When no snapshot is available, including directly injected CPU state,
+the walker consults memory. Task-switch, VMX and RSM loading rules
+and their distinct failure paths remain outside this pass.
+
+The modeled CPUID does not advertise PCID. Injected PCIDE state tests
+the CR3 and PG rules without proving PCID-tagged translation behavior.
+Unadvertised extensions, TME/SEAM address-width adjustments,
 serialization and full VMX control interactions remain unverified.
 
 ## Coverage
