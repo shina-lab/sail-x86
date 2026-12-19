@@ -464,17 +464,17 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-533 | `RCL/RCR/ROL/ROR` | Reviewed | [Rotate checks across modes](review-rotate.md) · [Flag proofs](rotate-verification.md) · [SDM-05](intel-sdm-issues.md#sdm-05) |
 | 4-538 | `RCPPS` | Reviewed | [Reciprocal approximations](review-rcp.md#reciprocal-approximations) |
 | 4-540 | `RCPSS` | Reviewed | [Reciprocal approximations](review-rcp.md#reciprocal-approximations) |
-| 4-542 | `RDFSBASE/RDGSBASE` | Pending |  |
-| 4-544 | `RDMSR` | Pending |  |
-| 4-546 | `RDMSRLIST` | Pending | [SDM-11](intel-sdm-issues.md#sdm-11) covers the footer only |
-| 4-548 | `RDPID` | Pending |  |
-| 4-549 | `RDPKRU` | Pending |  |
-| 4-551 | `RDPMC` | Pending |  |
-| 4-554 | `RDRAND` | Pending |  |
-| 4-556 | `RDSEED` | Pending |  |
-| 4-558 | `RDSSPD/RDSSPQ` | Pending |  |
-| 4-559 | `RDTSC` | Pending |  |
-| 4-561 | `RDTSCP` | Pending |  |
+| 4-542 | `RDFSBASE/RDGSBASE` | Reviewed | [RDFSBASE and RDGSBASE](review-rd.md#rdfsbase-and-rdgsbase) |
+| 4-544 | `RDMSR` | Partial | [MSR support and unmodeled indices](review-rd.md#rdmsr) |
+| 4-546 | `RDMSRLIST` | Out of scope | [RDMSRLIST unavailable](review-rd.md#rdmsrlist) · [SDM-11](intel-sdm-issues.md#sdm-11) covers the footer only |
+| 4-548 | `RDPID` | Reviewed | [RDPID](review-rd.md#rdpid) |
+| 4-549 | `RDPKRU` | Out of scope | [Protection keys disabled](review-rd.md#rdpkru) |
+| 4-551 | `RDPMC` | Partial | [RDPMC and missing performance counters](review-rd.md#rdpmc) |
+| 4-554 | `RDRAND` | Reviewed | [RDRAND and RDSEED](review-rd.md#rdrand-and-rdseed) |
+| 4-556 | `RDSEED` | Reviewed | [RDRAND and RDSEED](review-rd.md#rdrand-and-rdseed) |
+| 4-558 | `RDSSPD/RDSSPQ` | Out of scope | [Shadow stacks disabled](review-rd.md#rdsspd-and-rdsspq) |
+| 4-559 | `RDTSC` | Reviewed | [TSC reads and virtualization](review-rd.md#rdtsc-and-rdtscp) |
+| 4-561 | `RDTSCP` | Reviewed | [TSC reads and virtualization](review-rd.md#rdtsc-and-rdtscp) |
 | 4-563 | `REP` | Partial | [REP and unresolved I/O differences](review-rep.md#rep) · [SDM-04](intel-sdm-issues.md#sdm-04) |
 | 4-565 | `REPE/REPZ` | Reviewed | [REPE and REPNE](review-rep.md#repe-and-repne) · [SDM-04](intel-sdm-issues.md#sdm-04) |
 | 4-567 | `REPNE/REPNZ` | Reviewed | [REPE and REPNE](review-rep.md#repe-and-repne) · [SDM-04](intel-sdm-issues.md#sdm-04) |
@@ -519,20 +519,20 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 4-664 | `SQRTPS` | Reviewed | [SHUF and SQRT](review-shuf.md) |
 | 4-667 | `SQRTSD` | Reviewed | [SHUF and SQRT](review-shuf.md) |
 | 4-669 | `SQRTSS` | Reviewed | [SHUF and SQRT](review-shuf.md) |
-| 4-671 | `STAC` | Pending |  |
-| 4-672 | `STC` | Pending |  |
-| 4-673 | `STD` | Pending |  |
-| 4-674 | `STI` | Pending |  |
-| 4-676 | `STMXCSR` | Pending |  |
+| 4-671 | `STAC` | Reviewed | [STAC, STC and STD](review-st.md#setting-flags) |
+| 4-672 | `STC` | Reviewed | [STAC, STC and STD](review-st.md#setting-flags) |
+| 4-673 | `STD` | Reviewed | [STAC, STC and STD](review-st.md#setting-flags) |
+| 4-674 | `STI` | Reviewed | [STI](review-st.md#interrupt-enable) |
+| 4-676 | `STMXCSR` | Reviewed | [STMXCSR](review-st.md#mxcsr-stores-and-their-controls) |
 | 4-677 | `STOS/STOSB/STOSW/STOSD/STOSQ` | Reviewed | [SCAS and STOS](review-rep.md#scas-and-stos) |
 | 4-680 | `STR` | Pending |  |
 | 4-682 | `STTILECFG` | Pending |  |
 | 4-684 | `STUI` | Pending |  |
-| 4-685 | `SUB` | Pending |  |
-| 4-687 | `SUBPD` | Pending |  |
-| 4-690 | `SUBPS` | Pending |  |
-| 4-693 | `SUBSD` | Pending |  |
-| 4-695 | `SUBSS` | Pending |  |
+| 4-685 | `SUB` | Reviewed | [Integer and SIMD subtraction](review-sub.md) |
+| 4-687 | `SUBPD` | Reviewed | [Integer and SIMD subtraction](review-sub.md) |
+| 4-690 | `SUBPS` | Reviewed | [Integer and SIMD subtraction](review-sub.md) |
+| 4-693 | `SUBSD` | Reviewed | [Integer and SIMD subtraction](review-sub.md) |
+| 4-695 | `SUBSS` | Reviewed | [Integer and SIMD subtraction](review-sub.md) |
 | 4-697 | `SWAPGS` | Pending |  |
 | 4-699 | `SYSCALL` | Pending |  |
 | 4-702 | `SYSENTER` | Pending |  |
