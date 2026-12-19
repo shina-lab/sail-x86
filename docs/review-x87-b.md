@@ -149,6 +149,17 @@ failed on each CPU. In 32, CR2 pointed at the start of the page in
 Sail. In the other 32, FS plus 67h produced #PF only on hardware.
 The tests cover both EDI and EIP-relative addressing.
 
+After the undefined-field correction (model revision `c393a3a8`),
+all 768 x87 cases from `add_x87_tests` and all 153 system basic tests
+passed on each host. To check the comparison itself, local copies of
+the harness changed one byte in the model result before comparison.
+Each host detected all 14 simulated missing writes to offset 2, both
+extra writes to the fourth field of the faulting FNSTENV at FFF2h,
+and all eight changes to the specified high zero bit at offset 19 in
+the width conversions. Flipping only a reserved bit at offset 2
+produced no failures. The two initial patterns still checked that
+the byte was stored.
+
 ## Angles and remainders
 
 * **FPATAN.** D9 F3 uses ST(1) as Y and ST(0) as X, writes ST(1) and
