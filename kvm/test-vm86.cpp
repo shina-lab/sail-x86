@@ -4100,6 +4100,30 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         }
       }
     }
+    // Integer compare-to-mask, compression and conflict detection.
+    // In 16-bit code r/m=5 names [DI]. Use SS for stores because
+    // the data segment above is a readable code segment.
+    if (avx512) for (int ll : {0, 1, 2}) {
+      if (ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
+      for (u8 op : {0x1e, 0x1f, 0x3e, 0x3f, 0x63, 0x8b, 0xc4}) {
+        if ((op == 0x3e || op == 0x3f) && !(ebx7 & bit_AVX512BW)) continue;
+        if (op == 0x63 && !model_only && !(leaf(7).ecx & bit_AVX512VBMI2)) continue;
+        if (op == 0xc4 && !(ebx7 & bit_AVX512CD)) continue;
+        const bool cmp = op < 0x40, store = op == 0x63 || op == 0x8b;
+        for (bool w : {false, true}) for (bool mem : {false, true}) {
+          Bytes code{0x62, u8(cmp ? 0xf3 : 0xf2), u8((w << 7) | (cmp ? 0x75 : 0x7d)),
+                     u8(8 | (ll << 5)), op, u8(mem ? 5 : 0xc2)};
+          if (cmp) code.push_back(1);
+          if (store) {
+            code.back() = mem ? 0x15 : 0xd0;  // source is register 2
+            if (mem) code.insert(code.begin(), 0x36);
+          }
+          auto label = std::format("vpc EVEX.{} {:02x} W={} {}", 128 << ll, op, w, mem ? "[di]" : "reg");
+          add(label, code, false, cmp, mem);
+          if (store && mem && !vm86) ts.back().simd_reads = 4;
+        }
+      }
+    }
     // The same [DI] operand serves MMX, vector and opmask results.
     auto packed = [&](std::string name, u8 op, int bytes) {
       bool quad = bytes == 8;
