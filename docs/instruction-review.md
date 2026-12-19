@@ -718,43 +718,43 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 | 5-429 | `VMOVW` | Reviewed | [VMOVW](review-vmaxph.md#vmovw) |
 | 5-430 | `VMULPH` | Reviewed | [FP16 multiplication](review-vmaxph.md#multiplication) |
 | 5-432 | `VMULSH` | Reviewed | [FP16 multiplication](review-vmaxph.md#multiplication) |
-| 5-433 | `VP2INTERSECTD/VP2INTERSECTQ` | Pending |  |
-| 5-435 | `VPBLENDD` | Pending |  |
-| 5-437 | `VPBLENDMB/VPBLENDMW` | Pending |  |
-| 5-439 | `VPBLENDMD/VPBLENDMQ` | Pending |  |
-| 5-442 | `VPBROADCAST` | Pending |  |
-| 5-451 | `VPBROADCASTB/W/D/Q` | Pending |  |
-| 5-454 | `VPBROADCASTM` | Pending |  |
-| 5-456 | `VPCMPB/VPCMPUB` | Pending |  |
-| 5-459 | `VPCMPD/VPCMPUD` | Pending |  |
-| 5-462 | `VPCMPQ/VPCMPUQ` | Pending |  |
-| 5-465 | `VPCMPW/VPCMPUW` | Pending |  |
-| 5-468 | `VPCOMPRESSB/VCOMPRESSW` | Pending |  |
-| 5-471 | `VPCOMPRESSD` | Pending |  |
-| 5-473 | `VPCOMPRESSQ` | Pending |  |
-| 5-475 | `VPCONFLICTD/Q` | Pending |  |
-| 5-478 | `VPDPB[SU,UU,SS]D[,S]` | Pending |  |
-| 5-481 | `VPDPBUSD` | Pending |  |
-| 5-484 | `VPDPBUSDS` | Pending |  |
-| 5-487 | `VPDPWSSD` | Pending |  |
-| 5-489 | `VPDPWSSDS` | Pending |  |
-| 5-491 | `VPDPW[SU,US,UU]D[,S]` | Pending |  |
+| 5-433 | `VP2INTERSECTD/VP2INTERSECTQ` | Reviewed | [Intersection masks and unavailable CPU support](review-vpblend.md#intersections) |
+| 5-435 | `VPBLENDD` | Reviewed | [Integer blends](review-vpblend.md#blends) |
+| 5-437 | `VPBLENDMB/VPBLENDMW` | Reviewed | [Integer blends](review-vpblend.md#blends) |
+| 5-439 | `VPBLENDMD/VPBLENDMQ` | Reviewed | [Integer blends](review-vpblend.md#blends) |
+| 5-442 | `VPBROADCAST` | Reviewed | [Integer broadcasts](review-vpblend.md#broadcasts) |
+| 5-451 | `VPBROADCASTB/W/D/Q` | Reviewed | [Integer broadcasts](review-vpblend.md#broadcasts) |
+| 5-454 | `VPBROADCASTM` | Reviewed | [Integer broadcasts](review-vpblend.md#broadcasts) |
+| 5-456 | `VPCMPB/VPCMPUB` | Reviewed | [Integer compare predicates](review-vpcmp.md#compare-predicates) |
+| 5-459 | `VPCMPD/VPCMPUD` | Reviewed | [Integer compare predicates](review-vpcmp.md#compare-predicates) |
+| 5-462 | `VPCMPQ/VPCMPUQ` | Reviewed | [Integer compare predicates](review-vpcmp.md#compare-predicates) |
+| 5-465 | `VPCMPW/VPCMPUW` | Reviewed | [Integer compare predicates](review-vpcmp.md#compare-predicates) |
+| 5-468 | `VPCOMPRESSB/VCOMPRESSW` | Reviewed | [Integer compression](review-vpcmp.md#compression) |
+| 5-471 | `VPCOMPRESSD` | Reviewed | [Integer compression](review-vpcmp.md#compression) |
+| 5-473 | `VPCOMPRESSQ` | Reviewed | [Integer compression](review-vpcmp.md#compression) |
+| 5-475 | `VPCONFLICTD/Q` | Reviewed | [Conflict detection](review-vpcmp.md#conflict-detection) |
+| 5-478 | `VPDPB[SU,UU,SS]D[,S]` | Out of scope | [Disabled VNNI extensions](review-vpdp.md#encoding-and-feature-selection) |
+| 5-481 | `VPDPBUSD` | Reviewed | [Integer dot products](review-vpdp.md#implemented-arithmetic) |
+| 5-484 | `VPDPBUSDS` | Reviewed | [Integer dot products](review-vpdp.md#implemented-arithmetic) |
+| 5-487 | `VPDPWSSD` | Reviewed | [Integer dot products](review-vpdp.md#implemented-arithmetic) |
+| 5-489 | `VPDPWSSDS` | Reviewed | [Integer dot products](review-vpdp.md#implemented-arithmetic) |
+| 5-491 | `VPDPW[SU,US,UU]D[,S]` | Out of scope | [Disabled VNNI extensions](review-vpdp.md#encoding-and-feature-selection) |
 | 5-494 | `VPERM2F128` | Pending |  |
 | 5-496 | `VPERM2I128` | Pending |  |
 | 5-498 | `VPERMB` | Pending |  |
 | 5-500 | `VPERMD/VPERMW` | Pending |  |
-| 5-503 | `VPERMI2B` | Pending |  |
-| 5-505 | `VPERMI2W/D/Q/PS/PD` | Pending |  |
+| 5-503 | `VPERMI2B` | Reviewed | [Two-table permutations](review-vpermi2.md#two-table-permutations) |
+| 5-505 | `VPERMI2W/D/Q/PS/PD` | Reviewed | [Two-table permutations](review-vpermi2.md#two-table-permutations) |
 | 5-511 | `VPERMILPD` | Pending |  |
 | 5-517 | `VPERMILPS` | Pending |  |
 | 5-522 | `VPERMPD` | Pending |  |
 | 5-526 | `VPERMPS` | Pending |  |
 | 5-529 | `VPERMQ` | Pending |  |
-| 5-533 | `VPERMT2B` | Pending |  |
-| 5-535 | `VPERMT2W/D/Q/PS/PD` | Pending |  |
-| 5-541 | `VPEXPANDB/VPEXPANDW` | Pending |  |
-| 5-544 | `VPEXPANDD` | Pending |  |
-| 5-546 | `VPEXPANDQ` | Pending |  |
+| 5-533 | `VPERMT2B` | Reviewed | [Two-table permutations](review-vpermi2.md#two-table-permutations) |
+| 5-535 | `VPERMT2W/D/Q/PS/PD` | Reviewed | [Two-table permutations](review-vpermi2.md#two-table-permutations) |
+| 5-541 | `VPEXPANDB/VPEXPANDW` | Reviewed | [Integer expansion](review-vpermi2.md#integer-expansion) |
+| 5-544 | `VPEXPANDD` | Reviewed | [Integer expansion](review-vpermi2.md#integer-expansion) |
+| 5-546 | `VPEXPANDQ` | Reviewed | [Integer expansion](review-vpermi2.md#integer-expansion) |
 | 5-548 | `VPGATHERDD/VPGATHERDQ` | Pending |  |
 | 5-551 | `VPGATHERDD/VPGATHERQD` | Pending |  |
 | 5-555 | `VPGATHERDQ/VPGATHERQQ` | Pending |  |
