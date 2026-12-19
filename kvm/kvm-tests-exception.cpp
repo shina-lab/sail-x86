@@ -254,9 +254,22 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   fetch_boundary("UD2", {0x0F, 0x0B}, false);
   fetch_boundary("UDB", {0xD6}, false);
 
+  // SDM Vol. 3B §25.15. In 64-bit mode 82h faults only after
+  // fetching the entire Group 1 instruction, including imm8.
+  fetch_boundary("82 before ModRM", {0x82}, true);
+  fetch_boundary("82 XOR before immediate", {0x82,0x34,0x25,0,0,0x30,0}, true);
+  fetch_boundary("82 XOR unmapped", {0x82,0x34,0x25,0,0,0x30,0,1}, false);
+
   // Both CPUs finish decoding these encodings before rejecting
   // LOCK. Neither may touch the memory operand through RDI first.
   cat = "Invalid LOCK fetch";
+  fetch_boundary("LOCK x87 before ModRM", {0xf0,0xdb}, true);
+  fetch_boundary("LOCK x87 before displacement", {0xf0,0xd9,0x87}, true);
+  fetch_boundary("LOCK FFREEP", {0xf0,0xdf,0xc1}, false);
+  fetch_boundary("LOCK PREFETCHW before ModRM", {0xf0,0x0f,0x0d}, true);
+  fetch_boundary("LOCK reserved NOP before SIB", {0xf0,0x0f,0x19,0x04}, true);
+  fetch_boundary("LOCK NOP before displacement", {0xf0,0x0f,0x1f,0x87}, true);
+  fetch_boundary("LOCK reserved NOP complete", {0xf0,0x0f,0x1d,0xf8}, false);
   fetch_boundary("LOCK TEST EAX", {0xF0, 0xA9}, true);
   fetch_boundary("LOCK TEST dword [RAX]", {0xF0, 0xF7, 0x00}, true);
   fetch_boundary("LOCK TEST missing ModRM", {0xF0, 0x85}, true);

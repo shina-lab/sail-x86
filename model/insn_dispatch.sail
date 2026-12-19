@@ -632,10 +632,10 @@ function dispatch_opcode_2byte(opcode, pfx) = {
     raise_UD()
   };
   if pfx.has_lock & ~(defer_lock_2byte(op)) then {
-    // Group 7 (including XEND/XTEST) and the 0F 38 map (including
-    // WRSS/WRUSS) fetch ModR/M, SIB and displacement before #UD.
+    // Group 7, the 0F 38 map and the hint and reserved NOP slots
+    // fetch ModR/M, SIB and displacement before rejecting LOCK.
     // No data access or privilege check precedes this LOCK fault.
-    if op == 1 | op == 56 then {
+    if op == 1 | op == 13 | (24 <= op & op <= 31) | op == 56 then {
       if op == 56 then { let _ = fetch(1); () };
       let _ = fetch_modrm_raw(pfx);
       ()
@@ -1097,7 +1097,15 @@ function decode_execute() = {
   let (pfx, opcode) = scan_prefixes();
   let op : range(0, 255) = unsigned(opcode);
 
-  if pfx.has_lock & ~(defer_lock_1byte(op)) then raise_UD();
+  if pfx.has_lock & ~(defer_lock_1byte(op)) then {
+    // Both hosts finish decoding an x87 escape before #UD, even
+    // when the LOCK prefix alone rules out every subopcode.
+    if 216 <= op & op <= 223 then {
+      let _ = fetch_modrm_raw(pfx);
+      ()
+    };
+    raise_UD()
+  };
   if op <= 63 & op % 8 <= 5 then {
     // ALU instructions 00-3F (regular pattern, columns 0-5 only)
     dispatch_alu_opcode(op, pfx)
@@ -1495,9 +1503,10 @@ function decode_execute() = {
       // (A guard rather than an or-pattern: the official Sail parser
       // does not accept `128 | 130 =>`.)
       op if op == 128 | op == 130 => {
-        if op == 130 & cur_mode == LongMode then raise_UD();
         let (reg_field, dest) = fetch_modrm_raw(pfx);
         let imm : byte = fetch(1);
+        // Even in 64-bit mode an instruction fetch fault precedes #UD.
+        if op == 130 & cur_mode == LongMode then raise_UD();
         let alu_op = group1_op(reg_field);
         check_lock_rm(pfx, dest, alu_op == ALU_CMP);
         exec_alu_rm_imm(alu_op, dest, imm, 8)
