@@ -729,6 +729,35 @@ void add_system_tests(std::vector<TestCase> &tests) {
     add("System selector inputs", "lock lmsw", {0xF0,0x0F,1,0x37}, {}, 6);
   }
 
+  // A null FS or GS invalidates its descriptor cache. GDT[0] may
+  // contain unrelated data, including a nonzero base field.
+  if (host_has(feature::FSGSBASE)) {
+    for (bool gs : {false, true}) for (bool mov : {false, true}) {
+      for (u8 sel : {0, 1, 2, 3, 16}) {
+        u8 ext = gs ? 8 : 0;
+        std::vector<u8> code = {
+          0xC7,6,0,0,0x34,0x12,                       // GDT[0] base = 1234h
+          0xF3,0x48,0x0F,0xAE,u8(0xD0 + ext)};       // WRFSBASE or WRGSBASE RAX
+        if (mov) code.insert(code.end(), {0x8E,u8(0xE3 + ext)});
+        else code.insert(code.end(), {0x0F,u8(gs ? 0xB5 : 0xB4),7});
+        code.insert(code.end(), {0xF3,0x48,0x0F,0xAE,u8(0xC1 + ext)}); // read base into RCX
+        tests.push_back({.name = std::format("64 {} {} base sel={:x}", mov ? "mov" : "load far",
+                                             gs ? "gs" : "fs", sel),
+                         .category = "Segment base loads", .code = std::move(code),
+                         .initial = {.rax = 0x132451234, .rbx = sel, .rsi = GDT_ADDR, .rdi = DATA_ADDR},
+                         .init_data = {1,2,3,4,sel,0}, .enable_paging = true});
+      }
+    }
+  }
+  // RPL alone suffices for #GP on a DPL 0 data segment at CPL 0.
+  for (bool compat : {false, true}) for (u8 op : {0xB4, 0xB5}) {
+    tests.push_back({.name = std::format("{} {} RPL 3", compat ? 32 : 64, op == 0xB4 ? "lfs" : "lgs"),
+                     .category = "Segment base loads", .code = {0x0F,op,7},
+                     .initial = {.rdi = DATA_ADDR}, .init_data = {1,2,3,4,0x13,0},
+                     .expect_fault = true, .expected_vector = 13,
+                     .compat_mode = compat, .enable_paging = true});
+  }
+
   // =====================================================================
   // LTR r/m16 (0F 00 /3) and STR (0F 00 /1)
   // =====================================================================
