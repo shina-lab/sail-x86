@@ -117,8 +117,17 @@ VEX with #UD. These 144 executions passed on each of the Threadripper
 for the complete suites. The MOVSXD change passed the all-module Sail
 type check.
 
-These are differential checks on two CPU models. The native probes
-also checked the MOVSXD access size and MUL register selection.
-Real-address mode and unavailable feature profiles were inspected
-in Sail only. CPL3 #AC remains outside the model. No exhaustive
-proof of all products, byte patterns or competing faults is claimed.
+A separate real-mode KVM probe on each host passed 35 cases. These
+included MOVS, MOVSX, MOVZX and MUL with both address sizes, the
+maximum legacy MPSADBW sum of 1020, and #UD for 63h, LOCK MOVSB,
+MULX and VMPSADBW. These were hardware checks against expected
+outcomes. The real-mode Sail paths were inspected separately.
+
+Native probes checked the MOVSXD access size and MUL register selection.
+For each of the three MPSADBW encodings a further native test compared
+all 256 immediates to scalar sums on 260 input pairs, including both
+maximum-contrast directions, the KVM patterns and 257 pseudorandom
+pairs. All 2,129,920 result words agreed on each CPU. These checks
+sample two CPU models. Unavailable feature profiles were inspected
+in Sail only. CPL3 #AC remains outside the model. No exhaustive proof
+of all products, byte patterns or competing faults is claimed.
