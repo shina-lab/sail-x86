@@ -6951,6 +6951,92 @@ doubleword results. The opcode table on p. 5-592 and the operations
 use `VPMOVQD`, `VPMOVSQD` and `VPMOVUSQD`. The separate word-result
 family starts on p. 5-596.
 
+<a name="sdm-612"></a>
+
+## VPMULTISHIFTQB needs both features at 256 bits
+
+In the 256-bit row of
+[Vol. 2C, p. 5-604](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=610),
+insert AND between AVX512VL and AVX512_VBMI, as in the 128-bit
+row. APM Vol. 4 p. 1533 also lists both. The AVX10.1 alternative
+is separate. The [feature tests](../system-emu/tests/test-basic.cpp)
+disable VL for the YMM form.
+
+<a name="sdm-613"></a>
+
+## VPMULTISHIFTQB clears upper bits using a bit range
+
+The final assignment on
+[p. 5-605](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=611)
+applies MAX_VL and VL to a qword-indexed destination. Both
+quantities count bits. Use `DEST[MAX_VL-1:VL] := 0` or index
+qwords from VL/64 through MAX_VL/64 − 1. In the XMM form both
+hosts clear qwords 2–7 even when masked-off bytes in qwords
+0–1 merge with the old destination.
+
+<a name="sdm-614"></a>
+
+## VPOPCNTQ broadcasts a qword
+
+All three VPOPCNTQ descriptions on
+[p. 5-606](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=612)
+say m32bcst. Change these to m64bcst, as in the operand column
+and the [qword operation](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=614).
+Both CPUs count 32 bits in FFFFFFFF00000000h. With the first
+seven bytes mapped and the eighth unmapped, an active broadcast
+faults on both. See the [page boundary cases](../kvm/kvm-tests-avx-shift.cpp).
+
+<a name="sdm-615"></a>
+
+## Immediate packed rotates encode the destination in EVEX
+
+The A rows for
+[VPROLD/Q](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=616)
+and [VPRORD/Q](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=620)
+label the destination VEX.vvvv. These are EVEX forms. Specify
+EVEX.vvvv with EVEX.V′ supplying the high bit in 64-bit mode.
+ModR/M.reg holds the opcode extension /1 or /0. In the
+[high destination tests](../kvm/kvm-tests-avx-shift.cpp),
+both hosts write register 16 with the encoded V′ bit clear,
+including with the encoded R and R′ bits clear.
+
+<a name="sdm-616"></a>
+
+## The 512-bit VPROLD description names the wrong source
+
+The description on
+[p. 5-610](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=616)
+names zmm3. Use zmm2 to agree with the instruction column.
+VPROLD takes one data source in ModR/M.r/m and an immediate
+count. The adjacent VPROLVD form has a separate count source.
+
+<a name="sdm-617"></a>
+
+## The VPROLVD and VPRORVD feature notes lack an explanation
+
+In the 512-bit variable dword rows on
+[p. 5-610](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=616)
+and [p. 5-614](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=620)
+a superscript 1 follows AVX10.1. Neither entry supplies the
+corresponding note. Clarify what it qualifies or remove it.
+The AVX512F alternative is unambiguous.
+
+<a name="sdm-618"></a>
+
+## Immediate double shifts concatenate the two explicit sources
+
+The descriptions for
+[VPSHLD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=628)
+and [VPSHRD](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=634)
+describe concatenating the destination and a source. The active
+operation uses operands 2 and 3. With imm8=0 both CPUs copy
+operand 2 in all three element widths. The old destination is
+an input for merging inactive lanes. The variable shifts on
+[p. 5-625](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=631)
+and [p. 5-631](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=637)
+do concatenate the old destination and operand 2, with operand
+3 supplying the count. See the [count and alias cases](../kvm/kvm-tests-avx-shift.cpp).
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the
