@@ -26,6 +26,17 @@ use APM 4.11 Vol. 3 pp. 297–301.
   Zen 4. The high bytes of a prefilled slot, a page boundary and
   the 16-bit SS limit distinguish these choices.
 
+SDM Vol. 2B p. 4-522 explicitly leaves the upper word unmodified
+when the store is 16 bits. In this case the processor preserves
+the prefilled A5A5h and requires only two writable bytes. An
+undefined word in a four-byte write would model neither property.
+APM Vol. 2 §6.3.1 and Vol. 3 pp. 297–298 describe the selector
+and push size without specifying the high word or marking it
+undefined. The zero-extension rule for MOV on APM Vol. 3 p. 240
+applies to its register destination. For PUSH, a four-byte store
+with zeros in the upper word is the observed Zen 4 choice. See
+the [paired boundary tests](review-pop.md#segment-registers).
+
 The [stack helpers](../model/mem.sail) wrap the decrement at the
 stack address size before adding SS.base. SS.B selects SP or ESP
 outside 64-bit code. In 64-bit code they use RSP. The 67h prefix

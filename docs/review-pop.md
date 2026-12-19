@@ -123,9 +123,9 @@ unchanged on the ordinary path. CR4.PVI does not redirect POPF.
 
 ## Exceptions and comparisons
 
-LOCK raises #UD for all four headings. Stack and explicit
-memory accesses check segment limits or canonicality before
-paging. An invalid stack address raises #SS(0), a non-stack
+With at most 15 bytes, LOCK raises #UD for all four headings.
+Stack and explicit memory accesses check segment limits or
+canonicality before paging. An invalid stack address raises #SS(0), a non-stack
 address #GP(0). POP to memory checks write permission and #PF
 reports the failing access. CPL 3 alignment checking remains
 a shared gap. Both hosts advertise POPCNT, so its absent-feature
@@ -153,3 +153,12 @@ the [MOV checks](review-mov.md#execution-evidence) passed
 MOVDIR64B alignment tests. The [system tests](../system-emu/tests/test-basic.cpp)
 passed 138 cases on each host, including real-mode segment
 pushes and pops and the 16- and 32-bit POPA frames.
+
+A later prefix sweep exposed two additional Intel mismatches
+when LOCK preceded a POP that needed a sixteenth byte for a SIB
+or displacement. Both hosts fetch all destination bytes before
+rejecting LOCK. With the stack unmapped, a 15-byte encoding
+raised #UD and 16- and 17-byte encodings raised #GP(0). Adding
+the register, SIB and disp8 cases in 64-bit and compatibility
+code exposed 20 failures in 368 `Pop operands` cases per CPU
+before the fix. All 368 then passed on each host.
