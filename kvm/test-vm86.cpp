@@ -1420,6 +1420,18 @@ static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
     }
     add("wrmsrns immediate outside 64-bit mode", {0xc4,0xe7,0x7a,0xf6,0xc3,0x81,0,0,0xc0});
     ts.back().vector = 6;
+    // The unavailable MAP7 encoding can cross CS.limit before #UD,
+    // including in VM86 and with an invalid legacy prefix.
+    if (model_only || !(leaf(7, 1).ecx & (1u << 5))) {
+      for (bool lock : {false, true}) for (unsigned n : {2, 4, 5, 6}) {
+        Bytes op{0xc4,0xe7,0x7a,0xf6,0xc3,0xff};
+        op.resize(n);
+        if (lock) op.insert(op.begin(), 0xf0);
+        add(std::format("wrmsrns immediate LOCK={} last {} bytes", lock, n), op);
+        ts.back().ip = 0x10000 - op.size();
+        ts.back().vector = n < (__builtin_cpu_is("amd") ? 5 : 6) ? 13 : 6;
+      }
+    }
     add("wrpkru disabled invalid inputs", {0x66,0xb9,1,0,0,0, 0x66,0xba,1,0,0,0, 0x0f,1,0xef});
     ts.back().vector = 6;
     add("rdpkru disabled", {0x66,0x31,0xc9, 0x0f,1,0xee});

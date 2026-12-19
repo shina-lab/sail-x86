@@ -351,6 +351,30 @@ static void add_register_write_tests(std::vector<TestCase> &tests) {
       add("wrmsrns implicit", {0x0F,0x01,0xC6}, {.rcx = 0xC0000081}, 6);
     if (compat || !host_has(7, 1, CPUID_ECX, 5))
       add("wrmsrns immediate", {0xC4,0xE7,0x7A,0xF6,0xC3,0x81,0,0,0xC0}, {}, 6);
+    // Immediate WRMSRNS and RDMSR on hosts without MSR_IMM. Put
+    // the next byte past the page or the 15-byte instruction limit.
+    if (!host_has(7, 1, CPUID_ECX, 5)) {
+      for (u8 pp : {0x7a, 0x7b}) for (u8 prefix : {0, 0xf0, 0x48}) {
+        if (compat && prefix == 0x48) continue;
+        unsigned need = !amd_host() ? 6 : prefix == 0x48 ? 2 : 5;
+        for (unsigned n = 1; n <= 6; ++n) {
+          if (n < 4 && !prefix) continue;
+          std::vector<u8> op{0xc4,0xe7,pp,0xf6,0xc3,0xff,0xff,0xff,0xff};
+          if (prefix) op.insert(op.begin(), prefix);
+          auto name = std::format("{} prefix={:02x} bytes={}", pp == 0x7a ? "wrmsrns" : "rdmsr",
+                                  prefix, n);
+          unsigned count = n + (prefix != 0);
+          // Write the fragment to the last eight bytes and jump to it.
+          u64 word = 0;
+          memcpy((u8 *)&word + 8 - count, op.data(), count);
+          add(name + " page", {0x89,0x07,0x89,0x57,4,0xff,0xe3},
+              {.rax = u32(word), .rbx = GUEST_MEM_SIZE - count, .rdx = word >> 32,
+               .rdi = GUEST_MEM_SIZE - 8}, n < need ? 14 : 6);
+          op.insert(op.begin(), 15 - count, 0x2e);
+          add(name + " length", op, {}, n < need ? 13 : 6);
+        }
+      }
+    }
     if (compat || !host_has(7, 1, CPUID_EAX, 27)) {
       add("wrmsrlist empty", {0xF3,0x0F,0x01,0xC6}, {.rcx = 0}, 6);
       add("wrmsrlist inaccessible", {0xF3,0x0F,0x01,0xC6},

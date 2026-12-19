@@ -864,6 +864,7 @@ function defer_lock_1byte(op) = {
     143 => true,                                            // 8F: POP
     168 => true,                                            // A8: TEST AL, imm8
     169 => true,                                            // A9: TEST rAX, imm
+    196 => true,                                            // C4: need the VEX map before rejecting LOCK
     op if 198 <= op & op <= 199 => true,                    // C6-C7: MOV, XABORT, XBEGIN
     op if 246 <= op & op <= 247 => true,                    // F6-F7: TEST/NOT/NEG/MUL/DIV
     op if 254 <= op & op <= 255 => true,                    // FE-FF: INC/DEC
@@ -1950,39 +1951,26 @@ function decode_execute() = {
       // (opsize_forced64).
       195 => branch_near(zero_extend(pop(opsize_forced64(pfx)))),
 
-      // C4: LES r, m16:16/32 (non-64-bit) or 3-byte VEX prefix
-      // SDM Vol.2A §2.3.5: In non-64-bit mode, if the second byte has
-      // bit 7 set (mod=11 in ModRM terms), it is a VEX prefix, not LES.
-      // This works because LES requires a memory operand (mod≠11),
-      // so mod=11 is an otherwise-invalid encoding reused for VEX.
+      // C4: LES r, m16:16/32 or VEX3. In non-64-bit mode mod=11
+      // identifies VEX (SDM Vol.2A §2.3.5). LES requires memory.
       196 => {
-        if cur_mode == LongMode then {
-          if vex_after_legacy_prefix(pfx) then raise_UD();
-          dispatch_vex(0xC4, pfx)
-        } else {
-          // Peek at second byte to distinguish VEX from LES.
-          // SDM Vol.2A §2.3.5: VEX requires mod=11 (bits 7:6 both set).
-          // mod≠11 (memory operand) is a valid LES encoding.
-          let byte2 = fetch(1);
-          if byte2[7..6] == 0b11 then {
-            // mod=11: VEX prefix in non-64-bit mode
-            if vex_after_legacy_prefix(pfx) then raise_UD();
-            dispatch_vex_with_byte2(0xC4, byte2, pfx)
-          } else {
-            // mod≠11: LES r, m16:16/32
-            let os = opsize(pfx);
-            let reg = modrm_reg(byte2, pfx);
-            let src = modrm_rm(byte2, pfx);
-            match src {
-              RM_mem(m) => {
-                let (far_offset, selector) = read_far_pointer(os, get_address_size(pfx), m);
-                load_data_segment_register(ES, selector);
-                // SDM LDS/LES/LFS/LGS/LSS: commit only the operand-sized
-                // offset after validating the selector (r16 preserves high bits).
-                v(reg) = far_offset[os - 1 .. 0]
-              },
-              RM_reg(_) => raise_UD(),  // unreachable: mod=11 handled above
-            }
+        let byte2 : byte = fetch(1);
+        if cur_mode == LongMode | byte2[7..6] == 0b11 then
+          dispatch_vex_with_byte2(0xC4, byte2, pfx)
+        else {
+          if pfx.has_lock then raise_UD();
+          let os = opsize(pfx);
+          let reg = modrm_reg(byte2, pfx);
+          let src = modrm_rm(byte2, pfx);
+          match src {
+            RM_mem(m) => {
+              let (far_offset, selector) = read_far_pointer(os, get_address_size(pfx), m);
+              load_data_segment_register(ES, selector);
+              // SDM LDS/LES/LFS/LGS/LSS: commit only the operand-sized
+              // offset after validating the selector (r16 preserves high bits).
+              v(reg) = far_offset[os - 1 .. 0]
+            },
+            RM_reg(_) => raise_UD(),  // unreachable: mod=11 handled above
           }
         }
       },

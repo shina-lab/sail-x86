@@ -774,9 +774,15 @@ function vex_check_form(map, opcode, pfx) = {
 // operand as in any other instruction.
 val dispatch_vex_with_byte2 : (byte, byte, Prefixes) -> unit
 function dispatch_vex_with_byte2(first_byte, b1, lpfx) = {
-  // SDM Vol.2A Tables 2-21 and 2-29. The mode restriction also applies
-  // to BMI1/BMI2, which need no AVX state.
-  if cur_mode == RealMode | cur_mode == Virtual8086Mode then raise_UD();
+  // The immediate MSR forms use MAP7 (SDM Vol.2D pp.6-12, 6-14).
+  // Both hosts fetch the addressing bytes before #UD, even in VM86
+  // or after an invalid prefix. Zen 4 stops after C4 and its map byte
+  // if a REX prefix immediately precedes C4.
+  let map7 = first_byte == 0xC4 & b1[4..0] == 0b00111;
+  if map7 then {
+    if vendor == Vendor_AMD & lpfx.has_rex then raise_UD()
+  } else if vex_after_legacy_prefix(lpfx) | cur_mode == RealMode | cur_mode == Virtual8086Mode then
+    raise_UD();
   let (pfx, map) : (Prefixes, range(0, 31)) =
     if first_byte == 0xC5 then {
       decode_vex2(b1)
@@ -788,6 +794,17 @@ function dispatch_vex_with_byte2(first_byte, b1, lpfx) = {
   let pfx = { pfx with seg_override = lpfx.seg_override, has_adsize = lpfx.has_adsize };
 
   let opcode = fetch(1);
+  if map7 then {
+    // No profile supports MSR_IMM or USER_MSR. Xeon fetches one
+    // additional byte even for imm32. No data operand is accessed.
+    // See docs/review-wrmsr.md for the boundary observations.
+    let _ = fetch_modrm_raw(pfx);
+    if vendor == Vendor_Intel then {
+      let _ : byte = fetch(1);
+      ()
+    };
+    raise_UD()
+  };
   check_vector_fxsave(map, opcode);
   let pfx = vex_check_form(map, opcode, pfx);
   // The VEX-encoded general-purpose instructions, CMPccXADD (0F38 E0-EF,
