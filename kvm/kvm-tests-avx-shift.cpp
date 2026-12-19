@@ -1,6 +1,112 @@
 #include "kvm-avx-encoder.h"
+#include "packed-shifts.h"
+
+static void add_packed_shifts(std::vector<TestCase> &tests) {
+  ZmmVal data{};
+  // Distinct 128-bit lanes with both signs in each element size.
+  for (int i = 0; i < 8; ++i)
+    data.q[i] = (i & 1 ? 0x7811802220338044 : 0x81234567f0edcba9) + i;
+  for (bool compat : {false, true}) {
+    packed_shift_forms(host_has(feature::AVX), host_has(feature::AVX2), host_has_avx512(),
+                       host_has(feature::AVX512VL), host_has(feature::AVX512BW),
+        [&](PackedShiftForm f) {
+      auto add = [&](std::string label, u64 count, u64 addr = 0, int fault = -1,
+                     int mask = -1, bool z = false, bool b = false, bool alias = false)
+          -> std::vector<u8> & {
+        ArchState s;
+        std::vector<u8> buf(80);
+        memcpy(buf.data(), data.q, 64);
+        auto code = f.encode(count, addr ? 7 : -1, alias);
+        if (addr) s.rdi = addr;
+        if (mask >= 0) {
+          code[3] |= 1 | (z << 7);
+          s.kregs[1] = mask;
+          if (!z)
+            for (auto &q : s.xmm[0].q) q = 0xaba5ababcdcdcdef;
+        }
+        if (b) code[3] |= 0x10;
+        if (f.mmx()) {
+          s.rsi = DATA_ADDR;
+          // MOVQ mm1,[rsi]. Supply the count in MM2 or at [RDI].
+          std::vector<u8> setup = {0x0f, 0x6f, 0x0e};
+          if (!f.immediate() && !addr)
+            setup.insert(setup.end(), {0x0f, 0x6f, 0x56, 16});
+          code.insert(code.begin(), setup.begin(), setup.end());
+        } else {
+          if (!f.immediate() || !addr) s.xmm[1] = data;
+          if (!f.immediate() && !addr)
+            s.xmm[2] = xmm_from_u64(count, ~count);
+        }
+        if (!f.immediate())
+          memcpy(buf.data() + 16, &count, 8);
+        tests.push_back({.name = std::format("{} {} {} {:#x}", compat ? 32 : 64, f.name, label, count),
+                         .category = "Packed shifts", .code = std::move(code), .initial = s,
+                         .init_data = std::move(buf), .expect_fault = fault >= 0,
+                         .expected_vector = fault, .compat_mode = compat, .enable_paging = true});
+        return tests.back().code;
+      };
+
+      int limit = f.bits == 128 ? 16 : f.bits; // DQ takes bytes
+      for (int n : {0, 1, limit - 1, limit, 255}) add("register", n);
+      if (!f.immediate()) {
+        add("high count bit", 1ULL << 63);
+        add("all count bits", ~0ULL);
+      }
+      if (!f.legacy()) add("alias", 3, 0, -1, -1, false, false, true);
+      if (!f.memory()) {
+        add("forbidden memory", 3, GUEST_MEM_SIZE, 6);
+        // ModR/M.reg is an opcode extension. Only REX.B can extend
+        // the read-write register of the legacy immediate forms.
+        if (!compat && f.legacy() && !f.mmx()) {
+          for (u8 rex : {0x41, 0x44}) {
+            auto code = f.encode(3);
+            code.insert(code.begin() + 1, rex);
+            ArchState s;
+            s.xmm[rex == 0x41 ? 9 : 1] = data;
+            tests.push_back({std::format("64 {} rex={:#x}", f.name, rex),
+                             "Packed shifts", std::move(code), s});
+          }
+        }
+        return;
+      }
+      // A non-immediate count occupies an entire m128 (m64 for MMX),
+      // even though only bits 63:0 participate in the shift.
+      int bytes = f.immediate() ? 16 << f.ll : f.mmx() ? 8 : 16;
+      bool aligned = f.legacy() && !f.mmx();
+      add("memory", 3, DATA_ADDR + (f.immediate() ? 0 : 16));
+      add("end of page", 3, GUEST_MEM_SIZE - bytes);
+      add("page fault", 3, GUEST_MEM_SIZE - (aligned ? 0 : bytes - 1), 14);
+      if (aligned) add("unaligned count", 3, DATA_ADDR + 1, 13);
+      if (!f.evex()) return;
+      if (!f.broadcast()) add("forbidden broadcast", 3, GUEST_MEM_SIZE, 6)[3] |= 0x10;
+      if (f.bits == 16 || f.bits == 128) add("WIG", 3)[2] |= 0x80;
+      if (f.bits == 128) {
+        add("forbidden mask", 3, GUEST_MEM_SIZE, 6)[3] |= 1;
+        return;
+      }
+      add("merge", 3, 0, -1, 0x55);
+      add("zero", 3, 0, -1, 0x55, true);
+      // A scalar count uses Mem128 (E4NF), even for a zero mask.
+      add("empty mask", 3, GUEST_MEM_SIZE, f.immediate() ? -1 : 14, 0);
+      if (!f.immediate()) {
+        add("high qword inaccessible", 3, GUEST_MEM_SIZE - 8, 14, 1);
+        return;
+      }
+      int elem = f.bits / 8;
+      add("first element", 3, GUEST_MEM_SIZE - elem, -1, 1);
+      add("second element", 3, GUEST_MEM_SIZE - elem, 14, 2);
+      if (f.broadcast()) {
+        add("broadcast", 3, DATA_ADDR, -1, 2, true, true);
+        add("broadcast end", 3, GUEST_MEM_SIZE - elem, -1, 2, false, true);
+        add("broadcast cross", 3, GUEST_MEM_SIZE - elem + 1, 14, 2, true, true);
+        add("empty broadcast", 3, GUEST_MEM_SIZE, -1, 0, true, true);
+      }
+    });
+  }
+}
 
 void add_avx_shift_tests(std::vector<TestCase> &tests) {
+  add_packed_shifts(tests);
   std::string cat = "AVX shift";
 
   auto zmm_to_data = [](const ZmmVal &v) {
