@@ -585,6 +585,13 @@ function bt_adjust(os, pfx, rm, bit_idx) = {
   }
 }
 
+// SDM Vol. 3C pp. 28-12–13. This VMX profile cannot set the
+// secondary WAITPKG enable bit. In non-root operation #UD takes
+// priority over the control, privilege and monitor address checks.
+val check_waitpkg : unit -> unit
+function check_waitpkg() =
+  if ~(has_waitpkg) | in_vmx_non_root then raise_UD()
+
 // TPAUSE r32, <edx>, <eax> (66 0F AE /6, mod = 11) and UMWAIT r32, <edx>,
 // <eax> (F2 0F AE /6, mod = 11) — SDM Vol.2B; CPUID.07H.00H:ECX.WAITPKG[5].
 // The processor rests in the C0.1 or C0.2 state that bit 0 of the register
@@ -599,7 +606,7 @@ function bt_adjust(os, pfx, rm, bit_idx) = {
 // undefined; otherwise it is 0.  AF, PF, SF, ZF and OF are cleared.
 val exec_tpause_umwait : (GPRRef, bool) -> unit
 function exec_tpause_umwait(r, is_umwait) = {
-  if ~(has_waitpkg) then raise_UD();
+  check_waitpkg();
   let ctl : dword = v(32, r);
   if ctl[31..1] != zeros() then raise_GP0();
   if CR4[2] == 0b1 & cur_cpl != 0 then raise_GP0();
@@ -625,7 +632,7 @@ function exec_tpause_umwait(r, is_umwait) = {
 // a byte there; the monitored range itself is not tracked.
 val exec_umonitor : (GPRRef, Prefixes) -> unit
 function exec_umonitor(r, pfx) = {
-  if ~(has_waitpkg) then raise_UD();
+  check_waitpkg();
   // On the Intel KVM host UMONITOR completes even for an unmapped
   // or noncanonical address. Keep the SDM byte access in the native
   // profile and check WAITPKG availability in both environments.
@@ -1784,7 +1791,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         0x00000488 => 0x0000000000002000, // VMX_CR4_FIXED0: VMXE must be 1
         0x00000489 => 0x00000000FFFFFFFF, // VMX_CR4_FIXED1: all bits allowed
         0x0000048A => 0x000000000000002E, // VMX_VMCS_ENUM
-        0x0000048B => 0x001010EA00000000, // VMX_PROCBASED_CTLS2: EPT, unrestricted guest, RDTSCP, WBINVD, INVPCID, XSAVES
+        0x0000048B => VMX_SECONDARY_ALLOWED1 @ 0x00000000, // IA32_VMX_PROCBASED_CTLS2
         0x0000048C => 0x0000000006134141, // VMX_EPT_VPID_CAP: exec-only, 4-level walk, UC, WB, 2MB, 1GB, INVEPT
         0x0000048D => 0x0000003F00000000, // VMX_TRUE_PINBASED_CTLS
         0x0000048E => 0xFFF9FFFE04006172, // VMX_TRUE_PROCBASED_CTLS

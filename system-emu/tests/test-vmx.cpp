@@ -1059,6 +1059,52 @@ TEST(rdpmc_controls) {
   }
 }
 
+// SDM Vol. 3C pp. 28-12–13 and §29.2.1.1. This VMX profile
+// disallows secondary control 26. The resulting #UD precedes
+// reserved control bits and address faults, even with RDTSC exiting.
+TEST(waitpkg_controls) {
+  const u8 launch[] = {0x0F,0x01,0xC2, 0xF4};
+  for (u8 prefix : {0x66, 0xF2, 0xF3}) {
+    for (unsigned flags = 0; flags < 4; flags++) {
+      bool active = flags & 1, invalid = flags & 2;
+      x86::Model m;
+      init_vmx_model(m);
+      const u8 guest[] = {prefix,0x0F,0xAE,0xF3, 0x0F,0xA2}; // ebx or rbx, then cpuid
+      setup_guest_vmcs(m, guest, sizeof(guest));
+      m.zsystem_state = x86::zSysRunning;
+      m.zvmcs.zprimary_proc_controls = (u32(active) << 31) | (1U << 12);
+      m.zvmcs.zsecondary_proc_controls = active ? 0 : 1U << 26;
+      u64 valid = prefix == 0xF3 ? DATA_ADDR : 0;
+      m.zGPR.data[3] = invalid ? (1ULL << 63) | 2 : valid;
+      ASSERT_EQ(run_code(m, CODE_ADDR, launch, sizeof(launch)), RUN_FAULTED);
+      ASSERT_EQ(m.zfault_vector, 6);
+      ASSERT_EQ(m.zRIP, GUEST_CODE);
+      ASSERT_EQ(m.zumonitor_armed, false);
+      m.model_fini();
+    }
+  }
+
+  // The VMX capability MSR and VM-entry validation must agree.
+  for (unsigned bit : {26, 31}) {
+    x86::Model m;
+    init_vmx_model(m);
+    const u8 guest[] = {0x0F,0xA2};
+    setup_guest_vmcs(m, guest, sizeof(guest));
+    m.zsystem_state = x86::zSysRunning;
+    const u8 read[] = {0x0F,0x32}; // rdmsr
+    m.zGPR.data[1] = 0x48B;
+    ASSERT_EQ(run_code(m, CODE_ADDR, read, sizeof(read), 1), RUN_OK);
+    ASSERT_EQ((m.zGPR.data[2] >> bit) & 1, 0);
+    m.zvmcs.zprimary_proc_controls = 1U << 31;
+    m.zvmcs.zsecondary_proc_controls = 1U << bit;
+    ASSERT_EQ(run_code(m, CODE_ADDR, launch, sizeof(launch)), RUN_HALTED);
+    ASSERT_EQ(m.zvmcs.zvm_instruction_error, 7);
+    ASSERT_EQ(m.zZF, 1);
+    ASSERT_EQ(m.zin_vmx_non_root, false);
+    m.model_fini();
+  }
+}
+
 // The secondary enable applies to both instructions. Only RDTSCP
 // can exit on the primary RDTSC-exiting control. CPUID after the
 // instruction distinguishes normal execution from an immediate exit.
@@ -1821,6 +1867,7 @@ int main() {
   run_test_vmxon_feature_control_locked();
   run_test_vmxon_cr0_fixed_bits();
   run_test_rdpmc_controls();
+  run_test_waitpkg_controls();
   run_test_rdtscp_controls();
   run_test_hlt_exit();
   run_test_machine_status_exits();

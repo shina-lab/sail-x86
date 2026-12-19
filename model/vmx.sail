@@ -56,8 +56,12 @@ function vmx_valid_eptp(eptp) =
   (eptp[11..0] == 0x018 | eptp[11..0] == 0x01E) &
   eptp[63..sizeof(MAXPHYADDR)] == zeros()
 
-// Check VM-execution control fields, VM-exit controls, VM-entry controls.
-// SDM §27.2.1: Checks on VMX Controls.
+// IA32_VMX_PROCBASED_CTLS2 high dword. This profile supports EPT,
+// RDTSCP, VPID, WBINVD exiting, unrestricted guest, INVPCID and
+// XSAVES. In particular, bit 26 (enable user wait and pause) is clear.
+let VMX_SECONDARY_ALLOWED1 : dword = 0x001010EA
+
+// SDM Vol. 3C §29.2.1. Check the VM-execution, VM-exit and VM-entry controls.
 val check_vmentry_controls : unit -> bool
 function check_vmentry_controls() = {
   let pin = vmcs.pin_based_controls;
@@ -68,10 +72,13 @@ function check_vmentry_controls() = {
   // Pin-based controls: bits 1, 2, 4-6 are reserved and must be 0
   // (simplified — real hardware checks against IA32_VMX_PINBASED_CTLS MSR)
 
-  // If "activate secondary controls" (bit 31) is 0, secondary controls
-  // must be treated as 0 (SDM §24.6.2).
-  if proc1[31] == bitone & vmcs.secondary_proc_controls[1] == bitone &
-     ~(vmx_valid_eptp(vmcs.ept_pointer)) then return false;
+  // SDM Vol. 3C §29.2.1.1. Only check secondary controls when
+  // activated. Otherwise even reserved bits are ignored.
+  if proc1[31] == bitone then {
+    let secondary = vmcs.secondary_proc_controls;
+    if (secondary & ~(VMX_SECONDARY_ALLOWED1)) != zeros() then return false;
+    if secondary[1] == bitone & ~(vmx_valid_eptp(vmcs.ept_pointer)) then return false
+  };
 
   // VM-exit controls: "host address-space size" (bit 9) must be consistent
   // with IA-32e mode. If host EFER.LMA will be set, bit 9 must be 1.
