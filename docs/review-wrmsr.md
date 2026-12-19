@@ -118,8 +118,13 @@ SDM pp. 6-10–11. F3 0F 01 C6 requires 64-bit mode and
 CPUID.7.1:EAX[27]. Neither guest enumerated it. Both gave #UD
 with an empty selection (RCX = 0) and with bit 0 set and
 inaccessible tables, including an unaligned RDI. The 16-bit
-tests also check #UD outside 64-bit mode. Enabled operation,
-partial progress, restart and the
+tests also check #UD outside 64-bit mode. The second pass
+checked the C6 encodings together. F2 selects RDMSRLIST, F3
+selects WRMSRLIST and the unprefixed form selects WRMSRNS.
+Both guests rejected all three complete instructions. No table
+access fault preceded #UD.
+
+Enabled operation, partial progress, restart and the
 [empty-list alignment question](intel-sdm-issues.md#sdm-711)
 remain open.
 
@@ -132,18 +137,95 @@ with a register source and immediate MSR number. It requires
 feature. Both forms gave #UD, including the implicit form at
 CPL 3 in protected 16-bit code and in virtual-8086 mode. See
 [SDM-712](intel-sdm-issues.md#sdm-712) and
-[SDM-713](intel-sdm-issues.md#sdm-713). Enabled writes and
+[SDM-713](intel-sdm-issues.md#sdm-713). The general VEX map
+table still marks the assigned MAP7 as reserved
+([SDM-832](intel-sdm-issues.md#sdm-832)). Enabled writes and
 ordering remain untested.
+
+The nine bytes `C4 E7 7A F6 C3 81 00 00 C0` encode a write
+from RBX to MSR C0000081h. Changing 7A to 7B selects RDMSR.
+Sail formerly raised #UD after the opcode or earlier for an
+invalid prefix or VM86. We put successive bytes beyond a page
+boundary (#PF) or the 15-byte limit (#GP). Counts below start
+at C4 and give the shortest available fragment that still
+raised #UD on these guests.
+
+| Prefix | Bytes from C4 | Threadripper 7980X | Xeon 8562Y+ |
+| --- | --- | ---: | ---: |
+| None or LOCK | C4 E7 7A/7B F6 C3 imm32 | 5 | 6 |
+| REX.W | C4 E7 7A/7B F6 C3 imm32 | 2 | 6 |
+| REX.W | C4 47 7A/7B F6 C3 imm32 | 3 | 6 |
+| REX.W | C4 87 7A/7B F6 C3 imm32 | 6 | 6 |
+
+The [VEX decoder](../model/insn_vex_dispatch.sail) now consumes
+ModR/M, any SIB and displacement, and on Intel one additional
+byte before #UD. A malformed memory form ending in `04 25`
+and a disp32 at byte 15 gives #GP on Intel and #UD on AMD.
+No data fault occurred. These cutoffs characterize the
+observed profiles. The instruction descriptions do not specify
+the exact number of bytes fetched before rejecting a form.
+
+On Zen 4, a REX immediately before C4 gives the invalid
+instruction the length of LES. The map byte acts as a ModR/M,
+so E7, 47 and 87 require zero, one and four more bytes. A sweep
+over all 256 second bytes, including SIB, displacement and
+address-size variations, confirmed this rule in 8,064 AMD
+comparisons.
+
+We checked REX on an available instruction as a control
+([SDM-833](intel-sdm-issues.md#sdm-833)). Both guests executed
+SHLX (`C4 E2 71 F7 C2`) and faulted with #UD when 48h immediately
+preceded C4. Inserting 67h between 48h and C4 canceled REX.
+Each guest matched all 12 SHLX trials. ANDN showed the same
+prefix behavior. An unmasked comparison of that control passed
+12/12 on Intel and 6/12 on AMD. Only PF differed on the six
+completed AMD cases (hardware 1, Sail 0). Both manuals leave
+[ANDN](review-a.md#logical-and) PF undefined (SDM Vol. 2A
+p. 3-62, APM p. 96), as does Sail.
+
+The first [register write regressions](../kvm/kvm-tests-system.cpp)
+caught 88 AMD and 152 Intel mismatches. The
+[16-bit tests](../kvm/test-vm86.cpp) caught 14 and 22 at the CS
+limit in protected and virtual-8086 modes. The first fix passed
+these but missed 40 further AMD comparisons with 47 and 87.
+The final focused runs passed 400/400 register write comparisons
+and 64/64 related 16-bit comparisons per host. The same 64 cases
+passed in model-only mode on each host.
+
+A separate 32/64-bit survey varied LOCK, 66, F2, F3, segment,
+address-size and REX prefixes, split instructions at every
+internal boundary and tested complete encodings of 15 bytes.
+It covered both WRMSRNS forms, immediate RDMSR, the two MSR list
+operations and both PKRU operations. All 600 AMD and 872 Intel
+differences involved MAP7. All 4,648 now match on each guest.
+
+Additional probes varied the fields of `C4 E7 7A F6 C3` followed
+by four FF bytes. One swept all 256 opcode bytes and left room
+for two through six bytes starting at C4 before the 15-byte
+limit. All MAP7 comparisons matched. The remaining differences
+below concern fetch faults versus #UD outside MAP7. For example,
+after `C4 E0`, Xeon can reject the encoding immediately while
+Sail tries to fetch the third byte.
+
+| Boundary comparison | Trials per guest | AMD differences | Intel differences |
+| --- | ---: | ---: | ---: |
+| REX before C4, varying second byte | 8,064 | 0 | 3,728 |
+| F6 on maps 0 and 4–31, including extension bits on MAP7 | 6,648 | 896 | 1,128 |
+| Prefixes, ModR/M and opcodes with six reserved maps for comparison | 9,404 | 360 | 456 |
+| All opcodes on maps 0, 5, 6 and 7 at the length limit | 10,240 | 1,536 | 2,042 |
 
 ## WRPKRU
 
 SDM pp. 6-15–16, APM p. 517 (PDF 1843). NP 0F 01 EF requires
 CR4.PKE. No Sail profile enumerates PKU. With PKE clear, #UD
 precedes any check of ECX and EDX. Tests include LOCK, nonzero
-upper halves, zero and invalid low halves. Enabled operation
+upper halves, zero and invalid low halves. The prefix survey
+above includes 66h and REX.W. F3 0F 01 EF selects STUI, also
+unavailable. The APM specifies that WRPKRU ignores operand-size
+overrides and the high halves of RCX and RDX. Enabled operation
 would fault with #GP(0) for nonzero ECX or EDX and otherwise
-copy EAX to PKRU without changing the arithmetic flags. The
-write and its effect on memory access remain unmodeled.
+copy EAX to PKRU without changing flags. The write, its ordering
+and its effect on memory access remain unmodeled.
 
 ## Verification
 
