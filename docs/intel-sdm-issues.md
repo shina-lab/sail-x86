@@ -8507,6 +8507,178 @@ or last element. Does a fault also permit this third outcome?
 The [gather review](review-gather.md#unused-vex-mask-dwords-on-xeon)
 records the inputs and exact differences.
 
+<a name="sdm-791"></a>
+
+## State the subtraction order in the CMPccXADD opcode rows
+
+The CMPBXADD rows on [p. 3-163](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=281)
+name the second operand (register) first in the English comparison.
+The other conditions follow that wording. For an ordered condition,
+this can suggest a register-minus-memory subtraction. The description
+and operation on [p. 3-166](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=284)
+compare the old memory value against the second operand. Could the
+rows also give memory first? For example, memory 0 compared to
+register 1 sets CF, so CMPBXADD stores the addend and writes zero to
+the comparison register. The [model tests](review-cmov.md#cmpccxadd)
+check this interpretation. Neither test host advertises CMPCCXADD.
+
+<a name="sdm-795"></a>
+
+## CPUID reports the largest MONITOR line size in EBX
+
+[Vol. 1, Table 21-2](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=442)
+places LARGEST_MONITOR_LINE_SIZE in CPUID.05H:EDX[15:0].
+[Table 21-15](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=461)
+assigns it to EBX[15:0]. EDX gives MWAIT substate counts in
+four-bit fields. With EAX = 5 and ECX = 0 or 1, the Xeon returned
+EAX = EBX = 40h and EDX = 1020h. The Threadripper returned the
+same line sizes and EDX = 11h.
+
+<a name="sdm-796"></a>
+
+## Intel PT uses an inclusive maximum subleaf index
+
+[Vol. 1, p. 21-56](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=494)
+restricts positive subleaf indices to values below the population
+count of CPUID.14H.0:EAX. The validity rule on the same page and
+Table 21-51 use the numeric maximum in EAX, inclusive. With EAX = 14h,
+ECX = 0 the Xeon reported a maximum of 1. Its population count is
+also 1, which would exclude index 1 under the first rule. ECX = 1
+returned EAX = 02490002h and EBX = 003F003Fh, the packet generation
+fields in [Table 21-52](https://cdrdv2-public.intel.com/929351/253665-093-sdm-vol-1.pdf#page=495).
+
+<a name="sdm-799"></a>
+
+## ENQCMDS omits the virtual-8086 #UD conditions
+
+[Vol. 2A p. 3-293](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=411)
+lists only #GP(0) in virtual-8086 mode. The adjacent protected and
+real-address tables both include #UD for LOCK or a clear ENQCMD flag.
+
+The [virtual-8086 checks](../kvm/test-vm86.cpp) ran
+`36 F3 0F 38 F8 06 C1 FF` with a source beyond the SS limit. The
+Xeon gave #GP(0) and the Threadripper without ENQCMD gave #UD.
+Prepending F0 gave #UD on both.
+
+**Suggested correction.** Include the same #UD conditions and
+explain #GP(0) as the privilege check when the instruction is
+available and correctly encoded.
+
+<a name="sdm-800"></a>
+
+## The enqueue descriptions start with the source read
+
+[ENQCMD, p. 3-289](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=407)
+and [ENQCMDS, p. 3-292](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=410)
+both describe a source read as the first operation. The ENQCMD
+[operation, p. 3-290](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=408)
+uses SRC only after checking IA32_PASID.Valid. The ENQCMDS
+[operation, p. 3-293](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=411)
+omits the CPL check.
+
+The [16-bit CPL 3 tests](../kvm/test-vm86.cpp) used a 64-byte source
+at SS:FFC1h with a FFFFh limit. On the Xeon both instructions gave
+#GP(0) before the potential #SS. In [64-bit code](../kvm/kvm-tests-misc.cpp)
+with a noncanonical stack source, ENQCMD with an invalid PASID gave
+#GP(0) while ENQCMDS at CPL 0 gave #SS(0).
+
+**Question for Intel.** Are the valid-PASID and privilege checks
+guaranteed to precede source faults? If so, qualify the descriptions
+and include the privilege check in the ENQCMDS operation.
+
+<a name="sdm-807"></a>
+
+## Gate target checks appear too early in CALL and INT
+
+[CALL on pp. 3-132–133](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=250)
+checks the target limit or canonicality before pushing the frame.
+[INT on p. 3-474](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=592)
+and [p. 3-478](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=596)
+also check the legacy target limit first. AMD APM Vol. 3 p. 142
+places the gate target check before the CALL pushes as well.
+
+Both review CPUs wrote the return frame before #GP(0). When a
+ring-1 stack page was missing, a 16-bit or 32-bit CALL or INT gate
+with an out-of-limit target raised #PF instead. CR2 and the bytes
+written before the fault identified the failing push. The ring-0
+handler used a separate stack. A 64-bit call gate with a noncanonical
+target also left CS and the return IP in memory. JMP through the
+same gate left the stack unchanged.
+
+These two observations concern defined, visible state. A literal
+reading predicts both a different exception priority and different
+memory. Move the target checks after the pushes for these paths,
+retaining the caller's register state on a fault. The [CALL review](review-call.md#gate-fault-order)
+describes the controls and the limits of this evidence.
+
+<a name="sdm-808"></a>
+
+## The inward 64-bit call gate loads NewRSP but uses NewESP
+
+[Vol. 2A p. 3-131](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=249)
+loads eight bytes from the current TSS into NewRSP. The 64-bit
+branch on [p. 3-132](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=250)
+assigns NewESP to RSP and refers to oldESP and oldEIP in the frame.
+This branch never assigned NewESP. Use NewRSP and save the full
+old RSP and RIP in the four eight-byte slots. The null SS comment
+also lacks a closing asterisk.
+
+<a name="sdm-809"></a>
+
+## Does IRET check access to the padding of every selector?
+
+[Vol. 2A pp. 3-492–493](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf#page=610)
+describes 32- and 64-bit pops that discard the high bits. On Xeon
+Platinum 8562Y+ the low word sufficed for CS before a 16-bit stack
+wrap and for a protected return SS at an unmapped page. Yet IRETD
+entering virtual-8086 mode faulted when only the padding of GS was
+unmapped. Zen 4 needed the entire slot in all three tests.
+
+The [IRET cases](review-control.md#iret-selector-accesses) separate
+the stack increment from the bytes accessed. Is the width used for
+segment and page checks defined for each kind of return?
+
+<a name="sdm-810"></a>
+
+## RDPMC points to Last Branch Records for performance counters
+
+[Vol. 2B p. 4-551](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=559)
+and [Vol. 3A §2.8.8](https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=86)
+both direct readers to Chapter 21 for details of the programmable
+and fixed-function counters. Chapter 21 describes last branch records.
+
+**Suggested correction.** Point both references to
+[Vol. 3B Chapter 22, Performance Monitoring](https://cdrdv2-public.intel.com/929360/253669-093-sdm-vol-3b.pdf#page=233).
+
+<a name="sdm-811"></a>
+
+## RDPMC pseudocode omits fast reads and metrics clearing
+
+The [description on pp. 4-551–552](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=559)
+specifies zero in EDX on a supported legacy fast read. It also
+specifies conditional clearing of performance metrics resources
+and fixed counter 3 after reading PERF_METRICS. The
+[operation](https://cdrdv2-public.intel.com/929354/253667-093-sdm-vol-2b.pdf#page=560)
+always takes EDX from the upper counter bits and has no state
+updates beyond EDX:EAX.
+
+**Suggested correction.** Distinguish fast reads from ordinary
+reads and include the conditional side effects of a successful
+metrics read. State the processor and enable conditions for both.
+
+<a name="sdm-819"></a>
+
+## Clarify whether an Intel 64 SMI handler may read the saved CR4
+
+[Vol. 3C §34.3.2](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=215)
+describes the saved CR4 as reserved and inaccessible. In the Intel
+64 map, [Table 34-3](https://cdrdv2-public.intel.com/929361/326019-093-sdm-vol-3c.pdf#page=220)
+identifies it as the 64-bit field at 7E40h and marks it nonwritable.
+The adjacent offsets are explicitly marked reserved. Is the
+prohibition on reading CR4 specific to the older map, or does it
+also apply to this named field? Both descriptions prohibit writing
+it. Please state the read rule alongside the Intel 64 entry.
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the
