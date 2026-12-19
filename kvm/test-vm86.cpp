@@ -2105,6 +2105,81 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         }
       }
     });
+    // Packed integer operations with a register or a 16-bit [DI]
+    // address. WIG is set to one. VM86 rejects VEX and EVEX.
+    for (bool mem : {false, true}) {
+      auto packed = [&](std::string name, Bytes op, bool legacy, int imm = -1,
+                        int mask = -1) {
+        // PBLENDVB uses XMM0 implicitly. Keep XMM1 as its data input.
+        u8 dst = mask == 0 ? 8 : 0;
+        op.push_back(u8(dst | (mem ? 5 : 0xc2)));
+        if (imm >= 0) op.push_back(imm);
+        add(name + (mem ? " [di]" : " reg"), op, legacy, true, mem);
+        if (mask >= 0 && (legacy || !vm86)) {
+          ts.back().blend_mask = mask;
+          ts.back().simd_reads = 2 | (mem ? 0 : 4);
+        }
+      };
+      const bool vpclmul = model_only || (leaf(7).ecx & bit_VPCLMULQDQ);
+      for (u8 op : {0xdb,0xdf,0xe0,0xe3,0x0f,0x44}) {
+        bool map3 = op == 0x0f || op == 0x44;
+        bool mul = op == 0x44;
+        u8 map = map3 ? 3 : 1;
+        const char *name = op == 0xdb ? "pand" : op == 0xdf ? "pandn" :
+                           op == 0xe0 ? "pavgb" : op == 0xe3 ? "pavgw" :
+                           mul ? "pclmulqdq" : "palignr";
+        int imm = mul ? 0xfe : map3 ? 13 : -1;
+        if (!map3 || (ecx1 & (mul ? bit_PCLMUL : bit_SSSE3))) {
+          Bytes code{0x66,0x0f};
+          if (map3) code.push_back(0x3a);
+          code.push_back(op);
+          packed(std::string("legacy ") + name, code, true, imm);
+          if (!mul) {
+            // Start with two distinct qwords from the data block.
+            Bytes mm{0x0f,0x6f,0x45,8, 0x0f,0x6f,0x15, 0x0f};
+            if (map3) mm.push_back(0x3a);
+            mm.insert(mm.end(), {op, u8(mem ? 5 : 0xc2)});
+            if (map3) mm.push_back(5);
+            mm.insert(mm.end(), {0xf3,0x0f,0xd6,0xd8}); // movq2dq xmm3,mm0
+            add(std::string("mmx ") + name + (mem ? " [di]" : " reg"),
+                mm, true, false, true);
+          }
+        }
+        for (int ll = 0; ll < 3; ll++) {
+          auto bits = std::to_string(128 << ll);
+          bool vex = mul ? (ll ? vpclmul : (ecx1 & bit_PCLMUL)) : (!ll || (ebx7 & bit_AVX2));
+          if (avx && ll < 2 && vex)
+            packed("VEX." + bits + " v" + name,
+                   {0xc4,u8(0xe0 | map),u8(0xf1 | ll << 2),op}, false, imm);
+          if (!avx512 || (ll < 2 && !(ebx7 & bit_AVX512VL))) continue;
+          bool logic = op == 0xdb || op == 0xdf;
+          if (mul ? !vpclmul : !logic && !(ebx7 & bit_AVX512BW)) continue;
+          for (bool w : {false, true}) {
+            if (!w && !logic) continue;
+            auto label = "EVEX." + bits + " v" + name + (logic ? (w ? "q" : "d") : "");
+            Bytes code{0x62,u8(0xf0 | map),u8(w ? 0xf5 : 0x75),u8(8 | ll << 5),op};
+            packed(label, code, false, imm);
+            if (logic && mem) {
+              code[3] |= 0x10;
+              packed(label + " broadcast", code, false);
+            }
+          }
+        }
+      }
+      if (ecx1 & bit_SSE4_1) {
+        packed("legacy pblendvb", {0x66,0x0f,0x38,0x10}, true, -1, 0);
+        packed("legacy pblendw", {0x66,0x0f,0x3a,0x0e}, true, 0xa5);
+      }
+      if (avx) for (int ll : {0,1}) {
+        if (ll && !(ebx7 & bit_AVX2)) continue;
+        auto bits = std::to_string(128 << ll);
+        // /is4 selects register 3 with both unused fields set.
+        packed("VEX." + bits + " vpblendvb", {0xc4,0xe3,u8(0x71 | ll << 2),0x4c},
+               false, 0xbf, 3);
+        packed("VEX." + bits + " vpblendw", {0xc4,0xe3,u8(0xf1 | ll << 2),0x0e},
+               false, 0xa5);
+      }
+    }
 
     // EXTRACTPS always writes a dword. Use the last four bytes of SS
     // and then overrun by one byte. Only legacy SSE runs in VM86.
