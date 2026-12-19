@@ -672,6 +672,10 @@ register pending_dbp : bits(4) = 0x0
 register open_dbp : bits(4) = 0x0
 register rep_trap_rf : bool = false
 
+// A fault during repeated CMPS/SCAS can preserve the flags from
+// the preceding iteration (exec_rep), independently of debug traps.
+register rep_keep_flags : bool = false
+
 // CR0 bit positions
 let CR0_PE : int = 0    // Protection Enable
 let CR0_MP : int = 1    // Monitor Coprocessor

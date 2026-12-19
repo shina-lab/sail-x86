@@ -56,6 +56,7 @@ function step() = {
   fault_pending = false;
   event_delivered = false;
   rep_trap_rf = false;
+  rep_keep_flags = false;
   // Data breakpoints hit by a MOV SS/POP SS are delivered after the
   // following instruction (SDM Vol.3B §20.3.1.2), so they survive one step.
   if ss_shadow != 1 then {
@@ -156,9 +157,11 @@ function step() = {
     } catch {
       Fault(vec, err) => {
         GPR[RSP] = saved_rsp;
-        write_rflags(saved_rflags);
-        VIF = saved_rflags[19];
-        VIP = saved_rflags[20];
+        if ~(rep_keep_flags) then {
+          write_rflags(saved_rflags);
+          VIF = saved_rflags[19];
+          VIP = saved_rflags[20]
+        };
         if system_mode then {
           // In system mode, deliver faults through the IDT.
           try {

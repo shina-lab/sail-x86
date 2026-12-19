@@ -241,8 +241,16 @@ function exec_cmps(os, asz, pfx) = {
   };
   let src : MemRef = struct { seg = src_seg, addr = src_off };
   let dst : MemRef = struct { seg = ES, addr = dst_off };
-  let a = v(os, src);
-  let b = v(os, dst);
+  // When both loads fault, Zen 4 and Emerald Rapids report ES:DI
+  // first except for REPE CMPSB on Zen 4. The subtraction order is
+  // always source minus destination (SDM Vol. 2A p. 3-182).
+  let (a, b) = if vendor == Vendor_AMD & pfx.has_rep & os == 8 then {
+    let a = v(os, src);
+    (a, v(os, dst))
+  } else {
+    let b = v(os, dst);
+    (v(os, src), b)
+  };
   update_flags_sub(a - b, a, b);
   let step = (1 - 2 * unsigned(DF)) * (os / 8);
   v(RSI) = (src_off + step)[asz - 1 .. 0];
@@ -262,6 +270,10 @@ enum StringOp = { STR_movs, STR_stos, STR_lods, STR_cmps, STR_scas, STR_ins, STR
 
 val exec_rep : (RepPrefix, StringOp, operand_size, address_size, Prefixes) -> unit
 function exec_rep(prefix, op, os, asz, pfx) = {
+  // On a fault Intel restores the original flags (SDM Vol. 2B
+  // pp. 4-566, 4-568). Zen 4 saves the flags of the last completed
+  // comparison. A fault in the first iteration leaves them untouched.
+  rep_keep_flags = vendor == Vendor_AMD & (op == STR_cmps | op == STR_scas);
   while v(asz, RCX) != zeros() do {
     match op {
       STR_movs => exec_movs(os, asz, pfx),

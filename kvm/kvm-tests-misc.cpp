@@ -277,10 +277,52 @@ static void add_crc32_operands(std::vector<TestCase> &tests) {
   }
 }
 
+// Faults after a successful REPE/REPNE comparison leave the indices
+// and count at the failing iteration. Compare the entire saved flags
+// image and CR2 as well, including when both operands fault.
+static void add_string_fault_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    for (int bytes : {1, 2, 4, 8}) {
+      if (compat && bytes == 8) continue;
+      for (u8 repeat : {0, 0xF2, 0xF3}) {
+        auto fault = [&](std::string name, ArchState s, bool scas = false) {
+          TestCase t;
+          t.name = std::format("{} {:02x} {}{} {}", compat ? 32 : 64, repeat,
+                               scas ? "scas" : "cmps", 8 * bytes, name);
+          t.category = "String comparison faults";
+          if (repeat) {
+            t.code.push_back(repeat);
+            s.rcx = 3;
+          }
+          if (bytes == 2) t.code.push_back(0x66);
+          if (bytes == 8) t.code.push_back(0x48);
+          t.code.push_back(u8((scas ? 0xAE : 0xA6) + (bytes != 1)));
+          t.initial = s;
+          t.compat_mode = compat;
+          t.enable_paging = true;
+          t.expect_fault = true;
+          t.expected_vector = 14;
+          // The end of guest memory is zero. For REPNE choose a
+          // different value on the other side so the loop continues.
+          t.init_data.resize(bytes, repeat == 0xF2 ? 0x80 : 0);
+          tests.push_back(std::move(t));
+        };
+        fault("two unmapped pages", {.rsi = GUEST_MEM_SIZE, .rdi = GUEST_MEM_SIZE + 8192});
+        if (repeat) {
+          fault("second source faults", {.rsi = DATA_ADDR, .rdi = GUEST_MEM_SIZE - bytes});
+          fault("first source faults", {.rsi = GUEST_MEM_SIZE - bytes, .rdi = DATA_ADDR});
+          fault("second scan faults", {.rax = u64(repeat == 0xF2), .rdi = GUEST_MEM_SIZE - bytes}, true);
+        }
+      }
+    }
+  }
+}
+
 void add_misc_instruction_tests(std::vector<TestCase> &tests) {
   add_compare_tests(tests);
   add_cmpccxadd_tests(tests);
   add_cmpxchg_tests(tests);
+  add_string_fault_tests(tests);
   std::string cat;
 
   auto add = [&](const std::string &name, std::vector<u8> code, ArchState init,
