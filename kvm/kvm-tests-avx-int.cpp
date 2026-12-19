@@ -70,6 +70,41 @@ static void add_packed_arithmetic_tests(std::vector<TestCase> &tests) {
         tests.push_back(std::move(t));
       };
 
+      // Probe each opcode at the shortest length of each encoding.
+      // All operands point to an unmapped page. CMP defines all six
+      // arithmetic flags after MOV CR0.
+      if (bytes <= 16) {
+        auto control = [&](std::string name, int vector, u32 cr0 = 0) -> TestCase & {
+          TestCase t{std::format("{} {} {}", compat ? 32 : 64, tag, name), "Packed controls", prefix};
+          t.code.push_back(7);
+          t.initial.rdi = GUEST_MEM_SIZE;
+          t.expect_fault = true;
+          t.expected_vector = vector;
+          t.compat_mode = compat;
+          t.enable_paging = true;
+          if (cr0) {
+            t.initial.rax = 0x80000011 | cr0;
+            t.code.insert(t.code.begin(), {0x0f,0x22,0xc0, 0x39,0xc9});
+          }
+          return tests.emplace_back(std::move(t));
+        };
+        control("TS", 7, 8);
+        control("EM", legacy ? 6 : 14, 4);
+        if (legacy) {
+          control("OSFXSR clear", mmx ? 14 : 6).cr4_override = guest_cr4() & ~CR4_OSFXSR;
+          // Enable CR0.NE and unmask divide by zero. Only MMX waits
+          // for the pending exception raised by FDIVP.
+          auto &t = control("pending ZE", mmx ? 16 : 14, 0x20);
+          t.initial.rsi = DATA_ADDR;
+          t.init_data = {0x7b,0x03};
+          // Insert FLDCW [rsi], FLD1, FLDZ, FDIVP after MOV CR0 and CMP.
+          t.code.insert(t.code.begin() + 5, {0xd9,0x2e, 0xd9,0xe8, 0xd9,0xee, 0xde,0xf9});
+        } else {
+          control("OSXSAVE clear", 6).cr4_override = guest_cr4() & ~CR4_OSXSAVE;
+          control("missing state", 6).xcr0_override = prefix[0] == 0xc4 ? 3 : 7;
+        }
+      }
+
       add("reg", 0);
       add("mem", DATA_ADDR + (mmx ? 8 : 0));
       if (legacy) {
