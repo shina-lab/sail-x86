@@ -580,7 +580,7 @@ function exec_tpause_umwait(r, is_umwait) = {
   if ctl[31..1] != zeros() then raise_GP0();
   if CR4[2] == 0b1 & cur_cpl != 0 then raise_GP0();
   let limit : qword = zero_extend(__rdmsr(0x000000E1)[31..2] @ 0b00);
-  let tsc : qword = __rdtsc();
+  let tsc : qword = __rdtsc() + vmx_tsc_offset();
   let instr_deadline : qword = v(32, RDX) @ v(32, RAX);
   let rests : bool = ~(is_umwait) | umonitor_armed;
   let using_os_deadline : bool = limit != zeros() & (tsc + limit) <_u instr_deadline;
@@ -1211,7 +1211,7 @@ function dispatch_2byte_gpr(op, pfx) = {
           if ~(has_rdtscp & vmx_rdtscp_enabled()) then raise_UD();
           if CR4[2] == 0b1 & cur_cpl != 0 then raise_GP0();
           vmx_exit_if_rdtscp();
-          let tsc = __rdtsc();
+          let tsc = __rdtsc() + vmx_tsc_offset();
           // Clear all high halves, including in compatibility mode
           // (SDM Vol. 2B p. 4-561).
           v(RAX) = zero_extend(64, tsc[31..0]);
@@ -1636,9 +1636,10 @@ function dispatch_2byte_gpr(op, pfx) = {
     49 => {
       if CR4[2] == 0b1 & cur_cpl != 0 then raise_GP0();
       vmx_exit_if_rdtsc();
-      let tsc = __rdtsc();
-      v(RAX) = tsc[31..0];
-      v(RDX) = tsc[63..32]
+      let tsc = __rdtsc() + vmx_tsc_offset();
+      // Like RDMSR and RDTSCP, clear both high halves in every mode.
+      v(RAX) = zero_extend(64, tsc[31..0]);
+      v(RDX) = zero_extend(64, tsc[63..32])
     },
 
     // 0F 33: RDPMC — Read Performance-Monitoring Counter
@@ -1701,8 +1702,10 @@ function dispatch_2byte_gpr(op, pfx) = {
         0x00000492 => 0x0000000000000000, // VMX_PROCBASED_CTLS3: no tertiary controls
         _ => __rdmsr(ecx),
       };
-      v(RAX) = msr[31..0];
-      v(RDX) = msr[63..32]
+      let mask : qword = sign_extend(bool_to_bit(ecx == 0x00000010));
+      let value = msr + (vmx_tsc_offset() & mask);
+      v(RAX) = zero_extend(64, value[31..0]);
+      v(RDX) = zero_extend(64, value[63..32])
     },
 
     // 0F 40-4F: CMOVcc r, r/m

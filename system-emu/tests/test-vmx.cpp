@@ -1098,10 +1098,44 @@ TEST(vmresume) {
   model.model_fini();
 }
 
+static constexpr u64 MSR_BITMAP_ADDR = 0x204000;  // 4KB aligned
+
+// Offset all three ways to read the TSC. Leave TSC_AUX unchanged
+// and keep the non-guest clock independent of the VMCS.
+TEST(tsc_offset) {
+  for (bool offset : {false, true}) for (int op = 0; op < 4; op++) {
+    x86::Model model;
+    init_vmx_model(model);
+    const u8 rdmsr[] = {0x0F,0x32};
+    const u8 rdtsc[] = {0x0F,0x31};
+    const u8 rdtscp[] = {0x0F,0x01,0xF9};
+    setup_guest_vmcs(model, op == 0 ? rdtsc : op == 1 ? rdtscp : rdmsr, op == 1 ? 3 : 2);
+    model.zsystem_mode = model.za20_enabled = true;
+    model.tsc = 0xFFFFFFFFFEDCBA98;
+    model.zvmcs.ztsc_offset = 0x123456789;
+    model.zvmcs.zprimary_proc_controls = (1U << 31) | (1U << 28) | (u32(offset) << 3);
+    model.zvmcs.zsecondary_proc_controls = 1U << 3;
+    memset(model.phys_mem.ram_ptr() + MSR_BITMAP_ADDR, 0, 4096);
+    model.zvmcs.zmsr_bitmap = MSR_BITMAP_ADDR;
+    model.zGPR.data[0] = model.zGPR.data[2] = ~0ULL;
+    model.zGPR.data[1] = op == 3 ? 0xC0000103 : 0x10;
+    model.z__wrmsr(0xC0000103, 0x89ABCDEF);
+    const u8 launch[] = {0x0F,0x01,0xC2};
+    ASSERT_EQ(run_code(model, CODE_ADDR, launch, sizeof(launch), 2), RUN_OK);
+    ASSERT_EQ(model.zRIP, GUEST_CODE + (op == 1 ? 3 : 2));
+    const u64 tsc = model.tsc + (offset ? 0x123456789 : 0);
+    const u64 expected = op == 3 ? 0x89ABCDEF : tsc;
+    ASSERT_EQ(model.zGPR.data[0], u32(expected));
+    ASSERT_EQ(model.zGPR.data[2], expected >> 32);
+    if (op == 1) ASSERT_EQ(model.zGPR.data[1], 0x89ABCDEF);
+    ASSERT_EQ(model.z__rdtsc(UNIT), model.tsc);
+    model.model_fini();
+  }
+}
+
 // =========================================================================
 // Test: MSR bitmap — RDMSR with bit=1 exits, bit=0 doesn't
 // =========================================================================
-static constexpr u64 MSR_BITMAP_ADDR = 0x204000;  // 4KB aligned
 TEST(msr_bitmap) {
   x86::Model model;
   init_vmx_model(model);
@@ -1230,6 +1264,7 @@ int main() {
   run_test_io_exit();
   run_test_io_exit_permission();
   run_test_vmresume();
+  run_test_tsc_offset();
   run_test_msr_bitmap();
   run_test_vm86_guest_entry_and_exit();
   run_test_vm86_guest_segment_checks();

@@ -784,6 +784,13 @@ function vmx_exit_if_rdpmc() = {
   }
 }
 
+// SDM Vol. 3C §28.3. The model advertises offsetting but no
+// scaling. The offset applies to TSC reads after interception.
+val vmx_tsc_offset : unit -> qword
+function vmx_tsc_offset() =
+  vmcs.tsc_offset & sign_extend(bool_to_bit(in_vmx_non_root &
+                                             vmcs.primary_proc_controls[3] == bitone))
+
 // RDTSC exit: primary_proc_controls bit 12 (SDM §25.1, Table 25-6)
 val vmx_exit_if_rdtsc : unit -> unit
 function vmx_exit_if_rdtsc() = {
