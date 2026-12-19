@@ -2283,6 +2283,40 @@ TEST(real_push_stack_limit) {
   }
 }
 
+// Real-mode RETF with dword slots (SDM Vol. 2B p. 4-571).
+// Both CPUs enforce the CS limit before switching segments, wrap
+// SP between slots and release the immediate at stack width.
+TEST(real_retf_limits) {
+  for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
+    for (unsigned sp : {0xff00, 0xfffa, 0xfffb, 0xfffc}) for (bool high : {false, true}) {
+      x86::Model model;
+      init_model_16(model, 0x40000);
+      model.zvendor = vendor;
+      model.zSegReg.data[x86::SEG_SS] = 0x2000;
+      model.zSegCache.data[x86::SEG_SS].zseg_base = 0x20000;
+      model.zGPR.data[4] = 0x12340000 + sp;
+      model.phys_mem.write32(0x20000 + sp, high ? 0x10080 : 0x80);
+      model.phys_mem.write32(0x20000 + u16(sp + 4), 0x400);
+      const u8 code[] = {0x66, 0xca, 0, 2};  // retf 200h
+      int result = run_code(model, 0x2000, code, sizeof(code), 1);
+      bool short_cs = sp == 0xfffb || (sp == 0xfffa && vendor == x86::zVendor_AMD);
+      if (short_cs || high) {
+        ASSERT_EQ(result, RUN_FAULTED);
+        ASSERT_EQ(model.zfault_vector, short_cs ? 12 : 13);
+        ASSERT_EQ(model.zSegReg.data[x86::SEG_CS], 0);
+        ASSERT_EQ(model.zGPR.data[4], 0x12340000 + sp);
+      } else {
+        ASSERT_EQ(result, RUN_OK);
+        ASSERT_EQ(model.zSegReg.data[x86::SEG_CS], 0x400);
+        ASSERT_EQ(model.zSegCache.data[x86::SEG_CS].zseg_base, 0x4000);
+        ASSERT_EQ(model.zRIP, 0x80);
+        ASSERT_EQ(model.zGPR.data[4], 0x12340000u + u16(sp + 8 + 0x200));
+      }
+      model.model_fini();
+    }
+  }
+}
+
 TEST(invpcid_16bit_code) {
   // Real-mode KVM on both hosts reads EAX, including bit 16.
   x86::Model model;
@@ -4939,6 +4973,7 @@ int main() {
   run_test_fxrstor_mxcsr_without_osfxsr();
   run_test_invalidation_effects();
   run_test_real_push_stack_limit();
+  run_test_real_retf_limits();
   run_test_invpcid_16bit_code();
   run_test_smap_profile_reset();
   run_test_prefixed_clac();
