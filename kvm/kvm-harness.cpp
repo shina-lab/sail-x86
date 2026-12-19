@@ -4,6 +4,7 @@
 // and compares the resulting architectural state against the Sail model.
 
 #include "kvm-harness.h"
+#include "tsx-profile.h"
 #include "x86-helpers.h"
 
 #include <algorithm>
@@ -1286,6 +1287,8 @@ static void set_model_profile(x86::Model &m) {
   m.zhas_clflushopt = host_has(CLFLUSHOPT);
   m.zhas_clwb = host_has(CLWB);
   m.zhas_cldemote = host_has(CLDEMOTE);
+  m.zrtm_force_abort = host_tsx_profile().force_abort;
+  m.zhas_tsxldtrk = host_tsx_profile().load_tracking;
   m.zhas_serializze = host_has(SERIALIZE);
   m.zhas_waitpkg = host_has(WAITPKG);
   m.zhas_ptwrite = host_has(PT) && host_has(PTWRITE);

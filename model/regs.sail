@@ -669,6 +669,11 @@ register DR7  : qword = 0x0000000000000400  // Debug control
 // The RTM bit also enables writes to DR7.RTM (11).
 register dr6_writable_extra : qword = 0x0000000000000000
 
+// RTM can be disabled while its instructions remain decodable. This
+// profile always aborts XBEGIN and never enters transactional execution.
+// CPUID.RTM and CPUID.HLE stay clear.
+register rtm_force_abort : bool = false
+
 // Single-step bookkeeping, maintained by step() and deliver_exception
 // (SDM Vol.3B §20.3.1.4, Vol.3A §7.8.3):
 //   event_delivered — an exception or interrupt went through the IDT during
@@ -850,6 +855,7 @@ register has_prefetchw : bool  // CPUID.80000001H:ECX[8] — PREFETCHW (0F 0D /1
 register has_clflushopt : bool // CPUID.07H:EBX[23] — CLFLUSHOPT (66 0F AE /7)
 register has_clwb      : bool  // CPUID.07H:EBX[24] — CLWB (66 0F AE /6)
 register has_cldemote  : bool  // CPUID.07H:ECX[25] — CLDEMOTE (0F 1C /0; a NOP either way)
+register has_tsxldtrk : bool  // CPUID.07H:EDX[16] — XSUSLDTRK and XRESLDTRK
 register has_serialize : bool  // CPUID.07H:EDX[14] — SERIALIZE (0F 01 E8)
 register has_waitpkg   : bool  // CPUID.07H:ECX[5] — TPAUSE, UMONITOR, UMWAIT and IA32_UMWAIT_CONTROL
 register has_invpcid   : bool  // CPUID.07H:EBX[10] — INVPCID
@@ -1070,6 +1076,7 @@ function enable_features_v1() = {
   has_clflushopt = false;
   has_clwb = false;
   has_cldemote = false;
+  has_tsxldtrk = false;
   has_serialize = false;
   has_invpcid = false;
   has_smap = false;

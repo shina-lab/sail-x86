@@ -637,17 +637,20 @@ function dispatch_opcode_2byte(opcode, pfx) = {
     56 => {
       let opcode3 = fetch(1);
       let op3 : range(0, 255) = unsigned(opcode3);
-      if op3 == 246 then {
+      if op3 == 245 & get_mandatory_prefix(pfx) == MP_66 then {
+        // WRUSS: fetch the whole address before #UD with CET disabled.
+        let _ = fetch_modrm_raw(pfx);
+        raise_UD()
+      } else if op3 == 246 then {
         // ADCX (66) / ADOX (F3)
         // The 66/F3 prefix is a mandatory prefix, NOT an operand size override.
         // Operand size is determined by REX.W only: W=1 → 64-bit, else 32-bit.
-        if ~(has_adx) then raise_UD();
-        let mp = get_mandatory_prefix(pfx);
-        // NP would be WRSS with CET enabled. Reject non-ADX encodings
-        // before accessing memory in this profile.
-        if mp != MP_66 & mp != MP_F3 then raise_UD();
-        let os : {32, 64} = if pfx.rex_w then 64 else 32;
         let (reg, src) = fetch_modrm(pfx);
+        let mp = get_mandatory_prefix(pfx);
+        // NP is WRSS. Both hosts fetch its addressing bytes, but
+        // with CET disabled #UD precedes any access to the operand.
+        if ~(has_adx) | (mp != MP_66 & mp != MP_F3) then raise_UD();
+        let os : {32, 64} = if pfx.rex_w then 64 else 32;
         let a = v(os, reg);
         let b = v(os, src);
         let carry = if mp == MP_66 then CF else OF;
@@ -1973,19 +1976,30 @@ function decode_execute() = {
         }
       },
 
-      // C6 /0: MOV r/m8, imm8
-      198 => {
-        let (reg_field, dest) = fetch_modrm_raw(pfx);
-        if reg_field != 0 then raise_UD();
-        v(dest) = fetch(1)
-      },
-
-      // C7 /0: MOV r/m, imm (Iz)
-      199 => {
-        let (reg_field, dest) = fetch_modrm_raw(pfx);
-        if reg_field != 0 then raise_UD();
+      // C6/C7 /0: MOV. C6/C7 F8: XABORT/XBEGIN. Even when RTM
+      // is unavailable both CPUs fetch the immediate before #UD.
+      op if op == 198 | op == 199 => {
+        let modrm = fetch(1);
+        let dest = modrm_rm(modrm, pfx);
         let os = opsize(pfx);
-        v(dest) = sign_extend(os, fetch(if os == 16 then 2 else 4))
+        if modrm == 0xF8 then {
+          if op == 198 then {
+            let _ = fetch(1);
+            // XABORT is a NOP outside transactional execution.
+            if ~(rtm_force_abort) then raise_UD()
+          } else {
+            let disp : qword = sign_extend(fetch(if os == 16 then 2 else 4));
+            if ~(rtm_force_abort) then raise_UD();
+            // SDM Vol. 2D p. 6-29: even rel16 uses the full EIP or
+            // RIP. Check the fallback target before writing EAX.
+            branch_near(relative_target(if cur_mode == LongMode then 64 else 32, disp));
+            v(RAX) = 0x0000000000000000
+          }
+        } else {
+          if modrm[5..3] != 0b000 then raise_UD();
+          if op == 198 then v(dest) = fetch(1)
+          else v(dest) = sign_extend(os, fetch(if os == 16 then 2 else 4))
+        }
       },
 
       // C8: ENTER imm16, imm8 (SDM Vol.2A ENTER, Operation).  The frame

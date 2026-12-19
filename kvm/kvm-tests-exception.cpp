@@ -1,4 +1,5 @@
 #include "kvm-harness.h"
+#include "tsx-profile.h"
 #include <cpuid.h>
 
 void add_exception_tests(std::vector<TestCase> &tests) {
@@ -98,6 +99,66 @@ void add_exception_tests(std::vector<TestCase> &tests) {
     code.insert(code.begin(), 15 - code.size(), 0x2E);
     add_fault(name + " at byte 15", std::move(code), {}, needs_more ? 13 : 6);
   };
+
+  const auto tsx = host_tsx_profile();
+  cat = "CET and TSX";
+  for (bool compat : {false, true}) {
+    auto check = [&](std::string name, std::vector<u8> code, int fault = 6, u64 addr = DATA_ADDR) {
+      TestCase t{std::format("{} {}", compat ? 32 : 64, name), cat, std::move(code),
+                 {.rax=0x87654321, .rdi=addr}};
+      t.compat_mode = compat;
+      t.enable_paging = true;
+      t.expect_fault = fault >= 0;
+      t.expected_vector = fault;
+      tests.push_back(std::move(t));
+    };
+    for (bool user : {false, true}) for (bool wide : {false, true}) {
+      if (compat && wide) continue;
+      std::string name = std::string(user ? "WRUSS" : "WRSS") + (wide ? "Q" : "D");
+      std::vector<u8> code;
+      if (user) code.push_back(0x66);
+      if (wide) code.push_back(0x48);
+      code.insert(code.end(), {0x0f, 0x38, u8(user ? 0xf5 : 0xf6), 7});
+      check(name + " disabled", code);
+      check(name + " unaligned", code, 6, DATA_ADDR + 1);
+      check(name + " unmapped", code, 6, GUEST_MEM_SIZE);
+      if (!compat) check(name + " noncanonical", code, 6, 1ULL << 60);
+      code.back() = 0xc7;
+      check(name + " register", code);
+    }
+    // An active RTM or HLE region is outside this model. On the
+    // forced-abort CPU the branch must skip the following UD2.
+    if (!tsx.advertised) {
+      int abort = tsx.force_abort ? -1 : 6;
+      check("XABORT", {0xc6,0xf8,0xa5}, abort);
+      check("XBEGIN rel16", {0x66,0xc7,0xf8,2,0,0x0f,0x0b}, abort);
+      check("XBEGIN rel32", {0xc7,0xf8,2,0,0,0,0x0f,0x0b}, abort);
+      check("XEND", {0x0f,1,0xd5}, tsx.force_abort ? 13 : 6);
+      check("XTEST", {0x0f,1,0xd6}, abort);
+      check("F2 XABORT", {0xf2,0xc6,0xf8,0xa5}, abort);
+      check("F3 XBEGIN", {0xf3,0xc7,0xf8,2,0,0,0,0x0f,0x0b}, abort);
+    }
+    int tracking = tsx.load_tracking ? -1 : 6;
+    check("XSUSLDTRK", {0xf2,0x0f,1,0xe8}, tracking);
+    check("XRESLDTRK", {0xf2,0x0f,1,0xe9}, tracking);
+    check("66 XSUSLDTRK", {0x66,0xf2,0x0f,1,0xe8}, tracking);
+    check("66 XRESLDTRK", {0x66,0xf2,0x0f,1,0xe9}, tracking);
+    check("66 XTEST", {0x66,0x0f,1,0xd6});
+    check("66 XEND", {0x66,0x0f,1,0xd5});
+    check("LOCK XBEGIN", {0xf0,0xc7,0xf8,0,0,0,0});
+    check("LOCK XABORT", {0xf0,0xc6,0xf8,0});
+    check("LOCK XTEST", {0xf0,0x0f,1,0xd6});
+    check("LOCK XSUSLDTRK", {0xf0,0xf2,0x0f,1,0xe8});
+    check("LOCK XRESLDTRK", {0xf0,0xf2,0x0f,1,0xe9});
+  }
+  cat = "TSX fetch";
+  fetch_boundary("XABORT", {0xc6,0xf8}, true);
+  fetch_boundary("XBEGIN rel16", {0x66,0xc7,0xf8,1}, true);
+  fetch_boundary("XBEGIN rel32", {0xc7,0xf8,1,0,0}, true);
+  fetch_boundary("WRSS no ModRM", {0x0f,0x38,0xf6}, true);
+  fetch_boundary("WRSS disp32", {0x0f,0x38,0xf6,0x87}, true);
+  fetch_boundary("WRUSS no ModRM", {0x66,0x0f,0x38,0xf5}, true);
+  fetch_boundary("WRUSS disp32", {0x66,0x0f,0x38,0xf5,0x87}, true);
 
   cat = "UD fetch";
   // Zen 4 stops after the opcode. Emerald Rapids also fetches

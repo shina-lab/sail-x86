@@ -267,6 +267,7 @@ function cpuid(leaf, subleaf) = {
         if has_enqcmd     then ecx = ecx | 0x20000000;  // bit 29 (ENQCMD)
         var edx : dword = 0x00000000;
         if has_avx512_vp2intersect then edx = edx | 0x00000100; // bit 8 (AVX512_VP2INTERSECT)
+        if has_tsxldtrk   then edx = edx | 0x00010000; // bit 16 (TSXLDTRK)
         if has_serialize  then edx = edx | 0x00004000;  // bit 14 (SERIALIZE)
         if has_avx512_fp16 then edx = edx | 0x00800000; // bit 23 (AVX512_FP16)
         if has_amx_bf16   then edx = edx | 0x00400000;  // bit 22 (AMX-BF16)
@@ -1160,11 +1161,29 @@ function dispatch_2byte_gpr(op, pfx) = {
           AC_flag = modrm[0]
         },
 
-        // NP 0F 01 E8: SERIALIZE has no further effect in a sequential
-        // interpreter. F2 and F3 select XSUSLDTRK and SETSSBSY, neither
-        // of which the model implements.
-        232 => {
-          if ~(has_serialize) | pfx.has_opsize | pfx.has_repne | pfx.has_rep then raise_UD()
+        // XEND and XTEST outside a transaction. On Emerald Rapids,
+        // CPUID.RTM is clear but XBEGIN always aborts.
+        213 => {
+          if ~(rtm_force_abort) | get_mandatory_prefix(pfx) != MP_NONE then raise_UD();
+          raise_GP0()
+        },
+        214 => {
+          if ~(rtm_force_abort) | get_mandatory_prefix(pfx) != MP_NONE then raise_UD();
+          ZF = bitone;
+          CF = bitzero;
+          OF = bitzero;
+          SF = bitzero;
+          PF = bitzero;
+          AF = bitzero
+        },
+
+        // SERIALIZE has no further effect in a sequential interpreter.
+        // F2 selects XSUSLDTRK or XRESLDTRK. Outside a transaction
+        // both are NOPs (SDM Vol. 2D pp. 6-48, 6-72).
+        op if op == 232 | op == 233 => {
+          if get_mandatory_prefix(pfx) == MP_F2 then {
+            if ~(has_tsxldtrk) then raise_UD()
+          } else if op != 232 | ~(has_serialize) | get_mandatory_prefix(pfx) != MP_NONE then raise_UD()
         },
 
         // No profile enumerates PKU. CR4.PKE stays clear, so RDPKRU
