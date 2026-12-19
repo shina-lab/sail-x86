@@ -83,7 +83,7 @@ void add_system_tests(std::vector<TestCase> &tests) {
   // AF, PF, and CF flags are undefined" (SDM Vol.2B MOV—Move to/from
   // Control Registers, 4-33), where the APM's "rFLAGS Affected: None"
   // (Vol.3 MOV CRn, p.427) is one of the values the SDM allows.
-  const u64 mov_cr_flags = FL_DF;
+  const u64 mov_cr_flags = amd_host() ? FL_ALL : FL_DF;
 
   // The model's CR0 and EFER equal the guest's (0x80000011, 0x500) only
   // when a test asks for the guest's identity paging, so every test that
@@ -293,8 +293,35 @@ void add_system_tests(std::vector<TestCase> &tests) {
     {
       std::vector<u8> code = mov_cr8_rax;
       code.insert(code.end(), mov_rbx_cr8.begin(), mov_rbx_cr8.end());
-      code.insert(code.end(), {0x31, 0xC9, 0x44, 0x0F, 0x22, 0xC1});  // xor ecx,ecx; mov cr8,rcx
-      add_paged("mov cr8,rax; mov rbx,cr8; mov cr8,rcx (0)", code, {.rax = 0x9}, mov_cr_flags);
+      code.insert(code.end(), {0x44, 0x0F, 0x22, 0xC1});  // mov cr8,rcx
+      add_paged("mov cr8,rax; mov rbx,cr8; mov cr8,rcx (0)", code, {.rax = 0x9, .rcx = 0}, mov_cr_flags);
+    }
+
+    // APM Vol. 3 p. 426. F0 in place of REX.R means CR8 when
+    // AltMovCr8 is present, even in compatibility mode. Both prefixes
+    // together fault. Nonzero reg fields select reserved CR numbers.
+    bool alt = host_has(feature::ALTMOVCR8);
+    for (bool compat : {false, true}) {
+      auto cr8 = [&](std::string name, std::vector<u8> code, ArchState s, int fault = -1) {
+        if (!alt) fault = 6;
+        std::string mode = compat ? "32 " : "64 ";
+        if (fault >= 0) add_fault(mode + name, code, s, fault);
+        else add_paged(mode + name, code, s);
+        tests.back().compat_mode = compat;
+      };
+      for (u8 mod : {0, 0x40, 0x80, 0xC0})
+        cr8(std::format("F0 mov from cr8 mod={}", mod >> 6), {0xF0, 0x0F, 0x20, mod}, {});
+      cr8("F0 mov to cr8 zero", {0xF0, 0x0F, 0x22, 0xC0}, {.rax = 0});
+      // Restore the TPR before leaving the guest.
+      cr8("F0 mov to and from cr8", {0xF0,0x0F,0x22,0xC0, 0xF0,0x0F,0x20,0xC3,
+                                     0xF0,0x0F,0x22,0xC1}, {.rax = 9, .rcx = 0});
+      cr8("F0 mov to cr8 bit 4", {0xF0,0x0F,0x22,0xC0}, {.rax = 16}, 13);
+      cr8("F0 mov from cr9", {0xF0,0x0F,0x20,0xC8}, {}, 6);
+      if (!compat) {
+        cr8("F0 REX.B mov r8,cr8", {0xF0,0x41,0x0F,0x20,0xC0}, {});
+        cr8("F0 REX.R mov from cr8", {0xF0,0x44,0x0F,0x20,0xC0}, {}, 6);
+        cr8("F0 REX.R mov to cr8", {0xF0,0x44,0x0F,0x22,0xC0}, {.rax = 0}, 6);
+      }
     }
 
     // CLTS: clear a TS set through CR0, and a TS already clear.

@@ -74,7 +74,7 @@ function write_rflags(v) = {
 // the SDM allows.  Call only after the access succeeds, so faults retain
 // the original flags.
 val finish_system_register_move : unit -> unit
-function finish_system_register_move() = {
+function finish_system_register_move() = if vendor == Vendor_Intel then {
   CF = undefined;
   PF = undefined;
   AF = undefined;

@@ -769,6 +769,7 @@ register has_sse4_1    : bool  // CPUID.01H:ECX[19]
 register has_sse4_2    : bool  // CPUID.01H:ECX[20]
 register has_cx16      : bool  // CPUID.01H:ECX[13] — CMPXCHG16B
 register has_popcnt    : bool
+register has_altmovcr8 : bool  // CPUID.80000001H:ECX[4] on AMD
 register has_lzcnt     : bool
 register has_bmi1      : bool
 register has_bmi2      : bool
@@ -1006,6 +1007,7 @@ function enable_features_v1() = {
   has_sse4_2 = false;
   has_cx16 = false;
   has_popcnt = false;
+  has_altmovcr8 = false;
   has_lzcnt = false;
   has_bmi1 = false;
   has_bmi2 = false;
@@ -1167,6 +1169,7 @@ function enable_features_all() = {
   set_xsave_component(17, 64, 2752, true);
   set_xsave_component(18, 8192, 2816, true);
   has_xfd = true;
+  has_altmovcr8 = true;
   has_amx_tile = true;
   has_amx_int8 = true;
   has_amx_bf16 = true;

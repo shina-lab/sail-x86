@@ -1226,6 +1226,7 @@ static void set_model_profile(x86::Model &m) {
   m.zhas_sse4_2 = host_has(SSE4_2);
   m.zhas_cx16 = host_has(CX16);
   m.zhas_popcnt = host_has(POPCNT);
+  m.zhas_altmovcr8 = host_has(ALTMOVCR8);
   m.zhas_lzzcnt = host_has(LZCNT);
   m.zhas_bmi1 = host_has(BMI1);
   m.zhas_bmi2 = host_has(BMI2);

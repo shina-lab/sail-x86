@@ -2167,6 +2167,39 @@ TEST(bit_scans_and_bswap_16bit) {
   }
 }
 
+// APM Vol. 3 pp. 426–428. Compare all flags and the high halves
+// outside 64-bit mode. F0 selects CR8 only with the CPUID bit.
+TEST(alt_mov_cr8) {
+  for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD})
+  for (bool feature : {false, true}) {
+    x86::Model m;
+    init_model_16(m);
+    m.zvendor = vendor;
+    m.zhas_altmovcr8 = feature;
+    bool enabled = vendor == x86::zVendor_AMD && feature;
+    const u8 cpuid[] = {0x0F, 0xA2};
+    m.zGPR.data[0] = 0x80000001;
+    ASSERT_EQ(run_code(m, 0x5000, cpuid, sizeof(cpuid), 1), RUN_OK);
+    ASSERT_EQ((m.zGPR.data[1] >> 4) & 1, enabled);
+    const u8 code[] = {0xF0,0x0F,0x22,0xC0, 0xF0,0x0F,0x20,0xC3};
+    m.zGPR.data[0] = 0xFFFFFFFF00000007;
+    m.zGPR.data[3] = ~0ULL;
+    m.zwrite_rflags(0x8D7);
+    ASSERT_EQ(run_code(m, 0x5000, code, sizeof(code), 2), enabled ? RUN_OK : RUN_FAULTED);
+    if (enabled) ASSERT_EQ(m.zGPR.data[3], 7UL);
+    else ASSERT_EQ(m.zfault_vector, 6);
+    ASSERT_EQ(m.zread_rflags(UNIT) & 0x8D5, 0x8D5UL);
+    if (vendor == x86::zVendor_AMD) {
+      const u8 dr[] = {0x0F,0x23,0xC0, 0x0F,0x21,0xC3};
+      m.zGPR.data[3] = ~0ULL;
+      ASSERT_EQ(run_code(m, 0x5000, dr, sizeof(dr), 2), RUN_OK);
+      ASSERT_EQ(m.zGPR.data[3], 7UL);
+      ASSERT_EQ(m.zread_rflags(UNIT) & 0x8D5, 0x8D5UL);
+    }
+    m.model_fini();
+  }
+}
+
 // SDM Vol. 2A pp. 3-159 to 3-162. A false condition suppresses the
 // move, but the source must fit in its segment even in real mode.
 TEST(compare_and_move_16) {
@@ -4480,6 +4513,7 @@ int main() {
   run_test_sse_shuffle_rip_relative_immediate();
 
   printf("\nPrivileged instruction tests:\n");
+  run_test_alt_mov_cr8();
   run_test_mov_cr0_read_write();
   run_test_mov_cr_operand_size();
   run_test_cr0_decode_fault_priority();

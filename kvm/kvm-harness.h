@@ -730,6 +730,7 @@ constexpr CpuidBit XGETBV1{0xD, 1, CPUID_EAX, 2};
 constexpr CpuidBit XSAVES{0xD, 1, CPUID_EAX, 3};
 constexpr CpuidBit XFD{0xD, 1, CPUID_EAX, 4};
 constexpr CpuidBit PTWRITE{0x14, 0, CPUID_EBX, 4};
+constexpr CpuidBit ALTMOVCR8{0x80000001, 0, CPUID_ECX, 4};
 constexpr CpuidBit LZCNT{0x80000001, 0, CPUID_ECX, 5};
 constexpr CpuidBit SSE4A{0x80000001, 0, CPUID_ECX, 6};
 constexpr CpuidBit MISALIGNSSE{0x80000001, 0, CPUID_ECX, 7};

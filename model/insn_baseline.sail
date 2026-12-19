@@ -17,8 +17,13 @@ function general_detect_check() = {
   }
 }
 
+// APM Vol. 3 MOV CRn p. 426. With AltMovCr8, F0 extends the control
+// register number in every mode. It does not lock a memory access.
+val altmovcr8_enabled : unit -> bool
+function altmovcr8_enabled() = vendor == Vendor_AMD & has_altmovcr8
+
 // LOCK is valid only on the lockable instructions and only where the
-// destination is in memory (SDM Vol.2B LOCK): with a register operand,
+// destination is in memory (SDM Vol.2A LOCK): with a register operand,
 // or on CMP (which does not write), it raises #UD.
 val check_lock_rm : (Prefixes, RM, bool) -> unit
 function check_lock_rm(pfx, dest, is_cmp) = {
@@ -278,9 +283,10 @@ function cpuid(leaf, subleaf) = {
 
     // Leaf 0x80000001: Extended feature bits
     2147483649 => {
-      // ECX: LAHF(0), conditionally LZCNT(5), SSE4A(6), MisAlignSse(7)
-      // and PREFETCHW(8)
+      // ECX: LAHF(0), conditionally AltMovCr8(4), LZCNT(5),
+      // SSE4A(6), MisAlignSse(7) and PREFETCHW(8)
       var ecx : dword = 0x00000001;  // LAHF
+      ecx[4] = bool_to_bit(altmovcr8_enabled());
       if has_lzcnt     then ecx = ecx | 0x00000020;  // bit 5
       if has_sse4a     then ecx = ecx | 0x00000040;  // bit 6 (AMD APM Vol.3 Appendix E)
       if has_misalignsse then ecx = ecx | 0x00000080;  // bit 7 (APM Vol.3 Appendix E)
@@ -901,14 +907,20 @@ function read_system_gpr(idx) =
 
 val write_system_gpr : (gpr_idx, qword) -> unit
 function write_system_gpr(idx, value) =
-  if cur_mode == LongMode then v(idx) = value else v(32, idx) = value[31..0]
+  if cur_mode == LongMode then v(idx) = value
+  // APM Vol. 3 MOV CRn and MOV DRn expressly clear the high dword.
+  else if vendor == Vendor_AMD then v(idx) = zero_extend(64, value[31..0])
+  else v(32, idx) = value[31..0]
 
 // MOV CR and MOV DR ignore ModRM.mod. Decode the register number
 // before checking CPL: a reserved number raises #UD even at CPL 3.
 val decode_mov_cr : Prefixes -> (range(0, 15), gpr_idx)
 function decode_mov_cr(pfx) = {
   let modrm = fetch(1);
-  let cr = unsigned(pfx.rex_r @ modrm[5..3]);
+  // AltMovCr8 uses F0 instead of REX.R. Zen 4 rejects both together.
+  if pfx.has_lock & pfx.rex_r == bitone then raise_UD();
+  let high = pfx.rex_r | bool_to_bit(pfx.has_lock);
+  let cr = unsigned(high @ modrm[5..3]);
   if cr == 1 | (cr >= 5 & cr != 8) then raise_UD();
   if cur_cpl != 0 then raise_GP0();
   (cr, unsigned(pfx.rex_b @ modrm[2..0]))

@@ -326,6 +326,8 @@ function exec_rep(prefix, op, os, asz, pfx) = {
 // CMPXCHG (0F B0, 0F B1), XADD (0F C0, 0F C1), CMPXCHG8B/16B (0F C7)
 val is_lockable_2byte : range(0, 255) -> bool
 function is_lockable_2byte(op) = match op {
+  32 => altmovcr8_enabled(), // F0 0F 20: MOV from CR8
+  34 => altmovcr8_enabled(), // F0 0F 22: MOV to CR8
   171 => true,  // 0F AB: BTS
   176 => true,  // 0F B0: CMPXCHG
   177 => true,  // 0F B1: CMPXCHG
