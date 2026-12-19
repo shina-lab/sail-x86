@@ -207,7 +207,159 @@ static void add_mul_status_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// RCP, RSQRT and ROUND take a single arithmetic input. Scalar VEX
+// forms copy the rest of XMM from vvvv, packed forms reserve vvvv.
+static void add_reciprocal_round_tests(std::vector<TestCase> &tests) {
+  // VRCP14SS preserves the smallest normal at the RCP flush boundary.
+  for (u32 input : {0x7e800000u, 0xfe800000u}) {
+    Evex e{.mm = 2, .pp = 1, .vvvv = 1, .rm = 2, .opcode = 0x4d};
+    TestCase tc{std::format("vrcp14ss FTZ input {:08x}", input), "SIMD reciprocal", e.encode_rr()};
+    tc.initial.mxcsr = 0x9f80;
+    tc.initial.xmm[2].set<u32>(0, input);
+    tests.push_back(std::move(tc));
+  }
+  struct Op { const char *name; u8 opcode; bool scalar; };
+  for (Op op : {Op{"rcpps", 0x53, false}, {"rcpss", 0x53, true},
+                {"roundpd", 9, false}, {"roundps", 8, false},
+                {"roundsd", 11, true}, {"roundss", 10, true},
+                {"rsqrtps", 0x52, false}, {"rsqrtss", 0x52, true}}) {
+    bool round = op.opcode < 0x10, dbl = round && (op.opcode & 1);
+    if (round && !host_has(feature::SSE4_1)) continue;
+    int elem = dbl ? 8 : 4;
+    for (bool compat : {false, true}) {
+      using Code = std::vector<u8>;
+      auto form = [&](std::string kind, Code code, int vl, bool legacy = false) {
+        int bytes = op.scalar ? elem : vl;
+        auto add = [&](std::string name, Code insn, u8 imm, int vector = -1) -> TestCase & {
+          if (round) insn.push_back(imm);
+          TestCase tc{std::format("{} {} {} {}", compat ? 32 : 64, op.name, kind, name),
+                      round ? "SIMD round" : "SIMD reciprocal", std::move(insn)};
+          tc.compat_mode = compat;
+          tc.expect_fault = vector >= 0;
+          tc.expected_vector = vector;
+          if (op.scalar) {
+            auto &base = tc.initial.xmm[legacy ? 0 : 1];
+            // A signaling NaN in the passthrough must not raise invalid.
+            base.lo = 0x7f80012312345678;
+            base.hi = 0xfff0000000000456;
+          }
+          return tests.emplace_back(std::move(tc));
+        };
+        auto approx = [&](TestCase &tc) {
+          tc.approx_elem_bits = 32;
+          tc.approx_result_bits = 8 * bytes;
+          tc.approx_rel_tol = SSE_RCP_TOL;
+        };
+        if (!round) {
+          // Compare zero, infinity, quieted NaNs and the indefinite
+          // result bit for bit. RCP flushes even at exactly 2^126.
+          bool rcp = op.opcode == 0x53;
+          for (u32 mag : {0u, 1u, 0x007fffffu, 0x00800000u, 0x3f800000u,
+                          0x7e7fffffu, 0x7e800000u, 0x7e800001u, 0x7f7fffffu,
+                          0x7f800000u, 0x7f800123u, 0x7fc00456u}) {
+            for (u32 sign : {0u, 0x80000000u}) {
+              auto &tc = add(std::format("input {:08x}", mag | sign), code, 0);
+              tc.initial.mxcsr = 0; // all unmasked, no DAZ or FTZ
+              for (int i = 0; i < bytes / 4; ++i)
+                tc.initial.xmm[2].set<u32>(i, mag | sign);
+              if (mag >= 0x00800000 && (rcp ? mag < 0x7e800000 : !sign && mag < 0x7f800000))
+                approx(tc);
+            }
+          }
+          for (int rc = 0; rc < 4; ++rc) {
+            auto &tc = add(std::format("normal RC={}", rc), code, 0);
+            tc.initial.mxcsr = 0x8044 | (rc << 13);
+            constexpr u32 inputs[] = {0x3f98f7ff, 0x3f810fff, 0x401c8fff, 0x40021fff,
+                                      0x40000000, 0x40800000, 0x40a00000, 0x40c00000};
+            memcpy(&tc.initial.xmm[2], inputs, bytes);
+            approx(tc);
+          }
+        } else {
+          u64 sign = 1ULL << (8 * elem - 1);
+          u64 half = dbl ? 0x3fe0000000000000 : 0x3f000000;
+          u64 tie = dbl ? 0x4004000000000000 : 0x40200000; // 2.5
+          u64 snan = dbl ? 0x7ff0000000000123 : 0x7f800123;
+          auto reg = [&](std::string name, u8 imm, u64 x, u32 mxcsr, int vector = -1)
+              -> TestCase & {
+            auto &tc = add(name, code, imm, vector);
+            tc.initial.mxcsr = mxcsr;
+            for (int i = 0; i < bytes / elem; ++i) {
+              u64 v = x ^ ((i & 1) ? sign : 0);
+              memcpy((u8 *)&tc.initial.xmm[2] + i * elem, &v, elem);
+            }
+            return tc;
+          };
+          // Keep the MXCSR direction different from imm[1:0].
+          for (int imm = 0; imm < 16; ++imm) {
+            u32 mxcsr = 0x1f84 | (((imm ^ 3) & 3) << 13);
+            reg(std::format("tie imm={}", imm), imm, tie, mxcsr);
+            reg(std::format("negative half imm={}", imm + 240), imm | 0xf0, sign | half, mxcsr);
+          }
+          reg("negative denormal", 1, sign | 1, 0x1e84);
+          reg("negative denormal DAZ", 1, sign | 1, 0x1ec4);
+          reg("precision", 0, half, 0x0f84, 19);
+          reg("suppress precision", 8, half, 0x0f84);
+          reg("masked invalid", 0, snan, 0x1f84);
+          reg("unmasked invalid", 8, snan, 0x1f04, 19);
+          reg("OSXMMEXCPT clear", 8, snan, 0x1f04, 6).cr4_override = guest_cr4() & ~(1ULL << 10);
+          auto &tc = reg("last lane SNaN", 0, tie, 0x1f04, op.scalar ? -1 : 19);
+          memcpy((u8 *)&tc.initial.xmm[2] + vl - elem, &snan, elem);
+        }
+
+        code.back() = 7; // [rdi] or [edi]
+        auto mem = [&](std::string name, u64 addr, int vector = -1) -> TestCase & {
+          auto &tc = add(name, code, 0x02, vector);
+          tc.initial.rdi = addr;
+          tc.enable_paging = true;
+          if (addr == DATA_ADDR || addr == DATA_ADDR + 1) {
+            tc.init_data.resize(bytes + addr - DATA_ADDR);
+            for (int i = 0; i < bytes / elem; ++i) {
+              u64 v = dbl ? 0x3ff4000000000000 : 0x3fa00000; // 1.25
+              v += u64(i) << (dbl ? 52 : 23);
+              memcpy(tc.init_data.data() + (addr - DATA_ADDR) + i * elem, &v, elem);
+            }
+          }
+          if (!round && vector < 0) approx(tc);
+          return tc;
+        };
+        if (legacy && !op.scalar) {
+          mem("aligned", DATA_ADDR);
+          mem("misaligned", DATA_ADDR + 1, 13);
+          if (host_mxcsr_mask() & (1u << 17))
+            mem("misaligned MM", DATA_ADDR + 1).initial.mxcsr |= 1u << 17;
+          mem("unmapped", GUEST_MEM_SIZE, 14);
+        } else {
+          mem("unaligned", DATA_ADDR + 1);
+          mem("ends at page", GUEST_MEM_SIZE - bytes);
+          mem("crosses page", GUEST_MEM_SIZE - bytes + 1, 14);
+        }
+        auto &state = mem(legacy ? "OSFXSR clear" : "OSXSAVE clear", GUEST_MEM_SIZE, 6);
+        state.cr4_override = guest_cr4() & ~(legacy ? CR4_OSFXSR : CR4_OSXSAVE);
+        if (!legacy && !op.scalar) {
+          code[2] ^= 8; // encoded vvvv must be 1111
+          mem("reserved vvvv", GUEST_MEM_SIZE, 6);
+        }
+      };
+      Code legacy;
+      if (round) legacy.push_back(0x66);
+      else if (op.scalar) legacy.push_back(0xf3);
+      legacy.push_back(0x0f);
+      if (round) legacy.push_back(0x3a);
+      legacy.insert(legacy.end(), {op.opcode, 0xc2});
+      form("legacy", legacy, 16, true);
+      if (host_has(feature::AVX)) {
+        Vex v{.mm = round ? 3 : 1, .pp = round ? 1 : op.scalar ? 2 : 0, .W = true,
+              .vvvv = op.scalar ? 1 : 0, .rm = 2, .opcode = op.opcode};
+        form("VEX.128", v.encode_rr(), 16);
+        v.L = true;
+        form(op.scalar ? "VEX.L1" : "VEX.256", v.encode_rr(), op.scalar ? 16 : 32);
+      }
+    }
+  }
+}
+
 void add_avx_fp_tests(std::vector<TestCase> &tests) {
+  add_reciprocal_round_tests(tests);
   add_mul_status_tests(tests);
   // =====================================================================
   // Packed FP arithmetic — EVEX.0F map

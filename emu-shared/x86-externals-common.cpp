@@ -382,9 +382,15 @@ static u64 approximate(MXCSRState &state, u32 modes, auto operation) {
 
 // SSE and VEX RCP/RSQRT always use DAZ and FTZ.
 u64 Model::z__f32_rcp(u64 a) {
-  return approximate(mxcsr_state, 0x8040, [&] {
+  const u32 result = approximate(mxcsr_state, 0x8040, [&] {
     return z__f32_div(0x3F800000, a);
   });
+  // At |x| = 2^126 the exact reciprocal is the smallest normal, so
+  // FTZ leaves it alone. Zen 4 and Emerald Rapids both flush the
+  // RCP approximation here (SDM Vol. 2B pp. 4-538, 4-540). Preserve
+  // its sign. VRCP14 uses the ordinary FTZ rule even at this input.
+  const u32 keep_magnitude = -u32((a & 0x7FFFFFFF) != 0x7E800000);
+  return result & (0x80000000 | keep_magnitude);
 }
 
 u64 Model::z__f32_rsqrt(u64 a) {
