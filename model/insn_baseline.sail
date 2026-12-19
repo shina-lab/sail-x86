@@ -954,9 +954,10 @@ function finish_bit_scan(os, reg, result, zf) = {
 
 val dispatch_2byte_gpr : (range(0, 255), Prefixes) -> unit
 function dispatch_2byte_gpr(op, pfx) = {
-  // Descriptor-query/task-register instructions are not recognized in
-  // virtual-8086 mode (SDM Vol.2 SLDT/STR/LLDT/LTR/VERR/VERW/LAR/LSL).
-  if cur_mode == Virtual8086Mode & (op == 0 | op == 2 | op == 3) then raise_UD();
+  // Group 6, LAR and LSL all require protected or IA-32e mode.
+  // Reject these encodings before accessing a selector or descriptor.
+  if (cur_mode == RealMode | cur_mode == Virtual8086Mode)
+      & (op == 0 | op == 2 | op == 3) then raise_UD();
   match op {
     // 0F 00: Group 6 (SLDT, STR, LLDT, LTR, VERR, VERW)
     0 => {
@@ -983,7 +984,6 @@ function dispatch_2byte_gpr(op, pfx) = {
 
         // 0F 00 /2: LLDT r/m16 — Load LDT Register (requires CPL=0)
         2 => {
-          if cur_mode == RealMode then raise_UD();
           if cur_cpl != 0 then raise_GP0();
           let src = modrm_rm(modrm, pfx);
           let sel : word = v(src);
@@ -1014,8 +1014,6 @@ function dispatch_2byte_gpr(op, pfx) = {
 
         // 0F 00 /3: LTR r/m16 — Load Task Register (SDM Vol.2A LTR)
         3 => {
-          // Not recognized in real-address mode; CPL must be 0.
-          if cur_mode == RealMode then raise_UD();
           if cur_cpl != 0 then raise_GP0();
           let src = modrm_rm(modrm, pfx);
           let sel : word = v(src);

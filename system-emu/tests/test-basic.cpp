@@ -2053,6 +2053,27 @@ TEST(real_mode_vector_prefixes) {
   model.model_fini();
 }
 
+// Group 6, LAR and LSL raise #UD in real mode. A memory form with
+// a selector straddling FFFFh also checks priority over #GP.
+TEST(real_mode_descriptor_queries) {
+  x86::Model model;
+  init_model_16(model);
+  const std::initializer_list<u8> cases[] = {
+    {0x0f, 0x00, 0xc0}, {0x0f, 0x00, 0xc8}, // SLDT, STR
+    {0x0f, 0x00, 0xd0}, {0x0f, 0x00, 0xd8}, // LLDT, LTR
+    {0x0f, 0x00, 0xe0}, {0x0f, 0x00, 0xe8}, // VERR, VERW
+    {0x0f, 0x02, 0xc0}, {0x0f, 0x03, 0xc0}, // LAR, LSL
+    {0x0f, 0x02, 0x06, 0xff, 0xff},
+    {0x0f, 0x03, 0x06, 0xff, 0xff},
+  };
+  for (auto code : cases) {
+    ASSERT_EQ(run_code(model, 0x5000, code.begin(), code.size(), 1), RUN_FAULTED);
+    ASSERT_EQ(model.zfault_vector, 6);
+    ASSERT_EQ(model.zRIP, 0x5000);
+  }
+  model.model_fini();
+}
+
 TEST(real_mode_mov_ax_hlt) {
   // Basic 16-bit real mode: mov ax, 0x1234; hlt
   x86::Model model;
@@ -4491,6 +4512,7 @@ int main() {
   printf("\nReal mode tests:\n");
   run_test_f2_string_repetition();
   run_test_real_mode_vector_prefixes();
+  run_test_real_mode_descriptor_queries();
   run_test_real_mode_mov_ax_hlt();
   run_test_legacy_opcode82_group1();
   run_test_double_shift_operand_width();
