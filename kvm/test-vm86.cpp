@@ -1980,6 +1980,34 @@ static std::vector<Test> tests(bool model_only) {
       ts.push_back(std::move(t));
     }
   }
+  // AMX and user interrupts require 64-bit mode. Use a32 to encode
+  // real SIB operands even with 16-bit address defaults.
+  for (bool vm86 : {false, true}) {
+    auto ud = [&](const char *name, Bytes code) {
+      Test t{std::string(vm86 ? "vm86 " : "protected16 ") + name + " #UD", code};
+      if (!vm86) {
+        t.flags &= ~VM_FLAG;
+        t.vm86_frame = false;
+      }
+      t.vector = 6;
+      ts.push_back(std::move(t));
+    };
+    ud("tcmmimfp16ps", {0xc4,0xe2,0x69,0x6c,0xc1});
+    ud("tcmmrlfp16ps", {0xc4,0xe2,0x68,0x6c,0xc1});
+    ud("tdpbf16ps",    {0xc4,0xe2,0x6a,0x5c,0xc1});
+    ud("tdpbssd",      {0xc4,0xe2,0x6b,0x5e,0xc1});
+    ud("tdpbsud",      {0xc4,0xe2,0x6a,0x5e,0xc1});
+    ud("tdpbusd",      {0xc4,0xe2,0x69,0x5e,0xc1});
+    ud("tdpbuud",      {0xc4,0xe2,0x68,0x5e,0xc1});
+    ud("tdpfp16ps",    {0xc4,0xe2,0x6b,0x5c,0xc1});
+    ud("tileloadd",    {0x67,0xc4,0xe2,0x7b,0x4b,0x04,0x0e});
+    ud("tileloaddt1",  {0x67,0xc4,0xe2,0x79,0x4b,0x04,0x0e});
+    ud("tilerelease",  {0xc4,0xe2,0x78,0x49,0xc0});
+    ud("tilestored",   {0x67,0xc4,0xe2,0x7a,0x4b,0x04,0x0e});
+    ud("tilezero",     {0xc4,0xe2,0x7b,0x49,0xc0});
+    ud("testui",       {0xf3,0x0f,0x01,0xed});
+    ud("uiret",        {0xf3,0x0f,0x01,0xec});
+  }
   // With MONITOR disabled, both 16-bit user contexts take #UD.
   // Keep the address valid and clear extensions and hints. For the
   // separate KVM behavior at CPL0 see docs/review-load.md.

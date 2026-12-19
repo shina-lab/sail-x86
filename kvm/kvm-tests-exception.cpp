@@ -180,6 +180,23 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   add_fault("stui (F3 0F 01 EF → #UD, not WRPKRU)", {0xF3, 0x0F, 0x01, 0xEF}, {}, 6);
   add_fault("testui (F3 0F 01 ED → #UD)", {0xF3, 0x0F, 0x01, 0xED}, {}, 6);
   add_fault("uiret (F3 0F 01 EC → #UD)", {0xF3, 0x0F, 0x01, 0xEC}, {}, 6);
+  // UIRET must fault before reading the return frame at an unmapped
+  // address. TESTUI must leave the arithmetic flags untouched on #UD.
+  for (bool compat : {false, true}) for (bool lock : {false, true}) {
+    for (u8 op : {0xec, 0xed}) {
+      std::vector<u8> code;
+      if (lock) code.push_back(0xf0);
+      code.insert(code.end(), {0xf3,0x0f,0x01,op});
+      TestCase tc{std::format("{} {}{}", compat ? 32 : 64, lock ? "lock " : "",
+                              op == 0xec ? "uiret" : "testui"), "UINTR disabled", code};
+      tc.compat_mode = compat;
+      tc.initial.rsp = GUEST_MEM_SIZE;
+      tc.enable_paging = true;
+      tc.expect_fault = true;
+      tc.expected_vector = 6;
+      tests.push_back(std::move(tc));
+    }
+  }
   add_fault("senduipi rbx (F3 0F C7 /6 → #UD, not RDRAND)", {0xF3, 0x0F, 0xC7, 0xF3}, {}, 6);
   add_fault("rdrand rbx with F2 (NFx → #UD)", {0xF2, 0x0F, 0xC7, 0xF3}, {}, 6);
   add_fault("rdseed rbx with F2 (NFx → #UD)", {0xF2, 0x0F, 0xC7, 0xFB}, {}, 6);
