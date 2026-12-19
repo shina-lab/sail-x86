@@ -226,6 +226,46 @@ static void add_x87_operand_tests(std::vector<TestCase> &tests) {
     sticky("fidivr pending", {0xda,0x3e}, true, true);
     sticky("ficom pending", {0xde,0x16}, true, true);
   }
+
+  // At offset FFFFFFF8h the low qword reaches DATA_ADDR via FS.
+  // The high word wraps to FS:0, which is unmapped. Also check an
+  // ordinary RIP-relative operand with a nonzero high word.
+  const struct { const char *name; u8 op, reg; } forms[] = {
+    {"fld",0xdb,5}, {"fstp",0xdb,7}, {"fbld",0xdf,4}, {"fbstp",0xdf,6}
+  };
+  for (auto [name, op, reg] : forms) {
+    for (bool wrap : {false, true}) {
+      if (wrap && !host_has(feature::FSGSBASE)) continue;
+      for (bool relative : {false, true}) {
+        if (!wrap && !relative) continue;
+        auto desc = std::format("{} m80 {}", name, !wrap ? "[rip+disp32]" :
+                                relative ? "fs:[eip+disp32]" : "fs:[ebx]");
+        auto tc = x87_case("x87 m80 addressing", desc, x87_image(0x37f, 0x4700, {f80(-1)}), {}, false);
+        u32 offset = wrap ? 0xfffffff8U : DATA_ADDR;
+        if (wrap) {
+          tc.initial.rsi = DATA_ADDR - u64(offset);
+          tc.code.insert(tc.code.end(), {0xf3,0x48,0x0f,0xae,0xd6, 0x64,0x67}); // wrfsbase rsi; fs: 67h
+        }
+        tc.code.insert(tc.code.end(), {op, u8(8 * reg + (relative ? 5 : 3))});
+        if (relative) {
+          u32 disp = offset - CODE_ADDR - tc.code.size() - 4;
+          for (int i = 0; i < 4; i++) tc.code.push_back(u8(disp >> (8 * i)));
+        } else tc.initial.rbx = offset;
+        if (reg == 4) {
+          tc.init_data[0] = 0x12;
+          tc.init_data[9] = 0x80;
+        } else if (reg == 5) {
+          tc.init_data[7] = 0x80;
+          tc.init_data[8] = 0xff;
+          tc.init_data[9] = 0xbf;
+        }
+        tc.enable_paging = true;
+        tc.expect_fault = wrap;
+        tc.expected_vector = wrap ? 14 : -1;
+        tests.push_back(std::move(tc));
+      }
+    }
+  }
 }
 
 }  // namespace

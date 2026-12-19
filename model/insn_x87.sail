@@ -149,17 +149,23 @@ function x87_store_result(result) = {
   result
 }
 
-// A page split can expose two stores on Intel. On Emerald Rapids,
-// FSTP m80fp and FBSTP m80bcd commit the first eight bytes if only
-// the final word faults. Zen 4 leaves all ten unchanged. Validate the
-// full logical destination before either store and pop only on success.
-val x87_store80 : (MemRef, bits(80)) -> unit
-function x87_store80(m, x) = {
-  let addr = seg_linear_write(m, 10);
-  if vendor == Vendor_Intel then {
-    write_mem(addr, x[63..0]);
-    write_mem(addr + 8, x[79..64])
-  } else write_mem(addr, x)
+// Both hosts form separate offsets for the low qword and the high
+// word, for m80fp and m80bcd alike. At DI = FFF8h the word is at
+// offset zero. The same wrap occurs at FFFFFFF8h with address size 32.
+val x87_read80 : (MemRef, Prefixes) -> bits(80)
+function x87_read80(m, pfx) = {
+  let lo : qword = read_mem(m);
+  let hi : word = read_mem(next_mem_field(m, get_address_size(pfx), 8));
+  hi @ lo
+}
+
+// On Emerald Rapids the first eight bytes of FSTP m80fp and FBSTP
+// m80bcd survive a page or segment fault on the word. Zen 4 checks
+// both fields before either store (x87_check_store_address).
+val x87_store80 : (MemRef, Prefixes, bits(80)) -> unit
+function x87_store80(m, pfx, x) = {
+  write_mem(m, x[63..0]);
+  write_mem(next_mem_field(m, get_address_size(pfx), 8), x[79..64])
 }
 
 // FPTAN, FSINCOS and FXTRACT replace ST(0) and push a second result, for
@@ -578,7 +584,7 @@ function dispatch_x87_da(modrm, src, _) = {
 // =========================================================================
 
 val dispatch_x87_db : (byte, RM, Prefixes) -> unit
-function dispatch_x87_db(modrm, operand, _) = {
+function dispatch_x87_db(modrm, operand, pfx) = {
   let reg : range(0, 7) = unsigned(modrm[5..3]);
   let sti : int = unsigned(modrm[2..0]);
   match operand {
@@ -589,9 +595,9 @@ function dispatch_x87_db(modrm, operand, _) = {
         2 => v(m) = x87_store_result(__f80_to_int32(x87_operand(0))),
         3 => { v(m) = x87_store_result(__f80_to_int32(x87_operand(0))); let _ = x87_pop() },
         4 => raise_UD(),
-        5 => x87_load(read_mem(m)),
+        5 => x87_load(x87_read80(m, pfx)),
         6 => raise_UD(),
-        7 => { x87_store80(m, x87_operand(0)); let _ = x87_pop() },
+        7 => { x87_store80(m, pfx, x87_operand(0)); let _ = x87_pop() },
       }
     },
     RM_reg(_) => {
@@ -779,7 +785,7 @@ function dispatch_x87_de(modrm, src, _) = {
 // =========================================================================
 
 val dispatch_x87_df : (byte, RM, Prefixes) -> unit
-function dispatch_x87_df(modrm, operand, _) = {
+function dispatch_x87_df(modrm, operand, pfx) = {
   let reg : range(0, 7) = unsigned(modrm[5..3]);
   let sti : int = unsigned(modrm[2..0]);
   match operand {
@@ -789,13 +795,13 @@ function dispatch_x87_df(modrm, operand, _) = {
         1 => { v(m) = x87_store_result(__f80_to_int16_trunc(x87_operand(0))); let _ = x87_pop() },
         2 => v(m) = x87_store_result(__f80_to_int16(x87_operand(0))),
         3 => { v(m) = x87_store_result(__f80_to_int16(x87_operand(0))); let _ = x87_pop() },
-        4 => x87_load(__f80_from_bcd(read_mem(m))),
+        4 => x87_load(__f80_from_bcd(x87_read80(m, pfx))),
         5 => x87_load(__f80_from_int64(v(m))),
         // FBSTP: a masked underflow stores the BCD indefinite.
         6 => {
           let src = x87_operand(0);
           let x = if x87_stack_faulted then x87_indefinite else __f80_to_bcd(src);
-          x87_store80(m, x87_store_result(x));
+          x87_store80(m, pfx, x87_store_result(x));
           let _ = x87_pop()
         },
         7 => { v(m) = x87_store_result(__f80_to_int64(x87_operand(0))); let _ = x87_pop() },
@@ -949,8 +955,8 @@ function x87_undefined(opcode, modrm) = {
 // that suppresses a numerical store. Emerald Rapids omits the access
 // in that case. Check the entire destination before reading ST(0) on
 // AMD, after checking for an exception pending from a prior operation.
-val x87_check_store_address : (byte, byte, RM) -> unit
-function x87_check_store_address(opcode, modrm, operand) = match operand {
+val x87_check_store_address : (byte, byte, RM, Prefixes) -> unit
+function x87_check_store_address(opcode, modrm, operand, pfx) = match operand {
   RM_reg(_) => (),
   RM_mem(m) => {
     let reg = unsigned(modrm[5..3]);
@@ -964,7 +970,11 @@ function x87_check_store_address(opcode, modrm, operand) = match operand {
       0xDF if reg == 6 => 10,            // FBSTP m80bcd
       _ => 0,
     };
-    if size != 0 then check_crossing_pages(seg_linear_write(m, size), size, PT_Write)
+    if size == 10 then {
+      let hi = next_mem_field(m, get_address_size(pfx), 8);
+      check_crossing_pages(seg_linear_write(m, 8), 8, PT_Write);
+      check_crossing_pages(seg_linear_write(hi, 2), 2, PT_Write)
+    } else if size != 0 then check_crossing_pages(seg_linear_write(m, size), size, PT_Write)
   },
 }
 
@@ -987,7 +997,17 @@ function dispatch_x87(encoded_opcode, pfx) = {
     (0xDF, 0b11011) => (0xDD, encoded_modrm),        // FSTP
     _ => (encoded_opcode, encoded_modrm),
   };
-  let operand = modrm_rm(modrm, pfx);
+  // No immediate follows an x87 ModR/M operand. Resolve the displacement
+  // once so that the high word of m80 can use a different offset and
+  // the saved data pointer still identifies the first byte.
+  let operand : RM = match modrm_rm(modrm, pfx) {
+    RM_mem(m) => {
+      let first = {m with addr = fixup_addr(m.addr)};
+      rip_rel_pending = false;
+      RM_mem(first)
+    },
+    reg => reg,
+  };
   let op : range(0, 255) = unsigned(opcode);
   // Both Zen 4 and Emerald Rapids check EM and TS on the D8-DF escape
   // before rejecting a reserved subopcode. LOCK is rejected earlier by
@@ -996,7 +1016,7 @@ function dispatch_x87(encoded_opcode, pfx) = {
   if x87_undefined(opcode, modrm) then raise_UD();
   let kind = x87_class(encoded_opcode, encoded_modrm);
   if kind != X87_NoWait then check_pending_x87();
-  if vendor == Vendor_AMD then x87_check_store_address(opcode, modrm, operand);
+  if vendor == Vendor_AMD then x87_check_store_address(opcode, modrm, operand, pfx);
   // A fault leaves the status word as it was: the stack-fault flags an
   // operand read may have set before a store faults are undone.  An
   // unmasked operand fault ends the instruction with its flags set and no

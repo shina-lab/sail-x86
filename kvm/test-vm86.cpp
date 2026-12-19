@@ -906,6 +906,37 @@ static void add_x87_tests(std::vector<Test> &ts) {
     operands(0xdf, 0x25).patches.push_back({VM_STACK + 0x400,
                                           {0x21,0x43,0x65,0x87,9,0,0,0,0,0x80}});
     operands(0xdf, 0x35);
+    // The high word of an m80 operand has a separate offset.
+    // With DI=fff8h it wraps to zero only for a 16-bit address size.
+    const struct { const char *name; u8 op, reg; } forms[] = {
+      {"fld",0xdb,5}, {"fstp",0xdb,7}, {"fbld",0xdf,4}, {"fbstp",0xdf,6}
+    };
+    for (auto [name, op, reg] : forms) {
+      for (int avail : {7,8,9,10}) {
+        for (bool a32 : {false, true}) {
+          // Start stores with -1 to give both fields observable bits.
+          Bytes code = {0xd9,0xe8, 0xd9,0xe0, 0x66,0xbf,u8(-avail),0xff,0,0};
+          if (a32) code.push_back(0x67);
+          code.insert(code.end(), {op, u8(8 * reg + (a32 ? 7 : 5))});
+          auto &t = add(std::format("{} a{} last {} bytes of DS", name, a32 ? 32 : 16, avail), code);
+          if (avail < 10 && (avail != 8 || a32)) t.vector = 13;
+          if (reg < 6 && (avail == 8 || avail == 10)) {
+            // Provide -1 in extended precision or in packed BCD.
+            t.patches.push_back({VM_STACK + 0x10000 - avail, op == 0xdb ?
+                                 Bytes{0,0,0,0,0,0,0,0x80} : Bytes{1,0,0,0,0,0,0,0}});
+            t.patches.push_back({VM_STACK + (avail == 8 ? 0 : 0x10008 - avail),
+                                 op == 0xdb ? Bytes{0xff,0xbf} : Bytes{0,0x80}});
+          }
+        }
+      }
+    }
+    if (!vm86) {
+      // CS is a readable user code segment. A store cannot use it.
+      add("fbld cs:[di]", {0x2e,0xdf,0x25});
+      add("fbstp cs:[di]", {0xd9,0xe8, 0x2e,0xdf,0x35}).vector = 13;
+    }
+    add("lock fabs", {0xd9,0xe8, 0xf0,0xd9,0xe1}).vector = 6;
+    add("lock fbstp", {0xd9,0xe8, 0xf0,0xdf,0x35}).vector = 6;
     add("fnclex", {0xd9,0xee, 0xd8,0xf0, 0xdb,0xe2});
     add("fclex", {0xd9,0xee, 0xd8,0xf0, 0x9b,0xdb,0xe2});
 
