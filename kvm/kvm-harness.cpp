@@ -12,10 +12,14 @@
 #include <cfenv>
 #include <csetjmp>
 #include <csignal>
+#include <deque>
 #include <map>
-#include <unordered_map>
+#include <string_view>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unordered_map>
 
 // Print the identity of the hardware oracle.  The differential result is
 // only meaningful relative to the silicon it ran against (vendor behavior
@@ -1891,10 +1895,17 @@ static u64 host_fingerprint() {
   return h;
 }
 
+static constexpr size_t CTEST_SLICE = 1500;
+static constexpr unsigned MAX_BATCH_JOBS = 32;
+
+static unsigned slices_for(size_t cases) {
+  return (cases + CTEST_SLICE - 1) / CTEST_SLICE;
+}
+
 // KVM_CTEST=<path>: write the suite's ctest entries as a CTest script and
-// exit.  Each category gets an entry that selects it exactly, split into
-// slices of at most CTEST_SLICE cases so that no entry runs for more than a
-// few seconds.  The build writes the script after linking the harness
+// exit. Each category runs in slices of at most CTEST_SLICE cases. Batch
+// slices with expensive common inputs in a single CTest entry so they
+// can share those inputs. The build writes the script after linking the harness
 // (kvm/CMakeLists.txt), so the entries follow the templates and variants
 // with no list to keep in step, and each case runs in exactly one entry.
 // The cases are those of this host: the script records its fingerprint,
@@ -1902,7 +1913,6 @@ static u64 host_fingerprint() {
 // anew.  Every entry is skipped (77) where KVM cannot run, and without
 // /dev/kvm the script has a single entry, which is.
 static int write_ctest_file(const char *path) {
-  constexpr size_t CTEST_SLICE = 1500;
   Suite suite;
   if (!guest_cpuid_entries().empty())
     suite = build_suite();
@@ -1931,20 +1941,46 @@ static int write_ctest_file(const char *path) {
   }
   fprintf(out, "# Written by %s (KVM_CTEST).\n", exe);
   fprintf(out, "# host: %016lx\n", host_fingerprint());
-  auto entry = [&](const std::string &test, const std::string &args) {
+  auto entry = [&](const std::string &test, std::string args, size_t batch = 0) {
+    // Budget about four slices per worker. CTest accounts for the workers
+    // when scheduling independent entries, including non-KVM tests.
+    unsigned jobs = batch ? std::min(MAX_BATCH_JOBS, (slices_for(batch) + 3) / 4) : 1;
+    if (batch) args += std::format(" [==[--batch={}]==]", jobs);
     fprintf(out, "add_test([==[%s]==] [==[%s]==]%s)\n", test.c_str(), exe, args.c_str());
-    fprintf(out, "set_tests_properties([==[%s]==] PROPERTIES SKIP_RETURN_CODE 77)\n",
-            test.c_str());
+    fprintf(out, "set_tests_properties([==[%s]==] PROPERTIES SKIP_RETURN_CODE 77 PROCESSORS %u)\n",
+            test.c_str(), jobs);
   };
   if (categories.empty())
     entry("kvm_unavailable", " [==[--check-kvm]==]");
+  // An entire template can run together when its categories do not
+  // overlap another template. Keep small templates split as before.
+  std::map<std::string, size_t> sizes;
+  for (const auto &cat : categories)
+    if (files[cat].size() == 1) sizes[files[cat].front()] += count[cat];
+  for (const auto &cat : categories)
+    if (files[cat].size() > 1)
+      for (const auto &f : files[cat]) sizes.erase(f);
+  std::erase_if(sizes, [](const auto &p) { return p.second < 40000; });
+  for (const auto &[file, size] : sizes) {
+    std::string_view name = file;
+    if (name.starts_with("kvm-tests-")) name.remove_prefix(10);
+    if (name.ends_with(".cpp")) name.remove_suffix(4);
+    entry(std::format("kvm_template_{}", name), " [==[--template=" + file + "]==]", size);
+  }
+
   for (const std::string &cat : categories) {
     std::string name = "kvm_" + cat;
     for (char &ch : name)
       if (ch == ' ' || ch == '/') ch = '_';
     std::string templates;
     for (const std::string &f : files[cat]) templates += " [==[--template=" + f + "]==]";
-    size_t slices = (count[cat] + CTEST_SLICE - 1) / CTEST_SLICE;
+    if (files[cat].empty()) {
+      // A variant category needs all templates and both fills.
+      entry(name, " [==[--category=" + cat + "]==]", count[cat]);
+      continue;
+    }
+    if (sizes.contains(files[cat].front())) continue;
+    size_t slices = slices_for(count[cat]);
     for (size_t k = 0; k < slices; k++)
       entry(slices == 1 ? name : std::format("{}_{}of{}", name, k + 1, slices),
             std::format(" [==[--category={}]==] [==[--slice={}/{}]==]{}", cat, k, slices,
@@ -2202,7 +2238,11 @@ static bool start_vm(KvmVm &vm) {
 // (SKIP_RETURN_CODE in write_ctest_file).
 static constexpr int EXIT_SKIP = 77;
 
+static int run_batch(unsigned jobs);
+static int run_cases(const auto &enumerate);
+
 int main(int argc, char **argv) {
+  unsigned jobs = 0;
   bool check_kvm = false;
   for (int i = 1; i < argc; i++) {
     std::string arg = argv[i];
@@ -2219,6 +2259,11 @@ int main(int argc, char **argv) {
       if (!parse_avx512_feature(arg.substr(13), &g_host_lacks)) return 1;
     } else if (arg.starts_with("--model-lacks=")) {
       if (!parse_avx512_feature(arg.substr(14), &g_model_lacks)) return 1;
+    } else if (arg.starts_with("--batch=")) {
+      if (sscanf(argv[i] + 8, "%u", &jobs) != 1 || jobs == 0 || jobs > MAX_BATCH_JOBS) {
+        fprintf(stderr, "bad %s: expected --batch=1..%u\n", argv[i], MAX_BATCH_JOBS);
+        return 1;
+      }
     } else if (arg.starts_with("--slice=")) {
       if (sscanf(argv[i] + 8, "%u/%u", &g_slice, &g_slices) != 2 || g_slice >= g_slices) {
         fprintf(stderr, "bad %s: expected --slice=K/N with K < N\n", argv[i]);
@@ -2256,6 +2301,26 @@ int main(int argc, char **argv) {
             "run ctest again to write them for this host\n");
     return 1;
   }
+  if (jobs) {
+    if (g_slices != 1 || g_filter || (g_templates.empty() == g_category.empty()) ||
+        (!g_category.empty() && !g_category.starts_with("Variant "))) {
+      fprintf(stderr, "--batch requires a template or a variant category without --slice\n");
+      return 1;
+    }
+    return run_batch(jobs);
+  }
+  return run_cases([](const auto &run) {
+    Suite suite = build_suite();
+    size_t selected = 0;
+    auto select = [&](const TestCase &tc) {
+      if (wanted_category(tc.category) && selected++ % g_slices == g_slice) run(tc);
+    };
+    for (const auto &tc : suite.tests) select(tc);
+    suite.for_each_variant([&](TestCase &&tc) { select(tc); });
+  });
+}
+
+static int run_cases(const auto &enumerate) {
   auto vm = std::make_unique<KvmVm>();
   if (!start_vm(*vm)) {
     fprintf(stderr, "environment error: KVM rejects the harness's VM setup\n");
@@ -2264,16 +2329,14 @@ int main(int argc, char **argv) {
   fprintf(stderr, "guest XCR0 %#lx, CR4 %#lx, MXCSR_MASK %#x\n", guest_xcr0_supported(),
           guest_cr4(), host_mxcsr_mask());
 
-  Suite suite = build_suite();
   int passed = 0;
   int failed = 0;
   int skipped = 0;
   std::string last_cat;
   bool vm_lost = false;
-  size_t selected = 0;
 
   auto run = [&](const TestCase &tc) {
-    if (vm_lost || !wanted_category(tc.category) || selected++ % g_slices != g_slice)
+    if (vm_lost)
       return;
     if (tc.category != last_cat) {
       last_cat = tc.category;
@@ -2303,18 +2366,79 @@ int main(int argc, char **argv) {
       }
     }
   };
-  for (const TestCase &tc : suite.tests)
-    run(tc);
-  suite.for_each_variant([&](TestCase &&tc) { run(tc); });
+  enumerate(run);
   if (vm_lost)
     return 1;
 
-  fprintf(stderr, "%d passed, %d failed out of %d tests",
-          passed, failed, passed + failed);
-  if (skipped)
-    fprintf(stderr, "; %d the host cannot run", skipped);
-  fprintf(stderr, "\n");
+  auto suffix = skipped ? std::format("; {} the host cannot run", skipped) : "";
+  fprintf(stderr, "%d passed, %d failed out of %d tests%s\n",
+          passed, failed, passed + failed, suffix.c_str());
   if (failed > 0)
     return 1;
   return passed == 0 ? EXIT_SKIP : 0;
+}
+
+// Keep the inputs read-only across fork. Each child creates a fresh VM
+// and runs exactly the cases of one --category and --slice invocation.
+// A child failure (including a signal) fails the entry. Other slices
+// still run and can reveal independent failures.
+static int run_batch(unsigned jobs) {
+  Suite suite;
+  std::map<std::string, std::vector<const TestCase *>> groups;
+  std::deque<TestCase> variants;
+  // On glibc a short-lived builder thread keeps the large input set
+  // in a separate allocation arena. Join before fork, so temporary
+  // allocations in each child dirty fewer of the parent's pages.
+  std::thread([&] {
+    suite = build_suite();
+    if (g_templates.empty()) {
+      suite.for_each_variant([&](TestCase &&tc) {
+        auto &v = variants.emplace_back(std::move(tc));
+        groups[v.category].push_back(&v);
+      });
+    } else {
+      for (const auto &tc : suite.tests)
+        if (wanted_category(tc.category)) groups[tc.category].push_back(&tc);
+    }
+  }).join();
+
+  std::map<pid_t, std::string> active;
+  int result = EXIT_SKIP;
+  auto reap = [&] {
+    int status;
+    pid_t pid;
+    do pid = wait(&status); while (pid < 0 && errno == EINTR);
+    if (pid < 0) {
+      perror("wait");
+      exit(1);
+    }
+    if (!WIFEXITED(status) || (WEXITSTATUS(status) != 0 && WEXITSTATUS(status) != EXIT_SKIP)) {
+      fprintf(stderr, "FAIL: kvm_harness %s (wait status %#x)\n", active.at(pid).c_str(), status);
+      result = 1;
+    } else if (WEXITSTATUS(status) == 0 && result == EXIT_SKIP) {
+      result = 0;
+    }
+    active.erase(pid);
+  };
+  for (const auto &[cat, cases] : groups) {
+    unsigned slices = slices_for(cases.size());
+    for (unsigned k = 0; k < slices; ++k) {
+      if (active.size() >= jobs) reap();
+      pid_t pid = fork();
+      if (pid < 0) {
+        perror("fork");
+        while (!active.empty()) reap();
+        return 1;
+      }
+      if (pid == 0) {
+        int status = run_cases([&](const auto &run) {
+          for (size_t i = k; i < cases.size(); i += slices) run(*cases[i]);
+        });
+        _exit(status);
+      }
+      active.emplace(pid, std::format("--category='{}' --slice={}/{}", cat, k, slices));
+    }
+  }
+  while (!active.empty()) reap();
+  return result;
 }

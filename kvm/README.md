@@ -202,12 +202,30 @@ instruction lengths unchanged.
 # Running the suite
 
 `kvm_harness PREFIX` runs the categories whose names start with the prefix.
-ctest instead runs each category exactly once, through entries the harness
-writes after every build (`KVM_CTEST=<file> kvm_harness`): one entry per
-category, `--category=NAME`, split into `--slice=K/N` entries of at most 1500
-cases so that each finishes in a few seconds, and passing `--template=FILE` so
-that the run constructs only that template's cases. `KVM_LIST=<file>` lists
-the selected cases without running them.
+The build writes CTest entries for the host using `KVM_CTEST=<file>`.
+Each category is divided into slices of at most 1,500 inputs. To rerun
+one slice, use `kvm_harness --category=NAME --slice=K/N`. A repeatable
+`--template=FILE` selects the source files needed by an ordinary category.
+A variant needs the complete set of templates.
+
+CTest groups slices of a large template or a variant category into one
+entry. The parent builds the shared inputs once. Each child runs one
+slice with its own VM. The `--batch=N` argument limits the number of
+concurrent children and CTest reserves that many processors. A failed
+child reports the exact category and slice, and fails the entry.
+
+To check that the registration covers every category and slice once,
+run these commands from the repository root on the same host.
+
+```sh
+KVM_LIST=build/listing.tsv build/kvm/kvm_harness
+python3 kvm/check-ctest.py build/listing.tsv build/kvm/kvm-tests-generated.cmake
+```
+
+The 16-bit harness reuses a VM within each worker, replacing its RAM
+and resetting CPU state between runs. `kvm_vm86 --check-reuse` compares
+the raw results with fresh guests before processing undefined fields.
+The regular CTest suite includes a sample of this slower check.
 
 The model has the AVX-512 features of the host, each extension its own CPUID
 bit, and a case runs only where the host has the features its instructions
