@@ -125,10 +125,9 @@ directions for register scalar moves. In virtual-8086 mode VEX
 and EVEX raise #UD. The 18 instructions contributed 230 comparisons
 in protected mode and 230 in virtual-8086 mode per CPU. Before
 the MOVNTI fix 12 of the 24 MOVNTI cases failed per CPU. All
-436 other comparisons passed. The normal inputs cover all 94
-forms in protected mode and all 24 legacy forms in virtual-8086
-mode. See the [combined test record](review-runs.md) for runs
-with the correction.
+436 other comparisons passed. After the fix, all 460 comparisons
+passed on each CPU. Decoding the normal inputs found all 94 forms
+in protected mode and all 24 legacy forms in virtual-8086 mode.
 
 The [CPUID model](../model/insn_baseline.sail) always advertises
 MMX, SSE and SSE2. Its YMM profiles support AVX and AVX2 together.
