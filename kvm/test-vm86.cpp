@@ -3516,6 +3516,45 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       }
     }
 
+    // VSIB requires a 32-bit address in 16-bit code. Store through
+    // writable DS, with only the last lane touching the segment limit.
+    if (avx512) for (int ll : {0, 1, 2}) {
+      if (ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
+      for (u8 op : {0xa0, 0xa1, 0xa2, 0xa3}) for (bool w : {false, true}) {
+        int idx = op & 1 ? 8 : 4;
+        int elem = w ? 8 : 4;
+        int n = (16 << ll) / std::max(idx, elem);
+        auto name = std::format("scatter {:02x} W{} VL={}", op, int(w), 128 << ll);
+        Bytes code{0x62, 0xf2, u8(w ? 0xfd : 0x7d), u8(9 | ll << 5), op, 0x0c, 0x17};
+        add(name + " address 16", code, false, false, false);
+        ts.back().vector = 6;
+        code.insert(code.begin(), 0x67); // [edi+zmm2]
+        if (vm86) {
+          add(name + " address 32", code, false, false, false);
+          continue;
+        }
+        for (bool over : {false, true}) {
+          Bytes setup{
+            0x66,0xbf,0,4,0,0,                // mov edi,400h
+            0x62,0xf1,0x7e,0x48,0x6f,0x15,   // vmovdqu32 zmm2,[di]
+            0x66,0xb8,0xff,0xff,0,0,          // mov eax,0xffff
+            0xc5,0xf8,0x92,0xc8,              // kmovw k1,eax
+          };
+          add(name + (over ? " over limit" : " at limit"), code,
+              false, true, true, setup);
+          auto &t = ts.back();
+          t.code[0] = 0x16; // push ss to set DS
+          t.patches[0].first = VM_STACK + 0x400;
+          for (int i = 0; i < n; ++i) {
+            int offset = i == n - 1 ? 0xfc00 - elem + int(over) : 0x400 + 8 * i;
+            if (idx == 4) store<u32>(t.patches[0].second, 4 * i, offset);
+            else store<u64>(t.patches[0].second, 8 * i, offset);
+          }
+          if (over) t.vector = 13;
+        }
+      }
+    }
+
     // Prefetch hints consume a 16-bit displacement or a 32-bit
     // address beyond the segment. Neither causes a data fault.
     for (u8 op : {0x0d, 0x18}) for (int hint = 0; hint < 8; hint++) {
