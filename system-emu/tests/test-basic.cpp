@@ -274,6 +274,90 @@ TEST(reciprocal_status) {
   model.model_fini();
 }
 
+// Neither test host implements AVX512ER. Exercise every form both with
+// the feature disabled and with it enabled independently of AVX512VL.
+TEST(avx512er) {
+  x86::Model m;
+  init_model(m);
+  m.zCR4 |= (1ULL << 18) | (1ULL << 10);
+  m.zXCR0 = 0xE7;
+  m.zhas_avx512vl = false;
+  m.zGPR.data[7] = 0x400000; // unmapped
+  auto put = [&](int reg, u64 x) {
+    const u64 data[8] = {x, 0x1234, 0x5678};
+    x86::bytes_to_bits(&m.zZMM.data[reg], reinterpret_cast<const u8 *>(data), 64, 512);
+  };
+  put(1, 0x1234567800000000);
+  struct Case { u8 op; bool w; u64 input, expected; u32 flags; };
+  const Case cases[] = {
+    {0xC8, false, 0x43000000, 0x7F800000, 8}, // exp2(128)
+    {0xC8, true, 0xC090000000000000, 0, 0}, // exp2(-1024) flushes
+    {0xCA, false, 0x80000001, 0xFF800000, 4}, // -denormal
+    {0xCA, true, 0xFFE0000000000000, 0x8000000000000000, 0}, // -2^1023
+    {0xCB, false, 0x7F801234, 0x7FC01234, 1}, // SNaN
+    {0xCB, true, 0x4000000000000000, 0x3FE0000000000000, 0},
+    {0xCC, false, 0xBF800000, 0xFFC00000, 1}, // -1
+    {0xCC, true, 0x8000000000000001, 0xFFF0000000000000, 4},
+    {0xCD, false, 0x40800000, 0x3F000000, 0},
+    {0xCD, true, 0xFFF0000000000000, 0xFFF8000000000000, 1}, // -infinity
+  };
+  for (auto c : cases) {
+    const bool scalar = c.op & 1;
+    u8 code[] = {0x62, 0xF2, u8((scalar ? 0x75 : 0x7D) | (c.w << 7)),
+                 u8(scalar ? 0x09 : 0x49), c.op, 0x07}; // [rdi]
+    auto run = [&] { return run_code(m, 0x100000, code, sizeof(code), 1); };
+    m.z__ldmxcsr(0x1F80);
+    m.zhas_avx512er = false;
+    m.zKREG.data[1] = 0;
+    ASSERT_EQ(run(), RUN_FAULTED);
+    ASSERT_EQ(m.zfault_vector, 6);
+    m.zhas_avx512er = true;
+    ASSERT_EQ(run(), RUN_OK);
+    ASSERT_EQ(m.z__stmxcsr(UNIT), 0x1F80);
+    m.zKREG.data[1] = 1;
+    ASSERT_EQ(run(), RUN_FAULTED);
+    ASSERT_EQ(m.zfault_vector, 14);
+
+    code[5] = 0xC2; // zmm2 or xmm2
+    put(2, c.input);
+    put(0, 0);
+    ASSERT_EQ(run(), RUN_OK);
+    u64 out[8];
+    x86::bits_to_bytes(m.zZMM.data[0], reinterpret_cast<u8 *>(out), 64);
+    ASSERT_EQ(out[0], c.expected | (scalar && !c.w ? 0x1234567800000000 : 0));
+    ASSERT_EQ(out[1], 0x1234);
+    ASSERT_EQ(out[2], scalar ? 0 : 0x5678);
+    ASSERT_EQ(m.z__stmxcsr(UNIT), 0x1F80 | c.flags);
+    if (c.flags) {
+      m.z__ldmxcsr(0x1F80 & ~(c.flags << 7));
+      put(0, 42);
+      ASSERT_EQ(run(), RUN_FAULTED);
+      ASSERT_EQ(m.zfault_vector, 19);
+      x86::bits_to_bytes(m.zZMM.data[0], reinterpret_cast<u8 *>(out), 64);
+      ASSERT_EQ(out[0], 42);
+      code[3] = 0x19; // SAE
+      m.z__ldmxcsr(0x20);
+      ASSERT_EQ(run(), RUN_OK);
+      ASSERT_EQ(m.z__stmxcsr(UNIT), 0x20);
+    }
+  }
+  // Only the first float is mapped. The masked vector load and the
+  // broadcast can both consume that element without reading beyond it.
+  m.zGPR.data[7] = 0x3FFFFC;
+  m.phys_mem.write32(0x3FFFFC, 0x40000000);
+  for (bool broadcast : {false, true}) {
+    const u8 code[] = {0x62, 0xF2, 0x7D, u8(broadcast ? 0xD9 : 0xC9), 0xCA, 0x07};
+    m.zKREG.data[1] = broadcast ? 3 : 1;
+    m.z__ldmxcsr(0x1F80);
+    ASSERT_EQ(run_code(m, 0x100000, code, sizeof(code), 1), RUN_OK);
+    u64 out[8];
+    x86::bits_to_bytes(m.zZMM.data[0], reinterpret_cast<u8 *>(out), 64);
+    ASSERT_EQ(out[0], broadcast ? 0x3F0000003F000000ULL : 0x3F000000);
+    ASSERT_EQ(m.z__stmxcsr(UNIT), 0x1F80);
+  }
+  m.model_fini();
+}
+
 // Keep direct value and feature checks on hosts without AVX-512 FP16.
 // The scalar arithmetic forms copy bits 127:16 from the first source.
 TEST(fp16_extrema_moves) {
@@ -5653,6 +5737,7 @@ int main() {
   run_test_mov_eax_imm32_hlt();
   run_test_sse_exception_status();
   run_test_reciprocal_status();
+  run_test_avx512er();
   run_test_fp16_extrema_moves();
   run_test_fp16_reciprocal_status();
   run_test_fp16_reciprocal_error();

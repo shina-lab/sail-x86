@@ -416,61 +416,33 @@ function dispatch_evex_fma(op, pfx) = {
     let _ = decode_vsib_evex(modrm, pfx, disp_n)
   },
 
-  // 0F38 C8: VEXP2PS (66,W0) / VEXP2PD (66,W1) [ER] — 512-bit only
-  200 => {
+  // AVX512ER (SDM Vol. 2D pp. 8-8 to 8-11, 8-20 to 8-35). These
+  // approximations have floating-point exceptions and support SAE.
+  // 0F38 C8/CA/CC: VEXP2, VRCP28, VRSQRT28 PS/PD [F], 512 bits only
+  op if op == 200 | op == 202 | op == 204 => {
     if mp != MP_66 then raise_UD();
     let modrm = fetch(1);
     let dst = evex_reg_idx(modrm, pfx);
     let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-    let is_mem : bool = match src { XRM_mem(_) => true, _ => false };
-    if pfx.rex_w then evex_write(dst, evex_wmask(pfx, 8), packed_unop(PU_FPExp2, 64, evex_bcast_src(512, src, pfx, 64)))
-    else evex_write(dst, evex_wmask(pfx, 16), packed_unop(PU_FPExp2, 32, evex_bcast_src(512, src, pfx, 32)))
+    let saved = evex_begin_sae(pfx, src);
+    let eb = evex_elem(pfx);
+    let unary = if op == 200 then PU_FPExp2 else if op == 202 then PU_FPRcp28 else PU_FPRsqrt28;
+    let data : zmmword = evex_masked_src(512, src, pfx, eb);
+    evex_write_fp(saved, dst, evex_wmask(pfx, 512 / eb), evex_packed_unop(unary, eb, data, pfx))
   },
 
-  // 0F38 CA: VRCP28PS (66,W0) / VRCP28PD (66,W1) [ER] — 512-bit only
-  202 => {
-    if mp != MP_66 then raise_UD();
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-    let is_mem : bool = match src { XRM_mem(_) => true, _ => false };
-    if pfx.rex_w then evex_write(dst, evex_wmask(pfx, 8), packed_unop(PU_FPRcp28, 64, evex_bcast_src(512, src, pfx, 64)))
-    else evex_write(dst, evex_wmask(pfx, 16), packed_unop(PU_FPRcp28, 32, evex_bcast_src(512, src, pfx, 32)))
-  },
-
-  // 0F38 CB: VRCP28SS (66,W0) / VRCP28SD (66,W1) [ER] — scalar
-  203 => {
+  // 0F38 CB/CD: VRCP28, VRSQRT28 SS/SD [T1S]
+  op if op == 203 | op == 205 => {
     if mp != MP_66 then raise_UD();
     let modrm = fetch(1);
     let dst = evex_reg_idx(modrm, pfx);
     let src = modrm_xrm_evex(modrm, pfx, if pfx.rex_w then 8 else 4);
+    let saved = evex_begin_sae(pfx, src);
     let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-    let src2 = evex_scalar_xsrc(src, evex_elem(pfx));
-    if pfx.rex_w then evex_write_scalar(dst, src1[127..64] @ fp_rcp28(src2[63..0]), pfx, 64)
-    else evex_write_scalar(dst, src1[127..32] @ fp_rcp28(src2[31..0]), pfx, 32)
-  },
-
-  // 0F38 CC: VRSQRT28PS (66,W0) / VRSQRT28PD (66,W1) [ER] — 512-bit only
-  204 => {
-    if mp != MP_66 then raise_UD();
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, evex_full_disp_n(pfx));
-    let is_mem : bool = match src { XRM_mem(_) => true, _ => false };
-    if pfx.rex_w then evex_write(dst, evex_wmask(pfx, 8), packed_unop(PU_FPRsqrt28, 64, evex_bcast_src(512, src, pfx, 64)))
-    else evex_write(dst, evex_wmask(pfx, 16), packed_unop(PU_FPRsqrt28, 32, evex_bcast_src(512, src, pfx, 32)))
-  },
-
-  // 0F38 CD: VRSQRT28SS (66,W0) / VRSQRT28SD (66,W1) [ER] — scalar
-  205 => {
-    if mp != MP_66 then raise_UD();
-    let modrm = fetch(1);
-    let dst = evex_reg_idx(modrm, pfx);
-    let src = modrm_xrm_evex(modrm, pfx, if pfx.rex_w then 8 else 4);
-    let src1 : xmmword = read_simd(pfx.evex_vvvvv);
-    let src2 = evex_scalar_xsrc(src, evex_elem(pfx));
-    if pfx.rex_w then evex_write_scalar(dst, src1[127..64] @ fp_rsqrt28(src2[63..0]), pfx, 64)
-    else evex_write_scalar(dst, src1[127..32] @ fp_rsqrt28(src2[31..0]), pfx, 32)
+    let 'eb = evex_elem(pfx);
+    let x : bits('eb) = evex_scalar_src(eb, src, pfx);
+    let lo : bits('eb) = if op == 203 then fp_rcp28(x) else fp_rsqrt28(x);
+    evex_write_scalar_fp(saved, dst, src1[127..'eb] @ lo, pfx, eb)
   },
 
   // 0F38 CF: VGF2P8MULB (66,W0) [GFNI]

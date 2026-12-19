@@ -1305,58 +1305,47 @@ u64 Model::z__f64_rsqrt14(u64 a) {
   });
 }
 
-// VRCP28: approximate reciprocal (28-bit precision, same as host FPU)
+// AVX512ER uses fixed rounding, DAZ and FTZ irrespective of MXCSR.
+// Use double precision before rounding to the destination format.
+// Approximation bits can differ from a specific hardware polynomial.
+// Only the exceptions listed for each operation reach the guest.
+template <typename F, typename U>
+static u64 er_approx(MXCSRState &state, U input, u32 exceptions, auto operation) {
+  F x = std::bit_cast<F>(input);
+  fenv_t saved;
+  feholdexcept(&saved);
+  set_rounding(0);
+  _mm_setcsr(0x9FC0);
+  asm volatile("" : "+x"(x) : : "memory");
+  F result = F(operation(x));
+  asm volatile("" : "+x"(result) : : "memory");
+  state.pending_flags |= (_mm_getcsr() | fetestexcept(FE_ALL_EXCEPT)) & exceptions;
+  fesetenv(&saved);
+  return std::bit_cast<U>(result);
+}
+
 u64 Model::z__f32_rcp28(u64 a) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  float result = 1.0f / fa;
-  u32 r;
-  memcpy(&r, &result, 4);
-  return r;
+  return er_approx<float>(mxcsr_state, u32(a), 0x05, [](double x) { return 1.0 / x; });
 }
 
 u64 Model::z__f64_rcp28(u64 a) {
-  double da;
-  memcpy(&da, &a, 8);
-  double result = 1.0 / da;
-  memcpy(&a, &result, 8);
-  return a;
+  return er_approx<double>(mxcsr_state, a, 0x05, [](double x) { return 1.0 / x; });
 }
 
-// VRSQRT28: approximate reciprocal square root (28-bit precision)
 u64 Model::z__f32_rsqrt28(u64 a) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  float result = 1.0f / sqrtf(fa);
-  u32 r;
-  memcpy(&r, &result, 4);
-  return r;
+  return er_approx<float>(mxcsr_state, u32(a), 0x05, [](double x) { return 1.0 / std::sqrt(x); });
 }
 
 u64 Model::z__f64_rsqrt28(u64 a) {
-  double da;
-  memcpy(&da, &a, 8);
-  double result = 1.0 / sqrt(da);
-  memcpy(&a, &result, 8);
-  return a;
+  return er_approx<double>(mxcsr_state, a, 0x05, [](double x) { return 1.0 / std::sqrt(x); });
 }
 
-// VEXP2: approximate 2^x
 u64 Model::z__f32_exp2(u64 a) {
-  float fa;
-  memcpy(&fa, &a, 4);
-  float result = exp2f(fa);
-  u32 r;
-  memcpy(&r, &result, 4);
-  return r;
+  return er_approx<float>(mxcsr_state, u32(a), 0x09, [](double x) { return std::exp2(x); });
 }
 
 u64 Model::z__f64_exp2(u64 a) {
-  double da;
-  memcpy(&da, &a, 8);
-  double result = exp2(da);
-  memcpy(&a, &result, 8);
-  return a;
+  return er_approx<double>(mxcsr_state, a, 0x09, [](double x) { return std::exp2(x); });
 }
 
 // VRNDSCALE: round to 2^-imm8[7:4] (see round_scaled for the imm8 layout)
