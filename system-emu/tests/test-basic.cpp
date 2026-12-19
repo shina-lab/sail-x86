@@ -1705,20 +1705,23 @@ TEST(mov_cr_reserved_bits) {
   ASSERT_EQ(m.zCR3, cr3 | (1ULL << (width - 1)));
   m.zCR3 = cr3;
 
+  // CR3 is aligned and WP is set, so neither hides a missing
+  // feature check for PCIDE or CET.
   m.zhas_la57 = m.zhas_vmx = m.zhas_fsgsbase = m.zhas_xsave = m.zhas_smap = false;
-  for (int bit : {12, 13, 16, 18, 21, 22}) {
+  for (int bit = 11; bit < 64; bit++) {
     ASSERT_EQ(write(0xE0, cr4 | (1ULL << bit)), RUN_FAULTED);
     ASSERT_EQ(m.zfault_vector, 13);
     ASSERT_EQ(m.zCR4, cr4);
   }
 
-  // Enabling PCIDE requires CR3[11:0] = 0. Once set, CR3 bit 63 is
-  // an input hint and clearing CR0.PG is illegal even in compat mode.
+  // PCIDE is also invalid with a nonzero PCID.
   const u64 pcide = 1ULL << 17;
   m.zCR3 = cr3 | 7;
   ASSERT_EQ(write(0xE0, cr4 | pcide), RUN_FAULTED);
   ASSERT_EQ(m.zfault_vector, 13);
   ASSERT_EQ(m.zCR4, cr4);
+  // Inject PCIDE to exercise the CR3 input hint and the restriction
+  // on clearing CR0.PG even in compatibility mode.
   m.zCR3 = cr3;
   m.zCR4 = cr4 | pcide;
   ASSERT_EQ(write(0xD8, (1ULL << 63) | cr3 | 7), RUN_OK);

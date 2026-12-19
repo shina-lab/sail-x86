@@ -829,7 +829,11 @@ void add_system_tests(std::vector<TestCase> &tests) {
     for (int bit : {62, 63})
       add_fault(std::format("mov cr3 bit {} without PCIDE (#GP)", bit),
                 {0x0F,0x22,0xD8}, {.rax = 1ULL << bit}, 13);
-    add_fault("mov cr4,rax with bit 63 set (#GP: reserved)", mov_cr4_rax, {.rax = CR4_GUEST | (1ULL << 63)}, 13);
+    // The guest has no KL, PKS, UINTR, LASS, LAM or FRED. CET also
+    // requires CR0.WP, which is clear in this guest.
+    for (int bit : {19, 23, 24, 25, 27, 28, 32, 63})
+      add_fault(std::format("mov cr4,rax bit {} (#GP)", bit),
+                mov_cr4_rax, {.rax = CR4_GUEST | (1ULL << bit)}, 13);
     for (bool compat : {false, true}) {
       add_fault(compat ? "mov cr4,eax sets SMXE (#GP)" : "mov cr4,rax sets SMXE (#GP)",
                 mov_cr4_rax, {.rax = CR4_GUEST | 0x4000}, 13);
