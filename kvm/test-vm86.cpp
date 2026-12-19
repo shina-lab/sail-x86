@@ -84,7 +84,6 @@ struct Test {
   bool has_serialize = true;
   bool has_waitpkg = true;
   u32 undefined_eax = 0; // only on normal completion
-  bool has_avx512_fp16 = true;
   u32 env_addr = 0;
   std::array<u8, 28> env_undefined{}; // bits of a saved x87 environment
 
@@ -234,7 +233,6 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill, bool kvm_gues
   m.zhas_ptwrite = t.has_ptwrite;
   m.zhas_serializze = t.has_serialize;
   m.zhas_waitpkg = t.has_waitpkg;
-  m.zhas_avx512_fp16 = t.has_avx512_fp16;
   m.zx87_init(UNIT);
   // A fault on a near CALL target leaves a stack write only on Intel.
   m.zvendor = __builtin_cpu_is("amd") ? x86::zVendor_AMD : x86::zVendor_Intel;
