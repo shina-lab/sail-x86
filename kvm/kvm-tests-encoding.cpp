@@ -558,7 +558,7 @@ void add_encoding_tests(std::vector<TestCase> &tests) {
     cat = "LZCNT/TZCNT";
     // Without LZCNT (CPUID.80000001H:ECX[5]) or BMI1 (TZCNT, CPUID.07H:
     // EBX[3]) the encodings execute as BSR and BSF (SDM Vol.2A LZCNT
-    // 3-578, Vol.2B TZCNT 4-727), whose cases are under "BSF/BSR".
+    // 3-578, Vol.2B TZCNT 4-731), whose cases are under "BSF/BSR".
     auto lzcnt = [&](TestCase tc) { if (host_has(feature::LZCNT)) tests.push_back(std::move(tc)); };
     auto tzcnt = [&](TestCase tc) { if (host_has(feature::BMI1)) tests.push_back(std::move(tc)); };
 

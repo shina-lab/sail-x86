@@ -2249,7 +2249,7 @@ function dispatch_2byte_gpr(op, pfx) = {
       if pfx.has_rep & has_bmi1 then {
         // TZCNT r16/r32/r64, r/m16/r/m32/r/m64.  "On processors that do
         // not support TZCNT, the instruction byte encoding is executed as
-        // BSF" (SDM Vol.2B TZCNT p.4-727; APM Vol.3 TZCNT p.362: "treated
+        // BSF" (SDM Vol.2B TZCNT p.4-731; APM Vol.3 TZCNT p.362: "treated
         // as the BSF instruction").
         let src_val = v(os, src);
         let count = ctz(src_val);
