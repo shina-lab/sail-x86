@@ -338,10 +338,15 @@ void add_avx_fp_tests(std::vector<TestCase> &tests) {
     {"maxsd", 3, 0x5F, 8, true},  {"maxss", 2, 0x5F, 4, true},
     {"minpd", 1, 0x5D, 8, false}, {"minps", 0, 0x5D, 4, false},
     {"minsd", 3, 0x5D, 8, true},  {"minss", 2, 0x5D, 4, true},
+    {"mulpd", 1, 0x59, 8, false}, {"mulps", 0, 0x59, 4, false},
+    {"mulsd", 3, 0x59, 8, true},  {"mulss", 2, 0x59, 4, true},
   };
   for (const Binary &op : ops) {
     bool minmax = op.opcode == 0x5D || op.opcode == 0x5F;
-    cat = minmax ? "SIMD minmax forms" : op.opcode == 0x5E ? "SIMD div forms" : "SIMD add forms";
+    if (minmax) cat = "SIMD minmax forms";
+    else if (op.opcode == 0x59) cat = "SIMD mul forms";
+    else if (op.opcode == 0x5E) cat = "SIMD div forms";
+    else cat = "SIMD add forms";
     ArchState pool = op.element_bytes == 8 ? make_pd_state() : make_ps_state();
     for (bool compat : {false, true}) {
       auto form = [&](std::string encoding, std::vector<u8> code, int width,

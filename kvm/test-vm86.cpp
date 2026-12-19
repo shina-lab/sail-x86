@@ -1793,6 +1793,10 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     forms("divps", 1, 0, 0x5e, false);
     forms("divsd", 1, 3, 0x5e, true, true);
     forms("divss", 1, 2, 0x5e, false, true);
+    forms("mulpd", 1, 1, 0x59, true);
+    forms("mulps", 1, 0, 0x59, false);
+    forms("mulsd", 1, 3, 0x59, true, true);
+    forms("mulss", 1, 2, 0x59, false, true);
 
     // BLENDVPS/PD use XMM0 as both mask and destination here. In a
     // 16-bit code segment the VEX /is4 byte BFh names mask register 3.
