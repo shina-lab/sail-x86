@@ -244,6 +244,87 @@ TEST(reciprocal_status) {
   model.model_fini();
 }
 
+// Keep direct value and feature checks on hosts without AVX-512 FP16.
+// The scalar arithmetic forms copy bits 127:16 from the first source.
+TEST(fp16_extrema_moves) {
+  x86::Model m;
+  init_model(m);
+  m.zCR4 |= (1ULL << 18) | (1ULL << 10);
+  m.zXCR0 = 0xE7;
+  m.zKREG.data[1] = 1;
+  auto put = [&](int reg, u32 low) {
+    const u32 x[16] = {low, 1, 2, 3, 4};
+    x86::bytes_to_bits(&m.zZMM.data[reg], reinterpret_cast<const u8 *>(x), 64, 512);
+  };
+  auto check = [&](const u8 *code, u32 expected, u32 flags, int words, bool needs_vl) {
+    m.z__ldmxcsr(0x9FC4); // DAZ and FTZ do not apply to these half operations.
+    put(0, 0xABCD4589);
+    m.zhas_avx512_fp16 = false;
+    ASSERT_EQ(run_code(m, 0x100000, code, 6, 1), RUN_FAULTED);
+    ASSERT_EQ(m.zfault_vector, 6);
+    m.zhas_avx512_fp16 = true;
+    m.zhas_avx512vl = false;
+    if (needs_vl) {
+      ASSERT_EQ(run_code(m, 0x100000, code, 6, 1), RUN_FAULTED);
+      ASSERT_EQ(m.zfault_vector, 6);
+      m.zhas_avx512vl = true;
+    }
+    ASSERT_EQ(run_code(m, 0x100000, code, 6, 1), RUN_OK);
+    u32 out[16];
+    x86::bits_to_bytes(m.zZMM.data[0], reinterpret_cast<u8 *>(out), 64);
+    ASSERT_EQ(out[0], expected);
+    for (int i = 1; i < 16; i++) ASSERT_EQ(out[i], i < words && i <= 4 ? i : 0);
+    ASSERT_EQ(m.z__stmxcsr(UNIT), 0x9FC4 | flags);
+  };
+  for (u8 op : {0x5D, 0x5F, 0x59}) for (bool scalar : {false, true}) {
+    for (int ll : {0, 1, 2}) {
+      if (scalar && ll) continue;
+      const u8 code[] = {0x62, 0xF5, u8(scalar ? 0x76 : 0x74), u8(9 | (ll << 5)), op, 0xC2};
+      auto pair = [&](u16 a, u16 b, u16 result, u32 flags = 0) {
+        put(1, 0x12340000 | a);
+        put(2, b);
+        check(code, (scalar ? 0x12340000 : 0xABCD0000) | result, flags,
+              4 << ll, !scalar && ll < 2);
+      };
+      if (op == 0x59) {
+        pair(0x0400, 0x3800, 0x0200); // exact subnormal
+        pair(0x8000, 0x3C00, 0x8000);
+        pair(1, 0x3C00, 1, 2);
+      } else {
+        pair(0x3C00, 0xBC00, op == 0x5D ? 0xBC00 : 0x3C00);
+        pair(0, 0x8000, 0x8000);
+        pair(0x8000, 0, 0);
+        pair(0x7E01, 0x3C00, 0x3C00, 1);
+        pair(0x3C00, 0x7C22, 0x7C22, 1); // second SNaN stays signaling
+      }
+    }
+  }
+  // With a register source, EVEX.b suppresses the invalid exception
+  // from lane 0. Lane 1 still uses its own source word.
+  m.zKREG.data[1] = 3;
+  put(1, 0x38003C00);
+  put(2, 0x3C007C21);
+  for (u8 op : {0x5D, 0x5F}) {
+    const u8 sae[] = {0x62, 0xF5, 0x74, 0x19, op, 0xC2};
+    check(sae, op == 0x5D ? 0x38007C21 : 0x3C007C21, 0, 16, false);
+  }
+  m.zKREG.data[1] = 1;
+  put(1, 0x12343C00);
+  put(2, 0xABCD7C22);
+  for (bool store : {false, true}) {
+    const u8 sh[] = {0x62, 0xF5, 0x76, 9, u8(store ? 0x11 : 0x10), u8(store ? 0xD0 : 0xC2)};
+    check(sh, 0x12347C22, 0, 4, false);
+    for (u8 p1 : {0x7D, 0xFD}) {
+      const u8 word[] = {0x62, 0xF5, p1, 8, u8(store ? 0x7E : 0x6E), u8(store ? 0xD0 : 0xC2)};
+      m.zGPR.data[0] = ~0ULL;
+      m.zGPR.data[2] = 0xFFFF7C11;
+      check(word, store ? 0xABCD4589 : 0x7C11, 0, store ? 16 : 0, false);
+      ASSERT_EQ(m.zGPR.data[0], store ? 0x7C22 : ~0ULL);
+    }
+  }
+  m.model_fini();
+}
+
 TEST(fp16_reciprocal_status) {
   x86::Model model;
   init_model(model);
@@ -5278,6 +5359,7 @@ int main() {
   run_test_mov_eax_imm32_hlt();
   run_test_sse_exception_status();
   run_test_reciprocal_status();
+  run_test_fp16_extrema_moves();
   run_test_fp16_reciprocal_status();
   run_test_bf16_dot_product_status();
   run_test_simd_compare_host_daz();

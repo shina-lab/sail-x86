@@ -388,6 +388,231 @@ void add_fp16_add_compare(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2C pp. 5-419–426 and 5-430–432. Exercise both operand
+// orders for ties and NaNs, and distinguish SAE from embedded rounding.
+void add_fp16_extrema_multiply(std::vector<TestCase> &tests) {
+  struct Op { const char *name; u8 op, pp; };
+  const Op ops[] = {
+    {"VMAXPH", 0x5F, 0}, {"VMAXSH", 0x5F, 2},
+    {"VMINPH", 0x5D, 0}, {"VMINSH", 0x5D, 2},
+    {"VMULPH", 0x59, 0}, {"VMULSH", 0x59, 2},
+  };
+  for (bool compat : {false, true}) for (auto [name, op, pp] : ops) {
+    bool mul = op == 0x59, scalar = pp == 2;
+    for (int ll : {0, 1, 2}) {
+      if (scalar && ll) continue;
+      constexpr int unit = 2;
+      int bytes = scalar ? unit : 16 << ll;
+      Evex e{.mm = 5, .pp = pp, .LL = ll, .vvvv = 1, .rm = 2, .opcode = op};
+      ArchState s;
+      s.rflags = 0xCD7;
+      for (int i = 0; i < 16; i++) {
+        s.xmm[0].set<u32>(i, 0xC3004500 + i);
+        s.xmm[1].set<u32>(i, 0x40003C00 + i);
+        s.xmm[2].set<u32>(i, 0x44004200 + i * 0x10001);
+      }
+      auto run = [&](std::string label, std::vector<u8> code, int fault = -1,
+                     u64 addr = DATA_ADDR, u64 mask = ~0ULL) -> TestCase & {
+        auto desc = std::format("{} {} {} {}", compat ? 32 : 64, name, 128 << ll, label);
+        TestCase t{desc, mul ? "FP16 multiply" : "FP16 extrema", std::move(code), s};
+        t.initial.rdi = addr;
+        t.initial.kregs[1] = mask;
+        t.compat_mode = compat;
+        t.enable_paging = true;
+        t.expect_fault = fault >= 0;
+        t.expected_vector = fault;
+        t.init_data.resize(65);
+        memcpy(t.init_data.data() + (addr == DATA_ADDR + 1), s.xmm[2].q, 64);
+        return tests.emplace_back(std::move(t));
+      };
+      auto rr = [&](std::string label, u32 a, u32 b, u32 csr = 0x1F80, int fault = -1,
+                    u64 mask = ~0ULL) -> TestCase & {
+        auto &t = run(label, e.encode_rr(), fault, DATA_ADDR, mask);
+        t.initial.mxcsr = csr;
+        t.initial.xmm[1].set<u32>(0, a);
+        t.initial.xmm[2].set<u32>(0, b);
+        return t;
+      };
+      auto mem = [&](std::string label, u64 addr, int fault = -1, u64 mask = ~0ULL) -> TestCase & {
+        return run(label, e.encode_rm_mem(), fault, addr, mask);
+      };
+      auto disp = [&](int scale) {
+        auto code = e.encode_rm_mem();
+        code.back() |= 0x40; // [rdi + disp8*N]
+        code.push_back(1);
+        run(std::format("disp8 N={}", scale), code, -1, DATA_ADDR - scale);
+      };
+      if (!compat) {
+        e.vvvv = 17;
+        auto &t = run("V' source", e.encode_rr());
+        t.initial.xmm[17].set<u32>(0, 0x46004100);
+        e.vvvv = 1;
+      }
+      disp(bytes);
+      mem("unaligned", DATA_ADDR + 1);
+      mem("last", GUEST_MEM_SIZE - bytes);
+      mem("crossing", GUEST_MEM_SIZE - bytes + 1, 14);
+      mem("missing ZMM state", GUEST_MEM_SIZE, 6).xcr0_override = 7;
+      mem("OSXSAVE clear", GUEST_MEM_SIZE, 6).cr4_override = guest_cr4() & ~CR4_OSXSAVE;
+      e.W = true;
+      mem("W1", GUEST_MEM_SIZE, 6);
+      e.W = false;
+      e.reg = 1;
+      run("dest = source 1", e.encode_rr());
+      e.reg = 2;
+      run("dest = source 2", e.encode_rr());
+      e.reg = 0;
+      rr("zero and -zero", 0x80000000, 0x00008000);
+      rr("-zero and zero", 0x00008000, 0x80000000);
+      rr("signed infinities", 0xFC007C00, 0x7C00FC00);
+      rr("NaNs", 0x7C21FE34, 0xFE347C21);
+      rr("second SNaN", 0x7E213C00, 0x3C007C22);
+      rr("QNaN and denormal", 0x00017E32, 0x7E320001, 0x9EC0);
+      rr("denormal input", 1, 0x3C00, 0x9EC0, 19);
+      rr("OSXMMEXCPT clear", 0x7C01, 0x3C00, 0x1F00, 6).cr4_override =
+          guest_cr4() & ~(1ULL << 10);
+      if (mul) {
+        rr("invalid", 0x7C00, 0, 0x1F04, 19);
+        rr("exact tiny", 0x0400, 0x3800, 0x1780, 19);
+        rr("overflow", 0x7BFF, 0x4000, 0x1B80, 19);
+        rr("precision", 0x3C01, 0x3C01, 0x0F80, 19);
+      } else {
+        rr("QNaN invalid", 0x7E01, 0x3C00, 0x1F04, 19);
+        rr("QNaN second", 0x3C00, 0x7E01, 0x1F04, 19);
+        rr("opposite subnormals", 0x80010001, 0x00018001, 0x9FC0);
+      }
+      for (int rc = 0; rc < 4; rc++) {
+        if (mul) rr(std::format("MXCSR RC={}", rc), 0xBC013C01, 0x3C013C01, 0x1F82 | (rc << 13));
+        if (scalar || ll == 2) {
+          e.b = true;
+          e.LL = rc;
+          if (mul) rr(std::format("ER={}", rc), 0xBC013C01, 0x3C013C01, 0x0004 | ((rc ^ 3) << 13));
+          rr(std::format("SAE={}", rc), 0x7C017C01, 0, 0x0004);
+          e.LL = ll;
+          e.b = false;
+        }
+      }
+      e.aaa = 1;
+      mem("no active lanes", GUEST_MEM_SIZE, -1, 0);
+      mem("first active", GUEST_MEM_SIZE - unit, -1, 1);
+      mem("split active", GUEST_MEM_SIZE - unit + 1, 14, 1);
+      if (!scalar) mem("second active", GUEST_MEM_SIZE - unit, 14, 2);
+      e.b = true;
+      if (scalar) {
+        mem("reserved memory b", GUEST_MEM_SIZE, 6, 0);
+      } else {
+        disp(unit);
+        mem("broadcast", DATA_ADDR, -1, 0xAAAA);
+        mem("broadcast last", GUEST_MEM_SIZE - unit, -1, 2);
+        mem("broadcast crossing", GUEST_MEM_SIZE - unit + 1, 14, 2);
+        mem("broadcast masked", GUEST_MEM_SIZE, -1, 0);
+      }
+      e.b = false;
+      // Both signaling NaNs are inactive.
+      for (bool z : {false, true}) {
+        e.z = z;
+        rr(z ? "zero" : "merge", 0x7C117C11, 0, 0x1F00, -1, 0xAAAAAAA8);
+      }
+    }
+  }
+}
+
+// SDM Vol. 2C pp. 5-427–429. VMOVSH reverses the two ModRM operands
+// in its second register form. VMOVW always puts the GPR in r/m.
+void add_fp16_moves(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) for (bool word : {false, true}) {
+    for (bool store : {false, true}) for (int w = 0; w <= word; w++) {
+      u8 op = word ? (store ? 0x7E : 0x6E) : (store ? 0x11 : 0x10);
+      auto prefix = std::format("{} {} {:02x} W={} ", compat ? 32 : 64,
+                                word ? "VMOVW" : "VMOVSH", op, w);
+      Evex e{.mm = 5, .pp = word ? 1 : 2, .W = bool(w), .reg = store ? 2 : 0,
+             .vvvv = word ? 0 : 1, .rm = store ? 0 : 2, .opcode = op};
+      ArchState s;
+      s.rflags = 0xCD7;
+      s.mxcsr = 4; // Moving an SNaN does not signal invalid.
+      s.rax = ~0ULL;
+      s.rdx = 0x12345678DABC7C21;
+      for (int i = 0; i < 16; i++) {
+        s.xmm[0].set<u32>(i, 0xC3004500 + i);
+        s.xmm[1].set<u32>(i, 0x40003C00 + i);
+        s.xmm[2].set<u32>(i, 0x44007C23 + i);
+      }
+      auto run = [&](std::string label, std::vector<u8> code, int fault = -1,
+                     u64 addr = DATA_ADDR, u64 mask = ~0ULL) -> TestCase & {
+        TestCase t{prefix + label, "FP16 moves", std::move(code), s};
+        t.initial.rdi = addr;
+        t.initial.kregs[1] = mask;
+        t.compat_mode = compat;
+        t.enable_paging = true;
+        t.expect_fault = fault >= 0;
+        t.expected_vector = fault;
+        t.init_data = {0x21, 0x7C, 0x7C, 0xAE};
+        return tests.emplace_back(std::move(t));
+      };
+      auto mem = [&](std::string label, u64 addr, int fault = -1, u64 mask = ~0ULL) -> TestCase & {
+        return run(label, e.encode_rm_mem(), fault, addr, mask);
+      };
+      run("register", e.encode_rr());
+      if (!compat) {
+        Evex high = e;
+        if (word) {
+          high.reg = 18;
+          high.rm = 9;
+        } else {
+          high.vvvv = 17;
+        }
+        auto &t = run("high register", high.encode_rr());
+        t.initial.xmm[17].set<u32>(0, 0x7F023C00);
+        t.initial.xmm[18].set<u32>(0, 0x45677C44);
+        t.initial.r9 = 0xFFFFFFFFFFFE7C22;
+      }
+      if (!word) {
+        e.aaa = 1;
+        for (bool z : {false, true}) {
+          e.z = z;
+          run(z ? "zero" : "merge", e.encode_rr(), -1, DATA_ADDR, 2);
+        }
+        e.z = false;
+        e.aaa = 0;
+        mem("reserved vvvv", GUEST_MEM_SIZE, 6);
+        e.vvvv = 0;
+      }
+      auto code = e.encode_rm_mem();
+      code.back() |= 0x40;
+      code.push_back(1);
+      run("disp8 N=2", code, -1, DATA_ADDR - 2);
+      mem("unaligned", DATA_ADDR + 1);
+      mem("last", GUEST_MEM_SIZE - 2);
+      mem("crossing", GUEST_MEM_SIZE - 1, 14);
+      mem("missing ZMM state", GUEST_MEM_SIZE, 6).xcr0_override = 7;
+      mem("OSXSAVE clear", GUEST_MEM_SIZE, 6).cr4_override = guest_cr4() & ~CR4_OSXSAVE;
+      e.b = true;
+      mem("reserved b", GUEST_MEM_SIZE, 6);
+      e.b = false;
+      e.aaa = 1;
+      if (word) {
+        mem("reserved aaa", GUEST_MEM_SIZE, 6);
+        e.aaa = 0;
+        e.vvvv = 1;
+        run("reserved vvvv", e.encode_rr(), 6);
+        e.vvvv = 0;
+        e.LL = 1;
+        run("reserved LL", e.encode_rr(), 6);
+      } else {
+        mem("masked", GUEST_MEM_SIZE, -1, 2);
+        mem("active", GUEST_MEM_SIZE - 1, 14, 1);
+        e.LL = 2;
+        mem("LLIG", DATA_ADDR);
+        e.z = true;
+        mem("masked z", GUEST_MEM_SIZE, store ? 6 : -1, 2);
+        e.z = false;
+        e.W = true;
+        mem("reserved W", GUEST_MEM_SIZE, 6);
+      }
+    }
+  }
+}
+
 }  // namespace
 
 // VCVTPS2PH is the packed conversion that writes an FP result directly
@@ -692,6 +917,8 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
   add_fp16_div_complex(tests);
   add_half_fma_tests(tests);
   add_fp16_add_compare(tests);
+  add_fp16_extrema_multiply(tests);
+  add_fp16_moves(tests);
   add_half_store_fault_tests(tests);
   add_packed_half_tests(tests);
   std::string cat = "AVX-512 FP16";
@@ -993,7 +1220,7 @@ void add_avx_fp16_tests(std::vector<TestCase> &tests) {
   // @@END
 
   // @@BLOCK vmovw
-  // VMOVW: EVEX.128.66.MAP5.W0 6E (load), 7E (store).
+  // VMOVW: EVEX.128.66.MAP5.WIG 6E (load), 7E (store).
   {
     ArchState s;
     s.rflags = 0x2;
