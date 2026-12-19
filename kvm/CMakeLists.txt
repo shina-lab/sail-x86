@@ -50,6 +50,15 @@ target_link_libraries(kvm_rep_io_probe PRIVATE x86_model)
 target_compile_options(kvm_rep_io_probe PRIVATE -Wno-missing-field-initializers -Wno-unused-parameter)
 add_dependencies(kvm_rep_io_probe generated_sail_x86_model)
 
+# The host wait limit differs from the guest's readable MSR on xeon3.
+# Keep the full comparison available separately (docs/review-wait.md).
+add_executable(kvm_waitpkg_probe EXCLUDE_FROM_ALL
+  kvm-harness.cpp kvm-variants.cpp kvm-tests-waitpkg.cpp)
+target_compile_definitions(kvm_waitpkg_probe PRIVATE KVM_WAITPKG_PROBE)
+target_link_libraries(kvm_waitpkg_probe PRIVATE x86_model)
+target_compile_options(kvm_waitpkg_probe PRIVATE -Wno-missing-field-initializers -Wno-unused-parameter)
+add_dependencies(kvm_waitpkg_probe generated_sail_x86_model)
+
 # The harness writes its ctest entries after each link (write_ctest_file in
 # kvm-harness.cpp): one per category, in slices short enough for ctest -j.
 # ctest reads them through kvm-tests.cmake.  The cases are those of the

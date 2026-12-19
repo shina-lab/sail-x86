@@ -1667,6 +1667,9 @@ struct Template {
 #ifdef KVM_REP_IO_PROBE
 void add_rep_io_probes(std::vector<TestCase> &tests);
 static const Template TEMPLATES[] = {{"probe-rep-io.cpp", add_rep_io_probes}};
+#elif defined(KVM_WAITPKG_PROBE)
+void add_waitpkg_deadline_probes(std::vector<TestCase> &tests);
+static const Template TEMPLATES[] = {{"kvm-tests-waitpkg.cpp", add_waitpkg_deadline_probes}};
 #else
 static const Template TEMPLATES[] = {
   {"kvm-tests-baseline.cpp", add_baseline_tests},

@@ -6,11 +6,9 @@
 //
 // A wait ends at its deadline: EDX:EAX, or the OS limit IA32_UMWAIT_CONTROL
 // [31:2] TSC quanta from now when that is earlier, in which case CF is set,
-// or earlier at another event.  A deadline of 0 has passed, one of 2^64 - 1
-// never comes, so the cases use those two and an OS limit of 0x1000 cycles
-// (a microsecond) to make the waits short; the limit is written and then
-// restored to 0 inside the code sequence, because the guest's MSR outlives
-// a test.
+// or earlier at another event. Restore the MSR to 0 in the same code
+// sequence because it outlives a test. On the review Xeon the measured
+// timeout follows the host limit even after a successful guest WRMSR.
 
 #include "kvm-harness.h"
 
@@ -211,3 +209,31 @@ void add_waitpkg_tests(std::vector<TestCase> &tests) {
     add_fault("wrmsr UMWAIT_CONTROL with bit 32 #GP", {0x0F, 0x30}, 13, &r);
   }
 }
+
+#ifdef KVM_WAITPKG_PROBE
+// Independent of CTest. See docs/review-wait.md for the guest/host
+// time-limit discrepancy. Both guest limits imply a defined CF of zero.
+void add_waitpkg_deadline_probes(std::vector<TestCase> &tests) {
+  if (!host_has(feature::WAITPKG)) return;
+  // RDMSR on each side of the wait leaves the values in r9d:r8d
+  // and r11d:r10d. Cleanup preserves the arithmetic flags.
+  const std::vector<u8> before{0x0F,0x32, 0x41,0x89,0xC0, 0x41,0x89,0xD1};
+  const std::vector<u8> after{0x0F,0x32, 0x41,0x89,0xC2, 0x41,0x89,0xD3};
+  for (u32 limit : {0, 200000}) for (u32 delta : {65536, 150000}) {
+    const std::vector<u8> relative{
+        0x0F,0xAE,0xE8, 0x0F,0x31, 0x0F,0xAE,0xE8,  // lfence, rdtsc, lfence
+        0x05,u8(delta),u8(delta >> 8),u8(delta >> 16),0, // add eax,delta
+        0x83,0xD2,0};                                   // adc edx,0
+    for (bool pause : {false, true}) {
+      std::vector<u8> arm;
+      if (!pause) arm = UMONITOR_RDI;
+      tests.push_back({
+          .name = std::format("{} limit={} delta={}", pause ? "tpause" : "umwait", limit, delta),
+          .category = "WAITPKG deadline probe",
+          .code = cat({wrmsr_umwait_control(limit), before, arm, relative,
+                       pause ? TPAUSE_EBX : UMWAIT_EBX, after, wrmsr_umwait_control(0)}),
+          .initial = {.rbx = 0, .rdi = DATA_ADDR}});
+    }
+  }
+}
+#endif
