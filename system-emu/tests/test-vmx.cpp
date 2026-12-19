@@ -785,6 +785,40 @@ TEST(vmxon_cr0_fixed_bits) {
   model.model_fini();
 }
 
+// The secondary enable applies to both instructions. Only RDTSCP
+// can exit on the primary RDTSC-exiting control. CPUID after the
+// instruction distinguishes normal execution from an immediate exit.
+TEST(rdtscp_controls) {
+  for (unsigned flags = 0; flags < 16; flags++) {
+    bool active = flags & 1, enabled = flags & 2, exiting = flags & 4, rdpid = flags & 8;
+    x86::Model model;
+    init_vmx_model(model);
+    const u8 rdtscp_guest[] = {0x0F,0x01,0xF9, 0x0F,0xA2};
+    const u8 rdpid_guest[] = {0xF3,0x0F,0xC7,0xF9, 0x0F,0xA2}; // rdpid rcx
+    setup_guest_vmcs(model, rdpid ? rdpid_guest : rdtscp_guest,
+                     rdpid ? sizeof(rdpid_guest) : sizeof(rdtscp_guest));
+    model.zvmcs.zprimary_proc_controls = (u32(active) << 31) | (u32(exiting) << 12);
+    model.zvmcs.zsecondary_proc_controls = u32(enabled) << 3;
+    model.zGPR.data[1] = ~0ULL;
+    model.z__wrmsr(0xC0000103, 0x89ABCDEF);
+    const u8 launch[] = {0x0F,0x01,0xC2, 0xF4};
+    int result = run_code(model, CODE_ADDR, launch, sizeof(launch));
+    if (!active || !enabled) {
+      ASSERT_EQ(result, RUN_FAULTED);
+      ASSERT_EQ(model.zfault_vector, 6);
+      ASSERT_EQ(model.zRIP, GUEST_CODE);
+      ASSERT_EQ(model.zGPR.data[1], ~0ULL);
+    } else {
+      ASSERT_EQ(result, RUN_HALTED);
+      bool intercept = exiting && !rdpid;
+      ASSERT_EQ(model.zvmcs.zexit_reason, intercept ? 51U : 10U);
+      ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE + (intercept ? 0 : rdpid ? 4 : 3));
+      ASSERT_EQ(model.zGPR.data[1], intercept ? ~0ULL : 0x89ABCDEF);
+    }
+    model.model_fini();
+  }
+}
+
 // =========================================================================
 // Test: Guest HLT with proc_controls[7]=1 causes VM exit with reason 0xC
 // =========================================================================
@@ -1041,6 +1075,7 @@ int main() {
   run_test_msr_vmx_basic();
   run_test_vmxon_feature_control_locked();
   run_test_vmxon_cr0_fixed_bits();
+  run_test_rdtscp_controls();
   run_test_hlt_exit();
   run_test_io_exit();
   run_test_io_exit_permission();

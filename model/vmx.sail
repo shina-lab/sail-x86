@@ -893,14 +893,20 @@ function vmx_exit_if_wbinvd() = {
   }
 }
 
-// RDTSCP exit: secondary_proc_controls bit 3 (SDM §25.3)
+// SDM Vol. 3C §28.3. RDTSCP and RDPID raise #UD when the secondary
+// enable is clear. Inactive secondary controls count as zero.
+val vmx_rdtscp_enabled : unit -> bool
+function vmx_rdtscp_enabled() =
+  ~(in_vmx_non_root) | (vmcs.primary_proc_controls[31] == 0b1 &
+                        vmcs.secondary_proc_controls[3] == 0b1)
+
+// After the enable and privilege checks, bit 12 of the primary
+// controls intercepts RDTSCP, just as for RDTSC (SDM §28.1).
 val vmx_exit_if_rdtscp : unit -> unit
 function vmx_exit_if_rdtscp() = {
-  if in_vmx_non_root then {
-    if vmcs.primary_proc_controls[31] == 0b1 & vmcs.secondary_proc_controls[3] == 0b1 then {
-      vmcs.exit_instr_length = (decode_pos - insn_start)[31..0];
-      throw VMExit(VMEXIT_RDTSCP, 0x0000000000000000)
-    }
+  if in_vmx_non_root & vmcs.primary_proc_controls[12] == 0b1 then {
+    vmcs.exit_instr_length = (decode_pos - insn_start)[31..0];
+    throw VMExit(VMEXIT_RDTSCP, 0x0000000000000000)
   }
 }
 

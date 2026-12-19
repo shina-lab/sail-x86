@@ -1226,7 +1226,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         // 0F 01 F9: RDTSCP — Read TSC and IA32_TSC_AUX
         // SDM: #GP(0) if CR4.TSD (bit 2) = 1 and CPL > 0
         249 => {
-          if ~(has_rdtscp) then raise_UD();
+          if ~(has_rdtscp & vmx_rdtscp_enabled()) then raise_UD();
           if CR4[2] == 0b1 & cur_cpl != 0 then raise_GP0();
           vmx_exit_if_rdtscp();
           let tsc = __rdtsc();
@@ -2526,7 +2526,7 @@ function dispatch_2byte_gpr(op, pfx) = {
               // IA32_TSC_AUX.  "The value of CS.D and operand-size prefixes
               // (66H and REX.W) do not affect the behavior", so the
               // destination is r64 in 64-bit mode and r32 otherwise.
-              if ~(has_rdpid) then raise_UD();
+              if ~(has_rdpid & vmx_rdtscp_enabled()) then raise_UD();
               let aux : dword = __rdmsr(0xC0000103)[31..0];
               if cur_mode == LongMode then v(r) = zero_extend(64, aux) else v(r) = aux
             } else {
