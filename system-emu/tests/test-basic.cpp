@@ -934,6 +934,32 @@ TEST(prefixed_clac) {
   model.model_fini();
 }
 
+// APM Vol. 3 pp. 491–494. The native AMD #UD takes precedence
+// over the null selector and privilege checks in both long modes.
+// KVM intercepts #UD and emulates SYSEXIT on the AMD test host.
+TEST(amd_long_mode_sysenter_sysexit) {
+  for (bool compat : {false, true})
+    for (int cpl : {0, 3})
+      for (u8 opcode : {0x34, 0x35}) {
+        x86::Model model;
+        init_model(model);
+        model.zvendor = x86::zVendor_AMD;
+        model.zCR0 &= ~(1ULL << 31); // allow CPL 3 instruction fetch
+        model.zcur_mode = compat ? x86::zCompatibilityMode : x86::zLongMode;
+        model.zSegCache.data[x86::SEG_CS].zseg_l = !compat;
+        model.zSegCache.data[x86::SEG_CS].zseg_db = compat;
+        model.zcur_cpl = cpl;
+        model.z__wrmsr(0x174, 0);
+        const u8 code[] = {0x0F, opcode};
+        ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code), 1), RUN_FAULTED);
+        ASSERT_EQ(model.zfault_vector, 6);
+        ASSERT_EQ(model.zRIP, 0x100000);
+        ASSERT_EQ(model.zcur_cpl, cpl);
+        ASSERT_EQ(model.zGPR.data[4], 0x80000);
+        model.model_fini();
+      }
+}
+
 TEST(sysret_compatibility_mode) {
   for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
     x86::Model model;
@@ -5042,6 +5068,7 @@ int main() {
   run_test_invpcid_16bit_code();
   run_test_smap_profile_reset();
   run_test_prefixed_clac();
+  run_test_amd_long_mode_sysenter_sysexit();
   run_test_sysret_compatibility_mode();
   run_test_invalid_system_register_encodings();
   run_test_mov_cr_reserved_bits();

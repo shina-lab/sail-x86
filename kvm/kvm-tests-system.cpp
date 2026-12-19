@@ -763,11 +763,6 @@ void add_system_tests(std::vector<TestCase> &tests) {
     add_fault("syscall with EFER.SCE=0 (#UD)", {0x0F, 0x05}, {}, 6);
     add_fault("sysret with EFER.SCE=0 (#UD)", {0x0F, 0x07}, {}, 6);
     add_fault("sysretq with EFER.SCE=0 (#UD)", {0x48, 0x0F, 0x07}, {}, 6);
-    // SYSENTER and SYSEXIT have no case in long mode, where only the SDM
-    // defines them (Vol.2B SYSENTER, SYSEXIT) and the APM makes them #UD:
-    // "An invalid-opcode exception occurs if this instruction is used in
-    // long mode" (Vol.3 SYSENTER p.488, SYSEXIT p.490).  test-vm86.cpp
-    // runs them in protected and virtual-8086 mode.
   }
 
   // =====================================================================
@@ -1275,6 +1270,58 @@ void add_system_tests(std::vector<TestCase> &tests) {
          0x0F,0x01,0xF8, 0x65,0x8B,0x3E},               // mov edi,gs:[rsi]
         {.rax = DATA_ADDR, .rcx = 0xC0000101, .rdx = 0, .rsi = 0}, {});
     tests.back().init_data = {1,2,3,4,5,6,7,8};
+
+    // SYSENTER and SYSEXIT (SDM Vol. 2B pp. 4-702–708,
+    // APM Vol. 3 pp. 491–494). AMD KVM emulates SYSEXIT on #UD.
+    // Its REX.W path checks the whole MSR for zero. Intel checks
+    // SYSENTER_CS[15:2] for both operand sizes.
+    const u32 MSR_CS = 0x174, MSR_ESP = 0x175, MSR_EIP = 0x176;
+    const u64 stack = STACK_TOP - 0x100;
+    const std::vector<u8> sysexitd = {0x0F,0x35}, sysexitq = {0x48,0x0F,0x35};
+    for (bool compat : {false, true}) {
+      const char *mode = compat ? "compat" : "64";
+      // Execute from both user modes. A valid SYSENTER always
+      // reaches a 64-bit entry point on Intel. On AMD a 64-bit
+      // CPL 0 SYSENTER produces KVM_EXIT_INTERNAL_ERROR instead
+      // of a guest result. test-basic covers that native case.
+      auto ret = compat ? sysretd : sysretq;
+      auto code = layout(ret, {0x0F,0x34, 0x0F,0x0B});
+      code.insert(code.end(), entry.begin(), entry.end());
+      sys(std::format("sysenter {} CPL 3", mode), code, {.rcx = TARGET, .r11 = 0x602},
+          {{MSR_EFER, EFER_SCE}, {MSR_STAR, STAR}, {MSR_CS, 9},
+           {MSR_ESP, stack}, {MSR_EIP, TARGET + 4}}, amd_host() ? 6 : -2);
+      sys(std::format("sysexit {} CPL 3", mode), layout(ret, sysexitd),
+          {.rcx = TARGET, .rdx = TARGET + 2, .r11 = 0x202},
+          {{MSR_EFER, EFER_SCE}, {MSR_STAR, STAR}, {MSR_CS, 8}}, 13);
+
+      for (u64 cs : {0, 1, 2, 3, 4, 8, 11, 0x10000}) {
+        bool null = !(cs & 0xFFFC);
+        if (compat || !amd_host())
+          sys(std::format("sysenter {} CS={:#x}", mode, cs), layout({0x0F,0x34}, entry),
+              {.rflags = initial_flags() | 0x600}, {{MSR_CS, cs}, {MSR_ESP, stack}, {MSR_EIP, TARGET}},
+              amd_host() ? 6 : null ? 13 : -2, compat);
+        for (bool wide : {false, true}) {
+          if (wide && compat) continue;
+          bool fault = wide && amd_host() ? cs == 0 : null;
+          sys(std::format("sysexit{} {} CS={:#x}", wide ? "q" : "d", mode, cs),
+              layout(wide ? sysexitq : sysexitd, user), {.rcx = stack, .rdx = TARGET},
+              {{MSR_CS, cs}}, fault ? 13 : 6, compat);
+        }
+      }
+    }
+    // Only a 64-bit return checks the full register values.
+    for (bool wide : {false, true}) {
+      for (bool sp : {false, true}) {
+        for (u64 bad : {1ULL << 47, 1ULL << 56}) {
+          sys(std::format("sysexit{} {} bit {:#x}", wide ? "q" : "d", sp ? "rcx" : "rdx", bad),
+              layout(wide ? sysexitq : sysexitd, user),
+              {.rcx = stack | (sp ? bad : 0), .rdx = TARGET | (sp ? 0 : bad)},
+              {{MSR_CS, 8}}, wide ? 13 : 6);
+        }
+      }
+    }
+    for (u8 op : {0x34, 0x35})
+      sys(std::format("lock 0f {:02x}", op), {0xF0,0x0F,op}, {}, {}, 6);
 
     // SYSCALL: RCX := next RIP, R11 := RFLAGS, RFLAGS &= ~FMASK, RIP := LSTAR,
     // CPL stays 0.  IF and DF are set at the call so FMASK's effect shows.

@@ -860,31 +860,16 @@ function exec_sysret(pfx) = {
   }
 }
 
-// SYSENTER.  SDM Vol.2B SYSENTER (4-702): "IF CR0.PE = 0 OR (...
-// IA32_SYSENTER_CS[15:2] = 0) THEN #GP(0)", then "RFLAGS.VM := 0;
-// RFLAGS.IF := 0", RSP := IA32_SYSENTER_ESP and RIP := IA32_SYSENTER_EIP
-// (bits 31:0 outside IA-32e mode), CS := IA32_SYSENTER_CS[15:0] AND FFFCH
-// and SS := CS + 8 with fixed code and stack at CPL 0, and 64-bit mode in
-// IA-32e mode ("When executed in IA-32e mode, the SYSENTER instruction
-// transitions the logical processor to 64-bit mode; otherwise, the logical
-// processor remains in protected mode", 4-701).  The APM gives the same
-// outside long mode (Vol.3 SYSENTER pp.488-489: "If SYSENTER is used in
-// real mode, a #GP is raised", #GP if "MSR_SYSENTER_CS was a null
-// selector", VM and IF cleared) and makes SYSENTER #UD in long mode ("An
-// invalid-opcode exception occurs if this instruction is used in long
-// mode"), where the model executes the SDM's.
+// SYSENTER (SDM Vol. 2B pp. 4-702–705, APM Vol. 3 pp. 491–492).
+// A long-mode entry always targets 64-bit code on Intel and is
+// invalid on AMD. Both processors clear the RPL bits on entry.
 val exec_sysenter : unit -> unit
 function exec_sysenter() = {
+  let ia32e : bool = EFER[10] == bitone;
+  if vendor == Vendor_AMD & ia32e then raise_UD();
   let sysenter_cs : qword = __rdmsr(0x00000174);
   if CR0[0] == 0b0 | sysenter_cs[15..2] == zeros() then raise_GP0();
-  let ia32e : bool = EFER[10] == 0b1;
-  // The selectors outside long mode, where the manuals differ: the SDM
-  // forces the RPL to 0, "CS.Selector := IA32_SYSENTER_CS[15:0] AND FFFCH"
-  // and "SS.Selector := CS.Selector + 8"; the APM takes "MSR_SYSENTER_CS:
-  // Contains the CS selector of the called procedure.  The SS selector is
-  // set to MSR_SYSENTER_CS + 8" (p.488).
-  let cs_sel : word = if ~(ia32e) & (undefined : bool) then sysenter_cs[15..0]
-                      else sysenter_cs[15..0] & 0xFFFC;
+  let cs_sel : word = sysenter_cs[15..0] & 0xFFFC;
   write_segreg(CS, cs_sel);
   SegCache[CS] = fast_call_code(0, ia32e);
   write_segreg(SS, cs_sel + 0x0008);
@@ -899,35 +884,21 @@ function exec_sysenter() = {
   next_rip = Some(if ia32e then sysenter_eip else zero_extend(sysenter_eip[31..0]))
 }
 
-// SYSEXIT.  SDM Vol.2B SYSEXIT (4-706): "IF IA32_SYSENTER_CS[15:2] = 0 OR
-// CR0.PE = 0 OR CPL ≠ 0 THEN #GP(0)", which in virtual-8086 mode, at CPL
-// 3, is "#GP(0) The SYSEXIT instruction is not recognized in virtual-8086
-// mode" (4-707); with a 64-bit operand size also "If RCX or RDX contains a
-// non-canonical address" (64-Bit Mode Exceptions).  Then RSP := RCX and
-// RIP := RDX (ECX and EDX without REX.W), CS := IA32_SYSENTER_CS + 32 (64-
-// bit operand size) or + 16, RPL forced to 3, and SS := CS + 8, with fixed
-// code and stack at CPL 3; 64-bit mode with REX.W, else compatibility mode
-// in IA-32e mode and protected mode outside it.  The APM's exception table
-// (Vol.3 SYSEXIT p.491) has the same #GP cases outside long mode ("This
-// instruction is only recognized in protected mode" for real and
-// virtual-8086 mode, "CPL was not 0", "MSR_SYSENTER_CS was a null
-// selector") and #UD in long mode, where the model executes the SDM's.
-//
-// The SDM's 64-bit-mode list has "#GP(0) If IA32_SYSENTER_CS = 0" where
-// its Operation section has bits 15:2: for IA32_SYSENTER_CS from 1 to 3 in
-// 64-bit mode the SDM gives both a #GP(0) and the return.  The model
-// follows the Operation section, the instruction's definition.
+// SYSEXIT (SDM Vol. 2B pp. 4-706–708, APM Vol. 3 pp. 493–494).
+// The AMD instruction is invalid in long mode. KVM intercepts the
+// #UD and emulates SYSEXIT, testing the full SYSENTER_CS value for
+// zero with REX.W. Native Intel tests bits 15:2 for both forms.
 val exec_sysexit : Prefixes -> unit
 function exec_sysexit(pfx) = {
+  let amd_long = vendor == Vendor_AMD & EFER[10] == bitone;
+  if amd_long & ~(kvm_guest) then raise_UD();
   let sysenter_cs : qword = __rdmsr(0x00000174);
-  if sysenter_cs[15..2] == zeros() | CR0[0] == 0b0 | cur_cpl != 0 then raise_GP0();
+  let null_cs = if amd_long & pfx.rex_w then sysenter_cs == zeros()
+                else sysenter_cs[15..2] == zeros();
+  if null_cs | CR0[0] == 0b0 | cur_cpl != 0 then raise_GP0();
   if pfx.rex_w & ~(is_canonical_linear(v(64, RCX)) & is_canonical_linear(v(64, RDX))) then raise_GP0();
-  // The selectors outside long mode, where the manuals differ: the SDM
-  // forces the RPL to 3, "CS.Selector := CS.Selector OR 3" and
-  // "SS.Selector := CS.Selector + 8"; the APM gives them as "MSR
-  // SYSENTER_CS+16" and "MSR SYSENTER_CS+24" (p.490).
   let base : word = sysenter_cs[15..0] + (if pfx.rex_w then 0x0020 else 0x0010);
-  let cs_sel : word = if EFER[10] == 0b0 & (undefined : bool) then base else base | 0x0003;
+  let cs_sel : word = base | 0x0003;
   write_segreg(CS, cs_sel);
   SegCache[CS] = fast_call_code(3, pfx.rex_w);
   write_segreg(SS, cs_sel + 0x0008);

@@ -2291,6 +2291,19 @@ static std::vector<Test> tests(bool model_only) {
       return t;
     };
     for (u64 cs : {8, 9, 10, 11}) {
+      // Both CPUs force RPL 0 on entry and RPL 3 on exit.
+      auto &t = fast(std::format("SYSENTER cs={}", cs), {0x0f,0x34}, 0x40);
+      t.sysenter_cs = cs;
+      t.sysenter_eip = dispatch;
+      t.sysenter_esp = 0x9f00;
+      auto &x = fast(std::format("SYSENTER SYSEXIT cs={}", cs), {0x0f,0x34}, 0x80);
+      x.sysenter_cs = cs;
+      x.sysenter_eip = dispatch;
+      x.sysenter_esp = 0x9f00;
+      x.patches.push_back({dispatch, {0xb9,0,8,3,0,  // mov ecx, VM_STACK + 800h
+                                      0xba,u8(user),u8(user>>8),u8(user>>16),0,
+                                      0x0f,0x35}});
+      x.patches.push_back({user, {0x8c,0xd3, 0xcd,0x80}});
       // HLT at STAR.EIP captures CS, SS, ECX and EFLAGS on entry.
       auto &s = fast(std::format("SYSCALL cs={}", cs), {0x0f,0x05}, amd ? 0x40 : 6);
       s.star = (cs << 32) | dispatch;
@@ -2303,13 +2316,14 @@ static std::vector<Test> tests(bool model_only) {
     }
     fast("SYSRET SCE", {0x0f,0x07}, amd ? 13 : 6).star = (8ULL << 32) | dispatch;
     if (!vm) fast("SWAPGS", {0x0f,0x01,0xf8}, 6);
+    fast("LOCK SYSEXIT", {0xf0,0x0f,0x35}, 6);
   }
   // SYSENTER from virtual-8086 mode, which both manuals allow: "IF CR0.PE
   // = 0 OR (... IA32_SYSENTER_CS[15:2] = 0) THEN #GP(0)", then VM and IF
   // cleared, CS := IA32_SYSENTER_CS AND FFFCH and SS := CS + 8 at CPL 0,
   // ESP := IA32_SYSENTER_ESP, EIP := IA32_SYSENTER_EIP (SDM Vol.2B
-  // SYSENTER 4-702); "MSR_SYSENTER_CS was a null selector" is the #GP of
-  // virtual-8086 and protected mode (APM Vol.3 SYSENTER p.489).  The
+  // SYSENTER 4-703); "MSR_SYSENTER_CS was a null selector" is the #GP of
+  // virtual-8086 and protected mode (APM Vol.3 SYSENTER p.492).  The
   // selector's RPL, which the manuals give differently, is 0 here.  The
   // run ends at the HLT at IA32_SYSENTER_EIP.
   {
@@ -2330,8 +2344,8 @@ static std::vector<Test> tests(bool model_only) {
   }
   // SYSEXIT in virtual-8086 mode: #GP(0) in both manuals ("The SYSEXIT
   // instruction is not recognized in virtual-8086 mode", SDM Vol.2B
-  // SYSEXIT 4-707; "This instruction is only recognized in protected
-  // mode", APM Vol.3 SYSEXIT p.491, a #GP).
+  // SYSEXIT 4-708; "This instruction is only recognized in protected
+  // mode", APM Vol.3 SYSEXIT p.494, a #GP).
   {
     Test t{"SYSEXIT in vm86 #GP", {0x0f,0x35}};
     t.sysenter_cs = 0x08;
@@ -2340,7 +2354,7 @@ static std::vector<Test> tests(bool model_only) {
   }
   // SYSENTER to CPL 0, and SYSEXIT from there to protected mode at CPL 3:
   // CS := IA32_SYSENTER_CS + 16 and SS := CS + 8 at CPL 3, ESP := ECX, EIP
-  // := EDX (SDM Vol.2B SYSEXIT 4-706; APM Vol.3 SYSEXIT p.490), where INT
+  // := EDX (SDM Vol.2B SYSEXIT 4-707; APM Vol.3 SYSEXIT p.493), where INT
   // 80H, through the DPL 3 gate, ends the run on the monitor stack.  With
   // IA32_SYSENTER_CS = 0BH the selectors are 1BH and 23H in both manuals:
   // the SDM forces the RPL to 3, the APM takes the selector's.
