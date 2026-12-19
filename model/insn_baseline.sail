@@ -64,6 +64,7 @@ function exec_xadd(dst, src, os) = {
 // SDM Vol.2A Tables 3-55 and 3-59, APM Vol.3 pp.411, 420.
 // The mask bit for each system type determines whether the query
 // accepts it. Code and data descriptors always have a valid type.
+val desc_privilege_ok : (dword, word) -> bool
 val query_descriptor_valid : (word, dword, bool) -> bool
 function query_descriptor_valid(sel, hi, lar) = {
   let typ = hi[11..8];
@@ -74,18 +75,19 @@ function query_descriptor_valid(sel, hi, lar) = {
   } else {
     if lar then 0x1A04 else 0x0A04
   };
-  let valid = hi[12] | mask[unsigned(typ)];
+  let valid = (hi[12] | mask[unsigned(typ)]) & bool_to_bit(desc_privilege_ok(hi, sel));
 
   // Long mode checks bits 12:8 of dword +12 on system descriptors.
   // In compatibility mode only the call gate needs this check. Zen 4
-  // also checks that the whole 16-byte LDT or TSS fits in the table.
+  // also reads the second half of an LDT or TSS without checking
+  // its type. A data breakpoint at +8 distinguishes those two cases.
   let compat = bool_to_bit(cur_mode == CompatibilityMode);
   let check_hi = bool_to_bit(cur_mode == LongMode) | (compat & bool_to_bit(typ == 0xC));
   let pair = check_hi | (compat & bool_to_bit(vendor == Vendor_AMD));
   let fits = hi[12] | ~(pair) | bool_to_bit(descriptor_bytes_in_bounds(sel, 16));
-  if (valid & fits & ~(hi[12]) & check_hi) == bitone then {
-    let ext : dword = read_mem_implicit(descriptor_address(sel) + 12);
-    ext[12..8] == 0b00000
+  if (valid & fits & ~(hi[12]) & pair) == bitone then {
+    let ext = read_descriptor_entry(descriptor_address(sel) + 8);
+    check_hi == bitzero | ext[44..40] == 0b00000
   } else {
     (valid & fits) == bitone
   }
@@ -117,7 +119,7 @@ function load_system_descriptor(sel, task) = {
     if task & cur_mode == LongMode & vendor == Vendor_Intel then 16 else 8;
   if sel[2] == bitone | ~(descriptor_bytes_in_bounds(sel, early_size)) then raise_GP(err);
   let addr = descriptor_address(sel);
-  let raw : qword = read_mem_implicit(addr);
+  let raw = read_descriptor_entry(addr);
   let desc = parse_seg_descriptor(raw[31..0], raw[63..32]);
   let valid_type : bool = if task then
     desc.seg_type == 0x9 | (cur_mode == ProtectedMode & desc.seg_type == 0x1)
@@ -126,14 +128,14 @@ function load_system_descriptor(sel, task) = {
   if desc.seg_present == bitzero then throw Fault(EXN_NP, err);
   let base : qword = if cur_mode == LongMode then {
     if ~(descriptor_bytes_in_bounds(sel, 16)) then raise_GP(err);
-    let upper : qword = read_mem_implicit(addr + 8);
+    let upper = read_descriptor_entry(addr + 8);
     let base = upper[31..0] @ desc.seg_base[31..0];
     if upper[44..40] != 0b00000 | ~(canonical_descriptor_base(base)) then raise_GP(err);
     base
   } else desc.seg_base;
   if task then {
     // Complete the busy-bit write before committing the task register.
-    write_mem_linear(addr + 4, raw[63..32] | 0x00000200);
+    write_descriptor_access(addr, raw[47..40] | 0x02);
     TR = sel;
     TR_base = base;
     TR_limit = desc.seg_limit;
@@ -148,7 +150,6 @@ function load_system_descriptor(sel, task) = {
 
 // Privilege check for non-conforming segments: CPL ≤ DPL and RPL ≤ DPL.
 // Conforming code segments (S=1, type[3]=1, type[2]=1) bypass this check.
-val desc_privilege_ok : (dword, word) -> bool
 function desc_privilege_ok(desc_hi, selector) = {
   let s_bit : bit = desc_hi[12];
   let is_conforming : bool = s_bit == 0b1 & desc_hi[11] == 0b1 & desc_hi[10] == 0b1;
@@ -1098,7 +1099,7 @@ function dispatch_2byte_gpr(op, pfx) = {
             if ~(descriptor_in_bounds(selector)) then {
               ZF = 0b0
             } else {
-              let desc_hi : dword = read_mem_implicit(desc_addr + 4);
+              let desc_hi = read_descriptor_entry(desc_addr)[63..32];
               let present : bit = desc_hi[15];
               let s_bit : bit = desc_hi[12];
               // Readable: data segments always readable; code readable if R bit set
@@ -1125,7 +1126,7 @@ function dispatch_2byte_gpr(op, pfx) = {
             if ~(descriptor_in_bounds(selector)) then {
               ZF = 0b0
             } else {
-              let desc_hi : dword = read_mem_implicit(desc_addr + 4);
+              let desc_hi = read_descriptor_entry(desc_addr)[63..32];
               let present : bit = desc_hi[15];
               let s_bit : bit = desc_hi[12];
               let is_code : bit = desc_hi[11];
@@ -1403,9 +1404,9 @@ function dispatch_2byte_gpr(op, pfx) = {
       let sel : word = v(src);
       ZF = bitzero;
       if (sel & 0xFFFC) != zeros() & descriptor_in_bounds(sel) then {
-        let desc : qword = read_mem_implicit(descriptor_address(sel));
+        let desc = read_descriptor_entry(descriptor_address(sel));
         let hi = desc[63..32];
-        if query_descriptor_valid(sel, hi, op == 2) & desc_privilege_ok(hi, sel) then {
+        if query_descriptor_valid(sel, hi, op == 2) then {
           // LAR bits 19:16 are undefined in the SDM. The APM
           // specifies the mask 00FF_FF00h, as observed on both hosts.
           let result : dword = if op == 2 then {

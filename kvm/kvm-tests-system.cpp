@@ -758,6 +758,39 @@ void add_system_tests(std::vector<TestCase> &tests) {
                      .compat_mode = compat, .enable_paging = true});
   }
 
+  // Data breakpoints see the descriptor behind the selector, including
+  // the second entry of a 16-byte system descriptor. Set DR0 and DR7
+  // directly so the setup does not change flags or touch the entry.
+  for (bool compat : {false, true}) {
+    struct Op { const char *name; std::vector<u8> bytes; u8 selector; bool writes; bool query = false; };
+    for (auto op : {Op{"lar", {0x0F,2,0xD8}, 0x18, false, true},
+                    {"lsl", {0x0F,3,0xD8}, 0x18, false, true},
+                    {"lldt", {0xC6,0x46,5,0x82, 0x0F,0,0xD0}, 0x18, false},
+                    {"ltr", {0x0F,0,0xD8}, 0x18, true},
+                    {"lfs", {0x0F,0xB4,7}, 0x10, true},
+                    {"verr", {0x0F,0,0xE0}, 0x10, false},
+                    {"verw", {0x0F,0,0xE8}, 0x10, false},
+                    {"mov fs", {0x8E,0xE0}, 0x10, true},
+                    {"lar RPL", {0x0F,2,0xD8}, 0x1B, false}}) {
+      bool pair = op.selector == 0x18 && (!compat || (amd_host() && op.query));
+      u64 addr = GDT_ADDR + (op.selector & 0xF8);
+      for (int off : {0, 4, 5, 7, 8, 12, 15}) for (bool write : {false, true}) {
+        // LLDT starts with a store that changes the type to LDT.
+        if (op.bytes[0] == 0xC6 && off == 5) continue;
+        bool hit = write ? op.writes && off < 8 && (!amd_host() || off == 5)
+                         : off < 8 || pair;
+        tests.push_back({.name = std::format("{} {} descriptor +{} {}", compat ? 32 : 64,
+                                            op.name, off, write ? "write" : "read/write"),
+                         .category = "Descriptor breakpoints", .code = op.bytes,
+                         .initial = {.rax = op.selector, .rsi = addr, .rdi = DATA_ADDR,
+                                     .dr = {addr + off}, .dr7 = write ? 0x10401U : 0x30401U},
+                         .init_data = {1,2,3,4,op.selector,0},
+                         .expect_fault = hit, .expected_vector = hit ? 1 : -1,
+                         .compat_mode = compat, .enable_paging = true});
+      }
+    }
+  }
+
   // =====================================================================
   // LTR r/m16 (0F 00 /3) and STR (0F 00 /1)
   // =====================================================================

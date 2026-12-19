@@ -42,8 +42,8 @@ function note_breakpoint_match(n, len8) = {
 // Data breakpoints (SDM Vol.3B §20.2.5, §20.3.1.2): an access matches DRn
 // when R/Wn is 01 (writes) or 11 (reads and writes) and any byte of the
 // access lies in the LENn-byte range at DRn, whose low address bits LENn
-// masks (1, 2, 8 and 4 bytes for 00, 01, 10 and 11).  Instruction fetches
-// and the processor's own descriptor-table reads do not count.  Hits
+// masks (1, 2, 8 and 4 bytes for 00, 01, 10 and 11). Descriptor
+// accesses by selector instructions also trigger data traps. Hits
 // accumulate in pending_dbp for the trap that step() raises after the
 // instruction.
 val note_data_access : (qword, int, bool) -> unit
@@ -256,16 +256,34 @@ function load_vm86_segment(idx, selector) = {
     seg_base = zero_extend(selector) << 4, seg_dpl = 3}
 }
 
+// Loading or querying a selector reads one or two eight-byte entries
+// as supervisor. A data breakpoint can match any byte of either entry.
+val read_descriptor_entry : qword -> qword
+function read_descriptor_entry(addr) = {
+  note_data_access(addr, 8, false);
+  read_mem_implicit(addr)
+}
+
+// Setting accessed or busy changes only the access byte. For a write
+// breakpoint, Zen 4 reports that byte and Emerald Rapids reports the
+// entire low entry. Check write permission before changing the cache.
+val write_descriptor_access : (qword, byte) -> unit
+function write_descriptor_access(addr, access_byte) = {
+  let paddr = translate_addr(addr + 5, PT_ImplicitWrite);
+  if vendor == Vendor_AMD then note_data_access(addr + 5, 1, true)
+  else note_data_access(addr, 8, true);
+  phys_write(paddr, access_byte)
+}
+
 // SDM Vol.3A 3.4.5.1: every load of a code/data selector sets A in
 // its descriptor. This is an implicit supervisor write, subject to WP;
 // do it before committing the visible selector or hidden cache.
 val access_segment_descriptor : (word, SegDescCache) -> SegDescCache
 function access_segment_descriptor(selector, desc) = {
   if selector[15..2] != zeros() & desc.seg_s == 0b1 & desc.seg_type[0] == 0b0 then {
-    let addr = descriptor_address(selector) + 5;
-    let access_byte : byte = read_mem_implicit(addr);
-    let paddr = translate_addr(addr, PT_ImplicitWrite);
-    phys_write(paddr, access_byte | 0x01);
+    let addr = descriptor_address(selector);
+    let access_byte : byte = read_mem_implicit(addr + 5);
+    write_descriptor_access(addr, access_byte | 0x01);
     {desc with seg_type = desc.seg_type | 0x1}
   } else desc
 }
@@ -504,10 +522,8 @@ function read_descriptor(selector) = {
   };
   // Implicit supervisor access (SDM Vol.3A §4.6): descriptor-table reads
   // bypass U/S regardless of CPL.
-  let desc_addr = descriptor_address(selector);
-  let desc_lo : dword = read_mem_implicit(desc_addr);
-  let desc_hi : dword = read_mem_implicit(desc_addr + 4);
-  parse_seg_descriptor(desc_lo, desc_hi)
+  let raw = read_descriptor_entry(descriptor_address(selector));
+  parse_seg_descriptor(raw[31..0], raw[63..32])
 }
 
 // A null selector does not refer to GDT entry zero. Mark the cache
