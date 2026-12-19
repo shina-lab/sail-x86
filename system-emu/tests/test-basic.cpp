@@ -1116,6 +1116,33 @@ TEST(cpuid_profile_reset) {
   model.model_fini();
 }
 
+// SDM Vol. 2A p. 3-207. CRC32 has the SSE4.2 feature bit, but no
+// dependence on OSFXSR. A disabled instruction faults before paging.
+TEST(crc32_sse42) {
+  x86::Model model;
+  init_model(model);
+  model.zCR4 &= ~(1ULL << 9);
+  const u8 cpuid[] = {0x0F, 0xA2};
+  const u8 crc[] = {0xF2, 0x0F, 0x38, 0xF0, 0x07};
+  for (bool enabled : {false, true}) {
+    model.zhas_sse4_2 = enabled;
+    model.zGPR.data[0] = 1;
+    model.zGPR.data[1] = 0;
+    ASSERT_EQ(run_code(model, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+    ASSERT_EQ((model.zGPR.data[1] >> 20) & 1, enabled);
+    model.zGPR.data[0] = 0xFFFFFFFF00000000;
+    model.zGPR.data[7] = 0x400000;
+    ASSERT_EQ(run_code(model, 0x100000, crc, sizeof(crc), 1), RUN_FAULTED);
+    ASSERT_EQ(model.zfault_vector, enabled ? 14 : 6);
+    ASSERT_EQ(model.zGPR.data[0], 0xFFFFFFFF00000000UL);
+    model.zGPR.data[7] = 0x200000;
+    model.phys_mem.write8(0x200000, 1);
+    ASSERT_EQ(run_code(model, 0x100000, crc, sizeof(crc), 1), enabled ? RUN_OK : RUN_FAULTED);
+    ASSERT_EQ(model.zGPR.data[0], enabled ? 0xF26B8303UL : 0xFFFFFFFF00000000UL);
+  }
+  model.model_fini();
+}
+
 TEST(wbinvd) {
   x86::Model model;
   init_model(model);
@@ -4162,6 +4189,7 @@ int main() {
   run_test_cli_sti();
   run_test_cpuid_avx_state();
   run_test_cpuid_profile_reset();
+  run_test_crc32_sse42();
   run_test_wbinvd();
   run_test_cache_line_features();
   run_test_serialize_feature_and_prefixes();

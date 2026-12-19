@@ -642,7 +642,7 @@ function dispatch_opcode_2byte(opcode, pfx) = {
         // MOVBE (0F 38 F0/F1) or CRC32 (F2 0F 38 F0/F1)
         let mp = get_mandatory_prefix(pfx);
         if mp == MP_F2 then {
-          if ~(has_crc32) then raise_UD();
+          if ~(has_sse4_2) then raise_UD();
           let (reg, src) = fetch_modrm(pfx);
           let os = if op3 == 240 then 8 else opsize(pfx);
           let src_val = v(os, src);

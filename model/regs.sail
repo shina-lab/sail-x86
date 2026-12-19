@@ -759,7 +759,6 @@ register has_sha       : bool
 register has_rdrand    : bool
 register has_rdseed    : bool
 register has_rdpid     : bool  // CPUID.07H:ECX[22] — RDPID (F3 0F C7 /7)
-register has_crc32     : bool
 register has_movdiri   : bool
 register has_movdir64b : bool
 register has_enqcmd    : bool  // CPUID.07H:ECX[29] — ENQCMD, ENQCMDS and IA32_PASID
@@ -991,7 +990,6 @@ function enable_features_v1() = {
   has_rdrand = false;
   has_rdseed = false;
   has_rdpid = false;
-  has_crc32 = false;
   has_movdiri = false;
   has_movdir64b = false;
   has_enqcmd = false;
@@ -1054,7 +1052,6 @@ function enable_features_v2() = {
   has_xgetbv1 = true;
   has_xsaves = true;
   has_popcnt = true;
-  has_crc32 = true;
   has_pclmulqdq = true;
   has_vmx = true
 }

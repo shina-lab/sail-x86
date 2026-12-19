@@ -1213,7 +1213,6 @@ static void set_model_profile(x86::Model &m) {
   m.zhas_ssse3 = host_has(SSSE3);
   m.zhas_sse4_1 = host_has(SSE4_1);
   m.zhas_sse4_2 = host_has(SSE4_2);
-  m.zhas_crc32 = host_has(SSE4_2);
   m.zhas_cx16 = host_has(CX16);
   m.zhas_popcnt = host_has(POPCNT);
   m.zhas_lzzcnt = host_has(LZCNT);
