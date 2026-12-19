@@ -266,6 +266,27 @@ void add_avx_int_tests(std::vector<TestCase> &tests) {
     }
 
     // --- MADD ---
+    // E4NF.nb. A complete first pair is insufficient, even with only
+    // bit 0 of the writemask set. An empty mask still needs the source.
+    for (bool wd : {false, true}) for (int ll = 0; ll < 3; ++ll) {
+      int bytes = 16 << ll;
+      Evex e{.mm = wd ? 1 : 2, .pp = 1, .LL = ll, .aaa = 1, .z = true,
+             .vvvv = 1, .opcode = u8(wd ? 0xF5 : 0x04)};
+      for (bool compat : {false, true}) for (int mapped : {bytes, bytes - 1, wd ? 4 : 2, 0}) {
+        TestCase tc{std::format("{} VPMADD{} VL{} mapped={}", compat ? 32 : 64,
+                                wd ? "WD" : "UBSW", 8 * bytes, mapped),
+                    "VPMADD pages", e.encode_rm_mem()};
+        tc.compat_mode = compat;
+        tc.enable_paging = true;
+        tc.initial.rdi = GUEST_MEM_SIZE - mapped;
+        tc.initial.kregs[1] = mapped ? 1 : 0;
+        fill_bytes(tc.initial.xmm[1], 0x71);
+        tc.expect_fault = mapped < bytes;
+        if (tc.expect_fault) tc.expected_vector = 14;
+        tests.push_back(std::move(tc));
+      }
+    }
+
     // VPMADDWD:  66 0F F5, WIG (pairs of words → dwords)
     // VPMADDUBSW: 66 0F38 04, WIG (unsigned*signed byte pairs → words with sat)
     {

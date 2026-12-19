@@ -410,9 +410,16 @@ function evex_packed_unop(op, eb, a, pfx) = {
 val evex_exec_binop : (PackedBinOp, {8, 16, 32, 64}, Prefixes) -> unit
 function evex_exec_binop(op, eb, pfx) = {
   let (dst, src) = fetch_modrm_evex(pfx, evex_full_disp_n(pfx));
-  let vl = evex_vl(pfx);
+  let 'vl = evex_vl(pfx);
   let a = read_simd(vl, pfx.evex_vvvvv);
-  let b = evex_masked_src(vl, src, pfx, eb);
+  // VPMADDUBSW and VPMADDWD are E4NF.nb (SDM Vol. 2B pp. 4-312
+  // and 4-315, APM Vol. 4 pp. 516 and 518). The mask controls the
+  // sums written but the entire source must be readable.
+  let b : bits('vl) = match op {
+    PB_Pmaddubsw => evex_src(vl, src),
+    PB_Pmaddwd   => evex_src(vl, src),
+    _            => evex_masked_src(vl, src, pfx, eb),
+  };
   evex_write(dst, evex_wmask(pfx, vl / eb), packed_binop(op, eb, a, b))
 }
 
