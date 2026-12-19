@@ -277,9 +277,11 @@ function x87_dec_top() = x87_set_top(x87_physical(-1))
 val x87_inc_top : unit -> unit
 function x87_inc_top() = x87_set_top(x87_physical(1))
 
-// Initialize x87 state (used by FINIT/FNINIT).
-val x87_init : unit -> unit
-function x87_init() = {
+// FINIT/FNINIT and FSAVE/FNSAVE mark every register empty but leave
+// its contents unchanged (SDM Vol.2A pp.3-345, 3-376, APM Vol.5
+// pp.256, 292). A later FSAVE can still read all eight registers.
+val x87_init_env : unit -> unit
+function x87_init_env() = {
   x87_cw = 0x037F;
   x87_sw = 0x0000;
   x87_tw = 0xFFFF;
@@ -287,7 +289,13 @@ function x87_init() = {
   x87_fcs = zeros();
   x87_fop = zeros();
   x87_fdp = zeros();
-  x87_fds = zeros();
+  x87_fds = zeros()
+}
+
+// Fresh model state and the XRSTOR init path also zero the registers.
+val x87_init : unit -> unit
+function x87_init() = {
+  x87_init_env();
   foreach (i from 0 to 7) {
     x87_ST[i] = zeros()
   }

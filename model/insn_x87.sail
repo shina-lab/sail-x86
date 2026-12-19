@@ -602,7 +602,7 @@ function dispatch_x87_db(modrm, operand, _) = {
             x87_sw = sw
           // FNINIT
           } else if modrm_val == 227 then {
-            x87_init()
+            x87_init_env()
           } else {
             raise_UD()
           }
@@ -669,11 +669,11 @@ function dispatch_x87_dd(modrm, operand, pfx) = {
         },
         5 => raise_UD(),
         // FNSAVE — save state, then reinitialize.
-        // write_mem before x87_init so that x87 state is unchanged on fault.
+        // write_mem before x87_init_env so that x87 state is unchanged on fault.
         6 => {
           if opsize(pfx) == 16 then write_mem(m, x87_save_regs() @ x87_save_env16())
           else write_mem(m, x87_save_regs() @ x87_save_env());
-          x87_init()
+          x87_init_env()
         },
         7 => v(m) = x87_sw,
       }

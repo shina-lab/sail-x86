@@ -2433,6 +2433,28 @@ void add_x87_avx_tests(std::vector<TestCase> &tests) {
       }
     }
 
+    // FINIT/FNINIT and FSAVE/FNSAVE reset TOP and the tags but preserve
+    // the physical registers (SDM Vol.2A pp.3-345, 3-376, APM Vol.5
+    // pp.256, 292). A second save with TOP=0 exposes R6 and R7 even
+    // though their tags are now empty. Use the 94-byte image to avoid
+    // reserved padding. It overwrites the first environment, if any.
+    cat = "x87 initialization";
+    for (bool compat : {false, true}) {
+      auto check = [&](const char *name, std::vector<u8> reset) {
+        add_mem(std::format("{}; o16 fnsave after fldpi, fld1, fchs ({})",
+                            name, compat ? "compat" : "long"),
+                join({{0xD9, 0xEB}, FLD1, {0xD9, 0xE0}, reset, {0x66, 0xDD, 0x37}}),
+                s, FL_ALL, {}, 94);
+        tests.back().compat_mode = compat;
+      };
+      check("fninit", {0xDB, 0xE3});
+      check("finit", {0x9B, 0xDB, 0xE3});
+      check("o16 fnsave", {0x66, 0xDD, 0x37});
+      check("o16 fsave", {0x9B, 0x66, 0xDD, 0x37});
+      check("o32 fnsave", {0xDD, 0x37});
+      check("o32 fsave", {0x9B, 0xDD, 0x37});
+    }
+
     cat = "x87 control word";
     // Read back all 16 bits, including the reserved fields.
     for (u16 cw : {0x0000, 0xFFFF})
