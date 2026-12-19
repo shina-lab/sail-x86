@@ -6,6 +6,7 @@
 
 #include "sail_x86_model.h"
 #include "x86-helpers.h"
+#include "packed-arithmetic.h"
 #include "vector-moves.h"
 #include <algorithm>
 #include <array>
@@ -2031,6 +2032,27 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     add("vector movq2dq", {0xd9,0xeb, 0xf3,0x0f,0xd6,0xc7}, true, false, false);
     ts.back().simd_reads = 0;
     ts.back().x87 = true;
+
+    packed_arithmetic_forms(ecx1 & bit_SSSE3, ecx1 & bit_SSE4_1, avx, ebx7 & bit_AVX2,
+                            avx512, ebx7 & bit_AVX512VL, ebx7 & bit_AVX512BW, ebx7 & bit_AVX512DQ,
+                            [&](PackedArithmetic op, std::string tag, Bytes prefix, int bytes) {
+      bool legacy = prefix[0] == 0x66 || prefix[0] == 0x0f;
+      for (bool mem : {false, true}) {
+        Bytes code;
+        if (bytes == 8) {
+          // MM0 from [di+8], MM2 from [di]. Compare physical x87 registers and tags.
+          code = {0x0f,0x6f,0x45,8};
+          if (!mem) code.insert(code.end(), {0x0f,0x6f,0x15});
+        }
+        code.insert(code.end(), prefix.begin(), prefix.end());
+        code.push_back(mem ? 5 : 0xc2);
+        add(tag + (mem ? " [di]" : " reg"), code, legacy, !op.absolute(), mem || bytes == 8);
+        if (bytes == 8) {
+          ts.back().x87 = true;
+          ts.back().simd_reads = 0;
+        }
+      }
+    });
 
     // EXTRACTPS always writes a dword. Use the last four bytes of SS
     // and then overrun by one byte. Only legacy SSE runs in VM86.

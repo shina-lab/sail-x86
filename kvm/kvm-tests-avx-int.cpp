@@ -1,6 +1,118 @@
 #include "kvm-avx-encoder.h"
+#include "packed-arithmetic.h"
+
+// SDM Type E4NF for packs, E4 for element-wise operations. Compare
+// both sides of the page boundary with identical mask bits.
+static void add_packed_arithmetic_tests(std::vector<TestCase> &tests) {
+  ZmmVal a{}, b{};
+  // Two's-complement minima, signed and unsigned saturation boundaries,
+  // carry out of each element, and distinct halves of each 128-bit lane.
+  constexpr u64 left[] = {
+    0x80007fff807fff01, 0x00008000ffff7fff, 0x007fff80010000ff, 0x7fffffff80000000,
+    0x0000ffff00010000, 0xffff0000fffeffff, 0x7ff000017f800001, 1,
+  };
+  constexpr u64 right[] = {
+    0x8000000080000180, 0x8000000000000000, 0x0080ff7f00ff0100, 0x00007fffffff8000,
+    0x0000fffe00010001, 0x00008001ffff7ffe, 0x00fd000200040003, 0xff01ff81017f0080,
+  };
+  memcpy(a.q, left, 64);
+  memcpy(b.q, right, 64);
+  for (bool compat : {false, true}) {
+    packed_arithmetic_forms(host_has(feature::SSSE3), host_has(feature::SSE4_1),
+                            host_has(feature::AVX), host_has(feature::AVX2), host_has_avx512(),
+                            host_has(feature::AVX512VL), host_has(feature::AVX512BW),
+                            host_has(feature::AVX512DQ),
+                            [&](PackedArithmetic op, std::string tag, std::vector<u8> prefix, int bytes) {
+      bool mmx = bytes == 8;
+      bool legacy = prefix[0] == 0x66 || prefix[0] == 0x0f;
+      auto add = [&](std::string name, u64 addr, int fault = -1, u8 evex_bits = 0, u64 k = 0) {
+        TestCase t{std::format("{} {} {}", compat ? 32 : 64, tag, name), "Packed arithmetic", prefix};
+        t.compat_mode = compat;
+        t.enable_paging = true;
+        t.expect_fault = fault >= 0;
+        t.expected_vector = fault;
+        t.code.push_back(addr ? 7 : 0xc2); // [rdi] or register 2
+        t.initial.mxcsr = 0; // unmask all FP exceptions even for OR of signaling NaNs
+        if (evex_bits) {
+          t.code[3] |= evex_bits;
+          t.initial.kregs[1] = k;
+        }
+        if (addr) t.initial.rdi = addr;
+        if (mmx) {
+          if (fault < 0) {
+            // MM0 and MM2 from memory. Leave the x87 tags and results visible.
+            t.initial.rsi = DATA_ADDR;
+            t.init_data.resize(16);
+            memcpy(t.init_data.data(), a.q, 8);
+            memcpy(t.init_data.data() + 8, b.q, 8);
+            t.code.insert(t.code.begin(), {0x0f,0x6f,0x06, 0x0f,0x6f,0x56,8});
+          } else {
+            // FLDPI leaves TOP=7 before the faulting instruction.
+            t.code.insert(t.code.begin(), {0xd9,0xeb});
+          }
+        } else {
+          if (!op.absolute()) {
+            auto &first = t.initial.xmm[legacy ? 0 : 1];
+            first = a;
+            if (op.logical()) {
+              first.q[0] = 0x7ff000017f800001;
+              first.q[1] = 1;
+            }
+          }
+          if (addr) {
+            t.init_data.resize(64);
+            memcpy(t.init_data.data(), b.q, 64);
+          } else {
+            t.initial.xmm[2] = b;
+          }
+        }
+        tests.push_back(std::move(t));
+      };
+
+      add("reg", 0);
+      add("mem", DATA_ADDR + (mmx ? 8 : 0));
+      if (legacy) {
+        if (mmx) add("cross page", GUEST_MEM_SIZE - 7, 14);
+        else add("misaligned", DATA_ADDR + 1, 13);
+        return;
+      }
+      if (op.absolute()) {
+        // PABS reserves vvvv in both VEX and EVEX.
+        add("reserved vvvv", GUEST_MEM_SIZE, 6);
+        tests.back().code[2] &= ~8;
+      }
+      if (prefix[0] == 0xc4) {
+        add("cross page", GUEST_MEM_SIZE - bytes + 1, 14);
+        return;
+      }
+      if (op.opcode == 0x2b && bytes == 64) {
+        // Distinguish all 32 output words in the EVEX.512 VPACKUSDW
+        // pseudocode, including elements 20, 22 and 29–31.
+        add("lane order", 0);
+        for (int reg : {1, 2})
+          for (int i = 0; i < 16; ++i)
+            tests.back().initial.xmm[reg].set<u32>(i, reg * 0x1000 + i);
+      }
+      // EVEX merging and zeroing both apply to the output element.
+      add("merge", 0, -1, 1, 0x9696969696969696);
+      add("zero", DATA_ADDR, -1, 0x81, 0x5555555555555555);
+      add("inactive", GUEST_MEM_SIZE, op.pack() ? 14 : -1, 1);
+      add("only first mapped", GUEST_MEM_SIZE - op.element, op.pack() ? 14 : -1, 0x81, 1);
+      add("second unmapped", GUEST_MEM_SIZE - op.element, 14, 0x81, 2);
+      if (op.element < 4) {
+        add("reserved broadcast", GUEST_MEM_SIZE, 6, 0x10);
+      } else {
+        add("broadcast", DATA_ADDR, -1, 0x11, 0xaaaaaaaaaaaaaaaa);
+        add("broadcast inactive", GUEST_MEM_SIZE, op.pack() ? 14 : -1, 0x11);
+        add("broadcast last", GUEST_MEM_SIZE - op.element, -1, 0x91, ~0ULL);
+        add("broadcast crosses page", GUEST_MEM_SIZE - op.element + 1, 14, 0x91, ~0ULL);
+      }
+    });
+  }
+}
 
 void add_avx_int_tests(std::vector<TestCase> &tests) {
+  add_packed_arithmetic_tests(tests);
   std::string cat;
 
   // Helper: fill ZMM with byte pattern
