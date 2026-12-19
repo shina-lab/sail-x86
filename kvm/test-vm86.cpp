@@ -706,6 +706,72 @@ static void add_gate_tests(std::vector<Test> &ts, bool rf_probe) {
   }
 }
 
+// CALL and JMP name selector 33h. INT uses IDT entry 80h. A task
+// gate in either table names the GDT entry at 38h. Distinct error
+// codes identify the descriptor that failed.
+static void add_task_tests(std::vector<Test> &ts, bool short_tss) {
+  enum Op { Call16, Call32, Jmp16, Jmp32, Int, VmInt };
+  for (Op op : {Call16, Call32, Jmp16, Jmp32, Int, VmInt}) {
+    bool call = op == Call16 || op == Call32;
+    bool wide = op == Call32 || op == Jmp32;
+    bool interrupt = op == Int || op == VmInt;
+    const u32 outer = interrupt ? 0x402 : 0x30;
+    auto add = [&](const char *name, u8 access, u16 target, u8 attr, u32 vec, u32 error,
+                   u16 limit = 0x67) {
+      Test t{std::format("{} task {}", interrupt ? (op == VmInt ? "vm86 INT" : "INT") :
+                           call ? (wide ? "CALL32" : "CALL16") : (wide ? "JMP32" : "JMP16"), name), {}};
+      t.vm86_frame = op == VmInt;
+      if (!t.vm86_frame) t.flags &= ~VM_FLAG;
+      t.ring1_gate = true; // Make GDT[7] accessible.
+      if (interrupt) {
+        t.code = {0xcd, 0x80};
+      } else {
+        if (wide) t.code.push_back(0x66);
+        t.code.push_back(call ? 0x9a : 0xea);
+        t.code.insert(t.code.end(), wide ? 4 : 2, 0xff);
+        t.code.insert(t.code.end(), {0x33, 0});
+      }
+      t.vector = vec;
+      t.error = error;
+      Bytes entry(8);
+      store<u64>(entry, 0, target ? ((u64(access) << 40) | (u64(target) << 16))
+                                  : descriptor(0x50000, limit, access, 0));
+      t.patches.push_back({interrupt ? IDT + 0x80 * 8 : GDT + 48, entry});
+      store<u64>(entry, 0, descriptor(0x50000, limit, attr, 0));
+      t.patches.push_back({GDT + 56, std::move(entry)});
+      ts.push_back(std::move(t));
+    };
+    if (short_tss) {
+      if (!interrupt) {
+        add("short16 direct", 0xe1, 0, 0, 10, outer, 0x2a);
+        add("short32 direct", 0xe9, 0, 0, 10, outer, 0x66);
+      }
+      add("short16 target", 0xe5, 0x39, 0x81, 10, 0x38, 0x2a);
+      add("short32 target", 0xe5, 0x3b, 0x89, 10, 0x38, 0x66);
+      continue;
+    }
+    add("absent gate", 0x65, 0x3b, 0x09, 11, outer);
+    add("gate DPL", 0x45, 0x3b, 0x09, 13, outer);
+    add("gate DPL present", 0xc5, 0x3b, 0x09, 13, outer);
+    add("null selector", 0xe5, 3, 0, 13, 0);
+    add("local selector", 0xe5, 0x3f, 0, 13, 0x3c);
+    add("outside GDT", 0xe5, 0x4a, 0, 13, 0x48);
+    add("code target", 0xe5, 0x39, 0xfb, 13, 0x38);
+    add("gate target", 0xe5, 0x38, 0xe5, 13, 0x38);
+    add("busy16 target", 0xe5, 0x39, 0x83, 13, 0x38);
+    add("busy32 target", 0xe5, 0x3b, 0x8b, 13, 0x38);
+    add("absent16 target", 0xe5, 0x38, 0x01, 11, 0x38);
+    add("absent32 target", 0xe5, 0x3b, 0x09, 11, 0x38);
+    if (!interrupt) {
+      add("absent16 direct", 0x61, 0, 0, 11, outer);
+      add("absent32 direct", 0x69, 0, 0, 11, outer);
+      add("busy16 direct", 0xe3, 0, 0, 13, outer);
+      add("busy32 direct", 0xeb, 0, 0, 13, outer);
+      add("direct DPL", 0x49, 0, 0, 13, outer);
+    }
+  }
+}
+
 static void add_return_tests(std::vector<Test> &ts) {
   const bool amd = __builtin_cpu_is("amd");
   for (bool vm86 : {false, true}) for (bool big : {false, true}) {
@@ -2618,6 +2684,8 @@ static std::vector<Test> tests(bool model_only) {
   ts.push_back({"DS memory", {0xa1,0x00,0x01}});
   add_iret_boundary_tests(ts);
   add_gate_tests(ts, false);
+  add_task_tests(ts, false);
+  if (model_only) add_task_tests(ts, true);
   if (model_only) add_gate_tests(ts, true);
   add_return_tests(ts);
   add_compare_tests(ts);
@@ -5149,6 +5217,29 @@ static bool check_gate_rf(const Test &t, const Result &r, Bytes mem, u32 fill, b
   return ok;
 }
 
+// Both manuals require #TS. On the AMD KVM host a short TSS
+// instead resumes at the following INT3, without switching tasks.
+// --task-limit compares both raw results and reports the difference.
+static bool check_task_limit(const Test &t, const Result &r, Bytes mem, u32 fill, bool hardware) {
+  const bool skipped = hardware && __builtin_cpu_is("amd");
+  const u32 flags = t.flags | (fill & ARITH);
+  const u32 ip = skipped ? t.ip + t.code.size() + 1 : t.ip;
+  const unsigned vector = skipped ? 3 : 10;
+  const bool vm = t.vm86_frame;
+  const u32 frame[] = {t.error, ip, vm ? t.cs : 0x23U, flags | (skipped ? 0 : 1U << 16),
+                       vm ? t.sp : u16(t.sp), vm ? VM_STACK >> 4 : 0x2bU,
+                       0x4000, 0x5000, 0x6000, 0x7000};
+  const u32 size = ((vm ? 10 : 6) - skipped) * 4;
+  memcpy(mem.data() + KERNEL_SP - size, frame + skipped, size);
+  bool ok = r.ip == HANDLERS + vector * 16 + 1 && r.cr2 == 0 && r.flags == (flags & ~VM_FLAG)
+         && std::equal(mem.begin() + ENTRY_SP, mem.end(), r.mem.begin() + ENTRY_SP);
+  for (unsigned i = 0; i < 8; ++i)
+    ok &= r.gpr[i] == (i == 4 ? KERNEL_SP - size : fill);
+  printf("  TSS limit %s %s %s expected #%u ip=%x\n", ok ? "PASS" : "FAIL",
+         hardware ? "KVM" : "Sail", t.name.c_str(), vector, ip);
+  return ok;
+}
+
 // SDM Vol. 2C p. 5-163 and APM Vol. 3 pp. 11, 502 require #UD
 // for LOCK or VM86. Zen 4 still executes the memory form of VERW.
 static void add_verw_tests(std::vector<Test> &ts) {
@@ -5201,6 +5292,7 @@ static bool check_verw(const Test &t, const Result &r, Bytes mem, u32 fill, bool
 
 int main(int argc, char **argv) {
   bool model_only = false, check_reuse = false, gate_rf = false, verw = false, observations = false;
+  bool task_limit = false;
   unsigned slice = 0, slices = 1;
   for (int i = 1; i < argc; i++) {
     std::string arg = argv[i];
@@ -5214,21 +5306,27 @@ int main(int argc, char **argv) {
       verw = true;
     } else if (arg == "--check-verw") {
       observations = verw = true;
+    } else if (arg == "--task-limit") {
+      task_limit = true;
+    } else if (arg == "--check-task-limit") {
+      observations = task_limit = true;
     } else if (arg == "--check-reuse") {
       check_reuse = true;
     } else if (!arg.starts_with("--slice=") ||
                sscanf(argv[i] + 8, "%u/%u", &slice, &slices) != 2 || slice >= slices) {
-      fprintf(stderr, "usage: %s [--model-only] [--gate-rf|--check-gate-rf|--verw|--check-verw] [--check-reuse] [--slice=K/N]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--model-only] [--gate-rf|--check-gate-rf|--verw|--check-verw|--task-limit|--check-task-limit] [--check-reuse] [--slice=K/N]\n", argv[0]);
       return 2;
     }
   }
-  if ((gate_rf && verw) || (observations && model_only)) return 2;
+  if (gate_rf + verw + task_limit > 1 || (observations && model_only)) return 2;
   if (!model_only && access("/dev/kvm", R_OK | W_OK)) return 77;
   std::optional<Kvm> guest;
   if (!model_only) guest.emplace();
   unsigned passed = 0, failed = 0, index = 0;
   std::vector<Test> all;
-  if (gate_rf) {
+  if (task_limit) {
+    add_task_tests(all, true);
+  } else if (gate_rf) {
     add_gate_tests(all, true);
   } else if (verw) {
     add_verw_tests(all);
@@ -5246,6 +5344,7 @@ int main(int argc, char **argv) {
       if (t.invalid_ss1 || gate_rf)
         ok &= check_gate_rf(t, m, mem, fill, false);
       if (verw) ok &= check_verw(t, m, mem, fill, false);
+      if (task_limit) ok &= check_task_limit(t, m, mem, fill, false);
       // Require each byte to overwrite at least one of two distinct
       // sentinels on each side. Compare every specified bit as usual.
       auto check_env = [&](Result &r, u32 &writes, const char *which) {
@@ -5262,7 +5361,7 @@ int main(int argc, char **argv) {
         }
       };
       check_env(m, model_writes, "model");
-      bool error = t.vector == 10 || t.vector == 12 || t.vector == 13 || t.vector == 14;
+      bool error = t.vector == 10 || t.vector == 11 || t.vector == 12 || t.vector == 13 || t.vector == 14;
       if ((t.gate_type & 8) && t.vm86_frame) {
         const u8 *frame = m.mem.data() + monitor_stack_addr(t, m) + (error ? 4 : 0);
         u32 saved_flags;
@@ -5283,9 +5382,11 @@ int main(int argc, char **argv) {
       if (!model_only) {
         Result hw = guest->execute(t, mem, fill);
         if (observations) {
-          if (verw) ok &= check_verw(t, hw, mem, fill, true);
+          if (task_limit) {
+            ok &= check_task_limit(t, hw, mem, fill, true) && m.seg == hw.seg;
+          } else if (verw) ok &= check_verw(t, hw, mem, fill, true);
           else ok &= check_gate_rf(t, hw, mem, fill, true);
-          ok &= m.gpr == hw.gpr && m.seg == hw.seg;
+          if (!task_limit) ok &= m.gpr == hw.gpr && m.seg == hw.seg;
           ok ? passed++ : failed++;
           continue;
         }

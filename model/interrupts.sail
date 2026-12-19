@@ -139,6 +139,21 @@ function read_idt_gate_32(vec) = {
   }
 }
 
+// Task gates can appear in a legacy IDT, including for entry from
+// virtual-8086 mode. The IDT error code applies only to the gate.
+val check_legacy_idt_gate : (IDTGate, EventKind, cpl_t, dword, dword) -> unit
+function check_legacy_idt_gate(gate, kind, level, idt_err, ext) = {
+  if gate.gate_s == bitone | (gate.gate_type != 0x5 & gate.gate_type != 0x6 &
+     gate.gate_type != 0x7 & gate.gate_type != 0xE & gate.gate_type != 0xF) then raise_GP(idt_err);
+  if kind == EV_SoftwareInt & gate.gate_dpl < level then raise_GP(idt_err);
+  if ~(gate.gate_present) then throw Fault(EXN_NP, idt_err);
+  if gate.gate_type == 0x5 then {
+    check_task_gate_target(gate.gate_sel, ext);
+    // The switch itself is still unsupported.
+    raise_GP(idt_err)
+  }
+}
+
 // Read ESP0 and SS0 from the 32-bit TSS (for privilege-level changes).
 // ESP0 is at offset 4, SS0 is at offset 8 (low 16 bits).
 val read_tss_esp0_32 : unit -> (dword, word)
@@ -162,11 +177,7 @@ function deliver_exception_vm86(vec, err_code, kind) = {
   let idt_err : dword = to_bits(32, vec * 8 + 2) | ext;
   if vec * 8 + 7 > unsigned(IDTR_limit) then raise_GP(idt_err);
   let gate = read_idt_gate_32(vec);
-  if gate.gate_s == bitone | (gate.gate_type != 0x6 & gate.gate_type != 0x7 &
-     gate.gate_type != 0xE & gate.gate_type != 0xF) then raise_GP(idt_err);
-  if kind == EV_SoftwareInt & gate.gate_dpl < 3 then raise_GP(idt_err);
-  if ~(gate.gate_present) then throw Fault(EXN_NP, idt_err);
-
+  check_legacy_idt_gate(gate, kind, 3, idt_err, ext);
   let cs_err = selector_error_code(gate.gate_sel) | ext;
   if gate.gate_sel[15..2] == zeros() then raise_GP(ext);
   if ~(descriptor_in_bounds(gate.gate_sel)) then raise_GP(cs_err);
@@ -282,10 +293,7 @@ function deliver_exception_inner_32(vec, err_code, kind) = {
   let idt_err : dword = to_bits(32, vec * 8 + 2) | ext;
   if vec * 8 + 7 > unsigned(IDTR_limit) then throw Fault(EXN_GP, idt_err);
   let gate = read_idt_gate_32(vec);
-  if gate.gate_s == bitone | (gate.gate_type != 0x6 & gate.gate_type != 0x7 &
-     gate.gate_type != 0xE & gate.gate_type != 0xF) then throw Fault(EXN_GP, idt_err);
-  if kind == EV_SoftwareInt & gate.gate_dpl < old_cpl then throw Fault(EXN_GP, idt_err);
-  if ~(gate.gate_present) then throw Fault(EXN_NP, idt_err);
+  check_legacy_idt_gate(gate, kind, old_cpl, idt_err, ext);
   let cs_err = selector_error_code(gate.gate_sel) | ext;
   if gate.gate_sel[15..2] == zeros() then raise_GP(ext);
   if ~(descriptor_in_bounds(gate.gate_sel)) then raise_GP(cs_err);

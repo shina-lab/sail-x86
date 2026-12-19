@@ -618,12 +618,42 @@ function read_far_descriptor(sel) = {
   (parse_seg_descriptor(raw[31..0], raw[63..32]), raw)
 }
 
+// SDM Vol. 2A CALL, JMP and INT, TASK-GATE and TASK-STATE-SEGMENT.
+// Before a switch, faults belong to the old task. Only available
+// 16- and 32-bit TSS descriptors in the GDT are eligible. Limits
+// are inclusive (Vol. 3A Figs. 10-2 and 10-10, CR4.CET = 0).
+val check_incoming_tss : (word, SegDescCache, dword) -> unit
+function check_incoming_tss(sel, desc, ext) = {
+  let err = selector_error_code(sel) | ext;
+  if sel[2] == bitone | desc.seg_s == bitone |
+     (desc.seg_type != 0x1 & desc.seg_type != 0x9) then raise_GP(err);
+  if desc.seg_present == bitzero then throw Fault(EXN_NP, err);
+  if (desc.seg_type == 0x1 & unsigned(desc.seg_limit) < 43) |
+     (desc.seg_type == 0x9 & unsigned(desc.seg_limit) < 103) then throw Fault(EXN_TS, err)
+}
+
+// A gate checks privilege on the gate itself. Its target selector
+// supplies an index only. Reject TI before reading a descriptor.
+val check_task_gate_target : (word, dword) -> unit
+function check_task_gate_target(sel, ext) = {
+  if sel[15..2] == zeros() | sel[2] == bitone | ~(descriptor_in_bounds(sel)) then
+    raise_GP(selector_error_code(sel) | ext);
+  check_incoming_tss(sel, read_descriptor(sel), ext)
+}
+
 // Direct code targets have different privilege rules from gated transfers.
-val validate_far_jmp_cs : (word, SegDescCache) -> unit
-function validate_far_jmp_cs(selector, desc) = {
-  // Must be a code/data segment (S=1), not a system descriptor
-  if desc.seg_s == 0b0 then {
-    throw Fault(EXN_GP, selector_error_code(selector))
+val validate_far_jmp_cs : (word, SegDescCache, qword) -> unit
+function validate_far_jmp_cs(selector, desc, raw) = {
+  if desc.seg_s == bitzero then {
+    let err = selector_error_code(selector);
+    if EFER[10] == bitone | desc.seg_dpl < cur_cpl | desc.seg_dpl < unsigned(selector[1..0]) then
+      raise_GP(err);
+    if desc.seg_type == 0x5 then {
+      if desc.seg_present == bitzero then throw Fault(EXN_NP, err);
+      check_task_gate_target(raw[31..16], 0x00000000)
+    } else check_incoming_tss(selector, desc, 0x00000000);
+    // Saving the old task and installing a new context are still unsupported.
+    raise_GP(err)
   };
   // IA-32e code cannot have both L and D set (SDM Vol.2A CALL,
   // CONFORMING-CODE-SEGMENT and NONCONFORMING-CODE-SEGMENT).
@@ -727,7 +757,7 @@ function exec_far_jmp(selector, offset, os) = match cur_mode {
       let (cs, target, dest) = read_call_gate(selector, desc, raw, false);
       finish_far_transfer(target, cs, dest)
     } else {
-      validate_far_jmp_cs(selector, desc);
+      validate_far_jmp_cs(selector, desc, raw);
       finish_far_transfer(desc, selector, offset)
     }
   },
@@ -926,7 +956,7 @@ function exec_far_call(selector, offset, os) = match cur_mode {
       if EFER[10] == bitone then exec_ia32e_call_gate(cs, target, dest)
       else exec_legacy_call_gate(cs, target, dest, raw)
     } else {
-      validate_far_jmp_cs(selector, desc);
+      validate_far_jmp_cs(selector, desc, raw);
       push_far_return(os);
       finish_far_transfer(desc, selector, offset)
     }

@@ -126,3 +126,8 @@ set_tests_properties(kvm_gather_mask_observations PROPERTIES SKIP_RETURN_CODE 77
 # independently here, including whether VERW reached the final INT3.
 add_test(NAME kvm_verw_observations COMMAND kvm_vm86 --check-verw)
 set_tests_properties(kvm_verw_observations PROPERTIES SKIP_RETURN_CODE 77)
+
+# --task-limit reports AMD KVM resuming after a short TSS. Verify
+# the two exception frames independently, including the saved IP.
+add_test(NAME kvm_task_limit_observations COMMAND kvm_vm86 --check-task-limit)
+set_tests_properties(kvm_task_limit_observations PROPERTIES SKIP_RETURN_CODE 77)
