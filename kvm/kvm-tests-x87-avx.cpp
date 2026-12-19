@@ -2480,6 +2480,33 @@ void add_x87_avx_tests(std::vector<TestCase> &tests) {
               tc.expected_vector = 14;
               tests.push_back(std::move(tc));
             }
+
+            // The first field ends at FS:FFFFFFFFh. The final byte
+            // wraps to an unmapped offset near FS:0. A contiguous
+            // transfer would stay entirely in the mapped data page.
+            if (!compat && host_has(feature::FSGSBASE)) {
+              for (bool relative : {false, true}) {
+                TestCase tc;
+                tc.name = std::format("{} m{} fs:[{}] wraps at 4 GiB", name, bytes,
+                                      relative ? "eip+disp" : "edi");
+                tc.category = "x87 image faults";
+                tc.code = {0xF3, 0x48, 0x0F, 0xAE, 0xD6, 0x64, 0x67}; // wrfsbase rsi; fs: 67h
+                if (stride == 2) tc.code.push_back(0x66);
+                tc.code.insert(tc.code.end(), {op, u8((save ? 0x30 : 0x20) | (relative ? 5 : 7))});
+                u64 offset = (1ULL << 32) - stride;
+                tc.initial.rsi = DATA_ADDR - offset;
+                if (relative) {
+                  u32 disp = offset - CODE_ADDR - tc.code.size() - 4;
+                  for (int i = 0; i < 4; i++) tc.code.push_back(u8(disp >> (8 * i)));
+                } else {
+                  tc.initial.rdi = offset;
+                }
+                tc.enable_paging = true;
+                tc.expect_fault = true;
+                tc.expected_vector = 14;
+                tests.push_back(std::move(tc));
+              }
+            }
           }
         }
       }
