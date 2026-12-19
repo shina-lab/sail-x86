@@ -237,6 +237,147 @@ static std::vector<u8> encode_unary(u8 op8, u8 op, int digit, int sz, int reg) {
   return code;
 }
 
+// SDM Vol. 2A pp. 3-9, 3-14. Try both ModR/M directions and every
+// encoded immediate size. The sign bit of each immediate is set.
+static void test_addition_forms(std::vector<TestCase> &tests, bool compat, int width) {
+  int mode = compat ? 32 : 64;
+  constexpr u64 a = 0xFEDCBA987FFFFF7FULL;
+  constexpr u64 b = 0x0123456780000080ULL;
+  auto init_operands = [&](TestCase &tc, bool mem, bool accumulator_imm = false) {
+    tc.compat_mode = compat;
+    tc.enable_paging = true;
+    if (accumulator_imm) return;
+    if (mem) {
+      tc.initial.rdi = DATA_ADDR;
+      tc.init_data.resize(sizeof(b));
+      memcpy(tc.init_data.data(), &b, sizeof(b));
+    } else {
+      tc.initial.rcx = b;
+    }
+  };
+  for (bool adc : {false, true}) {
+    u8 base = adc ? 0x10 : 0;  // Also the Group 1 extension shifted left by 3.
+    u8 op = base + (width != 8);
+    auto emit = [&](std::vector<u8> code, ArchState input, bool mem, int imm_bytes = 0) {
+      u8 opcode = code.front();
+      if (width == 16) code.insert(code.begin(), 0x66);
+      if (width == 64) code.insert(code.begin(), 0x48);
+      for (int i = 0; i < imm_bytes; ++i)
+        code.push_back(0x91A2B3C4U >> (8 * i));
+
+      TestCase tc;
+      tc.category = "Addition forms";
+      tc.name = std::format("{} mode={} width={} opcode={:02x} {}",
+                            adc ? "adc" : "add", mode, width, opcode, mem ? "mem" : "reg");
+      tc.code = std::move(code);
+      tc.initial = input;
+      if (adc) tc.initial.rflags = initial_flags(FL_CF, FL_CF);
+      init_operands(tc, mem, opcode == op + 4);
+      tests.push_back(tc);
+      if (mem && opcode != op + 2) {  // Only a memory destination accepts LOCK.
+        tc.code.insert(tc.code.begin(), 0xF0);
+        tc.name = "lock " + tc.name;
+        tests.push_back(std::move(tc));
+      }
+    };
+
+    int bytes = width == 64 ? 4 : width / 8;
+    emit({u8(op + 4)}, {.rax = a}, false, bytes);
+    for (bool mem : {false, true}) {
+      // ModR/M.reg selects the accumulator. r/m selects RCX or [RDI].
+      u8 rm = mem ? 0x07 : 0xC1;
+      u8 group = base | rm;
+      if (width == 8) {
+        emit({0x80, group}, {}, mem, 1);
+        if (compat) emit({0x82, group}, {}, mem, 1);
+      } else {
+        emit({0x81, group}, {}, mem, bytes);
+        emit({0x83, group}, {}, mem, 1);
+      }
+      emit({op, rm}, {.rax = a}, mem);
+      emit({u8(op + 2), rm}, {.rax = a}, mem);
+    }
+  }
+
+  if (width < 32 || !host_has(feature::ADX)) return;
+  for (bool adox : {false, true}) {
+    for (bool mem : {false, true}) {
+      for (int carry : {0, 1}) {
+        TestCase tc;
+        tc.category = "Addition forms";
+        tc.name = std::format("{} mode={} width={} {} carry={}", adox ? "adox" : "adcx",
+                              mode, width, mem ? "mem" : "reg", carry);
+        tc.code.push_back(adox ? 0xF3 : 0x66);
+        if (width == 64) tc.code.push_back(0x48);
+        tc.code.insert(tc.code.end(), {0x0F, 0x38, 0xF6, u8(mem ? 0x07 : 0xC1)});
+        u64 flag = adox ? FL_OF : FL_CF;
+        tc.initial.rflags = initial_flags(flag, carry ? flag : 0);
+        // a + b is all ones. Only the incoming carry wraps it to zero.
+        tc.initial.rax = a;
+        init_operands(tc, mem);
+        tests.push_back(std::move(tc));
+      }
+    }
+  }
+}
+
+// Non-ADX 0F 38 F6 fault priority is checked separately. Here the
+// encodings are valid except where LOCK or long mode forbids them.
+static void test_addition_edges(std::vector<TestCase> &tests, bool compat) {
+  constexpr u64 noncanonical = 0x0100000000000000;
+  auto add = [&](std::string name, std::vector<u8> code, ArchState initial, int vector = -1) {
+    tests.push_back({.name = std::move(name),
+                     .category = compat ? "Addition compatibility" : "Addition long mode",
+                     .code = std::move(code), .initial = initial,
+                     .expect_fault = vector >= 0, .expected_vector = vector,
+                     .compat_mode = compat, .enable_paging = true});
+  };
+
+  for (bool adc : {false, true}) {
+    u8 base = adc ? 0x10 : 0;
+    std::string name = adc ? "adc " : "add ";
+    u64 flags = initial_flags(adc ? FL_CF : 0, FL_CF);
+    constexpr u64 a = 0xA53C00117F80C0FF, b = 0x01020304FFFF5B12;
+    add(name + "dh,bh", {u8(base + 2), 0xF7}, {.rbx = b, .rdx = a, .rflags = flags});
+    if (!compat) {
+      add(name + "sil,dil", {0x40, u8(base + 2), 0xF7}, {.rsi = a, .rdi = b, .rflags = flags});
+      add(name + "82h alias", {0x82, u8(base | 0xC1), 0x80}, {}, 6);
+      add(name + "noncanonical DS", {u8(base + 1), 0x07},
+          {.rax = a, .rdi = noncanonical, .rflags = flags}, 13);
+      add(name + "noncanonical SS", {u8(base + 1), 0x45, 0},
+          {.rax = a, .rbp = noncanonical, .rflags = flags}, 12);
+    }
+
+    ArchState fault{.rax = a, .rdi = GUEST_MEM_SIZE, .rflags = flags};
+    add(name + "write fault", {u8(base + 1), 0x07}, fault, 14);
+    add(name + "read fault", {u8(base + 3), 0x07}, fault, 14);
+    add("lock " + name + "ecx,eax", {0xF0, u8(base + 1), 0xC1}, {}, 6);
+    add("lock " + name + "eax,[rdi]", {0xF0, u8(base + 3), 0x07}, {.rdi = GUEST_MEM_SIZE}, 6);
+    add("lock " + name + "ecx,imm8", {0xF0, 0x83, u8(base | 0xC1), 0x80}, {}, 6);
+  }
+
+  if (host_has(feature::ADX)) {
+    for (u8 prefix : {0x66, 0xF3}) {
+      std::string name = prefix == 0x66 ? "adcx " : "adox ";
+      u64 flag = prefix == 0x66 ? FL_CF : FL_OF;
+      u64 flags = initial_flags(flag, flag);
+      add(name + "eax,eax without AVX state", {prefix, 0x0F, 0x38, 0xF6, 0xC0},
+          {.rax = 0xABCD12347FFFFFFF, .rflags = flags});
+      tests.back().xcr0_override = 3;
+      if (!compat) {
+        add(name + "noncanonical DS", {prefix, 0x0F, 0x38, 0xF6, 0x07},
+            {.rax = 1, .rdi = noncanonical, .rflags = flags}, 13);
+        add(name + "noncanonical SS", {prefix, 0x0F, 0x38, 0xF6, 0x45, 0},
+            {.rax = 1, .rbp = noncanonical, .rflags = flags}, 12);
+      }
+      add(name + "read fault", {prefix, 0x0F, 0x38, 0xF6, 0x07},
+          {.rax = 1, .rdi = GUEST_MEM_SIZE, .rflags = flags}, 14);
+      add("lock " + name + "eax,[rdi]", {0xF0, prefix, 0x0F, 0x38, 0xF6, 0x07},
+          {.rdi = GUEST_MEM_SIZE}, 6);
+    }
+  }
+}
+
 void add_systematic_tests(std::vector<TestCase> &tests) {
   std::string name;
   int sizes[] = {8, 16, 32, 64};
@@ -528,5 +669,11 @@ void add_systematic_tests(std::vector<TestCase> &tests) {
 
     name = std::format("S rand {}{} {}", op.name, sz_sfx[si], t);
     add(name, encode_alu_rr(op.base, sizes[si], 0, 3), init, op.mask);
+  }
+
+  for (bool compat : {false, true}) {
+    for (int width : sizes)
+      if (!compat || width != 64) test_addition_forms(tests, compat, width);
+    test_addition_edges(tests, compat);
   }
 }
