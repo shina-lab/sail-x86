@@ -955,6 +955,74 @@ static void add_far_pointer_wrap_tests(std::vector<Test> &ts) {
   }
 }
 
+static void add_extension_tests(std::vector<Test> &ts, bool model_only) {
+  for (bool vm86 : {true, false}) {
+    auto add = [&](std::string name, Bytes code, unsigned vector = 3) -> Test & {
+      Test t{std::string(vm86 ? "vm86 " : "protected16 ") + name, std::move(code)};
+      if (!vm86) {
+        t.flags &= ~VM_FLAG;
+        t.vm86_frame = false;
+      }
+      t.vector = vector;
+      ts.push_back(std::move(t));
+      return ts.back();
+    };
+    // SS supplies the source. Set ES explicitly and test both pointer
+    // widths at the last complete element in a 64 KiB segment.
+    for (bool a32 : {false, true}) {
+      for (int n : {1, 2, 4}) {
+        auto move = [&](std::string name, u16 si, u16 di, unsigned vector) {
+          Bytes code = {0x16,0x07, // push ss; pop es
+                        0x66,0xbe,u8(si),u8(si >> 8),u8(a32 ? 0 : 0x12),0,
+                        0x66,0xbf,u8(di),u8(di >> 8),u8(a32 ? 0 : 0x34),0,
+                        0x36};
+          if (a32) code.push_back(0x67);
+          if (n == 4) code.push_back(0x66);
+          code.push_back(n == 1 ? 0xa4 : 0xa5);
+          name += " movs" + std::to_string(8 * n) + (a32 ? " a32" : " a16");
+          auto &t = add(name, std::move(code), vector);
+          t.patches.push_back({VM_STACK + si, {0x12,0x80,0x34,0xfe}});
+        };
+        move("end of SS", -n, 0x400, 3);
+        move("end of ES", 0x400, -n, 3);
+        if (n != 1) {
+          move("past SS", 1 - n, 0x400, 12);
+          move("past ES", 0x400, 1 - n, 13);
+        }
+      }
+    }
+
+    for (bool sign : {false, true}) for (bool word : {false, true}) {
+      for (bool wide : {false, true}) {
+        Bytes code = {0xbf,u8(word ? 0xfe : 0xff),0xff, 0x36};
+        if (wide) code.push_back(0x66);
+        code.insert(code.end(), {0x0f, u8((sign ? 0xbe : 0xb6) | word), 0x05});
+        std::string name = sign ? "movsx" : "movzx";
+        name += wide ? " eax" : " ax";
+        name += word ? ",ss:m16" : ",ss:m8";
+        auto &t = add(name, std::move(code));
+        t.patches.push_back({VM_STACK + 0xfffe, {0x21,0x80}});
+      }
+    }
+
+    for (int n : {1, 2, 4}) {
+      Bytes code = {0x66,0xb8,0x80,0x81,0x82,0x83, 0x66,0xba,0xff,0xff,0xff,0xff};
+      if (n == 4) code.push_back(0x66);
+      code.insert(code.end(), {u8(n == 1 ? 0xf6 : 0xf7),0xe2});
+      auto &t = add("mul" + std::to_string(n * 8), std::move(code));
+      clear_undefined_flags(t, 0xd4); // SF, ZF, AF and PF
+    }
+    if (model_only || (leaf(7).ebx & bit_BMI2)) {
+      for (bool w : {false, true}) {
+        auto &t = add(w ? "mulx W1" : "mulx W0",
+                      {0x66,0xba,0x78,0x56,0x34,0x92, 0xbf,0,4,
+                       0x36,0xc4,0xe2,u8(w ? 0xfb : 0x7b),0xf6,0x1d}, vm86 ? 6 : 3);
+        t.patches.push_back({VM_STACK + 0x400, {0xef,0xcd,0xab,0x89}});
+      }
+    }
+  }
+}
+
 // Use the same writable data segment in both modes. The register stack is
 // observed after INT3 or fault delivery, before any further x87 instruction.
 static void add_x87_tests(std::vector<Test> &ts) {
@@ -1224,6 +1292,7 @@ static std::vector<Test> tests(bool model_only) {
   add_arithmetic_tests(ts, model_only);
   add_bound_tests(ts);
   add_far_pointer_wrap_tests(ts);
+  add_extension_tests(ts, model_only);
   add_x87_tests(ts);
   ts.push_back({"nop", {0x90}});
   // MOVNTI does not have a 16-bit data operand. Use four different
@@ -1999,6 +2068,12 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     maskmov("maskmovq", {0x0f, 0xf7, 0xca}, true, true);
     maskmov("maskmovdqu", {0x66, 0x0f, 0xf7, 0xca}, false, true);
     if (avx) maskmov("vmaskmovdqu", {0xc5, 0xf9, 0xf7, 0xca}, false, false);
+    if (ecx1 & bit_SSE4_1)
+      add("mpsadbw", {0x66,0x0f,0x3a,0x42,0x05,0x07}, true, true, true);
+    if (avx)
+      add("vmpsadbw xmm", {0xc4,0xe3,0x71,0x42,0x05,0x07}, false, true, true);
+    if (avx && (ebx7 & bit_AVX2))
+      add("vmpsadbw ymm", {0xc4,0xe3,0x75,0x42,0x05,0x26}, false, true, true);
 
     // For MMX destinations copy both dwords to XMM3 for comparison.
     for (bool pd : {false, true}) {
