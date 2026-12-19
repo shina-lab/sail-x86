@@ -843,6 +843,94 @@ TEST(hlt_exit) {
   model.model_fini();
 }
 
+// SDM Vol. 3C §§28.1–28.3, pp. 30-5–6 and Table 30-9.
+TEST(invalidation_exits) {
+  const u8 launch[] = {0x0F,0x01,0xC2, 0xF4}; // VMLAUNCH, HLT on VM exit
+  constexpr u32 secondary = 1U << 31, intercept = 1U << 9, invpcid = 1U << 12;
+  for (int variant = 0; variant < 9; variant++) {
+    x86::Model model;
+    init_vmx_model(model);
+    const u8 guest[] = {0x66,0x0F,0x38,0x82,0x07, 0x0F,0xA2}; // INVPCID, CPUID
+    setup_guest_vmcs(model, guest, sizeof(guest));
+    auto &vmcs = model.zvmcs;
+    vmcs.zprimary_proc_controls = (variant == 0 ? 0 : secondary) | (variant == 2 ? 0 : intercept);
+    vmcs.zsecondary_proc_controls = variant == 1 ? 0 : invpcid;
+    model.zGPR.data[0] = 2;
+    model.zGPR.data[7] = DATA_ADDR + 0x100;
+    model.phys_mem.write64(DATA_ADDR + 0x100, 0);
+    model.phys_mem.write64(DATA_ADDR + 0x108, 0);
+
+    u32 reason = 58, length = 0, info = 0;
+    u64 qual = 0;
+    if (variant == 2) {
+      // Enabled without interception, normal execution reaches CPUID.
+      reason = 10;
+      length = 2;
+    } else if (variant == 3) {
+      // INVPCID r9,fs:[r12+r13*4-8]. A VM exit precedes checking
+      // the type register or reading the invalid descriptor address.
+      const u8 sib[] = {0x64,0x66,0x47,0x0F,0x38,0x82,0x4C,0xAC,0xF8};
+      model.phys_mem.write_bytes(GUEST_CODE, sib, sizeof(sib));
+      model.zGPR.data[9] = 4;
+      model.zGPR.data[12] = 0x0200000000000000;
+      length = sizeof(sib);
+      qual = u64(-8);
+      info = (9U << 28) | (12U << 23) | (13U << 18) | (4U << 15) | (2U << 7) | 2;
+    } else if (variant == 4) {
+      // RIP-relative INVPCID rcx,[rip-32] has no base or index.
+      const u8 rel[] = {0x66,0x0F,0x38,0x82,0x0D,0xE0,0xFF,0xFF,0xFF};
+      model.phys_mem.write_bytes(GUEST_CODE, rel, sizeof(rel));
+      length = sizeof(rel);
+      qual = GUEST_CODE + length - 32;
+      info = (1U << 28) | (1U << 27) | (1U << 22) | (3U << 15) | (2U << 7);
+    } else if (variant == 5) {
+      // Compatibility mode, INVPCID ecx,[bp+di+7] with 16-bit addresses.
+      vmcs.zguest_cs_access = 0xC09B;
+      const u8 narrow[] = {0x67,0x66,0x0F,0x38,0x82,0x4B,7};
+      model.phys_mem.write_bytes(GUEST_CODE, narrow, sizeof(narrow));
+      length = sizeof(narrow);
+      qual = 7;
+      info = (1U << 28) | (5U << 23) | (7U << 18) | (2U << 15);
+    } else if (variant == 6) {
+      const u8 invd[] = {0x0F,0x08};
+      model.phys_mem.write_bytes(GUEST_CODE, invd, sizeof(invd));
+      vmcs.zprimary_proc_controls = 0;
+      length = sizeof(invd);
+      reason = 13;
+    } else {
+      // INVLPG reports the linear address, even for a noncanonical
+      // operand. With 67h the address truncates before segment addition.
+      const u8 invlpg[] = {0x67,0x0F,0x01,0x3F};
+      unsigned skip = variant == 7;
+      model.phys_mem.write_bytes(GUEST_CODE, invlpg + skip, sizeof(invlpg) - skip);
+      model.zGPR.data[7] = 0x0000800000001234;
+      length = sizeof(invlpg) - skip;
+      qual = skip ? model.zGPR.data[7] : 0x1234;
+      reason = 14;
+    }
+
+    int result = run_code(model, CODE_ADDR, launch, sizeof(launch));
+    if (variant < 2) {
+      ASSERT_EQ(result, RUN_FAULTED);
+      ASSERT_EQ(model.zfault_vector, 6);
+      ASSERT_EQ(model.zRIP, GUEST_CODE);
+    } else {
+      ASSERT_EQ(result, RUN_HALTED);
+      ASSERT_EQ(vmcs.zexit_reason, reason);
+      ASSERT_EQ(vmcs.zguest_rip, GUEST_CODE + (variant == 2 ? 5 : 0));
+      ASSERT_EQ(vmcs.zexit_instr_length, length);
+      if (reason == 58 || reason == 14) ASSERT_EQ(vmcs.zexit_qualification, qual);
+      if (reason == 58) {
+        // Ignore only Table 30-9's undefined fields.
+        u32 defined = 0xFFFF8783;
+        if (variant == 4) defined &= ~((15U << 23) | (15U << 18) | 3);
+        ASSERT_EQ(vmcs.zexit_instr_info & defined, info);
+      }
+    }
+    model.model_fini();
+  }
+}
+
 // =========================================================================
 // Test: SDM Vol. 3C Table 30-5, I/O exit qualification and length
 // =========================================================================
@@ -1077,6 +1165,7 @@ int main() {
   run_test_vmxon_cr0_fixed_bits();
   run_test_rdtscp_controls();
   run_test_hlt_exit();
+  run_test_invalidation_exits();
   run_test_io_exit();
   run_test_io_exit_permission();
   run_test_vmresume();

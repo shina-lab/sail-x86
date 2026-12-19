@@ -719,6 +719,60 @@ function vmx_exit_if_invlpg(linear_addr) = {
   }
 }
 
+// For intercepted INVPCID the VMCS describes the addressing expression.
+// Decode only, without reading the descriptor. The exit qualification
+// holds the displacement (plus next RIP for RIP-relative addressing).
+// SDM Vol.3C §§28.1.1, 28.1.3, 30.2.1 and Table 30-9.
+val vmx_exit_descriptor : (dword, byte, Prefixes) -> unit
+function vmx_exit_descriptor(reason, modrm, pfx) = {
+  let md = modrm[7..6];
+  let rm = modrm[2..0];
+  let asz = get_address_size(pfx);
+  var info : dword = zeros();
+  info[31..28] = pfx.rex_r @ modrm[5..3];
+  info[22] = bitone; // no index unless decoded below
+  var seg : segreg_idx = DS;
+  var disp : qword = zeros();
+  if asz == 16 then {
+    // SDM Vol.2A Table 2-1. Pairs use BX or BP as the base
+    // and SI or DI as the index. There is no SIB byte.
+    let bp = rm == 0b010 | rm == 0b011 | (rm == 0b110 & md != 0b00);
+    if bp then seg = SS;
+    info[26..23] = match rm {
+      0b100 => 0x6, 0b101 => 0x7,
+      _ => if bp then 0x5 else 0x3,
+    };
+    if rm[2] == bitzero then {
+      info[22] = bitzero;
+      info[21..18] = 0b011 @ rm[0]
+    };
+    if md == 0b00 & rm == 0b110 then info[27] = bitone;
+    if md == 0b01 then disp = sign_extend(fetch(1))
+    else if md == 0b10 | info[27] == bitone then disp = sign_extend(fetch(2))
+  } else {
+    info[9..7] = if asz == 64 then 0b010 else 0b001;
+    var base = rm;
+    if rm == 0b100 then {
+      let sib = fetch(1);
+      base = sib[2..0];
+      info[1..0] = sib[7..6];
+      info[21..18] = pfx.rex_x @ sib[5..3];
+      if info[21..18] != 0x4 then info[22] = bitzero
+    };
+    info[26..23] = pfx.rex_b @ base;
+    seg = base_default_seg(base, unsigned(md), pfx);
+    if md == 0b00 & base == 0b101 then info[27] = bitone;
+    if md == 0b01 then disp = sign_extend(fetch(1))
+    else if md == 0b10 | info[27] == bitone then disp = sign_extend(fetch(4));
+    if cur_mode == LongMode & md == 0b00 & rm == 0b101 then disp = disp + decode_pos
+  };
+  if cur_cpl != 0 then raise_GP0();
+  info[17..15] = to_bits(3, resolve_seg(pfx, seg));
+  vmcs.exit_instr_info = info;
+  vmcs.exit_instr_length = (decode_pos - insn_start)[31..0];
+  throw VMExit(reason, disp)
+}
+
 // RDTSC exit: primary_proc_controls bit 12 (SDM §25.1, Table 25-6)
 val vmx_exit_if_rdtsc : unit -> unit
 function vmx_exit_if_rdtsc() = {

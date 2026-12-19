@@ -627,8 +627,20 @@ function dispatch_opcode_2byte(opcode, pfx) = {
         // pp.3-487–489, APM Vol.3 pp.401–402). Both decode checks
         // precede the privilege check.
         if ~(has_invpcid) then raise_UD();
-        let (reg, src) = fetch_modrm(pfx);
-        let m : MemRef = match src { RM_mem(m) => m, RM_reg(_) => raise_UD() };
+        // Secondary controls are inactive unless primary bit 31 is
+        // set. A disabled INVPCID raises #UD even when INVLPG exits
+        // are requested (SDM Vol.3C §28.3).
+        if in_vmx_non_root & (vmcs.primary_proc_controls[31] == bitzero |
+                              vmcs.secondary_proc_controls[12] == bitzero) then raise_UD();
+        let modrm = fetch(1);
+        if modrm[7..6] == 0b11 then raise_UD();
+        if in_vmx_non_root & vmcs.primary_proc_controls[9] == bitone then
+          vmx_exit_descriptor(VMEXIT_INVPCID, modrm, pfx);
+        let reg = modrm_reg(modrm, pfx);
+        let m : MemRef = match modrm_rm(modrm, pfx) {
+          RM_mem(m) => m,
+          RM_reg(_) => raise_UD(),
+        };
         if cur_cpl != 0 then raise_GP0();
         // The type is 32 bits outside 64-bit mode even with CS.D=0.
         // Both hosts reject an invalid type before fetching the descriptor.
