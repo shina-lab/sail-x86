@@ -1,0 +1,95 @@
+# Register writes
+
+The four entries on Intel SDM Vol. 2D revision 093 pp. 6-8–16 cover
+five [forms](instruction-forms.tsv). AMD page numbers refer to APM
+Vol. 3 revision 3.39. All four entries remain partial. The
+[baseline decoder](../model/insn_baseline.sail) implements WRMSR
+for a subset of MSRs and rejects unavailable extensions.
+
+## WRMSR
+
+SDM pp. 6-8–9, APM pp. 515–516 (PDF 1841–1842). 0F 30 takes the
+index from ECX and the value from EDX:EAX even with 66h. The
+[register write tests](../kvm/kvm-tests-system.cpp) set distinct
+high halves in 64-bit code and follow the write with RDMSR. They
+also cover compatibility mode, STAR and LOCK (#UD). Protected
+16-bit code at CPL 3 and virtual-8086 mode give #GP(0) without
+LOCK and #UD with LOCK. See [RDMSR](review-rd.md#rdmsr) for
+index availability and [SDM-710](intel-sdm-issues.md#sdm-710)
+for the canonical-address lists.
+
+Sail used to copy the whole source to EFER (C0000080h). With
+paging enabled, writing 400h over 500h cleared LME and left LMA
+set. SDM Vol. 3A §5.1.1 and APM Vol. 2 pp. 57–58 and Table 14-5
+require #GP(0) before any change to LME in this state. The
+[direct tests](../system-emu/tests/test-basic.cpp) exercise
+both vendors with and without the KVM profile and check that a
+fault leaves the old value intact.
+
+* LMA is read-only. Intel and both KVM guests ignore its input
+  value. The AMD architectural profile checks that it matches the
+  old bit. A write of 901h over 500h therefore gives D01h (SCE
+  and NXE set, LME and LMA preserved) or #GP(0) on that AMD
+  profile.
+* The AMD architectural profile discards writes to read-as-zero
+  bits 7–1. Intel and both guests reject 502h. The ordinary
+  supported fields are SCE, LME, LMA and NXE. For KVM only, the
+  [harness](../kvm/kvm-harness.cpp) also allows SVME and FFXSR
+  when CPUID.80000001h:ECX[2] and EDX[25], respectively, are
+  set. The AMD guest accepted 1500h and 4500h and the Intel
+  guest faulted. This covers write validation and readback only.
+* TSC_AUX (C0000103h) requires RDTSCP or RDPID. Sail used to
+  retain all 64 bits. Intel faults on a nonzero high dword and
+  AMD retains only the low dword. Both guests exercised the
+  boundary FFFFFFFFh and writes with bits set above bit 31.
+
+The [VMX bitmap test](../system-emu/tests/test-vmx.cpp) checks
+exit reason 32, guest RIP, length and preservation of the old
+MSR for an intercepted write. A read-only intercept bit lets
+174h and C0000081h reach the following CPUID (exit reason 10)
+and lets the unsupported endpoints 1FFFh and C0001FFFh fault.
+Index 2000h always exits outside the bitmap ranges. These are
+direct Sail tests. The remaining MSR-specific rules, side effects
+and serialization are outside this pass.
+
+## WRMSRLIST
+
+SDM pp. 6-10–11. F3 0F 01 C6 requires 64-bit mode and
+CPUID.7.1:EAX[27]. Neither guest enumerated it. Both gave #UD
+with an empty selection (RCX = 0) and with bit 0 set and
+inaccessible tables, including an unaligned RDI. The 16-bit
+tests also check #UD outside 64-bit mode. Enabled operation,
+partial progress, restart and the
+[empty-list alignment question](intel-sdm-issues.md#sdm-711)
+remain open.
+
+## WRMSRNS
+
+SDM pp. 6-12–14. Row 1 uses NP 0F 01 C6 with ECX and EDX:EAX
+and requires CPUID.7.1:EAX[19]. Row 2 uses VEX.128.F3.MAP7:W0.F6
+with a register source and immediate MSR number. It requires
+64-bit mode and CPUID.7.1:ECX[5]. Neither guest advertised either
+feature. Both forms gave #UD, including the implicit form at
+CPL 3 in protected 16-bit code and in virtual-8086 mode. See
+[SDM-712](intel-sdm-issues.md#sdm-712) and
+[SDM-713](intel-sdm-issues.md#sdm-713). Enabled writes and
+ordering remain untested.
+
+## WRPKRU
+
+SDM pp. 6-15–16, APM p. 517 (PDF 1843). NP 0F 01 EF requires
+CR4.PKE. No Sail profile enumerates PKU. With PKE clear, #UD
+precedes any check of ECX and EDX. Tests include LOCK, nonzero
+upper halves, zero and invalid low halves. Enabled operation
+would fault with #GP(0) for nonzero ECX or EDX and otherwise
+copy EAX to PKRU without changing the arithmetic flags. The
+write and its effect on memory access remain unmodeled.
+
+## Verification
+
+Against 3a9d2486 the 108 new Register writes comparisons had
+52 mismatches on AMD and 60 on Intel. The four-profile
+`wrmsr_controls` test also caught the invalid EFER change.
+On each host the [16-bit tests](../kvm/test-vm86.cpp) passed
+28/28 in hardware and 28/28 in Sail. The direct
+`wrmsr_bitmap` test passed all 15 combinations on both hosts.
