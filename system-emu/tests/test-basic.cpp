@@ -20,7 +20,12 @@ static void init_model(x86::Model &model, u64 ram_size = 4 * 1024 * 1024) {
   model.zsystem_mode = false;
   model.zcur_mode = x86::zLongMode;
   model.zcur_cpl = 0;
-  model.zSegCache.data[x86::SEG_CS].zseg_l = 1;
+  // Some tests switch this fixture to compatibility or legacy mode,
+  // where instruction fetches use the cached CS limit and attributes.
+  auto &cs = model.zSegCache.data[x86::SEG_CS];
+  cs.zseg_l = cs.zseg_present = cs.zseg_s = 1;
+  cs.zseg_type = 0xb;
+  cs.zseg_limit = 0xffffffff;
 
   // CR0: PE + ET + NE + WP + PG
   model.zCR0 = (1UL << 0) | (1UL << 4) | (1UL << 5) | (1UL << 16) | (1UL << 31);

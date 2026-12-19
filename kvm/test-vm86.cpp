@@ -706,6 +706,10 @@ static void add_test_and_ud_tests(std::vector<Test> &ts, bool model_only) {
       boundary(name + " invalid data", {0x36,0x0f,op,0x06,0xff,0xff}, false);
     }
     boundary("ud2", {0x0f,0x0b}, false);
+    // The ordinary immediate fetch must obey CS.limit too. With
+    // LOCK, a complete TEST ending at the limit still faults #UD.
+    boundary("TEST imm16", {0xa9,0xff}, true);
+    boundary("LOCK TEST complete", {0xf0,0xa9,0xff,0xff}, false);
     boundary("LOCK TEST", {0xf0,0xf7,0x06,0x00,0x01,0xff}, true);
     boundary("LOCK TZCNT", {0xf0,0xf3,0x0f,0xbc,0x06}, true);
   }

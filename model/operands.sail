@@ -131,7 +131,9 @@ function fetch(n) = {
   if unsigned(decode_pos) - unsigned(insn_start) + n > 15 then {
     throw(Fault(EXN_GP, 0x00000000))
   };
-  if cur_mode == Virtual8086Mode then check_seg_limit(CS, decode_pos, n);
+  // The whole instruction must fit within CS.limit, including
+  // operands fetched before a possible #UD (SDM Vol. 3A §6.3.1).
+  if cur_mode != LongMode then check_seg_limit(CS, decode_pos, n);
   let linear : qword = decode_pos + get_seg_base(CS);
   // "Attempting to execute code ... at a non-canonical RIP" is #GP(0)
   // (APM Vol.2 §8.2.14, Table 8-6), where an AMD SYSRET can leave RIP.
