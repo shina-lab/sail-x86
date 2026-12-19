@@ -3639,6 +3639,38 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       }
     }
 
+    // Keep the reciprocal inputs exact for a bitwise comparison.
+    // Register 2 holds the zero or all-ones fill (a quiet NaN).
+    if (avx512) for (bool root : {false, true}) for (int size : {2, 4, 8}) {
+      u64 four = size == 2 ? 0x4400 : size == 4 ? 0x40800000 : 0x4010000000000000ULL;
+      for (bool scalar : {false, true}) for (int ll = 0; ll <= (scalar ? 0 : 2); ++ll) {
+        if (!scalar && ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
+        for (int form = 0; form <= (scalar ? 1 : 2); ++form) {
+          bool mem = form != 0, bcst = form == 2;
+          auto name = std::format("v{}{}{}{} {} {}", root ? "rsqrt" : "rcp",
+                                  size == 2 ? "" : "14", scalar ? 's' : 'p',
+                                  size == 2 ? 'h' : size == 4 ? 's' : 'd', 128 << ll,
+                                  bcst ? "broadcast" : mem ? "[di]" : "reg");
+          Bytes code = {0x62, u8(size == 2 ? 0xf6 : 0xf2),
+                        u8((size == 8 ? 0x80 : 0) | (scalar ? 0x75 : 0x7d)),
+                        u8(8 | (ll << 5) | (bcst << 4)),
+                        u8(0x4c + 2 * root + scalar), u8(mem ? 5 : 0xc2)};
+          add(name, code, false, scalar, mem);
+          auto &t = ts.back();
+          t.simd_reads &= ~4;
+          if (mem) {
+            auto &data = t.patches.back().second;
+            for (int i = 0; i < 64; i += size) {
+              u64 x = (i / size) % 2 ? 0 : four;
+              memcpy(&data[i], &x, size);
+            }
+          }
+          t.has_avx512_fp16 = fp16;
+          if (size == 2 && !fp16) t.vector = 6;
+        }
+      }
+    }
+
     // Prefetch hints consume a 16-bit displacement or a 32-bit
     // address beyond the segment. Neither causes a data fault.
     for (u8 op : {0x0d, 0x18}) for (int hint = 0; hint < 8; hint++) {
