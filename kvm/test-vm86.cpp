@@ -1220,6 +1220,20 @@ static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
     ts.back().vector = 13;
     add("rdmsrlist unavailable", {0xf2,0x0f,1,0xc6});
     ts.back().vector = 6;
+    add("wrmsr at CPL 3", {0x66,0xb9,0x81,0,0,0xc0, 0x0f,0x30});
+    ts.back().vector = 13;
+    add("lock wrmsr at CPL 3", {0xf0,0x0f,0x30});
+    ts.back().vector = 6;
+    add("wrmsrlist outside 64-bit mode", {0xf3,0x0f,1,0xc6});
+    ts.back().vector = 6;
+    if (model_only || !(leaf(7, 1).eax & (1u << 19))) {
+      add("wrmsrns unavailable", {0x0f,1,0xc6});
+      ts.back().vector = 6;
+    }
+    add("wrmsrns immediate outside 64-bit mode", {0xc4,0xe7,0x7a,0xf6,0xc3,0x81,0,0,0xc0});
+    ts.back().vector = 6;
+    add("wrpkru disabled invalid inputs", {0x66,0xb9,1,0,0,0, 0x66,0xba,1,0,0,0, 0x0f,1,0xef});
+    ts.back().vector = 6;
     add("rdpkru disabled", {0x66,0x31,0xc9, 0x0f,1,0xee});
     ts.back().vector = 6;
     add("wrpkru disabled", {0x66,0x31,0xc9, 0x66,0x31,0xd2, 0x0f,1,0xef});
