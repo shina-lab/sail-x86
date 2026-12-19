@@ -67,6 +67,7 @@ struct Test {
   u8 xmm0_bytes = 16;
   int blend_mask = -1;
   bool x87 = false;
+  bool has_enqcmd = true;
 
   u16 gdt_limit() const { return (flags & VM_FLAG) ? 31 : 55; }
 };
@@ -204,6 +205,8 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill) {
   m.model_init();
   m.zinitializze_registers(UNIT);
   x86::enable_all_features(m);
+  m.zhas_enqcmd = t.has_enqcmd;
+  m.zx87_init(UNIT);
   // A fault on a near CALL target leaves a stack write only on Intel.
   m.zvendor = __builtin_cpu_is("amd") ? x86::zVendor_AMD : x86::zVendor_Intel;
   m.zsystem_mode = true;
@@ -406,6 +409,11 @@ public:
       Simd regs = simd_inputs(t, fill);
       transfer_simd(xs, regs, t.xcr0, true);
       checked(ioctl(cpu, KVM_SET_XSAVE, xs.data()), "set XSAVE");
+    } else if (t.x87) {
+      kvm_fpu fpu{};
+      fpu.fcw = 0x037f;
+      fpu.mxcsr = 0x1f80;
+      checked(ioctl(cpu, KVM_SET_FPU, &fpu), "set FPU");
     }
     struct {
       kvm_msrs header;
@@ -689,6 +697,31 @@ static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
     add("clc", {0xf8});
     add("cmc", {0xf5});
     add("std; cld", {0xfd,0xfc});
+    // FLD1 leaves TOP=7. FNSTSW makes the effect of EMMS visible in AX.
+    add("fld1; emms; fnstsw ax", {0xd9,0xe8, 0x0f,0x77, 0xdf,0xe0});
+    ts.back().x87 = true;
+    add("endbr32", {0xf3,0x0f,0x1e,0xfb});
+    add("endbr64", {0xf3,0x0f,0x1e,0xfa});
+    add("encodekey128 without KL", {0xf3,0x0f,0x38,0xfa,0xc1});
+    ts.back().vector = 6;
+    add("encodekey256 without KL", {0xf3,0x0f,0x38,0xfb,0xc1});
+    ts.back().vector = 6;
+    // KVM need not advertise ENQCMD even on CPUs that execute it.
+    // Match kvm-harness.cpp and use the host bit. Without a valid
+    // PASID or CPL 0 respectively, the supported opcodes take #GP.
+    u32 eax, ebx, ecx, edx;
+    bool supported = model_only || (__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) &&
+                                    (ecx & bit_ENQCMD));
+    for (u8 prefix : {0xf2, 0xf3}) {
+      add(prefix == 0xf2 ? "enqcmd ax,ss:[di]" : "enqcmds ax,ss:[di]",
+          {0xbf,0,4, 0x36,prefix,0x0f,0x38,0xf8,0x05});
+      ts.back().has_enqcmd = supported;
+      ts.back().vector = supported ? 13 : 6;
+      add(prefix == 0xf2 ? "enqcmd eax,ss:[edi]" : "enqcmds eax,ss:[edi]",
+          {0x66,0xbf,0,4,0,0, 0x36,0x67,prefix,0x0f,0x38,0xf8,0x07});
+      ts.back().has_enqcmd = supported;
+      ts.back().vector = supported ? 13 : 6;
+    }
     // The byte at SS:ffffh is valid in both modes, even at CPL 3.
     add("cldemote ss:[ffffh]", {0x36,0x0f,0x1c,0x06,0xff,0xff});
     add("clflush ss:[ffffh]", {0x36,0x0f,0xae,0x3e,0xff,0xff});
