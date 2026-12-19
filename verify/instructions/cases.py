@@ -12,13 +12,33 @@ CODES = {v: k for k, v in vars(x.Code).items()
          if k.isupper() and x.OpCodeInfo(v).is_instruction}
 
 
+def msr_form(bits, data):
+    """Recognize complete 64-bit MSR forms missing from iced's catalog."""
+    if bits != 64:
+        return ()
+    # SDM Vol. 2B pp. 4-760, 4-762. A memory operand selects ENQCMD/S.
+    if (len(data) == 5 and data[0] in (0xf2, 0xf3)
+            and data[1:4] == b'\x0f\x38\xf8' and data[4] >= 0xc0):
+        return (('SDM_URDMSR' if data[0] == 0xf2 else 'SDM_UWRMSR', 'R'),)
+    # VEX.128.F2/F3.MAP7.W0, ModR/M = 11:000:bbb and four immediate
+    # bytes. Match only the standalone forms with canonical unused bits.
+    if (len(data) == 9 and data[0] == 0xc4 and data[1] in (0xe7, 0xc7)
+            and data[2] in (0x7b, 0x7a) and 0xc0 <= data[4] <= 0xc7):
+        read = data[2] == 0x7b
+        if data[3] == 0xf6:  # Vol. 2B p. 4-544 and Vol. 2D p. 6-12
+            return (('SDM_RDMSR_IMM' if read else 'SDM_WRMSRNS_IMM', 'R'),)
+        if data[3] == 0xf8:
+            return (('SDM_URDMSR_IMM' if read else 'SDM_UWRMSR_IMM', 'R'),)
+    return ()
+
+
 @lru_cache(maxsize=65536)
 def decode(bits, data, amd):
     options = x.DecoderOptions.AMD if amd else x.DecoderOptions.NONE
     instructions = []
     for insn in x.Decoder(bits, data, options):
         if insn.is_invalid:
-            return ()
+            return msr_form(bits, data)
         key = CODES[insn.code]
         # Count REP string instructions separately from unprefixed strings.
         if insn.is_string_instruction:

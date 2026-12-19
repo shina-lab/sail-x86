@@ -187,6 +187,25 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(records['UD2'], '64S')
         self.assertIn('GenuineIntel,64,0f,1,0', rejected.getvalue())
 
+    def test_msr_forms(self):
+        for code, key in [('c4e77bf6c310000000', 'RDMSR_IMM'),
+                          ('c4e77af6c3810000c0', 'WRMSRNS_IMM'),
+                          ('c4e77bf8c2011b0000', 'URDMSR_IMM'),
+                          ('c4c77af8c2011b0000', 'UWRMSR_IMM'),
+                          ('f20f38f8ca', 'URDMSR'), ('f30f38f8ca', 'UWRMSR')]:
+            data = bytes.fromhex(code)
+            for amd in (False, True):
+                self.assertEqual(decode(64, data, amd), (('SDM_' + key, 'R'),))
+                self.assertFalse(decode(32, data, amd))
+                self.assertFalse(decode(64, data[:-1], amd))
+                self.assertFalse(decode(64, data + b'\x90', amd))
+        for invalid in ['c4e77bf6cb10000000', 'c4e77bf60310000000',
+                        'c4e77ff6c310000000', 'c4e7fbf6c310000000']:
+            self.assertFalse(decode(64, bytes.fromhex(invalid), False))
+        for rep, key in [('f2', 'ENQCMD_R64_M512'), ('f3', 'ENQCMDS_R64_M512')]:
+            self.assertEqual(decode(64, bytes.fromhex(rep + '0f38f808'), False),
+                             ((key, 'M'),))
+
     def test_unmapped_normal_input(self):
         with self.assertRaisesRegex(ValueError, 'Unmapped normal input'):
             self.listing([('0f', 0, 0)])
