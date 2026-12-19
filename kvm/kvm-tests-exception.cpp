@@ -464,6 +464,17 @@ void add_exception_tests(std::vector<TestCase> &tests) {
                          .initial = {.rax = x}, .flags_mask = mov_dr_flags, .compat_mode = compat});
       }
     }
+    // DR7.RTM is bit 11, reserved on AMD. Keep GD clear and read
+    // through the other alias to observe the entire control register.
+    for (u8 dr : {5, 7}) {
+      for (u64 x : {0x800u, 0xDC00u, 0xFFFF0000u}) {
+        u8 write = 0xC0 | (dr << 3);
+        u8 read = 0xC1 | ((dr ^ 2) << 3);
+        tests.push_back({.name = std::format("{} mov dr{},{:#x} read dr{}", compat ? 32 : 64, dr, x, dr ^ 2),
+                         .category = "Move debug control", .code = {0x0F, 0x23, write, 0x0F, 0x21, read},
+                         .initial = {.rax = x}, .flags_mask = mov_dr_flags, .compat_mode = compat});
+      }
+    }
   }
   // Replace the vector 1 stub with MOV RCX,DR6 followed by HLT.
   // Read DR6 before delivery too. INT 1 is a software interrupt, in

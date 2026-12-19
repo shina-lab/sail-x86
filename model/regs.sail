@@ -665,6 +665,7 @@ register DR7  : qword = 0x0000000000000400  // Debug control
 // DR6.BLD (11) and RTM (16) normally read as ones in the built-in
 // profiles. A platform can make either bit writable independently of
 // instruction support advertised to a guest (SDM Vol.3B §20.2.3).
+// The RTM bit also enables writes to DR7.RTM (11).
 register dr6_writable_extra : qword = 0x0000000000000000
 
 // Single-step bookkeeping, maintained by step() and deliver_exception

@@ -1543,15 +1543,19 @@ function dispatch_2byte_gpr(op, pfx) = {
       if status_reg & dr_val[63..32] != zeros() then raise_GP0();
       let writable = 0x000000000000E00F | (dr6_writable_extra & 0x0000000000010800);
       let status = (dr_val & writable) | (0x00000000FFFF0FF0 & ~(writable));
+      // DR7.RTM (11) shares the DR6.RTM (16) capability. APM Vol.2
+      // p.399 reserves bit 11, while SDM Vol.3B §20.2.4 defines it.
+      let rtm_control = (dr6_writable_extra & 0x0000000000010000) >> 5;
+      let control = (dr_val & (0x00000000FFFF23FF | rtm_control)) | 0x0000000000000400;
       match dr_idx {
         0 => DR0 = dr_val,
         1 => DR1 = dr_val,
         2 => DR2 = dr_val,
         3 => DR3 = dr_val,
         4 => DR6 = status,  // alias when CR4.DE=0
-        5 => DR7 = (dr_val & 0x00000000FFFF2BFF) | 0x0000000000000400,  // alias when CR4.DE=0
+        5 => DR7 = control,  // alias when CR4.DE=0
         6 => DR6 = status,
-        7 => DR7 = (dr_val & 0x00000000FFFF2BFF) | 0x0000000000000400,
+        7 => DR7 = control,
       };
       finish_system_register_move()
     },

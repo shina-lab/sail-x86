@@ -652,6 +652,12 @@ TEST(dr6_writable_status) {
       ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code), 2), RUN_OK);
       ASSERT_EQ(model.zGPR.data[1], x ? 0xFFFFEFFF : (0xFFFF0FF0 & ~extra));
     }
+    // Writing through DR5 tests DR7.RTM. BLD alone does not make
+    // this bit writable even though BLD occupies bit 11 of DR6.
+    const u8 control[] = {0x0F, 0x23, 0xE8, 0x0F, 0x21, 0xF9};
+    model.zGPR.data[0] = 0xDC00;
+    ASSERT_EQ(run_code(model, 0x100000, control, sizeof(control), 2), RUN_OK);
+    ASSERT_EQ(model.zGPR.data[1], (extra & 0x10000) ? 0xC00 : 0x400);
     model.model_fini();
   }
 }
