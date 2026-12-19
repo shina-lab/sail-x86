@@ -1145,6 +1145,24 @@ TEST(lidt_sidt) {
   model.model_fini();
 }
 
+// VMX capability MSRs are read-only and absent without VMX.
+// Either RDTSCP or RDPID provides access to TSC_AUX.
+TEST(msr_features) {
+  for (bool wr : {false, true}) for (bool hw : {false, true})
+    for (u32 msr : {0x480u, 0x492u, 0xC0000103u}) {
+      x86::Model model;
+      init_model(model);
+      model.zhas_vmx = model.zhas_rdpid = hw;
+      model.zhas_rdtscp = false;
+      model.zGPR.data[1] = msr;
+      const u8 op[] = {0x0F, u8(wr ? 0x30 : 0x32)};
+      bool fault = !hw || (wr && msr != 0xC0000103);
+      ASSERT_EQ(run_code(model, 0x100000, op, sizeof(op), 1), fault ? RUN_FAULTED : RUN_OK);
+      if (fault) ASSERT_EQ(model.zfault_vector, 13);
+      model.model_fini();
+    }
+}
+
 TEST(wrmsr_rdmsr_star) {
   x86::Model model;
   init_model(model);
@@ -4901,6 +4919,7 @@ int main() {
   run_test_mov_cr3_write();
   run_test_lgdt_sgdt();
   run_test_lidt_sidt();
+  run_test_msr_features();
   run_test_wrmsr_rdmsr_star();
   run_test_wrmsr_rdmsr_efer();
   run_test_swapgs();

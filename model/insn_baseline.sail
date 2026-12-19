@@ -970,6 +970,22 @@ function exec_sysexit(pfx) = {
   }
 }
 
+// RDMSR/WRMSR check the address after VMX interception (SDM Vol. 3C
+// §28.1.1). The platform backs low and extended MSRs and one additional
+// AMD MSR. Unassigned addresses inside those windows can still read as
+// zero in the platform. Collect feature checks into the same fault path.
+val msr_unavailable : (dword, bool) -> bool
+function msr_unavailable(idx, writing) = {
+  let region = idx & 0xFFFFE000;
+  (region != 0x00000000 & region != 0xC0000000 & idx != 0xC0010117) |
+  (idx >=_u 0x00000480 & idx <=_u 0x00000492 & (writing | ~(has_vmx))) |
+  (idx == 0x00000DA0 & ~(has_xsaves)) |
+  (idx == 0x000000E1 & ~(has_waitpkg)) |
+  ((idx == 0x000001C4 | idx == 0x000001C5) & ~(has_xfd)) |
+  (idx == 0x00000D93 & ~(has_enqcmd)) |
+  (idx == 0xC0000103 & ~(has_rdtscp | has_rdpid))
+}
+
 // MOV CR and MOV DR use 32-bit operands outside 64-bit mode, even
 // with a 16-bit default or a 66h prefix (SDM Vol.2B). The high half
 // of a GPR is unspecified there and must not reach the CR/DR checks.
@@ -1555,6 +1571,7 @@ function dispatch_2byte_gpr(op, pfx) = {
       if cur_cpl != 0 then raise_GP0();
       vmx_exit_if_wrmsr();
       let ecx : dword = v(RCX);
+      if msr_unavailable(ecx, true) then raise_GP0();
       let msr_val : qword = v(32, RDX) @ v(32, RAX);
 
       // Handle EFER specially since it has a Sail register
@@ -1575,13 +1592,11 @@ function dispatch_2byte_gpr(op, pfx) = {
         // It exists with XSAVES (SDM Vol.1 §13.2 p.13-4), and "A bit can
         // be set in the IA32_XSS MSR if and only if the corresponding bit
         // is set in" CPUID.0DH.01H:EDX:ECX, which has none.
-        if ~(has_xsaves) then raise_GP0();
         if msr_val != zeros() then raise_GP0()
       } else if ecx == 0x000000E1 then {
         // IA32_UMWAIT_CONTROL (0xE1, SDM Vol.2B TPAUSE/UMWAIT): the OS
         // limit on a wait in bits 31:2 and the C0.2 disable in bit 0; bit
         // 1 and bits 63:32 are reserved.  Exists with WAITPKG.
-        if ~(has_waitpkg) then raise_GP0();
         if msr_val[63..32] != zeros() | msr_val[1] == bitone then raise_GP0();
         __wrmsr(ecx, msr_val)
       } else if ecx == 0x000001C4 | ecx == 0x000001C5 then {
@@ -1589,19 +1604,14 @@ function dispatch_2byte_gpr(op, pfx) = {
         // p.13-27: exist with XFD (CPUID.0DH.01H:EAX[4]); "Bit i of either
         // MSR can be set to 1 only if CPUID.0DH.i:ECX[2] is enumerated as
         // 1", and WRMSR of another bit is #GP.
-        if ~(has_xfd) then raise_GP0();
         if (msr_val & ~(xfd_supported())) != zeros() then raise_GP0();
         if ecx == 0x000001C4 then IA32_XFD = msr_val else IA32_XFD_ERR = msr_val
       } else if ecx == 0x00000D93 then {
         // IA32_PASID (D93H): exists with ENQCMD; bits 19:0 (PASID) and
         // 31 (valid) are writable, and a value that sets a reserved bit,
         // 30:20 or 63:32, is #GP(0) (SDM WRMSR).
-        if ~(has_enqcmd) then raise_GP0();
         if (msr_val & ~(0x00000000800FFFFF : qword)) != zeros() then raise_GP0();
         IA32_PASID = msr_val
-      } else if ecx >=_u 0x00000480 & ecx <=_u 0x00000491 then {
-        // VMX capability MSRs are read-only — #GP(0) on write
-        raise_GP0()
       } else {
         __wrmsr(ecx, msr_val)
       }
@@ -1655,20 +1665,21 @@ function dispatch_2byte_gpr(op, pfx) = {
       if cur_cpl != 0 then raise_GP0();
       vmx_exit_if_rdmsr();
       let ecx : dword = v(RCX);
+      if msr_unavailable(ecx, false) then raise_GP0();
       // Handle registers with Sail state specially
       let msr : qword = match ecx {
         0xC0000080 => EFER,
         0x0000003A => ia32_feature_control,
         // IA32_XSS exists with XSAVES and is always 0 (no supervisor state
         // components supported)
-        0x00000DA0 => { if ~(has_xsaves) then raise_GP0(); zeros() },
+        0x00000DA0 => zeros(),
         // IA32_UMWAIT_CONTROL exists with WAITPKG; the value written, 0 at reset
-        0x000000E1 => { if ~(has_waitpkg) then raise_GP0(); __rdmsr(ecx) },
+        0x000000E1 => __rdmsr(ecx),
         // IA32_XFD and IA32_XFD_ERR exist with XFD
-        0x000001C4 => { if ~(has_xfd) then raise_GP0(); IA32_XFD },
-        0x000001C5 => { if ~(has_xfd) then raise_GP0(); IA32_XFD_ERR },
+        0x000001C4 => IA32_XFD,
+        0x000001C5 => IA32_XFD_ERR,
         // IA32_PASID exists with ENQCMD
-        0x00000D93 => { if ~(has_enqcmd) then raise_GP0(); IA32_PASID },
+        0x00000D93 => IA32_PASID,
         0xC0000100 => SegCache[FS].seg_base,
         0xC0000101 => SegCache[GS].seg_base,
         0xC0000102 => KERNEL_GS_BASE,

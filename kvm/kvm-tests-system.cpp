@@ -148,6 +148,11 @@ static void add_register_read_tests(std::vector<TestCase> &tests) {
       add(std::format("lock 0f {:02x}", op), {0xF0,0x0F,op}, {}, 6);
     add("rdpmc bad counter PCE=1", {0x0F,0x33}, {.rcx = 0x12345678}, 13).cr4_override =
         guest_cr4() | (1ULL << 8);
+    for (u32 msr : {0xFFFFFFFFu, 0xCAFEBABEu, 0x400000FFu, 0xC0002000u}) {
+      for (bool wr : {false, true})
+        add(std::format("{} reserved MSR {:x}", wr ? "write" : "read", msr),
+            {0x0F,u8(wr ? 0x30 : 0x32)}, {.rax = 0, .rcx = msr, .rdx = 0}, 13);
+    }
     add("rdmsr EFER high RCX", {0x0F,0x32}, {.rcx = 0x12345678C0000080});
     add("rdmsr STAR", {0x66,0x0F,0x32}, {.rcx = 0xC0000081}).msrs =
         {{0xC0000081, 0x0043001000001234ULL}};
