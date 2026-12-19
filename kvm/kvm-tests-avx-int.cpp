@@ -49,7 +49,7 @@ static void add_ptest_tests(std::vector<TestCase> &tests) {
   }
 }
 
-// SDM Type E4NF for packs, E4 for element-wise operations. Compare
+// SDM Type E4NF for packs and unpacks, E4 for element-wise operations. Compare
 // both sides of the page boundary with identical mask bits.
 static void add_packed_arithmetic_tests(std::vector<TestCase> &tests) {
   ZmmVal a{}, b{};
@@ -71,10 +71,13 @@ static void add_packed_arithmetic_tests(std::vector<TestCase> &tests) {
                             host_has(feature::AVX512VL), host_has(feature::AVX512BW),
                             host_has(feature::AVX512DQ),
                             [&](PackedArithmetic op, std::string tag, std::vector<u8> prefix, int bytes) {
+      bool full = op.pack() || op.unpack();
+      bool unpack_or_xor = op.unpack() || op.pxor();
       bool mmx = bytes == 8;
       bool legacy = prefix[0] == 0x66 || prefix[0] == 0x0f;
       auto add = [&](std::string name, u64 addr, int fault = -1, u8 evex_bits = 0, u64 k = 0) {
-        TestCase t{std::format("{} {} {}", compat ? 32 : 64, tag, name), "Packed arithmetic", prefix};
+        TestCase t{std::format("{} {} {}", compat ? 32 : 64, tag, name),
+                   unpack_or_xor ? "Packed unpack and XOR" : "Packed arithmetic", prefix};
         t.compat_mode = compat;
         t.enable_paging = true;
         t.expect_fault = fault >= 0;
@@ -122,7 +125,8 @@ static void add_packed_arithmetic_tests(std::vector<TestCase> &tests) {
       // arithmetic flags after MOV CR0.
       if (bytes <= 16) {
         auto control = [&](std::string name, int vector, u32 cr0 = 0) -> TestCase & {
-          TestCase t{std::format("{} {} {}", compat ? 32 : 64, tag, name), "Packed controls", prefix};
+          TestCase t{std::format("{} {} {}", compat ? 32 : 64, tag, name),
+                     unpack_or_xor ? "Unpack and XOR controls" : "Packed controls", prefix};
           t.code.push_back(7);
           t.initial.rdi = GUEST_MEM_SIZE;
           t.expect_fault = true;
@@ -177,9 +181,24 @@ static void add_packed_arithmetic_tests(std::vector<TestCase> &tests) {
         }
       }
       if (legacy) {
-        if (mmx) add("cross page", GUEST_MEM_SIZE - 7, 14);
-        else add("misaligned", DATA_ADDR + 1, 13);
+        if (mmx) {
+          // Only PUNPCKL mm,mm/m32 reads four bytes. The high forms
+          // read all eight, including the unused low dword.
+          int size = op.unpack() && op.opcode <= 0x62 ? 4 : 8;
+          if (unpack_or_xor) add("page end", GUEST_MEM_SIZE - size);
+          add("cross page", GUEST_MEM_SIZE - size + 1, 14);
+        } else {
+          add("misaligned", DATA_ADDR + 1, 13);
+        }
         return;
+      }
+      if (unpack_or_xor) {
+        add("page end", GUEST_MEM_SIZE - bytes);
+        if (op.unpack()) {
+          // Zero second input extends the selected half of each lane.
+          add("zero source", 0);
+          tests.back().initial.xmm[2] = {};
+        }
       }
       if (op.absolute()) {
         // PABS reserves vvvv in both VEX and EVEX.
@@ -201,14 +220,14 @@ static void add_packed_arithmetic_tests(std::vector<TestCase> &tests) {
       // EVEX merging and zeroing both apply to the output element.
       add("merge", 0, -1, 1, 0x9696969696969696);
       add("zero", DATA_ADDR, -1, 0x81, 0x5555555555555555);
-      add("inactive", GUEST_MEM_SIZE, op.pack() ? 14 : -1, 1);
-      add("only first mapped", GUEST_MEM_SIZE - op.element, op.pack() ? 14 : -1, 0x81, 1);
+      add("inactive", GUEST_MEM_SIZE, full ? 14 : -1, 1);
+      add("only first mapped", GUEST_MEM_SIZE - op.element, full ? 14 : -1, 0x81, 1);
       add("second unmapped", GUEST_MEM_SIZE - op.element, 14, 0x81, 2);
       if (op.element < 4) {
         add("reserved broadcast", GUEST_MEM_SIZE, 6, 0x10);
       } else {
         add("broadcast", DATA_ADDR, -1, 0x11, 0xaaaaaaaaaaaaaaaa);
-        add("broadcast inactive", GUEST_MEM_SIZE, op.pack() ? 14 : -1, 0x11);
+        add("broadcast inactive", GUEST_MEM_SIZE, full ? 14 : -1, 0x11);
         add("broadcast last", GUEST_MEM_SIZE - op.element, -1, 0x91, ~0ULL);
         add("broadcast crosses page", GUEST_MEM_SIZE - op.element + 1, 14, 0x91, ~0ULL);
       }

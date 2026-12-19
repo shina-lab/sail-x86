@@ -1,5 +1,5 @@
-// SDM Vol. 2B pp. 4-165–170, 4-177–215 and 4-479–497. Keep the 16-bit and
-// 32/64-bit tests on the same opcodes. The sizes are in bytes.
+// SDM Vol. 2B pp. 4-165–170, 4-177–215, 4-479–497, 4-502–521 and 4-530–532.
+// Keep the 16-bit and 32/64-bit tests on the same opcodes. Sizes in bytes.
 #pragma once
 #include <format>
 #include <string>
@@ -11,6 +11,11 @@ struct PackedArithmetic {
   int element; // source width, twice the result width for packs
 
   bool logical() const { return opcode == 0x56; }
+  bool unpack() const {
+    return (opcode >= 0x60 && opcode <= 0x62) || (opcode >= 0x68 && opcode <= 0x6a) ||
+           opcode == 0x6c || opcode == 0x6d;
+  }
+  bool pxor() const { return opcode == 0xef; }
   bool absolute() const { return opcode >= 0x1c && opcode <= 0x1f; }
   bool pack() const {
     return opcode == 0x63 || opcode == 0x67 || opcode == 0x6b || opcode == 0x2b;
@@ -29,6 +34,11 @@ void packed_arithmetic_forms(bool ssse3, bool sse41, bool avx, bool avx2,
     {"PADDSB", 0xec, 1}, {"PADDSW", 0xed, 2}, {"PADDUSB", 0xdc, 1}, {"PADDUSW", 0xdd, 2},
     {"PSUBB", 0xf8, 1}, {"PSUBW", 0xf9, 2}, {"PSUBD", 0xfa, 4}, {"PSUBQ", 0xfb, 8},
     {"PSUBSB", 0xe8, 1}, {"PSUBSW", 0xe9, 2}, {"PSUBUSB", 0xd8, 1}, {"PSUBUSW", 0xd9, 2},
+    {"PUNPCKHBW", 0x68, 1}, {"PUNPCKHWD", 0x69, 2},
+    {"PUNPCKHDQ", 0x6a, 4}, {"PUNPCKHQDQ", 0x6d, 8},
+    {"PUNPCKLBW", 0x60, 1}, {"PUNPCKLWD", 0x61, 2},
+    {"PUNPCKLDQ", 0x62, 4}, {"PUNPCKLQDQ", 0x6c, 8},
+    {"PXOR", 0xef, 4}, {"PXOR", 0xef, 8},
   };
   for (auto op : ops) {
     bool usd = op.opcode == 0x2b;
@@ -36,15 +46,18 @@ void packed_arithmetic_forms(bool ssse3, bool sse41, bool avx, bool avx2,
     u8 pp = op.logical() && op.element == 4 ? 0 : 1;
     auto form = [&](std::string tag, std::vector<u8> code, int bytes) {
       code.push_back(op.opcode);
-      emit(op, tag + " " + op.name, code, bytes);
+      tag += " ";
+      tag += op.name;
+      if (op.pxor() && code[0] == 0x62) tag += op.element == 4 ? "D" : "Q";
+      emit(op, tag, code, bytes);
     };
     // Vector register 1 supplies the first input except for unary PABS.
     u8 p = (op.absolute() ? 0x78 : 0x70) | pp;
-    if (op.opcode != 0x1f) {
+    if (op.opcode != 0x1f && !(op.pxor() && op.element == 8)) {
       if ((!op.absolute() || ssse3) && (!usd || sse41)) {
         std::vector<u8> legacy{0x0f};
         if (map == 2) legacy.push_back(0x38);
-        if (!op.logical() && !usd) form("MMX", legacy, 8);
+        if (!op.logical() && !usd && !(op.unpack() && op.element == 8)) form("MMX", legacy, 8);
         if (pp) legacy.insert(legacy.begin(), 0x66);
         form("XMM", legacy, 16);
       }

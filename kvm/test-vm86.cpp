@@ -2297,6 +2297,24 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
           ts.back().simd_reads = 0;
         }
       }
+      if (!op.unpack() && !op.pxor()) return;
+      if (bytes == 8) {
+        // Read from the last four or eight bytes of DS with TOP=7.
+        int size = op.opcode <= 0x62 ? 4 : 8;
+        for (bool over : {false, true}) {
+          int pos = 0x10000 - size + over;
+          add(tag + (over ? " over limit" : " at limit"),
+              {0xd9,0xeb, 0x0f,op.opcode,0x3d}, true, false, true,
+              {0xbf, u8(pos), 0xff}, pos);
+          ts.back().x87 = true;
+          if (over) ts.back().vector = 13;
+        }
+      }
+      if (prefix[0] == 0x62 && op.element >= 4) {
+        prefix[3] |= 0x10;
+        prefix.push_back(5);
+        add(tag + " broadcast", prefix, false, true, true);
+      }
     });
     // VPTEST reads the first operand from ModRM.reg and reserves vvvv.
     for (bool mem : {false, true}) {
