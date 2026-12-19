@@ -569,8 +569,8 @@ function bt_adjust(os, pfx, rm, bit_idx) = {
 // the OS limit ended the wait; UMWAIT also wakes on a store to the UMONITOR
 // range and does not rest at all when no monitor is armed.  The model does
 // not idle: a wait ends at once.  "Other implementation-dependent events
-// may also cause the processor to exit" (SDM Vol.2B UMWAIT p.4-739; TPAUSE
-// lists NMI, SMI and the like, p.4-725) before the OS limit, so when the
+// may also cause the processor to exit" (SDM Vol.2B UMWAIT p.4-743; TPAUSE
+// lists NMI, SMI and the like, p.4-729) before the OS limit, so when the
 // instruction would rest and the OS limit is the earlier deadline, CF is
 // undefined; otherwise it is 0.  AF, PF, SF, ZF and OF are cleared.
 val exec_tpause_umwait : (GPRRef, bool) -> unit
@@ -584,7 +584,7 @@ function exec_tpause_umwait(r, is_umwait) = {
   let instr_deadline : qword = v(32, RDX) @ v(32, RAX);
   let rests : bool = ~(is_umwait) | umonitor_armed;
   let using_os_deadline : bool = limit != zeros() & (tsc + limit) <_u instr_deadline;
-  CF = if rests & using_os_deadline then undefined else 0b0;
+  CF = blend(bitzero, undefined, bool_to_bit(rests & using_os_deadline));
   OF = 0b0;
   SF = 0b0;
   ZF = 0b0;
@@ -1397,7 +1397,7 @@ function dispatch_2byte_gpr(op, pfx) = {
     },
 
     // 0F 07: SYSRET (exec_sysret)
-    7 => exec_sysret(pfx),
+    7 => { exec_sysret(pfx); umonitor_armed = false },
 
     // 0F 09: WBINVD — Write Back and Invalidate Cache (NOP, requires CPL=0)
     // 0F 08: INVD — Invalidate Internal Caches (requires CPL=0)
@@ -1657,7 +1657,7 @@ function dispatch_2byte_gpr(op, pfx) = {
     52 => exec_sysenter(),
 
     // 0F 35: SYSEXIT (exec_sysexit)
-    53 => exec_sysexit(pfx),
+    53 => { exec_sysexit(pfx); umonitor_armed = false },
 
     // 0F 32: RDMSR — Read MSR (requires CPL=0)
     50 => {

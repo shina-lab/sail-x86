@@ -1045,6 +1045,7 @@ function exec_retf(pfx, adjustment) = {
     v(RSP) = sp[sas - 1 .. 0] + zero_extend(adjustment);
     cur_cpl = rpl;
     clear_outer_data_segments(rpl);
+    umonitor_armed = false;
     (accessed, target)
   };
   write_segreg(CS, cs);
@@ -2073,7 +2074,7 @@ function decode_execute() = {
       },
 
       // CF: IRET/IRETD/IRETQ
-      207 => exec_iret(opsize(pfx)),
+      207 => { exec_iret(opsize(pfx)); umonitor_armed = false },
 
       // D0: Group 2 — shift r/m8 by 1
       208 => {

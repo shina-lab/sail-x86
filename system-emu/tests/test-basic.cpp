@@ -755,6 +755,37 @@ TEST(int1_trap) {
   }
 }
 
+// SDM Vol. 2B p. 4-743. A successful return disarms the user
+// monitor. TPAUSE leaves it armed and UMWAIT consumes it.
+TEST(umonitor_wait_and_fast_return) {
+  for (u8 op : {0x07, 0x35}) {
+    x86::Model model;
+    init_model(model);
+    model.zvendor = x86::zVendor_Intel;
+    model.zGPR.data[7] = 0x8000;
+    const u8 arm[] = {0xF3,0x0F,0xAE,0xF7}; // umonitor rdi
+    const u8 pause[] = {0x66,0x0F,0xAE,0xF3};
+    const u8 wait[] = {0xF2,0x0F,0xAE,0xF3};
+    ASSERT_EQ(run_code(model, 0x100000, arm, sizeof(arm), 1), RUN_OK);
+    ASSERT_EQ(run_code(model, 0x100000, pause, sizeof(pause), 1), RUN_OK);
+    ASSERT_EQ(model.zumonitor_armed, true);
+    ASSERT_EQ(run_code(model, 0x100000, wait, sizeof(wait), 1), RUN_OK);
+    ASSERT_EQ(model.zumonitor_armed, false);
+    ASSERT_EQ(run_code(model, 0x100000, arm, sizeof(arm), 1), RUN_OK);
+    ASSERT_EQ(model.zumonitor_armed, true);
+    model.z__wrmsr(0x174, 8);
+    model.z__wrmsr(0xC0000081, 0x0010000000000000ULL);
+    model.zGPR.data[1] = 0x1000;
+    model.zGPR.data[2] = 0x2000;
+    model.zGPR.data[11] = 2;
+    const u8 ret[] = {0x48,0x0F,op};
+    ASSERT_EQ(run_code(model, 0x100000, ret, sizeof(ret), 1), RUN_OK);
+    ASSERT_EQ(model.zcur_cpl, 3);
+    ASSERT_EQ(model.zumonitor_armed, false);
+    model.model_fini();
+  }
+}
+
 TEST(umonitor_byte_access) {
   x86::Model model;
   init_model(model);
@@ -3196,7 +3227,9 @@ TEST(legacy_retf_code_validation) {
     if (variant == 4) model.phys_mem.write8(0x1015, 0xf3); // Data
     if (variant == 5) model.phys_mem.write8(0x1015, 0x9b); // DPL0
     if (variant == 6) model.phys_mem.write16(0x1010, 0x2ff); // Limit
+    model.zumonitor_armed = true;
     model.zstep(UNIT);
+    ASSERT_EQ(model.zumonitor_armed, true);
     if (variant == 0) {
       ASSERT_EQ(model.zfault_pending, false);
       ASSERT_EQ((u64)model.zRIP, 0x300UL);
@@ -3231,7 +3264,9 @@ TEST(legacy_retf_outer_parameters_and_faults) {
     if (variant == 0) model.zGPR.data[4] |= 0x33440000; // High half before RETF
     if (variant == 1) model.phys_mem.write8(0x101d, 0x73); // Outer SS not present
     if (variant == 2) model.phys_mem.write8(0x101d, 0xd3); // Outer SS DPL2
+    model.zumonitor_armed = true;
     model.zstep(UNIT);
+    ASSERT_EQ(model.zumonitor_armed, variant != 0);
     if (variant == 0) {
       ASSERT_EQ(model.zfault_pending, false);
       ASSERT_EQ((u64)model.zRIP, 0x105UL);
@@ -4008,7 +4043,9 @@ TEST(iret_respects_original_privilege_for_flags) {
       else if (width == 32) m.phys_mem.write32(addr, frame[i]);
       else m.phys_mem.write64(addr, frame[i]);
     }
+    m.zumonitor_armed = true;
     m.zstep(UNIT);
+    ASSERT_EQ(m.zumonitor_armed, false);
     ASSERT_EQ(m.zfault_pending, false);
     ASSERT_EQ((u64)m.zRIP, 0x200UL);
     ASSERT_EQ((u64)m.zcur_cpl, u64(target_cpl));
@@ -4996,6 +5033,7 @@ int main() {
   run_test_dr6_writable_status();
   run_test_general_detect_fault();
   run_test_int1_trap();
+  run_test_umonitor_wait_and_fast_return();
   run_test_umonitor_byte_access();
   run_test_fxrstor_mxcsr_without_osfxsr();
   run_test_invalidation_effects();

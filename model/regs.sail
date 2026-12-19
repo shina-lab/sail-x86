@@ -906,9 +906,9 @@ function set_xsave_component(i, size, offset, align) = {
   xsave_comp_align[i] = align
 }
 
-// The user-level monitor of UMONITOR/UMWAIT (SDM Vol.2B): armed by
-// UMONITOR, consumed by UMWAIT.  Stores to the monitored range are not
-// tracked; UMWAIT is taken to run to its deadline, which the SDM allows.
+// SDM Vol. 2B p. 4-743. UMONITOR arms the monitor and UMWAIT
+// consumes it. IRET, SYSEXIT, SYSRET and a far RET changing CPL
+// disarm it. The model has no legacy MONITOR or store tracking.
 register umonitor_armed : bool = false
 
 // IA32_PASID (D93H; SDM Vol.2A ENQCMD, and Vol.4 Table 2-2): bits 19:0
