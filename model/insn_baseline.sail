@@ -719,6 +719,11 @@ function exec_movdir64b(pfx) = {
 // the store is dropped.  (The mod = 11 forms are URDMSR and UWRMSR with
 // USER_MSR, CPUID.07H.01H:EDX[15], which the model does not implement:
 // #UD.)
+val enqcmd_payload : (bool, zmmword, qword) -> zmmword
+function enqcmd_payload(supervisor, data, pasid) =
+  if supervisor then data
+  else data[511..32] @ 0b000000000000 @ pasid[19..0]
+
 val exec_enqcmd : (Prefixes, bool) -> unit
 function exec_enqcmd(pfx, supervisor) = {
   // Fetch faults and the 15-byte limit precede the feature check.
@@ -738,9 +743,7 @@ function exec_enqcmd(pfx, supervisor) = {
   };
   // COMMAND := (SRC & ~FFFFFFFFH) | (IA32_PASID & FFFFFH) for ENQCMD,
   // DEST := SRC for ENQCMDS: the data a device's enqueue register would get.
-  let _command : zmmword =
-    if supervisor then data
-    else data[511..32] @ 0b000000000000 @ IA32_PASID[19..0];
+  let _command = enqcmd_payload(supervisor, data, IA32_PASID);
   let _ = es_dest64_paddr(pfx, reg);
   CF = 0b0;
   PF = 0b0;

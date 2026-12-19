@@ -1280,6 +1280,12 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
           constexpr u64 garbage = 0xFFFF000000000000;
           check("a32", {0x67, prefix, 0x0F, 0x38, 0xF8, 0x07},
                 {.rax = garbage | dst, .rdi = garbage | DATA_ADDR}, retry);
+          // Invalid PASID takes precedence over #SS. At CPL 0 ENQCMDS
+          // reaches the stack source before checking the destination.
+          check("noncanonical SS before unmapped ES", {prefix,0x0f,0x38,0xf8,0x45,0},
+                {.rax = GUEST_MEM_SIZE, .rbp = 1ULL << 60}, supervisor ? 12 : 13);
+          check("REX.RB", {prefix,0x45,0x0f,0x38,0xf8,0x07},
+                {.rax = 1, .rdi = GUEST_MEM_SIZE, .r8 = dst, .r15 = DATA_ADDR}, retry);
           continue;
         }
         // The harness leaves 0-FFFFh unmapped. Install a writable segment
@@ -1315,9 +1321,8 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
     // memory ... before the actual enqueue store" (SDM Vol.3C §28.3).  The
     // exception lists leave the rest open. Check source access, command
     // bits, destination alignment and translation in that order, as in
-    // exec_enqcmd. Whether a dropped store hits a write breakpoint
-    // is open too.  rdi is the source, rax the destination, as in
-    // MOVDIR64B.
+    // exec_enqcmd. The Xeon reports a write breakpoint even for a
+    // dropped store. RDI is the source and RAX the destination.
     if (host_has(feature::ENQCMD)) {
       cat = "ENQCMD";
       const std::vector<u8> ENQCMDS = {0xF3, 0x0F, 0x38, 0xF8, 0x07};
@@ -1374,10 +1379,8 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
         ArchState s;
         s.dr[0] = dst;
         s.dr7 = 0x400 | 0x1 | (1ull << 16) | (3ull << 18);  // L0, R/W0 = 01, LEN0 = 4 bytes
-        add_enq("enqcmds data bp on writes at the destination → #DB or none",
-                {0xF3, 0x0F, 0x38, 0xF8, 0x07, 0x90, 0xF4}, DATA_ADDR, dst, cmd, -1, s);
-        tests.back().may_fault = true;
-        tests.back().expected_vector = 1;
+        add_enq("enqcmds data bp on writes at the destination → #DB",
+                {0xF3, 0x0F, 0x38, 0xF8, 0x07, 0x90, 0xF4}, DATA_ADDR, dst, cmd, 1, s);
         s.dr[0] = DATA_ADDR + 8;
         s.dr7 = 0x400 | 0x1 | (3ull << 16) | (3ull << 18);  // L0, R/W0 = 11, LEN0 = 4 bytes
         add_enq("enqcmds data bp on reads in the source → #DB",
@@ -1666,6 +1669,10 @@ void add_misc_instruction_tests(std::vector<TestCase> &tests) {
       check("endbr32", {0xF3, 0x0F, 0x1E, 0xFB});
       check("endbr64", {0xF3, 0x0F, 0x1E, 0xFA});
     }
+    // Jump over INT3 to the matching marker in each code mode.
+    check(compat ? "jmp eax to endbr32" : "jmp rax to endbr64",
+          {0xFF,0xE0,0xCC, 0xF3,0x0F,0x1E,u8(compat ? 0xFB : 0xFA)});
+    tests.back().initial.rax = CODE_ADDR + 3;
     check("LOCK endbr32", {0xF0, 0xF3, 0x0F, 0x1E, 0xFB}, true);
     check("LOCK endbr64", {0xF0, 0xF3, 0x0F, 0x1E, 0xFA}, true);
     check("encodekey128", {0xF3, 0x0F, 0x38, 0xFA, 0xC1}, true);

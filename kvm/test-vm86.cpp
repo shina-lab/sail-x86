@@ -1503,6 +1503,14 @@ static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
     ts.back().x87 = true;
     add("endbr32", {0xf3,0x0f,0x1e,0xfb});
     add("endbr64", {0xf3,0x0f,0x1e,0xfa});
+    // At 0100h, JMP AX skips HLT and lands on the marker at 0106h.
+    // Both forms behave as NOPs with IBT off, including at CPL 3.
+    for (u8 last : {0xfb, 0xfa}) {
+      std::string tag = last == 0xfb ? "endbr32" : "endbr64";
+      add("jmp ax to " + tag, {0xb8,6,1, 0xff,0xe0, 0xf4, 0xf3,0x0f,0x1e,last});
+      add("lock " + tag, {0xf0,0xf3,0x0f,0x1e,last});
+      ts.back().vector = 6;
+    }
     add("encodekey128 without KL", {0xf3,0x0f,0x38,0xfa,0xc1});
     ts.back().vector = 6;
     add("encodekey256 without KL", {0xf3,0x0f,0x38,0xfb,0xc1});
@@ -1522,6 +1530,15 @@ static void add_arithmetic_tests(std::vector<Test> &ts, bool model_only) {
           {0x66,0xbf,0,4,0,0, 0x36,0x67,prefix,0x0f,0x38,0xf8,0x07});
       ts.back().has_enqcmd = supported;
       ts.back().vector = supported ? 13 : 6;
+      // A 64-byte load at FFC1h would raise #SS. The invalid PASID
+      // or CPL check precedes it and LOCK has priority over both.
+      std::string name = prefix == 0xf2 ? "enqcmd" : "enqcmds";
+      add(name + " source beyond SS", {0x36,prefix,0x0f,0x38,0xf8,0x06,0xc1,0xff});
+      ts.back().has_enqcmd = supported;
+      ts.back().vector = supported ? 13 : 6;
+      add("lock " + name, {0xf0,0x36,prefix,0x0f,0x38,0xf8,0x06,0xc1,0xff});
+      ts.back().has_enqcmd = supported;
+      ts.back().vector = 6;
     }
     // Compare 16- and 32-bit register writes with a memory destination
     // ending exactly at the SS limit. VM86 rejects all of group 6.

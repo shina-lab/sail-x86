@@ -3487,7 +3487,9 @@ TEST(enqueue_to_memory) {
         model.zGPR.data[0] = bits == 16 ? 0xABCD6080 : 0x6080;
         model.zGPR.data[7] = bits == 16 ? 0xABCD6001 : 0x6001;
         model.zwrite_rflags(0xC97);  // DF, all arithmetic flags except ZF
-        model.phys_mem.write32(0x6001, low);
+        u32 words[16] = {low};
+        for (int i = 1; i < 16; i++) words[i] = 0x80010203 + i;
+        for (int i = 0; i < 16; i++) model.phys_mem.write32(0x6001 + 4 * i, words[i]);
         for (int i = 0; i < 64; i++)
           model.phys_mem.write8(0x6080 + i, 0x80 + i);
         const u8 code[] = {u8(supervisor ? 0xF3 : 0xF2), 0x0F, 0x38, 0xF8,
@@ -3501,6 +3503,21 @@ TEST(enqueue_to_memory) {
         ASSERT_EQ(model.zread_rflags(UNIT), invalid ? 0x10C97UL : 0x442UL);
         ASSERT_EQ(model.zGPR.data[0], bits == 16 ? 0xABCD6080UL : 0x6080UL);
         ASSERT_EQ(model.zIA32_PASID, 0x80012345UL);
+        if (!invalid) {
+          // RAM drops the store. Check the payload builder separately,
+          // including the privilege bit and all 60 device-specific bytes.
+          lbits src, payload;
+          CREATE(lbits)(&src);
+          CREATE(lbits)(&payload);
+          x86::bytes_to_bits(&src, reinterpret_cast<const u8 *>(words), sizeof(words), 512);
+          model.zenqcmd_payload(&payload, supervisor, src, model.zIA32_PASID);
+          u32 out[16];
+          x86::bits_to_bytes(payload, reinterpret_cast<u8 *>(out), sizeof(out));
+          KILL(lbits)(&src);
+          KILL(lbits)(&payload);
+          ASSERT_EQ(out[0], supervisor ? low : 0x12345u);
+          for (int i = 1; i < 16; i++) ASSERT_EQ(out[i], words[i]);
+        }
         for (int i = 0; i < 64; i++)
           ASSERT_EQ(model.phys_mem.read8(0x6080 + i), 0x80 + i);
         model.model_fini();
