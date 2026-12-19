@@ -1,11 +1,10 @@
 // x86-64 — VMX VMCS Field Access and Serialization
 //
-// SDM Vol.3C §24.11.2: VMCS field encodings.
-// VMREAD/VMWRITE use a 32-bit field encoding to identify which VMCS
-// field to access. This file implements the dispatch from encoding
-// to struct member.
+// SDM Vol.3C §27.11.2: VMCS field encodings.
+// VMREAD and VMWRITE normalize high accesses to the corresponding full
+// encoding and fold reserved upper bits into bit 31 before dispatch.
 //
-// VMCS field encoding format (SDM Table 24-21):
+// VMCS field encoding format (SDM Table 27-22):
 //   Bits 0: Access type (0=full, 1=high)
 //   Bits 9..1: Field index
 //   Bits 11..10: Field type (0=control, 1=VM-exit info, 2=guest, 3=host)
@@ -16,7 +15,7 @@
 // VMCS Field Read
 //
 // Returns the field value as a 64-bit value (zero-extended for narrow fields).
-// Returns None() for unrecognized encodings.
+// Returns None() for invalid encodings.
 // =========================================================================
 
 val vmcs_read_field : dword -> option(qword)
@@ -175,8 +174,12 @@ function vmcs_read_field(encoding) = {
     0x00006C14 => Some(vmcs.host_rsp),
     0x00006C16 => Some(vmcs.host_rip),
 
-    // Catch-all: return 0 for unrecognized fields rather than failing.
-    _ => Some(zeros()),
+    // Retain the compatibility stub for unmodeled VMCS components used
+    // by KVM. Reserved bits and illegal high accesses cannot name a
+    // component. All supported exit information fields are listed above.
+    _ if encoding[31..15] == zeros() & encoding[12] == bitzero &
+         encoding[0] == bitzero & encoding[11..10] != 0b01 => Some(zeros()),
+    _ => None(),
   }
 }
 
@@ -184,8 +187,8 @@ function vmcs_read_field(encoding) = {
 // VMCS Field Write
 //
 // Writes a 64-bit value to the specified VMCS field (truncating for
-// narrow fields). Returns true on success, false for unrecognized or
-// read-only fields.
+// narrow fields). The caller checks vmcs_read_field first to distinguish
+// invalid encodings from read-only fields.
 // =========================================================================
 
 val vmcs_write_field : (dword, qword) -> bool
@@ -221,6 +224,8 @@ function vmcs_write_field(encoding, value) = {
     0x0000200A => { vmcs.exit_msr_load_addr = value; true },
     0x0000200C => { vmcs.entry_msr_load_addr = value; true },
     0x00002010 => { vmcs.tsc_offset = value; true },
+
+    0x00002400 => false,  // guest_physical_address (read-only)
 
     // --- 64-bit control fields (continued) ---
     0x00002012 => { vmcs.virtual_apic_page_addr = value; true },

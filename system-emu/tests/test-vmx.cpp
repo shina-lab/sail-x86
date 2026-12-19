@@ -1598,6 +1598,86 @@ TEST(vmentry_blocking) {
   m.model_fini();
 }
 
+// SDM Vol.3C §27.11.2. Full and high encodings, read-only fields,
+// unsupported upper bits and memory-fault priority.
+TEST(vmcs_field_access) {
+  x86::Model m;
+  init_vmx_model(m);
+  const u8 cpuid[] = {0x0f,0xa2};
+  setup_guest_vmcs(m, cpuid, sizeof(cpuid));
+  auto &offset = m.zvmcs.ztsc_offset;
+  m.zGPR.data[0] = 0x2011; // high half of TSC offset
+  m.zGPR.data[1] = 0x12345678abcdef01;
+  offset = 0x76543210;
+  ASSERT_EQ(run_one(m, {0x0f,0x79,0xc1}), RUN_OK);
+  ASSERT_EQ(offset, 0xabcdef0176543210);
+  ASSERT_EQ(run_one(m, {0x0f,0x78,0xc1}), RUN_OK);
+  ASSERT_EQ(m.zGPR.data[1], 0xabcdef01);
+  m.zGPR.data[7] = 1UL << 60;
+  // Reserved bits 63:15 and 12, and high access to a natural-width field.
+  for (u64 invalid : {0x100002010UL, 0xa010UL, 0x3010UL, 0x681fUL}) {
+    m.zGPR.data[0] = invalid;
+    m.zvmcs.zvm_instruction_error = 0;
+    ASSERT_EQ(run_one(m, {0x0f,0x79,0xc1}), RUN_OK);
+    ASSERT_EQ(m.zvmcs.zvm_instruction_error, 12);
+    ASSERT_EQ(offset, 0xabcdef0176543210);
+    ASSERT_EQ(run_one(m, {0x0f,0x78,0x07}), RUN_OK); // unsupported before store
+    ASSERT_TRUE(m.zZF && !m.zCF);
+  }
+  m.zGPR.data[0] = 0x2401; // high half of guest physical address
+  ASSERT_EQ(run_one(m, {0x0f,0x79,0xc1}), RUN_OK);
+  ASSERT_EQ(m.zvmcs.zvm_instruction_error, 13);
+  m.zGPR.data[0] = 0x681f; // guest RIP has no high-half encoding
+  ASSERT_EQ(run_one(m, {0x0f,0x79,0x07}), RUN_FAULTED);
+  ASSERT_EQ(m.zfault_vector, 13);
+  m.model_fini();
+}
+
+TEST(vmcs_operand_size) {
+  for (bool db : {false, true}) {
+    x86::Model m;
+    init_vmx_model(m);
+    const u8 cpuid[] = {0x0f,0xa2};
+    setup_guest_vmcs(m, cpuid, sizeof(cpuid));
+    m.zcur_mode = x86::zProtectedMode;
+    m.zEFER = 0;
+    m.zCR4 = (m.zCR4 & ~(1UL << 5)) | (1UL << 4); // PSE without PAE
+    m.phys_mem.write32(0x1000, 0x83); // 4 MiB identity mapping
+    m.zSegCache.data[x86::SEG_CS].zseg_l = 0;
+    m.zSegCache.data[x86::SEG_CS].zseg_db = db;
+    m.zSegCache.data[x86::SEG_DS].zseg_base = DATA_ADDR;
+    m.zGPR.data[7] = 0;
+    m.zGPR.data[0] = 0x2010;
+    m.phys_mem.write64(DATA_ADDR, 0xaabbccdd12345678);
+    auto &offset = m.zvmcs.ztsc_offset;
+    offset = ~0UL;
+    u8 rm = db ? 7 : 5; // [edi] or [di]
+    ASSERT_EQ(run_one(m, {0x0f,0x79,rm}), RUN_OK);
+    ASSERT_EQ(offset, 0x12345678);
+    m.zGPR.data[0] = 0x2011;
+    m.zGPR.data[1] = 0x76543210;
+    ASSERT_EQ(run_one(m, {0x0f,0x79,0xc1}), RUN_OK);
+    ASSERT_EQ(offset, 0x7654321012345678);
+    ASSERT_EQ(run_one(m, {0x0f,0x78,rm}), RUN_OK);
+    ASSERT_EQ(m.phys_mem.read64(DATA_ADDR), 0xaabbccdd76543210);
+    m.model_fini();
+  }
+}
+
+TEST(vmcs_np_prefix) {
+  for (u8 prefix : {0x66,0xf2,0xf3}) {
+    for (u8 op : {0x78,0x79}) {
+      x86::Model m;
+      init_vmx_model(m);
+      m.zhas_sse4a = false;
+      m.zin_vmx_root = true;
+      ASSERT_EQ(run_one(m, {prefix,0x0f,op,0xc1}), RUN_FAULTED);
+      ASSERT_EQ(m.zfault_vector, 6);
+      m.model_fini();
+    }
+  }
+}
+
 int main() {
   printf("VMX tests:\n");
   run_test_vmxon_basic();
@@ -1610,6 +1690,9 @@ int main() {
   run_test_vmcall_exit();
   run_test_vmcall_in_root();
   run_test_vmxoff();
+  run_test_vmcs_field_access();
+  run_test_vmcs_operand_size();
+  run_test_vmcs_np_prefix();
   run_test_msr_vmx_basic();
   run_test_vmxon_feature_control_locked();
   run_test_vmxon_cr0_fixed_bits();

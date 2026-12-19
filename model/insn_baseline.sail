@@ -2505,17 +2505,12 @@ function dispatch_2byte_gpr(op, pfx) = {
           & (get_mandatory_prefix(pfx) == MP_66 | get_mandatory_prefix(pfx) == MP_F2) =>
       exec_sse4a(op, pfx),
 
-    // 0F 78: VMREAD r/m64, r64 (SDM Vol.3C §31.2.4)
-    // In 64-bit mode, operand size is always 64 bits.
-    120 => {
-      let (reg, dest) = fetch_modrm(pfx);
-      exec_vmread(pfx, dest, reg.gpr_idx)
-    },
-
-    // 0F 79: VMWRITE r64, r/m64 (SDM Vol.3C §31.2.5)
-    121 => {
-      let (reg, src) = fetch_modrm(pfx);
-      exec_vmwrite(pfx, src, reg.gpr_idx)
+    // VMREAD and VMWRITE (Vol.3C pp.33-21, 33-24) are NP.
+    op if op == 120 | op == 121 => {
+      let (reg, operand) = fetch_modrm(pfx);
+      if get_mandatory_prefix(pfx) != MP_NONE then raise_UD();
+      if op == 120 then exec_vmread(operand, reg.gpr_idx)
+      else exec_vmwrite(operand, reg.gpr_idx)
     },
 
     _ => raise_UD(),

@@ -229,71 +229,60 @@ function exec_vmptrst(addr) = {
   vmx_succeed()
 }
 
-// =========================================================================
-// VMREAD — Read Field from VMCS (SDM Vol.3C p.33-21)
-//
-// Encoding: 0F 78 (modrm)
-// Operands: reg/m64 destination, reg source (field encoding in source).
-// In 64-bit mode, operand size is always 64 bits.
-// =========================================================================
+// Vol.3C §27.11.2, pp.27-32–33. Preserve invalid upper bits in the
+// field lookup by folding bits 63:32 into reserved bit 31. Only 64-bit
+// fields (width 01) accept an odd encoding to access the high half.
+val vmx_field : gpr_idx -> (dword, bit)
+function vmx_field(reg) = {
+  let index : qword = if cur_mode == LongMode then v(64, reg)
+                      else zero_extend(v(32, reg));
+  let high = index[0] & bool_to_bit(index[14..13] == 0b01);
+  let field = index[31..0] | (or_reduce(index[63..32]) @ zeros(31));
+  (field ^ zero_extend(high), high)
+}
 
-val exec_vmread : (Prefixes, RM, gpr_idx) -> unit
-function exec_vmread(_, dest, src_reg) = {
+// VMREAD (Vol.3C p.33-21). Check the field before writing the operand.
+val exec_vmread : (RM, gpr_idx) -> unit
+function exec_vmread(dest, reg) = {
   vmx_check_preconditions(VMEXIT_VMREAD);
-
-  // Must have a current VMCS
   match vmcs_ptr {
     None() => { vmx_fail_invalid(); return () },
     Some(_) => (),
   };
 
-  let encoding : dword = v(32, src_reg);
-
+  let (encoding, high) = vmx_field(reg);
   match vmcs_read_field(encoding) {
     Some(value) => {
-      match dest {
-        RM_reg(r) => v(64, r) = value,
-        RM_mem(m) => write_mem(m, value),
-      };
+      let result = blend(value, zero_extend(value[63..32]), high);
+      let os : {32, 64} = if cur_mode == LongMode then 64 else 32;
+      v(dest) = result[os - 1 .. 0];
       vmx_succeed()
     },
     None() => vmx_fail_valid(VMXERR_VMRW_UNSUPPORTED_FIELD),
   }
 }
 
-// =========================================================================
-// VMWRITE — Write Field to VMCS (SDM Vol.3C p.33-24)
-//
-// Encoding: 0F 79 (modrm)
-// Operands: reg source (field encoding), reg/m64 source (value).
-// In 64-bit mode, operand size is always 64 bits.
-// =========================================================================
-
-val exec_vmwrite : (Prefixes, RM, gpr_idx) -> unit
-function exec_vmwrite(_, src, reg) = {
+// VMWRITE (Vol.3C p.33-24). Read memory after checking the VMCS
+// pointer and before checking the field. The source is at least 32 bits
+// even in a 16-bit code segment. Full writes clear any remaining bits.
+val exec_vmwrite : (RM, gpr_idx) -> unit
+function exec_vmwrite(src, reg) = {
   vmx_check_preconditions(VMEXIT_VMWRITE);
-
-  // Must have a current VMCS
   match vmcs_ptr {
     None() => { vmx_fail_invalid(); return () },
     Some(_) => (),
   };
 
-  let encoding : dword = v(32, reg);
-  let value : qword = match src {
-    RM_reg(r) => v(64, r),
-    RM_mem(m) => read_mem(m),
-  };
-
-  // Check if the field is recognized and writable
-  if vmcs_write_field(encoding, value) then
-    vmx_succeed()
-  else {
-    // Distinguish: is the field recognized-but-read-only, or unknown?
-    match vmcs_read_field(encoding) {
-      Some(_) => vmx_fail_valid(VMXERR_VMWRITE_READONLY),
-      None() => vmx_fail_valid(VMXERR_VMRW_UNSUPPORTED_FIELD),
-    }
+  let os : {32, 64} = if cur_mode == LongMode then 64 else 32;
+  let value : qword = zero_extend(v(os, src));
+  let (encoding, high) = vmx_field(reg);
+  match vmcs_read_field(encoding) {
+    Some(old) => {
+      let result = blend(value, value[31..0] @ old[31..0], high);
+      if vmcs_write_field(encoding, result) then vmx_succeed()
+      else vmx_fail_valid(VMXERR_VMWRITE_READONLY)
+    },
+    None() => vmx_fail_valid(VMXERR_VMRW_UNSUPPORTED_FIELD),
   }
 }
 
