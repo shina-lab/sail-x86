@@ -37,7 +37,7 @@ updating a review.
   [iced-x86 1.21.0](https://pypi.org/project/iced-x86/1.21.0/)
   ([license](iced-LICENSE.txt)). It also records separate prefixes,
   REP strings, GETSEC leaves, additional SDM and APM entries, and raw
-  inputs that require vendor or mode context. The 5,273 keys include
+  inputs that require vendor or mode context. The 5,411 keys include
   historical encodings and features outside the model. Use the stable
   **Code** key when citing results. The row position can change.
 
@@ -58,19 +58,19 @@ claiming coverage of the documented F3 encoding.
 ## KVM snapshot
 
 The inputs come from the same `kvm_harness` binary on a Ryzen Threadripper
-7980X and a Xeon Platinum 8562Y+ at `7a429ad2`.
+7980X and a Xeon Platinum 8562Y+ at `921ed118`.
 The listings include both register fills, variants and cases that the
 host may lack the features to run. They exclude the separate VM86 runner.
 
 | Listing | Inputs | Forms mentioned | Normal single-instruction forms | Undecoded fault or variant inputs |
 | --- | ---: | ---: | ---: | ---: |
-| AMD | 801,393 | 4,086 | 3,274 | 176,804 |
-| Intel | 883,099 | 4,330 | 3,527 | 208,295 |
+| AMD | 943,962 | 4,415 | 3,367 | 227,728 |
+| Intel | 1,042,651 | 4,639 | 3,627 | 265,200 |
 
 The third numeric column counts keys with an R, M, B or P marker.
-Across both hosts 4,338 keys occur and 3,539 have such a marker.
-The 261 raw keys include 259 AMD encodings and two IRET sequences that
-switch bitness. The 222 AMD register forms with EVEX.b set are listed
+Across both hosts 4,645 keys occur and 3,639 have such a marker.
+The 399 raw keys include 397 AMD encodings and two IRET sequences that
+switch bitness. The 360 AMD register forms with EVEX.b set are listed
 separately for [comparisons](../../docs/review-pcmp.md),
 [multiplies](../../docs/review-pmul.md),
 [shuffles](../../docs/review-shuf.md), [unpacks](../../docs/review-u.md),
@@ -79,7 +79,9 @@ separately for [comparisons](../../docs/review-pcmp.md),
 [BF16 dot products](../../docs/review-vexpand.md),
 [integer blends](../../docs/review-vpblend.md),
 [integer dot products](../../docs/review-vpdp.md),
-[two-table permutations](../../docs/review-vpermi2.md) and
+[two-table permutations](../../docs/review-vpermi2.md),
+[packed bit operations and shifts](../../docs/review-vprol.md),
+[reciprocals](../../docs/review-vrcp.md) and
 [FP classification](../../docs/review-fpclass.md). They do not contribute
 to the corresponding broadcast forms. Six [VUCOMI](../../docs/review-u.md)
 inputs use reserved z or V' bits. Another six

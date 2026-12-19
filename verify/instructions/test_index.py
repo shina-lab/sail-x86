@@ -49,7 +49,7 @@ class IndexTests(unittest.TestCase):
         aliases = [row for row in indexed.values()
                    if row['Review'] == 'Vendor encodings'
                    and row['Instruction'].endswith(' EVEX.b=1')]
-        self.assertEqual(len(aliases), 37 * 3 * 2)
+        self.assertEqual(len(aliases), 60 * 3 * 2)
         for row in aliases:
             data = bytearray.fromhex(row['Opcode'])
             bits = int(row['Modes'])
