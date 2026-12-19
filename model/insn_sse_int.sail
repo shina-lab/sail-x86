@@ -68,11 +68,17 @@ function crc32c(n, crc, data) = {
 // PINSRD — Insert Dword (SSE4.1)
 // PINSRQ — Insert Qword (SSE4.1)
 // No flags affected.
-val insert_byte : (xmmword, byte, range(0, 15)) -> xmmword
-function insert_byte(v, b, sel) = {
+// All three PINSRB encodings use r32/m8. Register codes 4–7 select
+// the low byte of ESP–EDI even with 16-bit addressing, never AH–BH.
+val pinsrb_result : (xmmword, RM, range(0, 15)) -> xmmword
+function pinsrb_result(v0, src, sel) = {
+  let b : byte = match src {
+    RM_reg(r) => v(32, r)[7..0],
+    RM_mem(m) => v(m),
+  };
   let shift : nat = sel * 8;
   let mask : xmmword = ~(zero_extend(0xFF) << shift);
-  (v & mask) | (zero_extend(b) << shift)
+  (v0 & mask) | (zero_extend(b) << shift)
 }
 
 val insert_dword : (xmmword, dword, range(0, 3)) -> xmmword
@@ -1089,16 +1095,8 @@ function dispatch_3byte_3a_sse_int(opcode, pfx) = {
       }
     },
 
-    // SSE4.1 — PINSRB xmm1, r32/m8, imm8: a register source is r32, whose
-    // low byte is inserted (never AH-BH, which an r/m8 operand without REX
-    // would name).
-    32 => {
-      let b : byte = match src {
-        RM_reg(_) => v(32, src)[7..0],
-        RM_mem(m) => read_mem(m),
-      };
-      ZMM[xreg][127..0] = insert_byte(read_simd(xreg), b, unsigned(imm[3..0]))
-    },
+    // SSE4.1 — PINSRB xmm1, r32/m8, imm8
+    32 => ZMM[xreg][127..0] = pinsrb_result(read_simd(xreg), src, unsigned(imm[3..0])),
 
     // SSE4.1 — PINSRD/PINSRQ xmm, r/m, imm8
     34 => {

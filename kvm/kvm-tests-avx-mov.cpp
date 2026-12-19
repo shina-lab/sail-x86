@@ -312,8 +312,104 @@ static void add_lane_move_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2B pp. 4-286–291 and 4-305–309. C5 reverses the usual
+// fields and requires a register source. 0F 3A 15 can also store m16.
+static void add_element_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true})
+  for (std::string form : {"MMX", "legacy", "VEX", "EVEX"})
+  for (bool w : {false, true})
+  for (u8 op : {0xc4, 0xc5, 0x14, 0x15, 0x16, 0x20, 0x22}) {
+    bool mmx = form == "MMX", vex = form == "VEX", evex = form == "EVEX";
+    bool short_map = op == 0xc4 || op == 0xc5;
+    bool insert = op == 0xc4 || op == 0x20 || op == 0x22;
+    bool wide = op == 0x16 || op == 0x22;
+    if (mmx && !short_map) continue;
+    if (compat && w && !vex && !evex) continue;
+    if (form == "legacy" && !short_map && !host_has(feature::SSE4_1)) continue;
+    if (vex && !host_has(feature::AVX)) continue;
+    if (evex && !host_has(wide ? AVX512DQ : AVX512BW)) continue;
+
+    int bytes = wide ? (w && !compat ? 8 : 4) : short_map || op == 0x15 ? 2 : 1;
+    // On Zen 4 the two W1 VEX encodings fault in compatibility mode.
+    // EVEX there, and both encodings on Intel, operate on a dword.
+    bool ud = wide && w && compat && vex && amd_host();
+    int map = short_map ? 1 : 3;
+    auto add = [&](std::string name, u8 imm, u64 addr = 0, int fault = -1, bool high = false)
+        -> std::vector<u8> & {
+      int vec = mmx ? 7 : high ? (evex ? 25 : 9) : 1;
+      int gpr = high ? 14 : 6; // R14 or ESI, including PINSRB
+      int reg = op == 0xc5 ? gpr : vec;
+      int rm = op == 0xc5 ? vec : gpr;
+      int v = insert ? vec + 1 : 0;
+      std::vector<u8> code;
+      if (vex) {
+        Vex e{.mm = map, .pp = 1, .W = w, .reg = reg, .vvvv = v, .rm = rm, .opcode = op};
+        code = addr ? e.encode_rm_mem_imm(imm) : e.encode_rr_imm(imm);
+      } else if (evex) {
+        Evex e{.mm = map, .pp = 1, .W = w, .reg = reg, .vvvv = v, .rm = rm, .opcode = op};
+        code = addr ? e.encode_rm_mem_imm(imm) : e.encode_rr_imm(imm);
+      } else {
+        if (mmx && imm) code = {0xd9, 0xeb}; // FLDPI puts a nonzero value in MM7
+        if (!mmx) code = {0x66};
+        if (high || w) code.push_back((high ? 0x45 : 0x40) | (w << 3));
+        code.push_back(0x0f);
+        if (!short_map) code.push_back(0x3a);
+        code.insert(code.end(), {op, u8((reg & 7) << 3 | (addr ? 7 : 0xc0 | (rm & 7))), imm});
+      }
+      ArchState s{.rdx = 0x123400, .rsi = 0xfedcba987654328f, .rdi = addr};
+      if (high) s.r14 = 0x7131643169633361;
+      for (int i = 0; i < 8 && !mmx; ++i) {
+        s.xmm[vec].q[i] = 0x876543210fedcba9 ^ (0x1010101010101010 * i);
+        s.xmm[vec + 1].q[i] = 0xf1e2d3c4b5a69788 ^ (0x0808080808080808 * i);
+      }
+      std::vector<u8> data(32);
+      for (unsigned i = 0; i < data.size(); ++i) data[i] = 0x40 + i;
+      if (ud) fault = 6;
+      tests.push_back({.name = std::format("{} {} W{} {:02x} {} imm={:02x}",
+                                            compat ? 32 : 64, form, int(w), op, name, imm),
+                       .category = "Element insert and extract", .code = std::move(code),
+                       .initial = s, .init_data = std::move(data), .expect_fault = fault >= 0,
+                       .expected_vector = fault, .compat_mode = compat, .enable_paging = true});
+      return tests.back().code;
+    };
+
+    for (int i = 0; i < (mmx ? 8 : 16) / bytes; ++i) add("register", 0xf0 | i);
+    if (mmx) add("empty MMX", 0);
+    // A 16-bit address size must not change ESI to DH for an r32/m8
+    // source. Compare all three encodings with the same ModR/M byte.
+    if (compat && op == 0x20) {
+      auto &code = add("addr16 ESI", 0xff);
+      code.insert(code.begin(), 0x67);
+    }
+    if (!mmx && !compat) add("extended registers", 0xff, 0, -1, true);
+    if (op == 0xc5) {
+      add("invalid memory", 0xff, GUEST_MEM_SIZE, 6);
+    } else {
+      add("memory", 0xff, DATA_ADDR + 1);
+      add("at page end", 0, GUEST_MEM_SIZE - bytes);
+      add("across page", 0xff, GUEST_MEM_SIZE - bytes + 1, 14);
+      if (evex) {
+        auto &code = add("disp8=-2", 0xff, DATA_ADDR + 17);
+        code[5] |= 0x40;
+        code.insert(code.end() - 1, 0xfe);
+      }
+    }
+    if (w || !(vex || evex)) continue;
+    u64 addr = op == 0xc5 ? 0 : GUEST_MEM_SIZE;
+    auto &code = add("invalid length", 0, addr, 6);
+    if (evex) code[3] |= 0x20;
+    else code[code.size() - 4] |= 4;
+    if (!insert) {
+      auto &bad = add("reserved vvvv", 0, addr, 6);
+      bad[evex ? 2 : bad.size() - 4] &= ~8;
+    }
+    if (evex) add("reserved opmask", 0, addr, 6)[3] |= 1;
+  }
+}
+
 void add_avx_mov_tests(std::vector<TestCase> &tests) {
   add_lane_move_tests(tests);
+  add_element_tests(tests);
   add_extractps_tests(tests);
   add_vector_moves(tests);
   std::string cat = "AVX mov";
@@ -595,7 +691,7 @@ void add_avx_mov_tests(std::vector<TestCase> &tests) {
   // =====================================================================
   // VPEXTRB/W/D/Q: extract element to GPR
   // EVEX.66.0F3A.WIG 14 /r ib (VPEXTRB)
-  // EVEX.66.0F3A.WIG 15 /r ib (VPEXTRW — actually uses 0F C5 for reg form)
+  // EVEX.66.0F3A.WIG 15 /r ib (VPEXTRW — 0F C5 is register only)
   // EVEX.66.0F3A.W0 16 /r ib (VPEXTRD)
   // EVEX.66.0F3A.W1 16 /r ib (VPEXTRQ)
   // =====================================================================

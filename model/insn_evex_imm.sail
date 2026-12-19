@@ -683,15 +683,8 @@ function dispatch_evex_imm(op, pfx) = {
     let dst = evex_reg_idx(modrm, pfx);
     let src = modrm_rm_evex(modrm, pfx, 1);
     let imm = fetch(1);
-    let byte_val : byte = match src {
-      RM_reg(r) => v(32, r)[7..0],
-      RM_mem(m) => v(m),
-    };
-    let sel : range(0, 15) = unsigned(imm[3..0]);
-    var result : xmmword = read_simd(pfx.evex_vvvvv);
-    let lo : range(0, 120) = sel * 8;
-    result[(lo + 7)..lo] = byte_val;
-    write_simd(128, dst, result)
+    let src1 : xmmword = read_simd(pfx.evex_vvvvv);
+    write_simd(128, dst, pinsrb_result(src1, src, unsigned(imm[3..0])))
   },
 
   // 0F3A 21: VINSERTPS (66, W=0) — insert single-precision from XMM/mem into XMM

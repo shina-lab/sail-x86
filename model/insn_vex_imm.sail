@@ -286,7 +286,7 @@ function dispatch_vex_0f3a(opcode, pfx) = {
     let src1 : xmmword = read_simd(pfx.vex_vvvv);
     let imm = fetch(1);
     if op == 32 then
-      write_simd(128, dst, insert_byte(src1, v(src), unsigned(imm[3..0])))
+      write_simd(128, dst, pinsrb_result(src1, src, unsigned(imm[3..0])))
     else if vex_gpr_size(pfx) == 64 then {
       let x : qword = v(src);
       write_simd(128, dst, match unsigned(imm[0]) { 0 => src1[127..64] @ x, _ => x @ src1[63..0] })

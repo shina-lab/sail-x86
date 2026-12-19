@@ -2302,6 +2302,32 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
       }
     }
 
+    // MMX word index 3 and XMM word index 7 both use imm8=FFh.
+    add("pinsrw mm7,si", {0xd9,0xeb, 0xbe,0x23,0x81, 0x0f,0xc4,0xfe,0xff},
+        true, false, false);
+    ts.back().x87 = true;
+    add("pextrw esi,mm7", {0xd9,0xeb, 0x0f,0xc5,0xf7,0xff}, true, false, false);
+    ts.back().x87 = true;
+    for (u8 op : {0xc4, 0xc5, 0x14, 0x15, 0x16, 0x20, 0x22}) {
+      bool short_map = op == 0xc4 || op == 0xc5;
+      bool insert = op == 0xc4 || op == 0x20 || op == 0x22;
+      auto element = [&](std::string form, Bytes prefix, bool legacy) {
+        // Insert into xmm0, taking the other elements from xmm1 on AVX.
+        // Extract xmm2 into ESI (C5 uses ModR/M.reg for the destination).
+        Bytes code = {0x66,0xbe,0x56,0x78,0xab,0xcd};
+        code.insert(code.end(), prefix.begin(), prefix.end());
+        code.insert(code.end(), {op, u8(insert ? 0xc6 : op == 0xc5 ? 0xf2 : 0xd6), 0xff});
+        add(std::format("{} element {:02x}", form, op), code, legacy, insert, false);
+      };
+      u8 map = short_map ? 1 : 3;
+      if (short_map) element("legacy", {0x66,0x0f}, true);
+      else if (ecx1 & bit_SSE4_1) element("legacy", {0x66,0x0f,0x3a}, true);
+      if (avx)
+        element("VEX", {0xc4, u8(0xe0 | map), u8(insert ? 0x71 : 0x79)}, false);
+      if (avx512 && (ebx7 & (op == 0x16 || op == 0x22 ? bit_AVX512DQ : bit_AVX512BW)))
+        element("EVEX", {0x62, u8(0xf0 | map), u8(insert ? 0x75 : 0x7d), 8}, false);
+    }
+
     // EXTRACTPS always writes a dword. Use the last four bytes of SS
     // and then overrun by one byte. Only legacy SSE runs in VM86.
     auto extract = [&](std::string name, Bytes prefix, bool legacy) {
