@@ -567,9 +567,76 @@ static void add_string_move_tests(std::vector<TestCase> &tests) {
   }
 }
 
+static void add_unsigned_product_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    for (int n : {1, 2, 4, 8}) {
+      if (compat && n == 8) continue;
+      auto add = [&](std::string name, u8 rm, ArchState input, int fault = -1,
+                     std::vector<u8> data = {}, u8 prefix = 0) {
+        std::vector<u8> code;
+        if (prefix) code.push_back(prefix);
+        if (n == 2) code.push_back(0x66);
+        if (n == 8) code.push_back(0x48);
+        code.insert(code.end(), {u8(n == 1 ? 0xF6 : 0xF7), u8(0x20 | rm)});
+        tests.push_back({.name = std::format("{} mul{} {}", compat ? 32 : 64, n * 8, name),
+                         .category = "MUL and MULX", .code = std::move(code), .initial = input,
+                         .flags_mask = fault < 0 ? FL_CF_OF : FL_ALL, .init_data = std::move(data),
+                         .expect_fault = fault >= 0, .expected_vector = fault,
+                         .compat_mode = compat, .enable_paging = true});
+      };
+      // The two products straddle the first carry out of the low half.
+      u64 high = 1ULL << (n * 8 - 1);
+      add("below carry", 0xC2, {.rax = high - 1, .rdx = 2});
+      add("first carry", 0xC2, {.rax = high, .rdx = 2});
+      add("max squared", 0xC0, {.rax = ~0ULL});
+      add("memory", 0x07, {.rax = high, .rdi = DATA_ADDR}, -1, std::vector<u8>(n, 0xFF));
+      add("page end", 0x07, {.rax = high, .rdi = GUEST_MEM_SIZE - n});
+      add("fault", 0x07, {.rax = high, .rdi = GUEST_MEM_SIZE - n + 1}, 14);
+      add("lock", 0x07, {.rax = high, .rdi = GUEST_MEM_SIZE}, 6, {}, 0xF0);
+      if (!compat && n == 4) {
+        // REX.B extends r/m. REX.R has no effect on the /4 digit.
+        add("rex.b r9d", 0xC1, {.rax = high, .r9 = 5}, -1, {}, 0x41);
+        add("rex.r ecx", 0xC1, {.rax = high, .rcx = 3}, -1, {}, 0x44);
+      }
+      if (n == 1) {
+        add("ah", 0xC4, {.rax = 0xABCD81FE});
+        if (!compat) add("spl", 0xC4, {.rax = 0xFE, .rsp = STACK_TOP - 0x70}, -1, {}, 0x40);
+      }
+    }
+
+    if (!host_has(feature::BMI2)) continue;
+    for (bool w : {false, true}) {
+      int n = w && !compat ? 8 : 4;
+      auto add = [&](std::string name, u8 hi, u8 lo, u8 src, ArchState input, int fault = -1,
+                     std::vector<u8> data = {}, bool l = false) {
+        u8 vex = (w << 7) | ((15 - lo) << 3) | (l << 2) | 3;
+        tests.push_back({.name = std::format("{} mulx W={} {}", compat ? 32 : 64, w, name),
+                         .category = "MUL and MULX",
+                         .code = {0xC4,0xE2,vex,0xF6,u8((hi << 3) | src)}, .initial = input,
+                         .init_data = std::move(data), .expect_fault = fault >= 0,
+                         .expected_vector = fault, .compat_mode = compat, .enable_paging = true});
+      };
+      // RDX is both the implicit multiplicand and a legal destination.
+      // With a shared destination the high half wins.
+      constexpr u64 x = 0xFEED1234BEEFFEDC;
+      ArchState s = {.rcx = 0xA5A55A5AFF007F81, .rdx = x};
+      add("same destination", 3, 3, 0xC1, s);
+      add("both sources overwritten", 2, 1, 0xC1, s);
+      add("both sources overwritten reversed", 1, 2, 0xC1, s);
+      add("all rdx", 2, 2, 0xC2, {.rdx = x});
+      add("base overwritten", 0, 7, 0x07, {.rdx = x, .rdi = DATA_ADDR}, -1,
+          std::vector<u8>(n, 0xFF));
+      add("page end", 3, 0, 0x07, {.rdx = x, .rdi = GUEST_MEM_SIZE - n});
+      add("fault", 3, 0, 0x07, {.rdx = x, .rdi = GUEST_MEM_SIZE - n + 1}, 14);
+      add("L=1", 3, 0, 0x07, {.rdx = x, .rdi = GUEST_MEM_SIZE}, 6, {}, true);
+    }
+  }
+}
+
 void add_encoding_tests(std::vector<TestCase> &tests) {
   add_jump_tests(tests);
   add_interrupt_tests(tests);
+  add_unsigned_product_tests(tests);
   add_string_move_tests(tests);
   add_extension_tests(tests);
   add_call_tests(tests);
