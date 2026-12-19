@@ -97,6 +97,64 @@ See [SDM-95](intel-sdm-issues.md#sdm-95),
 [SDM-96](intel-sdm-issues.md#sdm-96) and
 [SDM-97](intel-sdm-issues.md#sdm-97).
 
+### IRET frame fault priority
+
+The [16-bit monitor](../kvm/test-vm86.cpp) unmapped the whole
+return frame or just IP and CS. In protected and VM86 code both
+hosts reported the FLAGS address in CR2 for the first case and
+the CS address for the second. In IA-32e mode the
+[interrupt tests](../kvm/kvm-tests-encoding.cpp) confirmed that
+the FLAGS slot faults first for each available operand size.
+NT set before IRET caused #GP(0) even with no mapped stack.
+A set NT bit in the image was restored on return. In VM86
+NT did not select a task return.
+
+With both outer stack slots unmapped, a valid CS gave #PF at SS
+on both hosts. A data selector for CS gave #GP(10h) on Intel but
+the same #PF on AMD, consistent with APM Vol. 3 p. 404. This
+also held for a 32-bit monitor returning to protected 16-bit
+code. The [stack helpers](../model/mem.sail) now check FLAGS,
+CS and IP in that order, then SS before SP where required.
+The additional pops on entry to VM86 remain separate. See
+[SDM-840](intel-sdm-issues.md#sdm-840).
+
+In VM86 with IOPL = 0 and CR4.VME clear, #GP preceded a stack
+fault. With VME set, 16-bit IRET took #SS on a limit violation
+and #PF on a missing page. Intel rejected IRETD with #GP before
+either check. AMD still read the frame first, as specified by
+IRET_VIRTUAL in APM Vol. 3 pp. 407–408.
+
+### NMI blocking across IRET
+
+The [monitor](../kvm/test-vm86.cpp) sets and reads back KVM's
+NMI state and compares the frames below the monitor's own ESP.
+A pending NMI with IF clear saved the entry IP and blocked
+further NMIs. INT 2 saved the next IP without blocking. Both
+hosts unblocked on a successful IRETD to protected or VM86
+code and kept the block on a LOCK decode fault.
+
+With a null CS, Intel unblocked even on #GP, as specified by
+SDM Vol. 3A §7.7.2. A pending NMI then saved the address of the
+first instruction of the #GP handler. Clearing P on the #GP gate
+gave the same result at the #DF handler. AMD kept the request
+pending in both cases, as specified by APM Vol. 2 §8.1.4. On
+AMD a pending NMI could survive KVM_SET_VCPU_EVENTS with
+pending = 0 between tests. The harness now starts a fresh vCPU
+after observing a pending request.
+
+[System tests](../system-emu/tests/test-smm.cpp) check IRET
+inside SMM and restoration of the pre-SMI block by RSM. The
+[VMX test](../system-emu/tests/test-vmx.cpp) checks a direct
+NMI exit with IF clear. These checks do not cover virtual-NMI
+windows, interrupt-controller routing, hardware task switching
+or asynchronous timing.
+
+After the fixes, both hosts passed 394/394 interrupt transfer
+comparisons and 406/406 IRET, VME and NMI monitor comparisons.
+The 92 focused monitor cases also matched a fresh vCPU with
+`--check-reuse`. The system suites passed on both hosts
+(SMM 9, VMX 49, basic 180, exceptions 28).
+
 ### IRET selector accesses
 
 The [boundary tests](../kvm/test-vm86.cpp) in protected and VM86
@@ -238,7 +296,7 @@ remain in place.
   an undersized TSS and failure while delivering #DF.
 
 Real-mode evidence here comes from the system model. These tests
-do not implement or validate hardware task switches, FRED or CET. They do not establish NMI unblocking, every
-nested fault priority, every page crossing during a stack switch
-or a formal equivalence proof. No undefined arithmetic flag was
-masked for these transfers.
+do not implement or validate hardware task switches, FRED or CET.
+They leave some nested fault priorities and page crossings during
+a stack switch untested. No undefined arithmetic flag was masked
+for these transfers. The checks do not prove formal equivalence.
