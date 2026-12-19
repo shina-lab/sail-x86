@@ -473,7 +473,138 @@ static void add_shuffle_controls(std::vector<TestCase> &tests) {
   }
 }
 
+// SQRT uses a reserved vvvv for packed operands and a real first
+// source (bits above the scalar in XMM) for scalar VEX/EVEX forms.
+static void add_sqrt_status(std::vector<TestCase> &tests) {
+  constexpr const char *names[] = {"SQRTPS", "SQRTPD", "SQRTSS", "SQRTSD"};
+  constexpr u8 prefix[] = {0, 0x66, 0xF3, 0xF2};
+  for (bool compat : {false, true}) for (int pp : {0,1,2,3}) {
+    bool scalar = pp >= 2, dbl = pp & 1;
+    int n = dbl ? 8 : 4;
+    u64 sign = 1ULL << (8 * n - 1);
+    u64 one = dbl ? 0x3FF0000000000000 : 0x3F800000;
+    u64 two = dbl ? 0x4000000000000000 : 0x40000000;
+    u64 inf = dbl ? 0x7FF0000000000000 : 0x7F800000;
+    u64 snan = inf + 0x345, qnan = snan | (1ULL << (dbl ? 51 : 22));
+    auto put = [&](ZmmVal &v, int i, u64 value) {
+      if (dbl) v.set<u64>(i, value);
+      else v.set<u32>(i, value);
+    };
+    for (int enc : {0,1,2}) for (int ll : {0,1,2}) {
+      bool vex = enc == 1, evex = enc == 2;
+      if (ll && (scalar || !enc || (vex && ll == 2))) continue;
+      if (vex && !host_has(feature::AVX)) continue;
+      if (evex && (!host_has(feature::AVX512F) ||
+                   (!scalar && ll < 2 && !host_has(feature::AVX512VL)))) continue;
+      int bytes = scalar ? n : 16 << ll;
+      auto label = std::format("{} {} {}{} ", compat ? 32 : 64, names[pp],
+                               evex ? "EVEX" : vex ? "VEX" : "legacy", 128 << ll);
+      Vex v{.pp=pp, .L=bool(ll), .vvvv=scalar, .rm=2, .opcode=0x51};
+      Evex e{.pp=pp, .W=dbl, .LL=ll, .vvvv=scalar, .rm=2, .opcode=0x51};
+      auto encode = [&](bool mem) {
+        if (vex) return mem ? v.encode_rm_mem() : v.encode_rr();
+        if (evex) return mem ? e.encode_rm_mem() : e.encode_rr();
+        std::vector<u8> op = {0x0F, 0x51, u8(mem ? 7 : 0xC2)};
+        if (pp) op.insert(op.begin(), prefix[pp]);
+        return op;
+      };
+      ArchState s;
+      for (int i = 0; i < 64 / n; i++) {
+        put(s.xmm[0], i, qnan + i);
+        put(s.xmm[1], i, snan + i);
+        put(s.xmm[2], i, one);
+      }
+      auto add = [&](std::string desc, std::vector<u8> code, u64 value,
+                     u32 mxcsr = 0x1F84, int fault = -1, u64 addr = DATA_ADDR,
+                     u64 mask = ~0ULL) -> TestCase & {
+        TestCase t{label + desc, "SQRT status", std::move(code), s};
+        t.initial.rdi = addr;
+        t.initial.mxcsr = mxcsr;
+        t.initial.kregs[1] = mask;
+        put(t.initial.xmm[2], 0, value);
+        t.init_data.resize(65);
+        memcpy(t.init_data.data() + (addr == DATA_ADDR+1), t.initial.xmm[2].q, 64);
+        t.compat_mode = compat;
+        t.enable_paging = true;
+        t.expect_fault = fault >= 0;
+        t.expected_vector = fault;
+        return tests.emplace_back(std::move(t));
+      };
+      auto rr = encode(false), mem = encode(true);
+      for (u64 val : {u64(0), sign, one, one | sign, inf, inf | sign, snan, qnan,
+                      qnan | sign, u64(1), sign | 1, inf - 1})
+        add(std::format("bits={:x}", val), rr, val);
+      for (int rc = 0; rc < 4; rc++)
+        add(std::format("MXCSR RC={}", rc), rr, two, 0x1F84 | (rc << 13));
+      add("DAZ negative", rr, sign | 1, 0x1FC4);
+      add("FTZ", rr, 1, 0x9F84);
+      add("invalid sticky", rr, one | sign, 0x1F05, 19);
+      add("denormal", rr, 1, 0x1E84, 19);
+      add("precision", rr, two, 0x0F84, 19);
+      add("QNaN invalid unmasked", rr, qnan, 0x1F04);
+      add("SNaN OSXMMEXCPT clear", rr, snan, 0x1F04, 6).cr4_override =
+          guest_cr4() & ~(1ULL << 10);
+      add("mem", mem, two);
+      add("unaligned", mem, two, 0x1F84, !enc && !scalar ? 13 : -1, DATA_ADDR + 1);
+      add("last", mem, two, 0x1F84, -1, GUEST_MEM_SIZE - bytes);
+      add("unmapped", mem, two, 0x1F84, 14, GUEST_MEM_SIZE);
+      if (!enc) {
+        mem.insert(mem.begin(), 0xF0);
+        add("LOCK", mem, one, 0x1F84, 6, GUEST_MEM_SIZE);
+      }
+      if (vex) {
+        v.W = true;
+        v.reg = 2;
+        add("WIG alias", v.encode_rr(), two);
+        if (!scalar) {
+          v.vvvv = 1;
+          add("reserved vvvv", v.encode_rm_mem(), one, 0x1F84, 6, GUEST_MEM_SIZE);
+        } else {
+          v.L = true;
+          add("LIG", v.encode_rr(), two);
+        }
+      }
+      if (!evex) continue;
+      if (!scalar) {
+        Evex bad = e;
+        bad.vvvv = 1;
+        add("reserved vvvv", bad.encode_rm_mem(), one, 0x1F84, 6, GUEST_MEM_SIZE);
+        add("broadcast", e.encode_rm_bcast(), two);
+        add("broadcast crossing", e.encode_rm_bcast(), one, 0x1F84, 14, GUEST_MEM_SIZE - n + 1);
+      } else {
+        add("reserved b", e.encode_rm_bcast(), one, 0x1F84, 6, GUEST_MEM_SIZE);
+      }
+      e.aaa = 1;
+      // A masked scalar must still copy the other XMM elements.
+      add("merge suppress invalid", e.encode_rr(), snan, 0x1F04, -1, DATA_ADDR, 0xAAAA);
+      add("masked mem", e.encode_rm_mem(), two, 0x1F84, -1, GUEST_MEM_SIZE, 0);
+      add("first only", e.encode_rm_mem(), two, 0x1F84, -1, GUEST_MEM_SIZE - n, 1);
+      add("first crosses", e.encode_rm_mem(), two, 0x1F84, 14, GUEST_MEM_SIZE - n + 1, 1);
+      e.z = true;
+      add("zero suppress invalid", e.encode_rr(), one | sign, 0x1F04, -1, DATA_ADDR, 0xAAAA);
+      if (!scalar) {
+        add("masked broadcast", e.encode_rm_bcast(), snan, 0x1F04, -1, GUEST_MEM_SIZE, 0);
+        add("second faults", e.encode_rm_mem(), one, 0x1F84, 14, GUEST_MEM_SIZE - n, 2);
+        put(s.xmm[2], 1, snan);
+        add("precision and invalid", e.encode_rr(), two, 0x0F04, 19, DATA_ADDR, 3);
+        add("precision only", e.encode_rr(), two, 0x0F04, 19, DATA_ADDR, 1);
+        put(s.xmm[2], 1, one);
+      }
+      if (scalar || ll == 2) {
+        // ER on a register selects rounding here and implies SAE.
+        e.b = true;
+        for (int rc = 0; rc < 4; rc++) {
+          e.LL = rc;
+          add(std::format("ER={}", rc), e.encode_rr(), two, 0x0F84 | ((rc ^ 3) << 13));
+          add(std::format("SAE={}", rc), e.encode_rr(), snan, 0x1F04);
+        }
+      }
+    }
+  }
+}
+
 void add_avx_fp_tests(std::vector<TestCase> &tests) {
+  add_sqrt_status(tests);
   add_shuffle_controls(tests);
   add_reciprocal_round_tests(tests);
   add_binary_status_tests(tests, 0x59); // MUL
