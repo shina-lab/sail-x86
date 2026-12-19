@@ -215,14 +215,17 @@ all 64 trials per host. The [regression](../kvm/kvm-tests-system.cpp)
 includes those cases. A separate probe of C0000104h showed why
 the test cannot label every adjacent MSR reserved. That address
 selects AMD TSC_RATIO. The AMD guest completed four reads and
-four writes of zero. The Intel guest raised #GP in all eight
-cases. The model does not provide SVM or TSC ratio virtualization,
-so a #GP in the updated model still differs from the AMD guest.
+four writes of zero. The first AMD read returned 100000000h
+and A6b returned zero. After the first zero write the same vCPU
+retained zero for the remaining trials. This gave seven matches
+and one difference. The Intel guest raised #GP in all eight
+cases, giving eight differences with A6b. The model does not
+provide SVM or TSC ratio virtualization, so a #GP in the updated
+model still differs from the AMD guest.
 
 The KVM probes did not observe nested VM exits, actual hardware
-without interception,
-or the enabled paths of unadvertised extensions. There is no
-symbolic proof here.
+without interception, or the enabled paths of unadvertised
+extensions. There is no symbolic proof here.
 
 All Sail modules passed `--just-check` with the changes.
 These pre-fix counts do not describe the regenerated suite.
