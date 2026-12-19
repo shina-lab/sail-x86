@@ -22,10 +22,16 @@ A word result preserves the upper bits. Wider results zero-extend
 from 32 bits. A fault during lookup restores flags via
 [the instruction step](../model/fetch_execute.sail).
 
-* LAR returns the high dword masked by 00FFFF00h, or just FF00h
-  for a word. The APM mask includes bits 19 through 16, which the
-  SDM leaves undefined. Both CPUs returned these bits from the
-  descriptor. See [SDM-122](intel-sdm-issues.md#sdm-122).
+* LAR returns FF00h-masked access rights for a word. Wider AMD
+  results use the APM mask 00FFFF00h on the high descriptor dword.
+  Intel leaves bits 19 through 16 undefined (SDM Vol. 2A p. 3-533).
+  Both tested CPUs returned the descriptor bits. Sail uses
+  `undefined` for the four bits on Intel. The
+  [KVM comparison](../kvm/kvm-harness.cpp) omits them only when
+  both runs complete with ZF set and the
+  [decoded destination](../kvm/kvm-variants.cpp) is 32 or 64 bits.
+  Failed queries, faults, word writes, AMD results and LSL have no
+  such omission. See [SDM-122](intel-sdm-issues.md#sdm-122).
 * LSL returns the 20-bit limit, shifting left 12 and filling the
   low 12 bits with ones when G is set. Truncation follows scaling.
   See [SDM-128](intel-sdm-issues.md#sdm-128). APM p. 420 refers to

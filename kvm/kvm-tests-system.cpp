@@ -892,6 +892,28 @@ void add_system_tests(std::vector<TestCase> &tests) {
       }
       add("lock " + name, {0xF0,0x0F,op,0xC3}, {}, 6);
     }
+
+    // Test the actual destination after decoding SIB, disp32 and
+    // address-size override. REX.W overrides 66h. A failed query
+    // and a page fault with ZF already set must preserve every bit.
+    for (int bits : {16, 32, 64}) {
+      if (compat && bits == 64) continue;
+      std::vector<u8> code;
+      if (!compat) code.push_back(0x67);
+      if (bits != 32) code.push_back(0x66);
+      if (!compat) code.push_back(bits == 64 ? 0x4C : 0x44);
+      // Destination EBX or R11. Source [edi + ecx*4 + 8].
+      code.insert(code.end(), {0x0F, 2, 0x9C, 0x8F, 8, 0, 0, 0});
+      constexpr u64 sentinel = 0x56789ABCDEF51234;
+      ArchState s = {.rbx = sentinel, .rcx = 2, .rdi = DATA_ADDR - 16, .r11 = sentinel,
+                     .rflags = 2 | FL_ZF};
+      auto label = std::format("lar{} indexed ", bits);
+      add(label + "success", code, s, -1, {8, 0});
+      assert(wide_lar_destination(tests.back()) == (bits == 16 ? -1 : compat ? 3 : 11));
+      add(label + "failure", code, s, -1, {0, 0});
+      s.rdi = GUEST_MEM_SIZE - 17;
+      add(label + "fault", code, s, 14);
+    }
   }
 
   // LLDT and LTR use 16-bit selectors independent of operand size.

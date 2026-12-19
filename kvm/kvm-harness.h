@@ -777,6 +777,13 @@ bool host_has_amx();
 // The data page's initial contents for a test: init_data, then zeros.
 void fill_data_page(const TestCase &tc, u8 *page);
 
+// A successful Intel LAR leaves four bits undefined in a wide destination
+// (SDM Vol. 2A p. 3-533). AMD specifies all bits (APM Vol. 3 p. 411).
+inline u64 lar_undefined_bits(bool amd, bool faulted, u64 kvm_flags, u64 sail_flags) {
+  return !amd && !faulted && (kvm_flags & sail_flags & FL_ZF) ? 0xF0000 : 0;
+}
+int wide_lar_destination(const TestCase &tc);
+
 // The variants of the cases whose category `wanted` accepts, constructed
 // one at a time and passed to `fn`: the same instruction sequences with
 // other addressing forms, immediates, rounding modes, register numbers,

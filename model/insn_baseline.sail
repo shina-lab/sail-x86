@@ -1344,10 +1344,11 @@ function dispatch_2byte_gpr(op, pfx) = {
         let desc = read_descriptor_entry(descriptor_address(sel));
         let hi = desc[63..32];
         if query_descriptor_valid(sel, hi, op == 2) then {
-          // LAR bits 19:16 are undefined in the SDM. The APM
-          // specifies the mask 00FF_FF00h, as observed on both hosts.
           let result : dword = if op == 2 then {
-            hi & 0x00FFFF00
+            // SDM Vol. 2A p. 3-533 leaves LAR[19:16] undefined.
+            // APM Vol. 3 p. 411 includes them in the 00FF_FF00h mask.
+            let limit_hi : bits(4) = if vendor == Vendor_AMD then hi[19..16] else undefined;
+            0x00 @ hi[23..20] @ limit_hi @ hi[15..8] @ 0x00
           } else {
             (parse_seg_descriptor(desc[31..0], hi)).seg_limit
           };

@@ -56,6 +56,15 @@ int main() {
     }
   }
 
+  expect(lar_undefined_bits(false, false, FL_ZF, FL_ZF) == 0xF0000,
+         "only LAR result bits 19:16 are undefined");
+  expect(!lar_undefined_bits(true, false, FL_ZF, FL_ZF), "AMD defines all LAR result bits");
+  expect(!lar_undefined_bits(false, true, FL_ZF, FL_ZF), "a fault preserves LAR destination");
+  for (u64 other : {u64(0), FL_ZF}) {
+    expect(!lar_undefined_bits(false, false, 0, other), "failed hardware LAR preserves destination");
+    expect(!lar_undefined_bits(false, false, other, 0), "failed model LAR preserves destination");
+  }
+
   for (u64 fill : {u64(0), ~u64(0)}) {
     initial_register_fill = fill;
     ArchState background;

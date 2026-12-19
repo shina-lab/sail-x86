@@ -20,6 +20,7 @@
 // where a store cannot overwrite the code).
 
 #include "kvm-harness.h"
+#include <algorithm>
 #include <unordered_set>
 
 namespace {
@@ -143,7 +144,9 @@ int map1_imm_len(const Insn &in) {
 // or 0 for one the variants do not handle: an opcode invalid in 64-bit
 // mode, a REX prefix not adjacent to the opcode, VEX or EVEX after a
 // prefix that makes it #UD, XOP, an unknown map.
-size_t decode(const std::vector<u8> &code, size_t pos, Insn *out) {
+// The LAR comparison also uses this for legacy ModR/M address sizes
+// in compatibility mode. The variant generator only decodes 64-bit code.
+size_t decode(const std::vector<u8> &code, size_t pos, Insn *out, bool compat = false) {
   Insn in;
   size_t p = pos;
   auto next = [&](u8 *b) {
@@ -221,12 +224,15 @@ size_t decode(const std::vector<u8> &code, size_t pos, Insn *out) {
   if (in.has_modrm) {
     if (!next(&in.modrm)) return 0;
     if (in.has_mem()) {
-      if ((in.modrm & 7) == 4) {
+      bool addr16 = compat && in.has_prefix(0x67);
+      if (!addr16 && (in.modrm & 7) == 4) {
         in.has_sib = true;
         if (!next(&in.sib)) return 0;
       }
       if (in.mod() == 1)
         in.disp_len = 1;
+      else if (addr16)
+        in.disp_len = in.mod() == 2 || (in.modrm & 7) == 6 ? 2 : 0;
       else if (in.mod() == 2 || in.rip_relative() || (in.has_sib && in.mod() == 0 && (in.sib & 7) == 5))
         in.disp_len = 4;
       u32 d = 0;
@@ -1848,6 +1854,36 @@ u32 opmask_features(const Insn &in) {
 }
 
 }  // namespace
+
+// Decode the actual case after register and addressing variants. MOV
+// and LGDT may set up a descriptor. Memory variants can bracket LAR
+// with address calculations and saves of their scratch registers.
+// Require one wide LAR, no control transfer and no later write to
+// either its destination or ZF.
+int wide_lar_destination(const TestCase &tc) {
+  if (std::find(tc.code.begin(), tc.code.end(), 0x02) == tc.code.end()) return -1;
+  int dst = -1;
+  for (size_t pos = 0; pos < tc.code.size();) {
+    Insn in;
+    size_t n = decode(tc.code, pos, &in, tc.compat_mode);
+    if (!n || in.enc != Enc::Legacy || (tc.compat_mode && in.rex)) return -1;
+    pos += n;
+    if (in.legacy(1, 2)) {
+      if (dst >= 0 || in.has_prefix(0xF0) || (in.has_prefix(0x66) && !in.W)) return -1;
+      dst = in.reg();
+      continue;
+    }
+    if (in.legacy(0, 0x8D) && in.has_mem() && in.reg() != dst) continue; // LEA
+    if (in.map == 0 && (in.op & 0xF8) == 0x58 && dst != 4 &&
+        ((in.op & 7) | (in.B << 3)) != dst) continue; // POP
+    if (dst >= 0) return -1;
+    if (in.map == 0 && ((in.op & 0xF8) == 0x50 || (in.op & 0xF8) == 0xB8)) continue;
+    bool mov = (in.legacy(0, 0xC6) || in.legacy(0, 0xC7)) && in.reg() == 0;
+    bool lgdt = in.legacy(1, 1) && in.reg() == 2;
+    if (!in.has_mem() || !(mov || lgdt)) return -1;
+  }
+  return dst;
+}
 
 u32 avx512_case_features(const TestCase &tc) {
   u32 needs = 0;

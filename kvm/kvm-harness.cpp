@@ -2124,8 +2124,14 @@ static CaseResult run_case(KvmVm &vm, const TestCase &orig) {
     return CaseResult::Fail;
   }
 
-  clear_undefined(kvm_state, tc.undefined, tc.compat_mode);
-  clear_undefined(sail_state, tc.undefined, tc.compat_mode);
+  UndefinedState undefined = tc.undefined;
+  if (u64 bits = lar_undefined_bits(amd_host(), kvm_fault.faulted,
+                                    kvm_state.rflags, sail_state.rflags)) {
+    int dst = wide_lar_destination(tc);
+    if (dst >= 0) undefined.gpr[dst] |= bits;
+  }
+  clear_undefined(kvm_state, undefined, tc.compat_mode);
+  clear_undefined(sail_state, undefined, tc.compat_mode);
   bool ok = true;
   if (kvm_fault.faulted) {
     kvm_fault.restore_frame(kvm_state);
