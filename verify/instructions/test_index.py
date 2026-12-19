@@ -27,6 +27,10 @@ class IndexTests(unittest.TestCase):
         rows = [row for row in check.read_index()[0].values() if row['Review'] == '3-45']
         self.assertEqual([row['APM'] for row in rows], ['2119'] * 6)
 
+    def test_prefetch_level(self):
+        rows = [row for row in check.read_index()[0].values() if row['Review'] == '4-414']
+        self.assertEqual([row['APM'] for row in rows], ['1622'] * 6)
+
     def test_clac_aliases(self):
         indexed = check.read_index()[0]
         for prefix, opcode in [('F2', 'ERETS'), ('F3', 'ERETU')]:
