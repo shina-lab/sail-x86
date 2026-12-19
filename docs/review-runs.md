@@ -86,6 +86,25 @@ enabled.
   in `d6d17b0`. With A20 disabled the RDTSCP test executed ADD at
   zero instead of RDTSCP at 1 MiB. The fixture in `6a8f104` enables
   A20 and also checks the instruction length.
+* At `6a8f104`, CTest passed 781/788 on AMD and 804/813 on Intel.
+  The KVM harness passed 509,255/509,268 and 535,344/535,357.
+  Twelve differences per host exposed the uninitialized IDTR during
+  a partially completed SIDT. The remaining one exposed different
+  CR3 values after a LOCK prefix interrupted a readback sequence.
+  Commits `040fc99` and `8ec450b` initialize IDTR and synchronize
+  page table roots. The 16-bit KVM runs passed 6,678 and 6,682 cases.
+* At `ecbfcba`, CTest passed 920/923 on AMD and 942/946 on Intel.
+  KVM passed 658,460/658,463 and 684,292/684,297, with all 15,490
+  and 15,494 separate 16-bit cases passing. Both hosts rejected an
+  overlong LOCK POP with #GP where the model raised #UD for each of
+  two encodings. Both also took #PF on an intercepted OUTS with
+  FS then CS where the model used FS. See the [KVM counter
+  experiment](review-out.md#segment-prefix-order-in-64-bit-mode).
+  Commits `f7139dd` and `b11e2a2` address the two causes.
+  On Intel, two new CR3 tests agreed on every register except the
+  flags left undefined by MOV CR. The guest kept 108D7h and Sail
+  produced 10002h. Commit `873326c` defines the arithmetic flags
+  with CMP before the fault, retaining the full comparison.
 
 The per-template variant generator can select a different starting
 instruction from the whole suite. For one such divergence, see the
