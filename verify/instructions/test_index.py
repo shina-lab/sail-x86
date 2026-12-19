@@ -31,6 +31,23 @@ class IndexTests(unittest.TestCase):
         rows = [row for row in check.read_index()[0].values() if row['Review'] == '4-414']
         self.assertEqual([row['APM'] for row in rows], ['1622'] * 6)
 
+    def test_amd_evex_register_b(self):
+        indexed = check.read_index()[0]
+        aliases = [row for row in indexed.values()
+                   if row['Review'] == 'Vendor encodings'
+                   and row['Instruction'].endswith(' EVEX.b=1')]
+        self.assertEqual(len(aliases), 8 * 3 * 2)
+        for row in aliases:
+            data = bytearray.fromhex(row['Opcode'])
+            bits = int(row['Modes'])
+            self.assertFalse(decode(bits, bytes(data), True))
+            self.assertEqual(data[-1] >> 6, 3)
+            self.assertTrue(data[3] & 0x10)
+            data[3] &= ~0x10
+            (key, form), = decode(bits, bytes(data), True)
+            self.assertEqual(form, 'R')
+            self.assertEqual(row['Instruction'].split()[0], key.split('_')[1])
+
     def test_clac_aliases(self):
         indexed = check.read_index()[0]
         for prefix, opcode in [('F2', 'ERETS'), ('F3', 'ERETU')]:
