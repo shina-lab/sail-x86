@@ -74,6 +74,7 @@ struct Test {
   u8 xmm0_bytes = 16;
   int blend_mask = -1;
   bool x87 = false;
+  bool has_avx512_fp16 = true;
   bool has_enqcmd = true;
   bool has_ptwrite = false;
   bool has_serialize = true;
@@ -216,6 +217,7 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill, bool kvm_gues
   m.model_init();
   m.zinitializze_registers(UNIT);
   x86::enable_all_features(m);
+  m.zhas_avx512_fp16 = t.has_avx512_fp16;
   m.zhas_enqcmd = t.has_enqcmd;
   m.zhas_ptwrite = t.has_ptwrite;
   m.zhas_serializze = t.has_serialize;
@@ -2909,6 +2911,32 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
           if (!scalar && ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
           u8 p1 = (v & 0x78) | ((pp & 1) << 7) | 4 | pp;
           emit(std::format("EVEX{}", 128 << ll), {0x62, 0xf1, p1, u8(8 | (ll << 5))});
+        }
+      }
+    }
+
+    // The AMD host implements AVX-512 without FP16. Its protected-mode
+    // results should be #UD even though the vector state is enabled.
+    if (avx512) {
+      bool fp16 = model_only || (leaf(7).edx & bit_AVX512FP16);
+      struct Op { const char *name; u8 map, p1, op; bool scalar; };
+      const Op ops[] = {
+        {"vaddph", 5, 0x74, 0x58, false}, {"vaddsh", 5, 0x76, 0x58, true},
+        {"vcmpph", 3, 0x74, 0xc2, false}, {"vcmpsh", 3, 0x76, 0xc2, true},
+        {"vcomish", 5, 0x7c, 0x2f, true},
+      };
+      for (auto [name, map, p1, op, scalar] : ops) for (int ll : {0, 1, 2}) {
+        if (ll && scalar) continue;
+        if (!scalar && ll < 2 && !(ebx7 & bit_AVX512VL)) continue;
+        for (bool mem : {false, true}) {
+          u8 reg = op == 0x2f ? 1 : 0;
+          Bytes code = {0x62, u8(0xf0 | map), p1, u8(8 | (ll << 5)), op,
+                        u8((reg << 3) | (mem ? 5 : 0xc2))};
+          if (op == 0xc2) code.push_back(0x11); // LT_OQ
+          add(std::format("{} {} {}", name, 128 << ll, mem ? "[di]" : "reg"),
+              code, false, true, mem);
+          ts.back().has_avx512_fp16 = fp16;
+          if (!fp16) ts.back().vector = 6;
         }
       }
     }
