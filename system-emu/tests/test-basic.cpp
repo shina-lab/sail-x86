@@ -1869,6 +1869,43 @@ TEST(bit_scans_and_bswap_16bit) {
   }
 }
 
+// SDM Vol. 2A pp. 3-159 to 3-162. A false condition suppresses the
+// move, but the source must fit in its segment even in real mode.
+TEST(compare_and_move_16) {
+  x86::Model model;
+  init_model_16(model);
+  model.zGPR.data[0] = 0x8000;
+  model.zGPR.data[2] = 0x12345678;
+  model.zGPR.data[7] = 0xFFFC;
+  model.phys_mem.write32(0xFFFC, 0x89ABCDEF);
+  const u8 compare[] = {
+    0x3D, 0x01, 0x00,        // cmp ax,1 (signed less, unsigned above)
+    0x0F, 0x4C, 0x15,        // cmovl dx,[di]
+    0x66, 0x0F, 0x47, 0x0D,  // cmova ecx,[di]
+  };
+  ASSERT_EQ(run_code(model, 0x5000, compare, sizeof(compare), 3), RUN_OK);
+  ASSERT_EQ(model.zGPR.data[0], 0x8000UL);
+  ASSERT_EQ(model.zGPR.data[2], 0x1234CDEFUL);
+  ASSERT_EQ(model.zGPR.data[1] & 0xFFFFFFFF, 0x89ABCDEFUL);
+  ASSERT_EQ(model.zread_rflags(UNIT) & 0x8D5, 0x814UL); // OF, AF, PF
+
+  model.zGPR.data[7] = model.zGPR.data[5] = 0xFFFF;
+  struct Fault { std::initializer_list<u8> code; unsigned vector; };
+  const Fault faults[] = {
+    {{0x0F, 0x42, 0x05}, 13},     // cmovb ax,[di]
+    {{0x0F, 0x42, 0x46, 0}, 12},  // cmovb ax,[bp]
+    {{0xF0, 0x39, 0x05}, 6},      // lock cmp [di],ax
+  };
+  for (auto [code, vector] : faults) {
+    ASSERT_EQ(run_code(model, 0x5000, code.begin(), code.size(), 1), RUN_FAULTED);
+    ASSERT_EQ(model.zfault_vector, vector);
+    ASSERT_EQ(model.zRIP, 0x5000UL);
+    ASSERT_EQ(model.zGPR.data[0], 0x8000UL);
+    ASSERT_EQ(model.zread_rflags(UNIT) & 0x8D5, 0x814UL);
+  }
+  model.model_fini();
+}
+
 TEST(xlat_segmented_table) {
   // SDM Vol.2D, XLAT: the table is DS:(E)BX, with segment overrides.
   // A nonzero segment base caught ScanDisk's printf lookup reading DOS
@@ -4161,6 +4198,7 @@ int main() {
   run_test_legacy_opcode82_group1();
   run_test_double_shift_operand_width();
   run_test_bit_scans_and_bswap_16bit();
+  run_test_compare_and_move_16();
   run_test_xlat_segmented_table();
   run_test_xlat_address_size_and_segment_limit();
   run_test_real_mode_far_jmp_ea();

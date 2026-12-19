@@ -77,6 +77,7 @@ static void add_compare_tests(std::vector<TestCase> &tests) {
     add("cmp dh,bh", {0x3A, 0xF7}, {.rbx = b, .rdx = a});
     if (compat) {
       add("cmp ah,imm8 alias", {0x82, 0xFC, 0x80}, {.rax = a});
+      add("cmp [edi],imm8 alias", {0x82, 0x3F, 0x80}, {.rdi = DATA_ADDR}, -1, true);
     } else {
       add("cmp sil,dil", {0x40, 0x3A, 0xF7}, {.rsi = a, .rdi = b});
       add("cmp 82 /7 in long mode", {0x82, 0xFC, 0x80}, {}, 6);
