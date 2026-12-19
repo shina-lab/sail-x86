@@ -1,5 +1,6 @@
 #include "kvm-avx-encoder.h"
 #include "ne-convert.h"
+#include "vex-sha-sm.h"
 #include "packed-dot.h"
 #include <cpuid.h>
 
@@ -1849,6 +1850,24 @@ static void add_reduce_tests(std::vector<TestCase> &tests) {
 }
 
 void add_avx_special_tests(std::vector<TestCase> &tests) {
+  // With AVX enabled, an absent feature must still raise #UD before
+  // checking the memory operand. VSHA512 only has register inputs.
+  if (host_has(feature::AVX)) for (auto f : vex_sha_sm_forms) {
+    if (host_has(7, 1, CPUID_EAX, f.feature_bit)) continue;
+    for (bool compat : {false, true}) for (bool mem : {false, true}) {
+      if (mem && f.feature_bit == 0) continue;
+      TestCase t{std::format("{} {}.{} {}", compat ? 32 : 64, f.name,
+                             f.wide ? 256 : 128, mem ? "memory" : "reg"),
+                 "VEX SHA512 SM3 SM4 absent", f.encode(mem ? 7 : 0xc2)};
+      t.compat_mode = compat;
+      t.enable_paging = true;
+      t.initial.rdi = GUEST_MEM_SIZE;
+      t.expect_fault = true;
+      t.expected_vector = 6;
+      tests.push_back(std::move(t));
+    }
+  }
+
   add_lzcnt_ifma_tests(tests);
   add_vsib_ts_tests(tests);
   add_scatter_tests(tests);

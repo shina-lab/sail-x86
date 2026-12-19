@@ -10,6 +10,7 @@
 #include "shuffle-forms.h"
 #include "packed-arithmetic.h"
 #include "ne-convert.h"
+#include "vex-sha-sm.h"
 #include "fma3-forms.h"
 #include "packed-dot.h"
 #include "packed-conversions.h"
@@ -3034,6 +3035,18 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
           if (!vm86) t.simd_reads |= 1;
           if (vex && (!op.vnni() || !vnni)) t.vector = 6;
         }
+      }
+    }
+
+    if (avx) for (auto f : vex_sha_sm_forms) {
+      if (!model_only && (leaf(7, 1).eax & (1u << f.feature_bit))) continue;
+      auto name = std::format("absent {}.{}", f.name, f.wide ? 256 : 128);
+      add(name + " reg", f.encode(0xc2), false, false, false);
+      ts.back().vector = 6;
+      if (f.feature_bit != 0) {
+        // [DI] crosses the segment limit. Expect #UD before #GP.
+        add(name + " memory", f.encode(5), false, false, true, {0xbf,0xff,0xff}, 0xffff);
+        ts.back().vector = 6;
       }
     }
 
