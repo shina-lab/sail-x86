@@ -2276,12 +2276,17 @@ TEST(cpuid_syscall_mode) {
         model.zCR4 = model.zEFER = 0;
       }
       const u8 cpuid[] = {0x0F, 0xA2};
-      model.zGPR.data[0] = 0xFFFFFFFF80000001;
-      model.zGPR.data[1] = model.zGPR.data[2] = model.zGPR.data[3] = ~0ULL;
-      ASSERT_EQ(run_code(model, 0x5000, cpuid, sizeof(cpuid), 1), RUN_OK);
-      ASSERT_EQ((model.zGPR.data[2] >> 11) & 1, vendor == x86::zVendor_AMD || mode == x86::zLongMode);
-      ASSERT_EQ((model.zGPR.data[2] >> 20) & 1, 1UL);
-      for (int i = 0; i < 4; i++) ASSERT_EQ(model.zGPR.data[i] >> 32, 0UL);
+      // KVM supplies the same CPUID entry for both code widths.
+      for (bool guest : {false, true}) {
+        model.zkvm_guest = guest;
+        model.zGPR.data[0] = 0xFFFFFFFF80000001;
+        model.zGPR.data[1] = model.zGPR.data[2] = model.zGPR.data[3] = ~0ULL;
+        ASSERT_EQ(run_code(model, 0x5000, cpuid, sizeof(cpuid), 1), RUN_OK);
+        bool bit = guest || vendor == x86::zVendor_AMD || mode == x86::zLongMode;
+        ASSERT_EQ((model.zGPR.data[2] >> 11) & 1, bit);
+        ASSERT_EQ((model.zGPR.data[2] >> 20) & 1, 1UL);
+        for (int i = 0; i < 4; i++) ASSERT_EQ(model.zGPR.data[i] >> 32, 0UL);
+      }
       model.model_fini();
     }
   }

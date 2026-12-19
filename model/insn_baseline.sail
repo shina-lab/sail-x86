@@ -387,9 +387,12 @@ function cpuid(leaf, subleaf) = {
       ecx[29] = bool_to_bit(has_monitorx);
       // SDM Vol. 1 Table 21-90 enumerates SYSCALL only in 64-bit
       // code. AMD also supports SYSCALL in compatibility mode.
+      // KVM supplies one CPUID entry across modes on both hosts.
+      // SYSCALL still uses check_syscall_mode.
       var edx : dword = 0x24100000;  // NX(20), PAGE_1GB(26), LM(29)
       edx[27] = bool_to_bit(has_rdtscp);
-      edx[11] = bool_to_bit(cur_mode == LongMode) | bool_to_bit(vendor == Vendor_AMD);
+      edx[11] = bool_to_bit(cur_mode == LongMode) | bool_to_bit(vendor == Vendor_AMD)
+              | bool_to_bit(kvm_guest);
       (0x00000000, 0x00000000, ecx, edx)
     },
 
@@ -804,7 +807,7 @@ function fast_call_stack(dpl) = struct {
 }
 
 // SYSCALL and SYSRET share the EFER.SCE and execution mode checks.
-// These also match the mode-dependent CPUID.80000001H:EDX[11].
+// Native CPUID.80000001H:EDX[11] follows the Intel mode check.
 val check_syscall_mode : unit -> unit
 function check_syscall_mode() =
   if EFER[0] != bitone | (vendor == Vendor_Intel & cur_mode != LongMode) then raise_UD()
