@@ -815,8 +815,8 @@ static void test_neg_not_or_edges(std::vector<TestCase> &tests, bool compat) {
   }
 }
 
-// SDM Vol. 2A pp. 3-9, 3-14 and Vol. 2B pp. 4-163, 4-613. Try both
-// ModR/M directions and all immediate sizes with the sign bit set.
+// SDM Vol. 2A pp. 3-9, 3-14 and Vol. 2B pp. 4-163, 4-613, 4-685. Try
+// both ModR/M directions and all immediate sizes with the sign bit set.
 static void test_alu_operand_forms(std::vector<TestCase> &tests, bool compat, int width) {
   int mode = compat ? 32 : 64;
   constexpr u64 a = 0xFEDCBA987FFFFF7FULL;
@@ -838,6 +838,7 @@ static void test_alu_operand_forms(std::vector<TestCase> &tests, bool compat, in
   constexpr Op ops[] = {
     {0x00, "add", "Addition forms"}, {0x10, "adc", "Addition forms"},
     {0x08, "or", "OR forms"}, {0x18, "sbb", "SBB forms"},
+    {0x28, "sub", "SUB forms"},
   };
   for (auto [base, name, category] : ops) {
     u8 op = base + (width != 8);
@@ -1266,24 +1267,33 @@ void add_systematic_tests(std::vector<TestCase> &tests) {
     test_addition_edges(tests, compat);
     test_neg_not_or_edges(tests, compat);
 
-    auto sbb = [&](std::string name, std::vector<u8> code, ArchState s, int fault = -1) {
-      tests.push_back({.name = std::format("{} sbb {}", compat ? 32 : 64, name),
-                       .category = "SBB edges", .code = std::move(code), .initial = s,
-                       .expect_fault = fault >= 0, .expected_vector = fault,
-                       .compat_mode = compat, .enable_paging = true});
-    };
-    // With CF=1, -1 plus borrow wraps to zero. Subtracting the
-    // full value from zero sets both CF and the initially clear AF.
-    sbb("eax,-1", {0x83, 0xd8, 0xff},
-        {.rax = 0xfedcba9800000000, .rflags = initial_flags(FL_AF, 0)});
-    sbb("dh,bh", {0x1a, 0xf7}, {.rbx = 0x7f00, .rdx = 0x8000});
-    sbb("read fault", {0x1b, 7}, {.rdi = GUEST_MEM_SIZE}, 14);
-    sbb("locked write fault", {0xf0, 0x83, 0x1f, 0xff}, {.rdi = GUEST_MEM_SIZE}, 14);
-    sbb("lock register", {0xf0, 0x19, 0xc8}, {}, 6);
-    sbb("lock memory source", {0xf0, 0x1b, 7}, {.rdi = GUEST_MEM_SIZE}, 6);
-    if (!compat) {
-      sbb("sil,dil", {0x40, 0x1a, 0xf7}, {.rsi = 0x80, .rdi = 0x7f});
-      sbb("82 /3 in long mode", {0x82, 0xd8, 0x81}, {}, 6);
+    for (bool borrow : {true, false}) {
+      u8 base = borrow ? 0x18 : 0x28;
+      auto sub = [&](std::string name, std::vector<u8> code, ArchState s, int fault = -1) {
+        tests.push_back({.name = std::format("{} {} {}", compat ? 32 : 64,
+                                             borrow ? "sbb" : "sub", name),
+                         .category = borrow ? "SBB edges" : "SUB edges",
+                         .code = std::move(code), .initial = s,
+                         .expect_fault = fault >= 0, .expected_vector = fault,
+                         .compat_mode = compat, .enable_paging = true});
+      };
+      // With CF=1, -1 plus borrow wraps to zero in SBB. Subtracting
+      // the full value from zero sets both CF and the initially clear
+      // AF. SUB ignores incoming CF and produces one for both fills.
+      sub("eax,-1", {0x83, u8(base | 0xc0), 0xff},
+          {.rax = 0xfedcba9800000000, .rflags = initial_flags(FL_AF, 0)});
+      sub("dh,bh", {u8(base + 2), 0xf7}, {.rbx = 0x7f00, .rdx = 0x8000});
+      sub("read fault", {u8(base + 3), 7}, {.rdi = GUEST_MEM_SIZE}, 14);
+      sub("locked write fault", {0xf0, 0x83, u8(base | 7), 0xff}, {.rdi = GUEST_MEM_SIZE}, 14);
+      sub("lock register", {0xf0, u8(base + 1), 0xc8}, {}, 6);
+      sub("lock memory source", {0xf0, u8(base + 3), 7}, {.rdi = GUEST_MEM_SIZE}, 6);
+      if (!compat) {
+        sub("sil,dil", {0x40, u8(base + 2), 0xf7}, {.rsi = 0x80, .rdi = 0x7f});
+        sub(borrow ? "82 /3 in long mode" : "82 /5 in long mode",
+            {0x82, u8(base | 0xc0), 0x81}, {}, 6);
+        sub("noncanonical DS", {u8(base + 1), 7}, {.rdi = 0x0100000000000000}, 13);
+        sub("noncanonical SS", {u8(base + 1), 0x45, 0}, {.rbp = 0x0100000000000000}, 12);
+      }
     }
   }
 }

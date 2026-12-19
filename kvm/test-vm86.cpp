@@ -645,6 +645,32 @@ static void add_legacy_size_tests(std::vector<Test> &ts, bool model_only) {
       add(std::format("setcc {:02x} ss:[ffff]", op), {0x36,0x0f,op,0x3e,0xff,0xff})
           .patches.push_back({VM_STACK + 0xffff, {0xa5}});
     }
+    // SUB in 16-bit code. Use SS:[DI] for memory and CX for
+    // r/m registers, with distinct dwords in EAX and the r/m source.
+    for (int width : {8, 16, 32}) {
+      auto sub = [&](u8 op, bool mem, int rm, int immediate = 0) {
+        Bytes code = {0x66,0xb8,0,0x80,0,0x80, 0x66,0xb9,0x7f,0,0xff,0x7f};
+        if (mem) code.insert(code.end(), {0xbf,0,4, 0x36});
+        if (width == 32) code.push_back(0x66);
+        code.push_back(op);
+        if (rm >= 0) code.push_back(rm);
+        for (int i = 0; i < immediate; i++) code.push_back(0x89abcdefu >> (8 * i));
+        auto &t = add(std::format("sub {} {:02x} {}", width, op, mem ? "mem" : "reg"),
+                      std::move(code));
+        if (mem) t.patches.push_back({VM_STACK + 0x400, {0x7f,0,0xff,0x7f}});
+      };
+      sub(width == 8 ? 0x2c : 0x2d, false, -1, width / 8);
+      for (bool mem : {false, true}) {
+        u8 rm = mem ? 5 : 0xc1;
+        sub(width == 8 ? 0x28 : 0x29, mem, rm);
+        sub(width == 8 ? 0x2a : 0x2b, mem, rm);
+        sub(width == 8 ? 0x80 : 0x81, mem, rm | 0x28, width / 8);
+        sub(width == 8 ? 0x82 : 0x83, mem, rm | 0x28, 1);
+      }
+    }
+    add("sub locked word at SS limit", {0xf0,0x36,0x83,0x2e,0xfe,0xff,1})
+        .patches.push_back({VM_STACK + 0xfffe, {0,0x80}});
+    add("sub locked dword over SS limit", {0xf0,0x36,0x66,0x83,0x2e,0xfe,0xff,1}, 12);
     add("lea ax,[bx+si]", {0xbb,0xf0,0xff, 0xbe,0x23,1, 0x8d,0});
     add("lea eax,[disp16]", {0x66,0x8d,6,0xfe,0xff});
     add("lea ax,[disp32]", {0x67,0x8d,5,0x45,0x23,1,0});
