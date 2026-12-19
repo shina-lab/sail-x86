@@ -19,4 +19,5 @@ public:
 
   // Simulated TSC (unused in user mode — host RDTSC is used instead).
   u64 tsc = 0;
+  u64 tsc_bias = 0;  // WRMSR changes the timestamp, leaving the timer source intact.
 };

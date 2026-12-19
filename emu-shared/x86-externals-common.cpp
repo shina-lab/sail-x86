@@ -977,9 +977,7 @@ u64 Model::z__rdtsc(unit) {
   // incremented by the main loop (once per step), so it tracks
   // instruction count. This ensures timer calibration (comparing TSC
   // deltas against PIT intervals) produces consistent results.
-  if (zsystem_mode)
-    return tsc;
-  return __rdtsc();
+  return (zsystem_mode ? tsc : __rdtsc()) + tsc_bias;
 }
 
 // =========================================================================

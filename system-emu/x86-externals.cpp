@@ -163,6 +163,7 @@ unit Model::z__write_cr8(u64 value) {
 
 u64 Model::z__rdmsr(u64 addr) {
   u32 msr = (u32)addr;
+  if (msr == 0x10) return z__rdtsc(UNIT);
   if (msr == 0x1B) return lapic.base_msr;
   auto it = msr_store.find(msr);
   if (it != msr_store.end())
@@ -170,7 +171,6 @@ u64 Model::z__rdmsr(u64 addr) {
 
   // Default values for common MSRs
   switch (msr) {
-  case 0x10:   return tsc;         // IA32_TSC
   case 0x277:  return 0x0007040600070406ULL; // IA32_PAT (default)
   case 0x1A0:  return 1;           // IA32_MISC_ENABLE (bit 0 = FAST_STRING)
   case 0xC0000103: return 0;       // IA32_TSC_AUX
@@ -213,6 +213,10 @@ u64 Model::z__rdmsr(u64 addr) {
 
 unit Model::z__wrmsr(u64 addr, u64 val) {
   u32 msr = (u32)addr;
+  if (msr == 0x10) {
+    tsc_bias += val - z__rdtsc(UNIT);
+    return UNIT;
+  }
   if (msr == 0x1B) {
     lapic.base_msr = (val & 0xFFFFFF800ULL) | 0x100; // xAPIC, BSP
     return UNIT;

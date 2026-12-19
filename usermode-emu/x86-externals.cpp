@@ -107,10 +107,15 @@ void x86_externals_reset_msrs() { msr_store.clear(); }
 void x86_externals_set_msr(u64 msr, u64 value) { msr_store[msr] = value; }
 
 u64 Model::z__rdmsr(u64 msr) {
+  if (msr == 0x10) return z__rdtsc(UNIT);
   auto it = msr_store.find(msr);
   return it == msr_store.end() ? 0 : it->second;
 }
 unit Model::z__wrmsr(u64 msr, u64 value) {
+  if (msr == 0x10) {
+    tsc_bias += value - z__rdtsc(UNIT);
+    return UNIT;
+  }
   msr_store[msr] = value;
   return UNIT;
 }

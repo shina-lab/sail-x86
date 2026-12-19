@@ -172,6 +172,7 @@ public:
   // Simulated TSC: incremented each instruction step.
   // Used instead of host RDTSC so timer calibration matches PIT timing.
   u64 tsc = 0;
+  u64 tsc_bias = 0;  // WRMSR changes the timestamp, leaving the timer source intact.
 
   // Pending external interrupt (checked by Sail model)
   bool pending_irq = false;

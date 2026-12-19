@@ -1439,6 +1439,32 @@ TEST(cpuid_fsgsbase) {
   model.model_fini();
 }
 
+// A write to IA32_TIME_STAMP_COUNTER changes the architectural epoch.
+// The raw counter still drives system timers and continues advancing.
+TEST(tsc_msr) {
+  x86::Model model;
+  init_model(model);
+  model.zsystem_mode = model.za20_enabled = true;
+  model.tsc = 0x10203040;
+  const u8 wrmsr[] = {0x0F,0x30};
+  model.zGPR.data[0] = 0xFFFFFFF0;
+  model.zGPR.data[1] = 0x10;
+  model.zGPR.data[2] = 0x89ABCDEF;
+  ASSERT_EQ(run_code(model, 0x100000, wrmsr, sizeof(wrmsr), 1), RUN_OK);
+  ASSERT_EQ(model.tsc, 0x10203040);
+  model.tsc += 0x20;
+  const u8 rdmsr[] = {0x0F,0x32};
+  const u8 rdtsc[] = {0x0F,0x31};
+  const u8 rdtscp[] = {0x0F,0x01,0xF9};
+  for (const u8 *op : {rdmsr, rdtsc, rdtscp}) {
+    model.zGPR.data[0] = model.zGPR.data[2] = ~0ULL;
+    ASSERT_EQ(run_code(model, 0x100000, op, op == rdtscp ? 3 : 2, 1), RUN_OK);
+    ASSERT_EQ(model.zGPR.data[0], 0x10);
+    ASSERT_EQ(model.zGPR.data[2], 0x89ABCDF0);
+  }
+  model.model_fini();
+}
+
 // CR4.TSD restricts a supported RDTSCP at CPL 3. Without RDTSCP
 // support, #UD takes priority. The simulated clock allows comparing
 // every bit of the timestamp independently of the KVM host clock.
@@ -4883,6 +4909,7 @@ int main() {
   run_test_cpuid_avx_state();
   run_test_cpuid_syscall_mode();
   run_test_cpuid_fsgsbase();
+  run_test_tsc_msr();
   run_test_cpuid_rdtscp();
   run_test_cpuid_monitor_mwait_disabled();
   run_test_cpuid_profile_reset();
