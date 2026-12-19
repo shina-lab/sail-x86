@@ -1,4 +1,5 @@
 #include "kvm-avx-encoder.h"
+#include "shuffle-forms.h"
 #include "packed-multiply.h"
 #include "packed-select.h"
 #include "packed-arithmetic.h"
@@ -548,7 +549,101 @@ static void add_pmul_tests(std::vector<TestCase> &tests) {
   }
 }
 
+static void add_shuffle_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) {
+    shuffle_forms(host_has(feature::SSSE3), host_has(feature::AVX), host_has(feature::AVX2),
+                  host_has_avx512(), host_has(feature::AVX512VL), host_has(feature::AVX512BW),
+                  [&](ShuffleForm f) {
+      u8 op = f.prefix.back();
+      ZmmVal a{}, b{};
+      for (int i = 0; i < 64; i++) {
+        a.set<u8>(i, i + 1);
+        b.set<u8>(i, 0xa0 ^ i);
+      }
+      if (op == 0xf6) {
+        // Each group of eight bytes has a distinct sum, starting
+        // with 2040, the largest possible unsigned result.
+        a = {};
+        for (int i = 0; i < 64; i++) b.set<u8>(i, 255 - i / 8);
+      } else if (op == 0) {
+        // Bit 7 zeros the byte. Bits 6:4 are ignored, as is bit 3 for MMX.
+        constexpr u8 ctrl[] = {0x0f, 0x08, 0x80, 0x70, 0x7e, 0x81, 0x77, 0xff};
+        for (int i = 0; i < 64; i++) b.set<u8>(i, ctrl[i % 8]);
+      } else if (op >= 8 && op <= 10) {
+        // PSIGN negates the signed minimum modulo the element width.
+        int bytes = 1 << (op - 8);
+        for (int i = 0; i < 64 / bytes; i++) {
+          u32 x = i % 4 ? 0x15263740 + i : 1u << (8 * bytes - 1);
+          u32 sign = i % 4 == 1 ? 0 : i % 4 == 2 ? 1 : ~0u;
+          memcpy(reinterpret_cast<u8 *>(a.q) + i * bytes, &x, bytes);
+          memcpy(reinterpret_cast<u8 *>(b.q) + i * bytes, &sign, bytes);
+        }
+      }
+      auto add = [&](std::string label, u64 addr = 0, int fault = -1, u8 order = 0x1b,
+                     bool masked = false, u64 k = 0, bool zero = false, bool bcast = false) {
+        auto code = f.encode(addr ? 7 : 0xc2, order);
+        ArchState s;
+        if (!f.imm()) s.xmm[f.legacy() ? 0 : 1] = a;
+        if (!addr) s.xmm[2] = b;
+        else s.rdi = addr;
+        if (masked) {
+          code[3] |= 1 | (zero << 7);
+          s.kregs[1] = k;
+          if (!zero) for (u64 &q : s.xmm[0].q) q = 0x9182736455463728;
+        }
+        if (bcast) code[3] |= 0x10;
+        TestCase tc{std::format("{} {} {}", compat ? 32 : 64, f.name, label),
+                    "Packed shuffles", code, s};
+        if (addr == DATA_ADDR || addr == DATA_ADDR + 1) {
+          tc.init_data.resize(65);
+          memcpy(tc.init_data.data() + (addr - DATA_ADDR), b.q, 64);
+        }
+        tc.compat_mode = compat;
+        tc.enable_paging = true;
+        tc.expect_fault = fault >= 0;
+        tc.expected_vector = fault;
+        tests.push_back(std::move(tc));
+      };
+      add("register");
+      if (f.imm()) add("repeat", 0, -1, 0x55);
+      add("memory", DATA_ADDR);
+      bool aligned = f.legacy() && !f.mmx();
+      add("misaligned", DATA_ADDR + 1, aligned ? 13 : -1);
+      add("last vector", GUEST_MEM_SIZE - f.bytes);
+      add("unmapped", aligned ? GUEST_MEM_SIZE : GUEST_MEM_SIZE - f.bytes + 1, 14);
+      if (f.mmx() && f.imm() && !compat) {
+        // REX.R still selects MM0 for PSHUFW. See SDM p. 4-436.
+        f.prefix.insert(f.prefix.begin(), 0x44);
+        add("REX.R", DATA_ADDR);
+      }
+      if (!f.evex()) return;
+      if (op == 0xf6) {
+        add("reserved mask", GUEST_MEM_SIZE, 6, 0, true);
+        return;
+      }
+      constexpr u64 stripes = 0xa65b98760f1e2d3c;
+      add("merge", 0, -1, 0x1b, true, stripes);
+      add("zero", DATA_ADDR + 1, -1, 0x1b, true, stripes, true);
+      // VPORD/Q suppress inactive memory elements. VPSHUF* reads the
+      // full operand even when every destination element is masked.
+      bool suppress = op == 0xeb;
+      add("empty mask", GUEST_MEM_SIZE, suppress ? -1 : 14, 0, true);
+      if (suppress) {
+        u64 edge = GUEST_MEM_SIZE - f.broadcast;
+        add("first element", edge, -1, 0, true, 1);
+        add("second element", edge, 14, 0, true, 2);
+      }
+      if (f.broadcast) {
+        add("broadcast", DATA_ADDR + 1, -1, 0x1b, true, stripes, false, true);
+        add("broadcast end", GUEST_MEM_SIZE - f.broadcast, -1, 0, false, 0, false, true);
+        add("broadcast empty", GUEST_MEM_SIZE, suppress ? -1 : 14, 0, true, 0, false, true);
+      }
+    });
+  }
+}
+
 void add_avx_int_tests(std::vector<TestCase> &tests) {
+  add_shuffle_tests(tests);
   add_packed_arithmetic_tests(tests);
   add_horizontal_int_tests(tests);
   add_packed_select_tests(tests);

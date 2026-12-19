@@ -6,6 +6,7 @@
 
 #include "sail_x86_model.h"
 #include "x86-helpers.h"
+#include "shuffle-forms.h"
 #include "packed-arithmetic.h"
 #include "vector-moves.h"
 #include "packed-select.h"
@@ -2050,6 +2051,18 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
         }
       }
     }
+
+    shuffle_forms(ecx1 & bit_SSSE3, avx, ebx7 & bit_AVX2, avx512,
+                  ebx7 & bit_AVX512VL, ebx7 & bit_AVX512BW, [&](ShuffleForm f) {
+      for (bool mem : {false, true}) {
+        add(f.name + (mem ? " [di]" : " reg"), f.encode(mem ? 5 : 0xc2),
+            f.legacy(), !f.imm(), mem);
+        if (mem && f.broadcast) {
+          f.prefix[3] |= 0x10;
+          add(f.name + " broadcast", f.encode(5), false, !f.imm(), true);
+        }
+      }
+    });
 
     // Prefetch hints consume a 16-bit displacement or a 32-bit
     // address beyond the segment. Neither causes a data fault.
