@@ -49,7 +49,7 @@ class IndexTests(unittest.TestCase):
         aliases = [row for row in indexed.values()
                    if row['Review'] == 'Vendor encodings'
                    and row['Instruction'].endswith(' EVEX.b=1')]
-        self.assertEqual(len(aliases), 21 * 3 * 2)
+        self.assertEqual(len(aliases), 37 * 3 * 2)
         for row in aliases:
             data = bytearray.fromhex(row['Opcode'])
             bits = int(row['Modes'])
@@ -60,6 +60,20 @@ class IndexTests(unittest.TestCase):
             (key, form), = decode(bits, bytes(data), True)
             self.assertEqual(form, 'R')
             self.assertEqual(row['Instruction'].split()[0], key.split('_')[1])
+
+    def test_amd_vgetexp_v_prime(self):
+        indexed = check.read_index()[0]
+        for p1 in ('7D', 'FD'):
+            for p2 in ('81', 'A1', 'C1'):
+                encoding = f'62F2{p1}{p2}42C2'
+                data = bytearray.fromhex(encoding)
+                self.assertFalse(decode(32, bytes(data), True))
+                row = indexed[f'RAW32_{encoding}']
+                self.assertEqual(row['Review'], 'Vendor encodings')
+                data[3] |= 8
+                (key, kind), = decode(32, bytes(data), True)
+                self.assertEqual(kind, 'R')
+                self.assertEqual(row['Instruction'].split()[0], key.split('_')[1])
 
     def test_amd_vucomi_prefixes(self):
         indexed = check.read_index()[0]
