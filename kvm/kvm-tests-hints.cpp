@@ -200,6 +200,43 @@ void add_hint_tests(std::vector<TestCase> &tests) {
     add_ud("lock ptwrite dword [rdi] #UD", {0xF0, 0xF3, 0x0F, 0xAE, 0x27});
   }
 
+  // PTWRITE accesses memory even with tracing off. Distinguish the
+  // dword and qword reads at the last mapped page and watch their
+  // final byte. Only the CPUID feature permits a data access.
+  for (bool compat : {false, true}) for (bool wide : {false, true}) {
+    if (compat && wide) continue;
+    bool enabled = host_has(feature::PT) && host_has(feature::PTWRITE);
+    int bytes = wide ? 8 : 4;
+    auto check = [&](std::string name, u64 addr, int fault = -1) -> TestCase & {
+      TestCase t{std::format("{} ptwrite{} {}", compat ? 32 : 64, bytes * 8, name),
+                 "PTWRITE operand", {0xF3}};
+      if (wide) t.code.push_back(0x48);
+      t.code.insert(t.code.end(), {0x0F,0xAE,u8(addr ? 0x27 : 0xE0)});
+      t.initial = regs;
+      t.initial.rdi = addr;
+      t.init_data = data;
+      t.compat_mode = compat;
+      t.enable_paging = true;
+      t.expect_fault = !enabled || fault >= 0;
+      t.expected_vector = enabled ? fault : 6;
+      return tests.emplace_back(std::move(t));
+    };
+    check("reg", 0);
+    check("unaligned", DATA_ADDR + 1);
+    check("last", GUEST_MEM_SIZE - bytes);
+    check("split", GUEST_MEM_SIZE - bytes + 1, 14);
+    if (!compat) check("noncanonical", 0x0100000000000000, 13);
+    for (bool last : {false, true}) {
+      auto &t = check(last ? "watch last" : "watch next", DATA_ADDR, last ? 1 : -1);
+      t.initial.dr[0] = DATA_ADDR + bytes - last;
+      t.initial.dr7 = 0x30401;
+    }
+    for (u8 prefix : {0x66, 0xF0}) {
+      auto &code = check(std::format("prefix {:x}", prefix), GUEST_MEM_SIZE, 6).code;
+      code.insert(code.begin(), prefix);
+    }
+  }
+
   // =====================================================================
   // SERIALIZE — NP 0F 01 E8: no effect on registers, flags or memory.
   // #UD with 66 or LOCK, or where CPUID.7.0:EDX[14] = 0.
