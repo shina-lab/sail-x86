@@ -5864,6 +5864,233 @@ to one ulp at 1, (1+u)(1-u) minus 1 gives exactly −u². Adding −1
 in the lanes with the opposite operation gives the same result.
 Both hosts produced −u² in every active lane of all 60 encodings.
 
+<a name="sdm-508"></a>
+
+## VGETEXP normalization gives the wrong sign when the exponent reaches zero
+
+The helpers on [Vol. 2C, p. 5-373](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=379)
+and [p. 5-380](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=386)
+set the sign bit even when a single shift normalizes the fraction.
+The adjusted exponent is then zero. The arithmetic right shift
+instead yields −2048 for FP64 and −256 for FP32. After bias
+subtraction the pseudocode gives −3071 and −383 respectively.
+
+With DAZ clear, both hosts returned −1023 for 0008000000000000h
+and −127 for 00400000h, in agreement with the logarithm formula.
+For FP16, [p. 5-377](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=383)
+never initializes the sign of the temporary used in the shift.
+Xeon returned −15 for 0200h and −24 for 0001h. Counting the
+normalization shifts in a signed integer and returning the floating
+conversion of one minus that count minus the bias covers all cases.
+
+<a name="sdm-509"></a>
+
+## VGETEXP needs the original NaN sign and payload
+
+The operations on [pp. 5-373](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=379),
+[5-377](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=383)
+and [5-380](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=386)
+clear the source sign before the NaN test. If that changes the
+argument passed to the quieting helper, negative NaNs lose their sign.
+On both hosts FF800013h became FFC00013h and FFF0000000000013h
+became FFF8000000000013h. Xeon also converted FC13h to FE13h.
+Each set IE. Quiet the original input before taking the magnitude
+of non-NaNs. The FP16 version also uses `qnan` as both a Boolean
+and a function and tests an uninitialized `negative` for infinity.
+
+<a name="sdm-510"></a>
+
+## VGETEXPPH points to a multiply-subtract table
+
+The description on [p. 5-376](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=382)
+refers to Table 5-8 for special cases. That table describes FP16
+fused multiply-subtract operand numbering. The VGETEXPPH and
+VGETEXPSH cases appear in Table 5-14 on the same page.
+
+<a name="sdm-511"></a>
+
+## VGETEXPSH takes the exponent from operand three
+
+The description on [p. 5-385](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=391)
+names the second operand as the exponent input. The opcode row,
+operation and Xeon tests use the third operand, xmm3/m16. Operand
+two supplies bits 127:16 even when masking suppresses the low word.
+The operand encoding table should label its field EVEX.vvvv.
+
+<a name="sdm-512"></a>
+
+## VGETEXPSS calls the double-precision helper
+
+[Page 5-388](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=394)
+passes a 32-bit operand to `ConvertExpDPFP`. The preceding page
+identifies the correct helper, `ConvertExpSPFP`. Both hosts used
+the single-precision exponent and bias. The scalar pseudocode
+also ends a loop that it never opens.
+
+<a name="sdm-513"></a>
+
+## VGETEXP can raise unmasked floating-point exceptions
+
+The usage notes for [VGETEXPPH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=382),
+[VGETEXPPS](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=385),
+[VGETEXPSH](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=391)
+and [VGETEXPSS](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=393)
+suggest that software need not handle SIMD exceptions. The exception
+lists and [tests](../kvm/kvm-tests-avx-special.cpp) show when a handler
+can be necessary. An active signaling NaN with IM clear or a subnormal
+with DM clear and DAZ clear caused #XM on both processors for FP32
+and FP64 and on Xeon for FP16. DAZ suppressed the latter exception
+only for FP32 and FP64. Register SAE and inactive lanes suppressed
+the corresponding exceptions.
+
+<a name="sdm-516"></a>
+
+## VGETMANTPD and VGETMANTPS retain masked elements only in merging mode
+
+The descriptions of [VGETMANTPD, p. 5-390](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=396)
+and [VGETMANTPS, p. 5-397](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=403)
+say that a clear mask bit preserves the old element. The operations on
+[pp. 5-392](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=398)
+and [5-399](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=405)
+also specify zeroing. With k1 = 2 the Xeon and Ryzen kept the low
+element under merging and cleared it under zeroing for both opcodes.
+
+**Suggested correction.** Qualify preservation by merging mode and
+include the zeroing alternative.
+
+<a name="sdm-517"></a>
+
+## The high FP16 fraction bit affects the exponent in interval 3
+
+[VGETMANTPH, p. 5-394](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=400)
+and [VGETMANTSH, p. 5-402](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=408)
+list the leading fraction bit as an input to sign selection.
+[The operation on p. 5-395](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=401)
+uses that bit to choose the exponent for interval 3. With imm8 = 03h
+the Xeon returned 1.25 for 1.25 and 0.75 for 1.5 for both instructions.
+Negative inputs returned the corresponding negative results.
+
+**Suggested correction.** For finite nonzero values, describe the
+leading fraction bit as selecting the exponent in interval 3.
+Describe the result sign using the sign control and input sign.
+
+<a name="sdm-518"></a>
+
+## VGETMANTPS has no VEX.L field
+
+The note on [p. 5-397](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=403)
+requires VEX.L = 0. All three rows are EVEX. The 256-bit form
+uses EVEX.L'L = 01b. It completed on both the Xeon and Ryzen.
+
+**Suggested correction.** Drop the VEX.L condition. Retain the
+EVEX.vvvv constraint as in [Other Exceptions, p. 5-399](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=405).
+
+<a name="sdm-519"></a>
+
+## VGETMANTSD and VGETMANTSS leave the helper arguments unbound
+
+[VGETMANTSD, p. 5-401](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=407)
+and [VGETMANTSS, p. 5-405](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=411)
+set SignCtrl and Interv, then call the helper using src,
+sign_control and normalization_interval. The instructions have two
+sources. [VGETMANTSH, p. 5-403](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=409)
+specifies the low element of SRC2 and uses the assigned names.
+
+**Suggested correction.** Pass SRC2[63:0] or SRC2[31:0], respectively,
+followed by SignCtrl and Interv. SRC1 supplies the upper XMM bits.
+
+<a name="sdm-520"></a>
+
+## Three VGETMANTSD intrinsics give one source the single-precision type
+
+[The list on p. 5-401](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=407)
+uses `__m128` for b in `_mm_getmant_sd` and `_mm_getmant_round_sd`
+and for a in `_mm_maskz_getmant_sd`. GCC 13 rejected each of those
+calls with the printed argument types. Using `__m128d` for both
+sources produced VGETMANTSD in all three cases.
+
+**Suggested correction.** Use `__m128d` for these three arguments.
+The adjacent [VGETMANTPS list, p. 5-399](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=405)
+also lacks a closing parenthesis before the semicolon in
+`_mm512_mask_getmant_ps`.
+
+<a name="sdm-524"></a>
+
+## VINSERT needs a single temporary for both sources
+
+The eight EVEX operations on
+[Vol. 2C pp. 5-407–409](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=413)
+and [pp. 5-412–414](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=418)
+initialize `TEMP_DEST` from SRC1. They then insert SRC2 into
+`TMP_DEST` and read that second variable in the mask loop. Use
+the same name throughout so that enabled elements outside the
+inserted block come from SRC1. The
+[tests](../kvm/kvm-tests-avx-perm.cpp) distinguish the source
+registers and the merging destination.
+
+<a name="sdm-525"></a>
+
+## Correct the VINSERTI intrinsic names and types
+
+[Vol. 2C p. 5-414](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=420)
+gives the three 512-bit VINSERTI32X4 declarations a malformed
+return type and omits `_mm512` from each function name. The
+VINSERTI64X4 declarations lack return types. All six return
+`__m512i`. The mask argument of `_mm512_maskz_inserti64x4`
+has type `__mmask8`. GCC's `avx512fintrin.h` has these forms.
+For VINSERTI128, `_mm256_inserti128_si256` in `avx2intrin.h`
+is the AVX2 intrinsic. The listed AVX intrinsic also appears
+under VINSERTF128 on
+[p. 5-409](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=415).
+
+<a name="sdm-526"></a>
+
+## VMASKMOV loads use full dword and qword ranges
+
+[Vol. 2C p. 5-417](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=423)
+starts the last dword of a 128-bit VMASKMOVPS load at bit 97,
+leaving bit 96 unspecified. Use bits 127:96. The 256-bit
+VMASKMOVPD load puts its last qword boundary between bits 195
+and 196, creating 68- and 60-bit fields. Use 191:128 and
+255:192, as in the store on
+[p. 5-418](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=424).
+The [VMASKMOV tests](../kvm/kvm-tests-avx-perm.cpp) exercise
+these elements with alternating and full masks.
+
+<a name="sdm-527"></a>
+
+## The second XMM VMASKMOVPD load uses offset eight
+
+The upper qword load on
+[Vol. 2C p. 5-417](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=423)
+uses mem + 16, outside the m128 operand on
+[p. 5-416](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=422).
+Use mem + 8 as in the YMM form. With only the upper element enabled,
+both hosts load the last eight bytes of the mapped page when
+the base is sixteen bytes before its end. Advancing the base
+by one byte causes #PF.
+
+<a name="sdm-528"></a>
+
+## VMASKMOVPS and VMASKMOVPD clear the upper half of ZMM
+
+The 256-bit loads on
+[Vol. 2C p. 5-417](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=423)
+omit `DEST[MAXVL-1:256] := 0`. Both 128-bit loads include the
+corresponding step. APM Vol. 4 pp. 1212 and 1214 specify the
+clearing for both widths. The Xeon and Threadripper cleared the
+high 256 bits even with no enabled memory elements.
+
+<a name="sdm-529"></a>
+
+## The YMM masked double load accepts a const pointer
+
+In the intrinsic list on
+[Vol. 2C p. 5-418](https://cdrdv2-public.intel.com/929355/326018-093-sdm-vol-2c.pdf#page=424),
+`_mm256_maskload_pd` is the only load whose pointer lacks
+`const`. Its first parameter should be `double const *`, as
+in GCC's `avxintrin.h` and the XMM form on this page.
+
 ## Reviewed and set aside
 
 Keep these observations here so that a later review can reuse the
