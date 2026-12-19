@@ -182,8 +182,13 @@ function deliver_exception_vm86(vec, err_code, kind) = {
   if gate.gate_sel[15..2] == zeros() then raise_GP(ext);
   if ~(descriptor_in_bounds(gate.gate_sel)) then raise_GP(cs_err);
   let code_desc = read_descriptor(gate.gate_sel);
+  // SDM Vol.2A p.3-472 checks presence before the VM86-specific
+  // restrictions. Zen 4 rejects an illegal handler with #GP even if
+  // the code segment is absent (APM Vol.3 INT, p.201).
+  let invalid_handler = code_desc.seg_type[2] == bitone | code_desc.seg_dpl != 0;
   if code_desc.seg_s == bitzero | code_desc.seg_type[3] == bitzero |
-     code_desc.seg_type[2] == bitone | code_desc.seg_dpl != 0 then raise_GP(cs_err);
+     (invalid_handler & (vendor == Vendor_AMD | code_desc.seg_present == bitone)) then
+    raise_GP(cs_err);
   if code_desc.seg_present == bitzero then throw Fault(EXN_NP, cs_err);
   let is_32bit = gate.gate_type[3] == bitone;
   let target = if is_32bit then gate.gate_offset else zero_extend(gate.gate_offset[15..0]);

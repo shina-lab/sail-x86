@@ -2625,6 +2625,46 @@ static void add_pusha_tests(std::vector<Test> &ts) {
   }
 }
 
+// SDM Vol.2A pp.3-467–472. Only CD consults the VME bitmap.
+// Only F1 bypasses the gate DPL check.
+static void add_vm86_int_tests(std::vector<Test> &ts) {
+  auto gate = [&](std::string name, Bytes op, u8 vec, u8 attr, unsigned vector, u32 error = 0)
+      -> Test & {
+    Test t{"VM86 INT " + name, std::move(op)};
+    t.cr4 = 1;
+    t.flags = VM_FLAG | 2;
+    t.vector = vector;
+    t.error = error;
+    t.patches.push_back({IDT + 8 * vec + 5, {attr}});
+    t.patches.push_back({TSS + IO_MAP - 32, {0}});
+    t.patches.push_back({4U * vec, {0,4,0,0x20}});
+    t.patches.push_back({VM_CODE + 0x400, {0x0f,0x0b}}); // UD2 identifies redirection
+    return ts.emplace_back(std::move(t));
+  };
+  gate("F1 DPL0", {0xf1}, 1, 0x8e, 1);
+  gate("F1 absent", {0xf1}, 1, 0x0e, 11, 11);
+  gate("CC DPL0 absent", {0xcc}, 3, 0x0e, 13, 26);
+  gate("CE trap", {0xce}, 4, 0xef, 4).flags |= 0xa00; // IF=OF=1
+  for (u8 vec : {1, 3, 4})
+    gate("CD redirected " + std::to_string(vec), {0xcd,vec}, vec, 0x0e, 6);
+  // With the bitmap bit set, check IOPL before the IDT.
+  gate("low IOPL", {0xcd,0x21}, 0x21, 0x6e, 13);
+  gate("absent gate", {0xcd,0x21}, 0x21, 0x6e, 11, 0x10a).flags |= 0x3000;
+  gate("S=1 before P", {0xcd,0x21}, 0x21, 0x7e, 13, 0x10a).flags |= 0x3000;
+
+  // P=0 with three different reasons to reject the target. Both
+  // hosts check for code first. The VM86 checks have different priority.
+  for (u8 access : {0x12, 0x1a, 0x1e, 0x3a}) {
+    const bool gp = access == 0x12 || (access != 0x1a && __builtin_cpu_is("amd"));
+    auto &t = gate(std::format("absent target {:x}", access), {0xcd,0x21},
+                   0x21, 0xee, gp ? 13 : 11, 0x18);
+    t.flags |= 0x3000;
+    // TR is already cached. Use its GDT slot for the target.
+    t.patches.push_back({IDT + 8 * 0x21 + 2, {0x1b}});
+    t.patches.push_back({GDT + 24, {0xff,0xff,0,0,0,access,0xcf,0}});
+  }
+}
+
 static void add_vme_redirect_tests(std::vector<Test> &ts) {
   // APM Vol.3 INT_N_VIRTUAL. Deliver CD 21 through the IVT to an
   // INT3, leaving the three original word pushes in guest memory.
@@ -3267,6 +3307,7 @@ static std::vector<Test> tests(bool model_only) {
   Test entry{"IRETD entry truncates EIP", {}};
   entry.ip = 0x10000; entry.vector = 3;
   entry.patches.push_back({VM_CODE, {0xcc}}); ts.push_back(entry);
+  add_vm86_int_tests(ts);
   add_vme_redirect_tests(ts);
   Test trap{"INT3 ignores IOPL", {0xcc}};
   trap.flags = VM_FLAG | 2; ts.push_back(trap);
@@ -5458,7 +5499,8 @@ int main(int argc, char **argv) {
         }
       };
       check_env(m, model_writes, "model");
-      bool error = t.vector == 10 || t.vector == 11 || t.vector == 12 || t.vector == 13 || t.vector == 14;
+      bool error = t.vector == 10 || t.vector == 11 || t.vector == 12 ||
+                   t.vector == 13 || t.vector == 14;
       if ((t.gate_type & 8) && t.vm86_frame) {
         const u8 *frame = m.mem.data() + monitor_stack_addr(t, m) + (error ? 4 : 0);
         u32 saved_flags;
