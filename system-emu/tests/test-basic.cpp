@@ -724,6 +724,28 @@ TEST(fxrstor_mxcsr_without_osfxsr) {
   }
 }
 
+TEST(smap_profile_reset) {
+  x86::Model model;
+  init_model(model);
+  // The KVM guest can enable SMAP. Reloading a built-in profile
+  // clears the feature and restores #UD on both CLAC and STAC.
+  model.zhas_smap = true;
+  model.zenable_features_v1(UNIT);
+  const u8 cpuid[] = {0x0F, 0xA2};
+  model.zGPR.data[0] = 7;
+  model.zGPR.data[1] = 0;
+  ASSERT_EQ(run_code(model, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+  ASSERT_EQ((model.zGPR.data[3] >> 20) & 1, 0);
+  for (u8 op : {0xCA, 0xCB}) {
+    const u8 code[] = {0x0F, 0x01, op};
+    model.zAC_flag = op == 0xCA;
+    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code), 1), RUN_FAULTED);
+    ASSERT_EQ(model.zfault_vector, 6);
+    ASSERT_EQ(model.zAC_flag, op == 0xCA);
+  }
+  model.model_fini();
+}
+
 TEST(prefixed_clac) {
   x86::Model model;
   init_model(model);
@@ -4033,6 +4055,7 @@ int main() {
   run_test_int1_trap();
   run_test_umonitor_byte_access();
   run_test_fxrstor_mxcsr_without_osfxsr();
+  run_test_smap_profile_reset();
   run_test_prefixed_clac();
   run_test_sysret_compatibility_mode();
   run_test_invalid_system_register_encodings();

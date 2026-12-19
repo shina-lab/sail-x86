@@ -1026,6 +1026,7 @@ function enable_features_v1() = {
   has_clwb = false;
   has_cldemote = false;
   has_serialize = false;
+  has_smap = false;
   has_ptwrite = false;
   has_sse4a = false;
   has_misalignsse = false;
