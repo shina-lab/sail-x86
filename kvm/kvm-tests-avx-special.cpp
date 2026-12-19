@@ -318,7 +318,7 @@ static void add_bf16_conversion_tests(std::vector<TestCase> &tests) {
   }
 }
 
-// SDM pp. 5-168–179. Exercise each memory footprint
+// SDM pp. 5-154, 5-160, 5-164–179. Exercise each memory footprint
 // with the same operands in compatibility mode and in 64-bit code.
 static void add_vector_operand_tests(std::vector<TestCase> &tests) {
   for (bool compat : {false, true}) {
@@ -331,6 +331,18 @@ static void add_vector_operand_tests(std::vector<TestCase> &tests) {
       for (int i = 0; i < 64; ++i) {
         t.initial.xmm[1].set<u8>(i, i * 71 + 0xf8);
         t.initial.xmm[2].set<u8>(i, i * 29 + 0x17);
+      }
+      if (code[0] == 0x62 && code[4] == 0x52) { // VDPBF16PS
+        // Each NaN priority level competes with a lower-priority NaN.
+        const u32 a[] = {0x7fc17f83, 0x7fc13f80, 0x7fc13f80, 0x3f803f80,
+                         0x3f803f80, 0x3f80cb80, 0x00010001, 0x00800080};
+        const u32 b[] = {0xffc2ff85, 0xffc2ff85, 0xffc23f80, 0xffc23f80,
+                         0x3f803f80, 0x3f803f80, 0x7f7f7f7f, 0x3f003f00};
+        for (int i = 0; i < 16; ++i) {
+          t.initial.xmm[0].set<u32>(i, i % 8 < 5 ? 0x7fc12345 : i % 8 == 5 ? 0x4b800000 : 0);
+          t.initial.xmm[1].set<u32>(i, a[i % 8]);
+          t.initial.xmm[2].set<u32>(i, b[i % 8]);
+        }
       }
       if (addr) {
         t.initial.rdi = addr;
@@ -350,6 +362,73 @@ static void add_vector_operand_tests(std::vector<TestCase> &tests) {
       it[-1] |= 0x40;
       t.code.insert(it, 1);
     };
+
+    for (int ll : {0, 1, 2}) {
+      int bytes = 16 << ll;
+      auto vl = std::format(" VL={}", 8 * bytes);
+      std::string sad = "vdbpsadbw" + vl;
+      Evex d{.mm = 3, .pp = 1, .LL = ll, .vvvv = 1, .rm = 2, .opcode = 0x42};
+      auto select = [&](int imm) { run(sad + std::format(" imm={}", imm), d.encode_rr_imm(imm)); };
+      if (ll == 2 && !compat) {
+        for (int imm = 0; imm < 256; ++imm) select(imm);
+      } else {
+        for (int imm : {0x00, 0x1b, 0xe4, 0xff}) select(imm);
+      }
+      run(sad, d.encode_rm_mem_imm(0x1b), DATA_ADDR);
+      disp8(bytes, true);
+      d.aaa = 1;
+      run(sad + " merge", d.encode_rm_mem_imm(0xe4), DATA_ADDR, 0x55555555);
+      d.z = true;
+      run(sad + " zero", d.encode_rr_imm(0x9c), 0, 0xaaaaaaaa);
+      run(sad + " page end", d.encode_rm_mem_imm(0), GUEST_MEM_SIZE - bytes, 1);
+      // E4NF.nb reads the full source even for an empty mask.
+      run(sad + " split", d.encode_rm_mem_imm(0), GUEST_MEM_SIZE - bytes + 1, 1, 14);
+      run(sad + " inactive split", d.encode_rm_mem_imm(0), GUEST_MEM_SIZE - bytes + 1, 0, 14);
+      d.b = true;
+      run(sad + " reserved b", d.encode_rm_mem_imm(0), GUEST_MEM_SIZE, 0, 6);
+
+      std::string dot = "vdpbf16ps" + vl;
+      Evex b{.mm = 2, .pp = 2, .LL = ll, .vvvv = 1, .rm = 2, .opcode = 0x52};
+      run(dot + " reg", b.encode_rr());
+      run(dot, b.encode_rm_mem(), DATA_ADDR);
+      disp8(bytes, false);
+      b.aaa = 1;
+      u64 high = 1ULL << (bytes / 4 - 1);
+      run(dot + " merge", b.encode_rm_mem(), DATA_ADDR, 0x5555);
+      run(dot + " inactive", b.encode_rm_mem(), GUEST_MEM_SIZE, high << 1);
+      run(dot + " first", b.encode_rm_mem(), GUEST_MEM_SIZE - 4, 1);
+      run(dot + " last", b.encode_rm_mem(), GUEST_MEM_SIZE - 4, high, 14);
+      b.z = b.b = true;
+      run(dot + " broadcast", b.encode_rm_mem(), DATA_ADDR, 0xaaaa);
+      disp8(4, false);
+      run(dot + " broadcast page end", b.encode_rm_mem(), GUEST_MEM_SIZE - 4, high);
+      run(dot + " broadcast split", b.encode_rm_mem(), GUEST_MEM_SIZE - 3, high, 14);
+      run(dot + " broadcast inactive", b.encode_rm_mem(), GUEST_MEM_SIZE, 0);
+      run(dot + " register b", b.encode_rr(), 0, 0x5555, amd_host() ? -1 : 6);
+
+      for (bool w : {false, true}) {
+        int elem = w ? 8 : 4;
+        u64 last = 1ULL << (bytes / elem - 1);
+        auto expand = (w ? "vexpandpd" : "vexpandps") + vl;
+        Evex e{.mm = 2, .pp = 1, .W = w, .LL = ll, .rm = 2, .opcode = 0x88};
+        run(expand + " reg", e.encode_rr());
+        run(expand + " mem", e.encode_rm_mem(), DATA_ADDR);
+        e.aaa = 1;
+        run(expand + " merge", e.encode_rm_mem(), DATA_ADDR, last | 1);
+        disp8(elem, false);
+        e.z = true;
+        e.reg = 2;
+        run(expand + " alias", e.encode_rr(), 0, last | 1);
+        run(expand + " inactive", e.encode_rm_mem(), GUEST_MEM_SIZE, last << 1);
+        run(expand + " dense end", e.encode_rm_mem(), GUEST_MEM_SIZE - elem, last);
+        run(expand + " dense split", e.encode_rm_mem(), GUEST_MEM_SIZE - elem, last | 1, 14);
+        e.b = true;
+        run(expand + " reserved b", e.encode_rm_mem(), GUEST_MEM_SIZE, 0, 6);
+        e.b = false;
+        e.vvvv = 1;
+        run(expand + " reserved vvvv", e.encode_rm_mem(), GUEST_MEM_SIZE, 0, 6);
+      }
+    }
 
     for (bool integer : {false, true}) {
       std::string family = integer ? "vextracti" : "vextractf";
