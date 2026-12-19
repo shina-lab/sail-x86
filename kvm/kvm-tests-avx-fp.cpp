@@ -277,4 +277,114 @@ void add_avx_fp_tests(std::vector<TestCase> &tests) {
     add_vok("VCVTPD2DQ xmm,[rdi] misaligned", vex_un(3, 0xE6, false));
     add_vok("VCVTTPD2DQ xmm,[rdi] misaligned", vex_un(1, 0xE6, false));
   }
+
+  // Check the same forms in 64-bit and compatibility mode. Keep the
+  // inputs distinct so a reversed ADDSUB subtraction, a broadcast in
+  // place of a vector load or a wrong scalar passthrough is visible.
+  struct Add {
+    const char *name;
+    int pp;
+    u8 opcode;
+    int element_bytes;
+    bool scalar;
+  };
+  static constexpr Add adds[] = {
+    {"addpd", 1, 0x58, 8, false}, {"addps", 0, 0x58, 4, false},
+    {"addsd", 3, 0x58, 8, true},  {"addss", 2, 0x58, 4, true},
+    {"addsubpd", 1, 0xD0, 8, false}, {"addsubps", 3, 0xD0, 4, false},
+  };
+  cat = "SIMD add forms";
+  for (const Add &op : adds) {
+    ArchState pool = op.element_bytes == 8 ? make_pd_state() : make_ps_state();
+    for (bool compat : {false, true}) {
+      auto form = [&](std::string encoding, std::vector<u8> code, int width,
+                      bool legacy = false, bool broadcast = false) {
+        auto name = std::format("{} {} {}{}", compat ? 32 : 64, encoding,
+                                op.name, broadcast ? " broadcast" : "");
+        TestCase tc = {name + " reg", cat, code};
+        tc.compat_mode = compat;
+        // The legacy destination reads just the elements it updates.
+        int bytes = op.scalar || broadcast ? op.element_bytes : width;
+        int src1_bytes = legacy ? bytes : width;
+        memcpy(tc.initial.xmm[legacy ? 0 : 1].q, pool.xmm[1].q, src1_bytes);
+        if (broadcast) {
+          // Even the last lane alone must cause the scalar read.
+          tc.initial.kregs[1] = 1u << (width / bytes - 1);
+        } else {
+          TestCase reg = tc;
+          memcpy(reg.initial.xmm[2].q, pool.xmm[2].q, bytes);
+          tests.push_back(std::move(reg));
+        }
+
+        // ModR/M selects register 0 and [rdi] or [edi]. Only legacy
+        // packed forms require alignment (SDM Vol. 2A, Table 2-19).
+        tc.code.back() = 0x07;
+        bool needs_alignment = legacy && !op.scalar;
+        int offset = needs_alignment ? 0 : 1;
+        tc.name = name + (needs_alignment ? " aligned" : " misaligned");
+        tc.initial.rdi = DATA_ADDR + offset;
+        tc.init_data.resize(bytes + offset);
+        memcpy(tc.init_data.data() + offset, pool.xmm[2].q, bytes);
+        tests.push_back(tc);
+        if (needs_alignment) {
+          tc.name = name + " misaligned";
+          tc.initial.rdi++;
+          tc.expect_fault = true;
+          tc.expected_vector = 13;
+          tests.push_back(tc);
+          return;
+        }
+
+        // The last mapped bytes hold exactly one operand. Moving
+        // forward by a byte must fault, even for a broadcast.
+        tc.init_data.clear();
+        tc.enable_paging = true;
+        tc.name = name + " ends at page";
+        tc.initial.rdi = GUEST_MEM_SIZE - bytes;
+        tests.push_back(tc);
+        tc.name = name + " crosses page";
+        tc.initial.rdi++;
+        tc.expect_fault = true;
+        tc.expected_vector = 14;
+        tests.push_back(tc);
+        if (broadcast) {
+          // An out-of-range bit leaves every lane masked off.
+          tc.name = name + " masked across page";
+          tc.initial.kregs[1] <<= 1;
+          tc.expect_fault = false;
+          tc.expected_vector = -1;
+          tests.push_back(tc);
+        }
+      };
+
+      if (op.opcode != 0xD0 || host_has(feature::SSE3)) {
+        static constexpr u8 prefix[] = {0, 0x66, 0xF3, 0xF2};
+        std::vector<u8> code = {0x0F, op.opcode, 0xC2};
+        if (op.pp) code.insert(code.begin(), prefix[op.pp]);
+        form("legacy", code, 16, true);
+      }
+      if (host_has(feature::AVX)) {
+        Vex v{.pp = op.pp, .vvvv = 1, .rm = 2, .opcode = op.opcode};
+        form("VEX.128", v.encode_rr(), 16);
+        if (!op.scalar) {
+          v.L = true;
+          form("VEX.256", v.encode_rr(), 32);
+        }
+      }
+      if (op.opcode == 0x58) {
+        Evex e{.pp = op.pp, .W = op.element_bytes == 8, .vvvv = 1, .rm = 2, .opcode = op.opcode};
+        for (int ll = 0; ll <= (op.scalar ? 0 : 2); ll++) {
+          e.LL = ll;
+          auto encoding = std::format("EVEX.{}", 128 << ll);
+          form(encoding, e.encode_rr(), 16 << ll);
+          if (!op.scalar) {
+            Evex bcast = e;
+            bcast.aaa = 1;
+            bcast.z = true;
+            form(encoding, bcast.encode_rm_bcast(), 16 << ll, false, true);
+          }
+        }
+      }
+    }
+  }
 }
