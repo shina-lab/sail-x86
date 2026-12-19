@@ -1330,32 +1330,36 @@ function decode_execute() = {
 
       // 6C: INSB — Input byte from port DX to ES:[RDI]
       108 => {
-        vmx_exit_if_io(v(RDX), 8, true);
+        let rep = pfx.has_rep | pfx.has_repne;
+        vmx_exit_if_io(v(RDX), 8, true, if rep then IO_rep_string else IO_string);
         let asz = get_address_size(pfx);
-        if pfx.has_rep | pfx.has_repne then exec_rep(REP_rep, STR_ins, 8, asz, pfx)
+        if rep then exec_rep(REP_rep, STR_ins, 8, asz, pfx)
         else exec_ins(8, asz)
       },
       // 6D: INSW/INSD — Input word/dword from port DX to ES:[RDI]
       109 => {
         let os = opsize(pfx);
-        vmx_exit_if_io(v(RDX), os, true);
+        let rep = pfx.has_rep | pfx.has_repne;
+        vmx_exit_if_io(v(RDX), os, true, if rep then IO_rep_string else IO_string);
         let asz = get_address_size(pfx);
-        if pfx.has_rep | pfx.has_repne then exec_rep(REP_rep, STR_ins, os, asz, pfx)
+        if rep then exec_rep(REP_rep, STR_ins, os, asz, pfx)
         else exec_ins(os, asz)
       },
       // 6E: OUTSB — Output byte from DS:[RSI] to port DX
       110 => {
-        vmx_exit_if_io(v(RDX), 8, false);
+        let rep = pfx.has_rep | pfx.has_repne;
+        vmx_exit_if_io(v(RDX), 8, false, if rep then IO_rep_string else IO_string);
         let asz = get_address_size(pfx);
-        if pfx.has_rep | pfx.has_repne then exec_rep(REP_rep, STR_outs, 8, asz, pfx)
+        if rep then exec_rep(REP_rep, STR_outs, 8, asz, pfx)
         else exec_outs(8, asz, pfx)
       },
       // 6F: OUTSW/OUTSD — Output word/dword from DS:[RSI] to port DX
       111 => {
         let os = opsize(pfx);
-        vmx_exit_if_io(v(RDX), os, false);
+        let rep = pfx.has_rep | pfx.has_repne;
+        vmx_exit_if_io(v(RDX), os, false, if rep then IO_rep_string else IO_string);
         let asz = get_address_size(pfx);
-        if pfx.has_rep | pfx.has_repne then exec_rep(REP_rep, STR_outs, os, asz, pfx)
+        if rep then exec_rep(REP_rep, STR_outs, os, asz, pfx)
         else exec_outs(os, asz, pfx)
       },
 
@@ -2200,7 +2204,7 @@ function decode_execute() = {
       // E4: IN AL, imm8
       228 => {
         let port : word = zero_extend(fetch(1));
-        vmx_exit_if_io(port, 8, true);
+        vmx_exit_if_io(port, 8, true, IO_imm);
         exec_in(port, 8)
       },
 
@@ -2208,14 +2212,14 @@ function decode_execute() = {
       229 => {
         let port : word = zero_extend(fetch(1));
         let os = opsize(pfx);
-        vmx_exit_if_io(port, os, true);
+        vmx_exit_if_io(port, os, true, IO_imm);
         exec_in(port, os)
       },
 
       // E6: OUT imm8, AL
       230 => {
         let port : word = zero_extend(fetch(1));
-        vmx_exit_if_io(port, 8, false);
+        vmx_exit_if_io(port, 8, false, IO_imm);
         exec_out(port, 8)
       },
 
@@ -2223,7 +2227,7 @@ function decode_execute() = {
       231 => {
         let port : word = zero_extend(fetch(1));
         let os = opsize(pfx);
-        vmx_exit_if_io(port, os, false);
+        vmx_exit_if_io(port, os, false, IO_imm);
         exec_out(port, os)
       },
 
@@ -2263,7 +2267,7 @@ function decode_execute() = {
       // EC: IN AL, DX
       236 => {
         let port : word = v(RDX);
-        vmx_exit_if_io(port, 8, true);
+        vmx_exit_if_io(port, 8, true, IO_dx);
         exec_in(port, 8)
       },
 
@@ -2271,14 +2275,14 @@ function decode_execute() = {
       237 => {
         let port : word = v(RDX);
         let os = opsize(pfx);
-        vmx_exit_if_io(port, os, true);
+        vmx_exit_if_io(port, os, true, IO_dx);
         exec_in(port, os)
       },
 
       // EE: OUT DX, AL
       238 => {
         let port : word = v(RDX);
-        vmx_exit_if_io(port, 8, false);
+        vmx_exit_if_io(port, 8, false, IO_dx);
         exec_out(port, 8)
       },
 
@@ -2286,7 +2290,7 @@ function decode_execute() = {
       239 => {
         let port : word = v(RDX);
         let os = opsize(pfx);
-        vmx_exit_if_io(port, os, false);
+        vmx_exit_if_io(port, os, false, IO_dx);
         exec_out(port, os)
       },
 

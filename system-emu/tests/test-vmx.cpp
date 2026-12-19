@@ -810,29 +810,76 @@ TEST(hlt_exit) {
 }
 
 // =========================================================================
-// Test: Guest IN with proc_controls[24]=1 causes VM exit with reason 0x1E
+// Test: SDM Vol. 3C Table 30-5, I/O exit qualification and length
 // =========================================================================
 TEST(io_exit) {
-  x86::Model model;
-  init_vmx_model(model);
-
-  // IN AL, 0x71 (port 0x71, size 1 byte, direction=IN)
-  u8 guest_code[] = { 0xE4, 0x71 };  // IN AL, 0x71
-  setup_guest_vmcs(model, guest_code, sizeof(guest_code));
-  model.zvmcs.zprimary_proc_controls = (1U << 24);  // Unconditional I/O exiting
-
-  u8 launch_code[] = {
-    0x0F, 0x01, 0xC2,
-    0xF4,
+  struct Case {
+    u8 code[4];
+    unsigned len;
+    u16 port;
+    unsigned qual;
+    bool bitmap;
   };
-  int result = run_code(model, CODE_ADDR, launch_code, sizeof(launch_code));
-  ASSERT_EQ(result, RUN_HALTED);
-  ASSERT_TRUE(model.zin_vmx_root);
-  ASSERT_EQ(model.zvmcs.zexit_reason, 0x1EU);  // VMEXIT_IO_INSTRUCTION
-  // Qualification: port 0x71 in bits [31:16], size=0 (byte) in bits [2:0], direction=IN (bit 3)
-  ASSERT_EQ(model.zvmcs.zexit_qualification, (0x71UL << 16) | 0x8UL);
+  const Case cases[] = {
+    {{0xE4, 0x71}, 2, 0x71, 0x48, false},       // in al,0x71
+    {{0x66, 0xE7, 0xFF}, 3, 0xFF, 0x41, false}, // out 0xff,ax
+    {{0x48, 0xED}, 2, 0x3F8, 0x0B, false},      // in eax,dx
+    {{0xEE}, 1, 0x3F8, 0x00, false},            // out dx,al
+    {{0x6C}, 1, 0x3F8, 0x18, false},            // insb
+    {{0xF3, 0x66, 0x6D}, 3, 0x3F8, 0x39, false}, // rep insw
+    {{0xF3, 0x6F}, 2, 0x3F8, 0x33, false},      // rep outsd
+    {{0x6E}, 1, 0x3F8, 0x10, false},            // outsb
+    // With clear bitmaps an access wrapping past port FFFFh still
+    // exits (SDM Vol. 3C §28.1.3).
+    {{0x66, 0xED}, 2, 0xFFFF, 0x09, true},      // in ax,dx
+    {{0x6F}, 1, 0xFFFD, 0x13, true},            // outsd
+  };
+  for (const Case &t : cases) {
+    x86::Model model;
+    init_vmx_model(model);
+    setup_guest_vmcs(model, t.code, t.len);
+    model.zvmcs.zprimary_proc_controls = 1U << (t.bitmap ? 25 : 24);
+    model.zvmcs.zio_bitmap_a = 0x203000;
+    model.zvmcs.zio_bitmap_b = 0x204000;
+    model.zGPR.data[1] = 3;
+    model.zGPR.data[2] = t.port;
+    // An I/O exit has priority over a string operand fault.
+    model.zGPR.data[6] = model.zGPR.data[7] = 0x0100000000000000;
+    const u8 launch[] = {0x0F, 0x01, 0xC2, 0xF4};
+    ASSERT_EQ(run_code(model, CODE_ADDR, launch, sizeof(launch)), RUN_HALTED);
+    ASSERT_TRUE(model.zin_vmx_root);
+    ASSERT_EQ(model.zvmcs.zexit_reason, 0x1EU);
+    ASSERT_EQ(model.zvmcs.zexit_qualification, (u64(t.port) << 16) | t.qual);
+    ASSERT_EQ(model.zvmcs.zexit_instr_length, t.len);
+    ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE);
+    ASSERT_EQ(model.zGPR.data[1], 3UL);
+    model.model_fini();
+  }
+}
 
-  model.model_fini();
+// TSS I/O permission failures precede VM exits (SDM Vol. 3C §28.1.1).
+TEST(io_exit_permission) {
+  for (u8 opcode : {0xEC, 0xED, 0x6C, 0x6D, 0xEE, 0xEF, 0x6E, 0x6F}) {
+    x86::Model model;
+    init_vmx_model(model);
+    model.zin_vmx_non_root = true;
+    model.zvmcs.zprimary_proc_controls = 1U << 24;
+    model.zcur_cpl = 3;
+    model.zIOPL = 0;
+    model.zTR_limit = 0x67;
+    model.zTR_base = DATA_ADDR;
+    model.phys_mem.write16(DATA_ADDR + 102, 0x68);
+    // Allow a ring-3 fetch. The TSS is read as supervisor data.
+    model.phys_mem.write64(0x1000, 0x2007);
+    model.phys_mem.write64(0x2000, 0x3007);
+    model.phys_mem.write64(0x3000, 0x87);
+    model.zGPR.data[2] = 0x80;
+    ASSERT_EQ(run_code(model, CODE_ADDR, &opcode, 1), RUN_FAULTED);
+    ASSERT_EQ(model.zfault_vector, 13);
+    ASSERT_EQ(model.zfault_error_code, 0);
+    ASSERT_TRUE(model.zin_vmx_non_root);
+    model.model_fini();
+  }
 }
 
 // =========================================================================
@@ -996,6 +1043,7 @@ int main() {
   run_test_vmxon_cr0_fixed_bits();
   run_test_hlt_exit();
   run_test_io_exit();
+  run_test_io_exit_permission();
   run_test_vmresume();
   run_test_msr_bitmap();
   run_test_vm86_guest_entry_and_exit();

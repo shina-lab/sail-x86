@@ -805,10 +805,10 @@ function vmx_exit_if_dr_access() = {
   }
 }
 
-// I/O bitmap helper (SDM §25.1.3):
+// I/O bitmap helper (SDM Vol. 3C §§27.6.4, 28.1.3).
 // Bitmap A: ports 0x0000–0x7FFF (at vmcs.io_bitmap_a)
 // Bitmap B: ports 0x8000–0xFFFF (at vmcs.io_bitmap_b)
-// Returns true if any bit in the range [port, port+size-1] is set.
+// Any set bit or a transfer past port FFFFh causes an exit.
 val vmx_check_io_bitmap : (word, operand_size) -> bool
 function vmx_check_io_bitmap(port, size) = {
   let nbytes : bits(3) = match size {
@@ -830,29 +830,34 @@ function vmx_check_io_bitmap(port, size) = {
         let byte_val : bits(8) = phys_read(addr);
         let bit_in_byte : range(0, 7) = unsigned(bit_idx[2..0]);
         if byte_val[bit_in_byte] == 0b1 then any_set = true
-      }
+      } else any_set = true
     }
   };
   any_set
 }
 
-// I/O exit: primary_proc_controls bit 24 (unconditional I/O exit) or
-// bit 25 (use I/O bitmaps). SDM §25.1, Table 25-6.
-// If bit 25 = 1, consult I/O bitmap.
-// If bit 24 = 1, all IN/OUT exit unconditionally.
-val vmx_exit_if_io : (word, operand_size, bool) -> unit
-function vmx_exit_if_io(port, size, is_in) = {
+enum IOForm = { IO_dx, IO_imm, IO_string, IO_rep_string }
+
+// If bit 25 is set, the bitmaps take precedence over bit 24.
+val vmx_exit_if_io : (word, operand_size, bool, IOForm) -> unit
+function vmx_exit_if_io(port, size, is_in, form) = {
   let should_exit : bool =
-    if vmcs.primary_proc_controls[25] == 0b1 then
+    if in_vmx_non_root & vmcs.primary_proc_controls[25] == 0b1 then
       vmx_check_io_bitmap(port, size)
     else
       vmcs.primary_proc_controls[24] == 0b1;
   if in_vmx_non_root & should_exit then {
-    // Qualification: SDM Table 28-5
-    // Bits 2:0 = size - 1 (0=byte,1=word,3=dword)
-    // Bit 3 = direction (1=IN, 0=OUT)
-    // Bit 4 = string (0 for IN/OUT)
-    // Bits 31:16 = port number
+    // The TSS permission check precedes an I/O exit. Accesses to the
+    // string operand follow it (SDM Vol. 3C §28.1.1). On the ordinary
+    // path exec_in, exec_out, exec_ins and exec_outs check permission.
+    check_io_permission(port, if size == 64 then 4 else size / 8);
+    // SDM Vol. 3C Table 30-5. Bits 6:4 are immediate, REP and string.
+    let form_bits : qword = match form {
+      IO_dx         => 0x0000000000000000,
+      IO_imm        => 0x0000000000000040,
+      IO_string     => 0x0000000000000010,
+      IO_rep_string => 0x0000000000000030,
+    };
     let size_enc : qword = match size {
       8  => 0x0000000000000000,
       16 => 0x0000000000000001,
@@ -860,7 +865,7 @@ function vmx_exit_if_io(port, size, is_in) = {
       64 => 0x0000000000000003,
     };
     let dir_bit : qword = if is_in then 0x0000000000000008 else 0x0000000000000000;
-    let qual : qword = size_enc | dir_bit | (zero_extend(port) << 16);
+    let qual : qword = size_enc | dir_bit | form_bits | (zero_extend(port) << 16);
     vmcs.exit_instr_length = (decode_pos - insn_start)[31..0];
     throw VMExit(VMEXIT_IO_INSTRUCTION, qual)
   }
