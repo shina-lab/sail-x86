@@ -77,7 +77,112 @@ static void add_cvtpi_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// Compare the same signed extrema at every vector length. The upper
+// eight dwords of VPCMPGTD must contribute to k[15:8] at VL=512.
+static void add_packed_compare_tests(std::vector<TestCase> &tests) {
+  struct Op { const char *name; u8 opcode; int bytes; };
+  for (auto [name, op, bytes] : {
+           Op{"pcmpeqb", 0x74, 1}, Op{"pcmpeqw", 0x75, 2}, Op{"pcmpeqd", 0x76, 4},
+           Op{"pcmpeqq", 0x29, 8}, Op{"pcmpgtb", 0x64, 1}, Op{"pcmpgtw", 0x65, 2},
+           Op{"pcmpgtd", 0x66, 4}, Op{"pcmpgtq", 0x37, 8}}) {
+    bool quad = bytes == 8;
+    u64 sign = 1ULL << (bytes * 8 - 1);
+    ZmmVal a{}, b{};
+    for (int i = 0; i < 64 / bytes; i++) {
+      u64 x = i % 2 ? sign - 1 : sign;
+      u64 y = i % 4 == 0 ? x : ~x;
+      memcpy(reinterpret_cast<u8 *>(a.q) + i * bytes, &x, bytes);
+      memcpy(reinterpret_cast<u8 *>(b.q) + i * bytes, &y, bytes);
+    }
+    for (bool compat : {false, true}) {
+      auto add = [&](std::string label, std::vector<u8> code, int fault = -1) -> TestCase & {
+        TestCase tc;
+        tc.category = "Packed comparisons";
+        tc.name = std::format("{} mode{} {}", name, compat ? 32 : 64, label);
+        tc.compat_mode = compat;
+        tc.enable_paging = true;
+        tc.code = std::move(code);
+        tc.expect_fault = fault >= 0;
+        tc.expected_vector = fault;
+        return tests.emplace_back(std::move(tc));
+      };
+      for (bool mem : {false, true}) {
+        std::string form = mem ? " mem" : " reg";
+        if (!quad) {
+          auto &tc = add("MMX" + form, {0x0F, 0x6F, 0x07}); // movq mm0,[rdi]
+          tc.initial.rdi = DATA_ADDR;
+          tc.init_data.resize(16);
+          memcpy(tc.init_data.data(), a.q, 8);
+          memcpy(tc.init_data.data() + 8, b.q, 8);
+          if (mem) tc.code.insert(tc.code.end(), {0x0F, op, 0x47, 8});
+          else tc.code.insert(tc.code.end(), {0x0F, 0x6F, 0x57, 8, 0x0F, op, 0xC2});
+        }
+        auto inputs = [&](TestCase &tc, int vl, bool legacy = false) {
+          memcpy(tc.initial.xmm[legacy ? 0 : 1].q, a.q, vl);
+          if (mem) {
+            tc.initial.rdi = DATA_ADDR + !legacy;
+            tc.init_data.resize(vl + !legacy);
+            memcpy(tc.init_data.data() + !legacy, b.q, vl);
+          } else {
+            memcpy(tc.initial.xmm[2].q, b.q, vl);
+          }
+        };
+        u8 rm = mem ? 0x07 : 0xC2;
+        if (!quad || host_has(op == 0x29 ? feature::SSE4_1 : feature::SSE4_2)) {
+          std::vector<u8> code = {0x66, 0x0F};
+          if (quad) code.push_back(0x38);
+          code.insert(code.end(), {op, rm});
+          inputs(add("XMM" + form, code), 16, true);
+        }
+        for (int l : {0, 1}) {
+          if (!host_has(l ? feature::AVX2 : feature::AVX)) continue;
+          auto &tc = add(std::format("VEX.{}{}", 128 << l, form),
+                         {0xC4, u8(quad ? 0xE2 : 0xE1), u8(0x71 | (l << 2) | (mem << 7)), op, rm});
+          inputs(tc, 16 << l);
+        }
+        if (!host_has_avx512() || (bytes < 4 && !host_has(feature::AVX512BW))) continue;
+        for (int ll : {0, 1, 2}) {
+          if (ll < 2 && !host_has(feature::AVX512VL)) continue;
+          int vl = 16 << ll;
+          auto evex = [&](std::string label, u8 opts, u8 dest, int fault = -1) -> TestCase & {
+            u8 p1 = quad || (bytes < 4 && mem) ? 0xF5 : 0x75;
+            auto &tc = add(std::format("EVEX.{}{} {}", vl * 8, form, label),
+                           {0x62, u8(quad ? 0xF2 : 0xF1), p1, u8(8 | (ll << 5) | opts),
+                            op, u8(rm | (dest << 3))}, fault);
+            if (fault != 6) inputs(tc, vl);
+            return tc;
+          };
+          evex("k0", 0, 0);
+          evex("k1{k1}", 1, 1).initial.kregs[1] = 0xD3A55A3CC35AA5D3;
+          if (!mem) {
+            evex("reserved z", 0x81, 1, 6);
+            // Zen 4 ignores b on register forms that support memory
+            // broadcast. Intel rejects it on every register form here.
+            evex("register b", 0x10, 1, bytes >= 4 && amd_host() ? -1 : 6);
+            if (bytes >= 4) evex("reserved W", 0, 1, 6).code[2] ^= 0x80;
+            continue;
+          }
+          // One element fits. Only an active second element can #PF.
+          for (u64 mask : {1, 3}) {
+            auto &tc = evex(std::format("page end k1={}", mask), 1, 0, mask == 3 ? 14 : -1);
+            tc.initial.kregs[1] = mask;
+            tc.initial.rdi = GUEST_MEM_SIZE - bytes;
+          }
+          if (bytes >= 4) {
+            evex("broadcast", 0x10, 1).initial.rdi = GUEST_MEM_SIZE - bytes;
+            evex("broadcast overrun", 0x10, 1, 14).initial.rdi = GUEST_MEM_SIZE - bytes + 1;
+            auto &tc = evex("inactive broadcast", 0x11, 0);
+            tc.initial.rdi = GUEST_MEM_SIZE;
+            tc.initial.kregs[1] = 0;
+          }
+        }
+      }
+    }
+  }
+}
+
 void add_sse_tests(std::vector<TestCase> &tests) {
+  add_packed_compare_tests(tests);
   add_cvtpi_tests(tests);
   std::string cat;
 
