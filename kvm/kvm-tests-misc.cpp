@@ -692,7 +692,92 @@ static void add_simd_load_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// These NP encodings read and overwrite the first XMM operand. Check
+// source aliasing, reserved prefixes, and the complete m128 access.
+static void add_sha_operand_tests(std::vector<TestCase> &tests) {
+  if (!host_has(feature::SHA)) return;
+  struct Op { const char *name; u8 map; u8 opcode; };
+  constexpr Op ops[] = {
+    {"sha1msg1", 0x38, 0xC9}, {"sha1msg2", 0x38, 0xCA}, {"sha1nexte", 0x38, 0xC8},
+    {"sha1rnds4", 0x3A, 0xCC}, {"sha256msg1", 0x38, 0xCC}, {"sha256msg2", 0x38, 0xCD},
+    {"sha256rnds2", 0x38, 0xCB},
+  };
+  for (auto [name, map, op] : ops) {
+    for (bool compat : {false, true}) {
+      auto add = [&](std::string label, u8 rm, int fault = -1, u8 prefix = 0) -> TestCase & {
+        TestCase t;
+        t.category = "SHA operands";
+        t.name = std::format("{} {} {}", compat ? 32 : 64, name, label);
+        t.compat_mode = compat;
+        t.enable_paging = true;
+        t.expect_fault = fault >= 0;
+        t.expected_vector = fault;
+        if (prefix) t.code.push_back(prefix);
+        t.code.insert(t.code.end(), {0x0F, map, op, rm});
+        if (map == 0x3A) t.code.push_back(0xFE);
+        bool mem = rm < 0xC0;
+        if (mem) t.initial.rdi = DATA_ADDR;
+        if (fault != 6 && fault != 7) {
+          auto init = [&](int reg, ZmmVal value) {
+            memcpy(t.initial.xmm[reg].q, value.q, 16);
+          };
+          auto b = xmm_from_u32(0x80000000, 0xFE12AB34, 0x13579BDF, 0xCA20F315);
+          int dst = ((rm >> 3) & 7) + (prefix == 0x4D ? 8 : 0);
+          int src = (rm & 7) + (prefix == 0x4D ? 8 : 0);
+          init(dst, xmm_from_u32(0xFFFFFFFF, 0x789ABC01, 0xAA5580FE, 0x70010001));
+          if (mem) {
+            t.init_data.resize(16);
+            memcpy(t.init_data.data(), b.q, 16);
+          } else if (dst != src) init(src, b);
+          if (op == 0xCB && dst != 0 && (mem || src != 0))
+            init(0, xmm_from_u32(0x4812CDEF, 0x99AA55EE, 0x7FCC0012, 0xFF808020));
+        }
+        return tests.emplace_back(std::move(t));
+      };
+      if (map == 0x3A) {
+        // Only imm8[1:0] select the operation.
+        for (int imm = 0; imm < 256; imm++)
+          add(std::format("imm={:#04x}", imm), 0xCA).code.back() = imm;
+      } else add("xmm1,xmm2", 0xCA);
+      add("xmm1,xmm1", 0xC9);
+      if (!compat) add("REX.WRB xmm9,xmm10", 0xCA, -1, 0x4D);
+      if (op == 0xCB) {
+        add("xmm1,xmm0", 0xC8);
+        add("xmm0,xmm0", 0xC0);
+        add("xmm0,[rdi]", 0x07);
+      }
+      add("aligned", 0x0F);
+      add("page end", 0x0F).initial.rdi = GUEST_MEM_SIZE - 16;
+      add("unmapped", 0x0F, 14).initial.rdi = GUEST_MEM_SIZE;
+      add("misaligned", 0x0F, amd_host() ? -1 : 13).initial.rdi++;
+      add("cross page", 0x0F, amd_host() ? 14 : 13).initial.rdi = GUEST_MEM_SIZE - 15;
+      if (host_mxcsr_mask() & (1u << 17)) {
+        auto &t = add("misaligned MM=1", 0x0F);
+        t.initial.rdi++;
+        t.initial.mxcsr |= 1u << 17;
+      }
+      for (u8 prefix : {0x66, 0xF2, 0xF3, 0xF0})
+        add(std::format("prefix={:02x}", prefix), 0x0F, 6, prefix).initial.rdi = GUEST_MEM_SIZE;
+      auto &os = add("OSFXSR clear", 0x0F, 6);
+      os.initial.rdi = GUEST_MEM_SIZE;
+      os.cr4_override = guest_cr4() & ~CR4_OSFXSR;
+      if (!compat) {
+        for (u8 bits : {4, 8}) {
+          auto &t = add(bits == 4 ? "EM" : "TS", 0x0F, bits == 4 ? 6 : 7);
+          t.initial.rdi = GUEST_MEM_SIZE;
+          t.initial.r11 = 0x80000011 | bits;
+          // MOV to CR0 leaves arithmetic flags undefined. Establish a
+          // known state with CMP before testing the faulting instruction.
+          t.code.insert(t.code.begin(), {0x41, 0x0F, 0x22, 0xC3,  // mov cr0,r11
+                                         0x45, 0x39, 0xDB});      // cmp r11d,r11d
+        }
+      }
+    }
+  }
+}
+
 void add_misc_instruction_tests(std::vector<TestCase> &tests) {
+  add_sha_operand_tests(tests);
   add_compare_tests(tests);
   add_simd_load_tests(tests);
   add_cmpccxadd_tests(tests);

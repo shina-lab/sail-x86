@@ -601,6 +601,12 @@ function check_legacy_simd(map, op, pfx) = {
   }
 }
 
+// Zen 4 accepts unaligned SHA m128 operands even with MXCSR.MM clear.
+// Intel checks 16-byte alignment (SDM Vol. 2A, Table 2-21).
+val decode_sha_src : XRM -> xmmword
+function decode_sha_src(src) =
+  if vendor == Vendor_AMD then decode_xmm_src_u(src) else decode_xmm_src(src)
+
 val dispatch_opcode_2byte : (byte, Prefixes) -> unit
 function dispatch_opcode_2byte(opcode, pfx) = {
   let op : range(0, 255) = unsigned(opcode);
@@ -738,7 +744,7 @@ function dispatch_opcode_2byte(opcode, pfx) = {
             let modrm = fetch(1);
             let xreg = modrm_xreg(modrm, pfx);
             let src = modrm_xrm(modrm, pfx);
-            let src_xmm : xmmword = decode_xmm_src(src);
+            let src_xmm : xmmword = decode_sha_src(src);
             match op3 {
               // SHA1NEXTE xmm1, xmm2/m128
               200 => ZMM[xreg][127..0] = sha1nexte(read_simd(xreg), src_xmm),
@@ -774,7 +780,7 @@ function dispatch_opcode_2byte(opcode, pfx) = {
           let xreg = modrm_xreg(modrm, pfx);
           let src = modrm_xrm(modrm, pfx);
           let imm : byte = fetch(1);
-          let src_xmm : xmmword = decode_xmm_src(src);
+          let src_xmm : xmmword = decode_sha_src(src);
           ZMM[xreg][127..0] = sha1rnds4(read_simd(xreg), src_xmm, imm)
         },
         _  => dispatch_3byte_3a_sse_int(opcode3, pfx),
