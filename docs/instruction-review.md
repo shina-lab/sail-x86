@@ -9,6 +9,34 @@ headings. The [ISA checklist](x86-64-completeness-checklist.md) remains
 useful for shared behavior and earlier coverage. The pages below follow
 the contents where a printed footer is wrong.
 
+## Finding the forms of an instruction
+
+The [form index](instruction-forms.tsv) follows this list. Filter
+**Review** by the printed page below, or by the instruction or group
+name in the supplement. For example, `3-19` gives six ADDPS and VADDPS
+forms. Use **Code** to identify a specific form in a partial review.
+
+* **Rows** gives the one-based opcode rows under the SDM heading,
+  continuing across pages. A row can cover several widths. Several
+  rows can identify the same encoding, as with JE and JZ. A dash means
+  the form has no separate row assigned in this edition.
+* **APM** gives the PDF start pages of related instruction headings in
+  [AMD APM 4.11](https://kib.kiev.ua/x86docs/AMD/AMD64/40332-r4.11.pdf).
+  The page points to the family. Check the exact operands in its tables.
+* **Opcode**, **Instruction** and **Modes** use the spelling and bitness
+  of [iced-x86 1.21.0](https://pypi.org/project/iced-x86/1.21.0/) where
+  available. A decoder entry makes no claim about Sail or CPU support.
+* **AMD** and **Intel** show generated KVM inputs. For example, `64R`,
+  `64M` and `64B` distinguish a normal 64-bit case without an explicit
+  memory operand, a memory operand and a broadcast. `F` expects a fault,
+  `?` allows either outcome, `S` appears in a sequence, `P` is a prefix
+  and `X` identifies a separately indexed byte string. A dash means no
+  matching input was identified in that listing. Only a test log can
+  establish what actually ran.
+
+See [index checks](../verify/instructions/README.md) for the editions,
+decoder cross-checks, test snapshots and coverage limits.
+
 ## Recording a review
 
 * **Pending** means this pass has no review record yet. Existing
@@ -20,10 +48,11 @@ the contents where a printed footer is wrong.
   explains the evidence and limits. **Out of scope** needs a reason.
   Link the record or commit in the last column.
 
-For each entry, enumerate its opcode rows, aliases, widths, modes and
-register or memory forms. Compare the description, operation, flags and
-exceptions with the decoder and execution path. Check defined outputs
-and preserved state, including writes on zero counts and fault paths.
+For each entry, check the indexed opcode rows, aliases, widths, modes
+and register or memory forms against the manual. Compare the
+description, operation, flags and exceptions with the decoder and
+execution path. Check defined outputs and preserved state, including
+writes on zero counts and fault paths.
 Document any undefined bits. Record which cases ran on AMD and Intel
 and the scope of any independent proof. Keep hardware gaps explicit.
 When a bug is found, add a regression and check callers of the same
@@ -883,9 +912,9 @@ helper. Link any manual discrepancy to the [single SDM record](intel-sdm-issues.
 
 ## Supplement
 
-These entries are outside the chapter count. Add further vendor-specific
-or separately documented instructions here when reconciling the decoder
-and [ISA checklist](x86-64-completeness-checklist.md) with the table.
+These entries are outside the chapter count. Some cover whole extensions.
+Use the group name to find their individual instructions in the form index.
+Keep unimplemented families visible until their scope is recorded.
 
 | Source | Instruction | Review | Evidence or remaining work |
 | --- | --- | --- | --- |
@@ -907,3 +936,44 @@ and [ISA checklist](x86-64-completeness-checklist.md) with the table.
 | SGX | `ENCLV` | Pending | Confirm scope against the ISA checklist |
 | AMD SSE4a | `EXTRQ` | Pending | [SSE4a model](../model/insn_sse_int.sail) |
 | AMD SSE4a | `INSERTQ` | Pending | [SSE4a model](../model/insn_sse_int.sail) |
+| AMD SSE4a | `MOVNTSS` | Pending | [Scalar non-temporal stores](../model/insn_sse_fp.sail) |
+| AMD SSE4a | `MOVNTSD` | Pending | [Scalar non-temporal stores](../model/insn_sse_fp.sail) |
+| AMD | `PREFETCH` | Pending | [0F 0D /0](../model/insn_baseline.sail) · [Hint tests](../kvm/kvm-tests-hints.cpp) |
+| x87 | `FENI/FNENI` | Pending | DB E0 with and without WAIT |
+| x87 | `FDISI/FNDISI` | Pending | DB E1 with and without WAIT |
+| x87 | `FSETPM/FNSETPM` | Pending | DB E4 with and without WAIT |
+| x87 | `FFREEP` | Pending | DF C0+i frees and pops · [Compatibility tests](../kvm/kvm-tests-x87-compat.cpp) |
+| x87 | `FSTPNCE` | Pending | D9 D8+i has its own [execution path](../model/insn_x87.sail) |
+| x87 | `x87 aliases` | Pending | Seven register encodings of FCOM, FCOMP, FXCH and FSTP in [dispatch_x87](../model/insn_x87.sail) |
+| Legacy | `Group 1` | Pending | [82 /0–7](../model/insn_dispatch.sail) outside 64-bit mode |
+| Legacy | `Group 2` | Pending | [C0/C1/D0–D3 /6](../model/insn_groups.sail) shifts left. SAL and SHL in 4-603 both use /4 |
+| Legacy | `Group 3` | Pending | [F6/F7 /1](../model/insn_groups.sail) also selects TEST |
+| Legacy | `Reserved NOPs` | Pending | Check [0F 0D and 0F 18–1F](../model/insn_baseline.sail) against assigned hints |
+| Legacy | `Fence aliases` | Pending | LFENCE, MFENCE and SFENCE with nonzero r/m fields |
+| AMD | `3DNow!` | Pending | Include the extended opcodes |
+| AMD | `FMA4` | Pending | Four operands and both source orders |
+| AMD | `XOP` | Pending | Check the overlap of 8F with POP |
+| AMD | `TBM` | Pending | Includes BEXTR with immediate control |
+| AMD | `LWP` | Pending | LLWPCB, SLWPCB, LWPINS and LWPVAL |
+| AMD | `CLZERO` | Pending | Check address sizes |
+| AMD | `MCOMMIT` | Pending | Check the feature gate |
+| AMD | `MONITORX` | Pending | Check address sizes |
+| AMD | `MWAITX` | Pending | Include timeout control |
+| AMD | `RDPRU` | Pending | Check processor register selection |
+| AMD | `INVLPGB` | Pending | Check address sizes |
+| AMD | `TLBSYNC` | Pending | Check with INVLPGB |
+| AMD | `SVM` | Pending | Include SKINIT and the VM instructions |
+| AMD | `SEV` | Pending | Include VMGEXIT and the SNP instructions |
+| AMD | `VBITREV` | Pending | APM Vol. 4 |
+| AMD | `VBMACOR16X16X16` | Pending | APM Vol. 4 |
+| AMD | `VBMACXOR16X16X16` | Pending | APM Vol. 4 |
+| AMD | `VCVTNEBF162PS` | Pending | Compare the operand widths with VCVTNEEBF162PS. The APM gives both names the same opcodes |
+| Intel | `GETSEC` | Pending | Shared encoding and EAX selection for the eight leaves in chapter 7 |
+| Intel | `TDX` | Pending | SEAMCALL, SEAMOPS, SEAMRET and TDCALL |
+| Intel | `RAO-INT` | Pending | AADD, AAND, AOR and AXOR |
+| KVM | `Vendor encodings` | Pending | Check reserved fields accepted on AMD separately from the canonical forms |
+| KVM | `Mode switches` | Pending | IRET into compatibility mode changes how the next byte decodes |
+| Other | `Historical` | Pending | Early CPU revisions, test registers and withdrawn encodings |
+| Other | `Knights Corner` | Pending | Keep MVEX separate from EVEX |
+| Other | `Cyrix` | Pending | Reconcile overlapping vendor encodings |
+| Other | `Centaur/VIA` | Pending | Include the PadLock extensions |
