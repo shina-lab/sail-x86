@@ -483,7 +483,138 @@ static void add_masked_store_faults(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2C pp. 5-406–415. E6NF checks the entire source, even
+// when the only enabled element comes from the first register.
+static void add_vector_insert_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) for (bool integer : {false, true}) {
+    std::string family = integer ? "vinserti" : "vinsertf";
+    auto run = [&](std::string name, std::vector<u8> code, u64 addr = 0,
+                   u64 k = 0, int vector = -1) {
+      TestCase t{std::format("{} {}{}", compat ? 32 : 64, family, name), "Vector insert", code};
+      t.compat_mode = compat;
+      t.initial.mxcsr = 0x4004; // traps enabled, sticky ZE
+      t.initial.kregs[1] = k;
+      for (int i = 0; i < 16; ++i) {
+        t.initial.xmm[1].set<u32>(i, 0x80000000 + i);
+        t.initial.xmm[2].set<u32>(i, 0x7f800001 + i);
+      }
+      if (addr) {
+        t.enable_paging = true;
+        t.initial.rdi = addr;
+        t.init_data.resize(64);
+        memcpy(t.init_data.data(), t.initial.xmm[2].q, 64);
+      }
+      t.expect_fault = vector >= 0;
+      t.expected_vector = vector;
+      tests.push_back(std::move(t));
+    };
+    u8 op = integer ? 0x38 : 0x18;
+    Vex v{.mm = 3, .pp = 1, .L = true, .vvvv = 1, .rm = 2, .opcode = op};
+    run("128 reg", v.encode_rr_imm(0xfe));
+    run("128 memory", v.encode_rm_mem_imm(0xff), DATA_ADDR);
+    run("128 last", v.encode_rm_mem_imm(0xff), GUEST_MEM_SIZE - 16);
+    run("128 split", v.encode_rm_mem_imm(0xfe), GUEST_MEM_SIZE - 15, 0, 14);
+    run("128 missing state", v.encode_rm_mem_imm(0), GUEST_MEM_SIZE, 0, 6);
+    tests.back().xcr0_override = 3;
+    v.W = true;
+    run("128 W=1", v.encode_rm_mem_imm(0), GUEST_MEM_SIZE, 0, 6);
+    v.W = false;
+    v.L = false;
+    run("128 L=0", v.encode_rm_mem_imm(0), GUEST_MEM_SIZE, 0, 6);
+
+    for (int ll : {1, 2}) for (int n : {16, 32}) for (bool w : {false, true}) {
+      if (ll == 1 && n == 32) continue;
+      int elem = w ? 8 : 4;
+      int count = (16 << ll) / elem;
+      auto name = std::format("{}x{} VL={} ", elem * 8, n / elem, 128 << ll);
+      Evex e{.mm = 3, .pp = 1, .W = w, .LL = ll, .vvvv = 1, .rm = 2,
+             .opcode = u8(op + (n == 32 ? 2 : 0))};
+      run(name + "last", e.encode_rm_mem_imm(0xfc), GUEST_MEM_SIZE - n);
+      auto code = e.encode_rm_mem_imm(0xff);
+      code[5] |= 0x40;
+      code.insert(code.end() - 1, 1);
+      run(name + "disp8", code, DATA_ADDR - n);
+      e.aaa = 1;
+      run(name + "merge", e.encode_rr_imm(0xfe), 0, 0xa55a);
+      run(name + "sparse", e.encode_rm_mem_imm(0xfd), DATA_ADDR + 1, 0xa55a);
+      run(name + "inactive", e.encode_rm_mem_imm(0xff), GUEST_MEM_SIZE, 1ULL << count, 14);
+      run(name + "src1 only", e.encode_rm_mem_imm(0xff), GUEST_MEM_SIZE - n + 1, 1, 14);
+      e.z = true;
+      run(name + "masked tail", e.encode_rm_mem_imm(0xfc), GUEST_MEM_SIZE - elem, 1, 14);
+      run(name + "empty", e.encode_rm_mem_imm(0xff), DATA_ADDR, 0);
+      e.reg = 2;
+      run(name + "zero alias", e.encode_rr_imm(0xff), 0, 0x5aa5);
+      run(name + "missing state", e.encode_rm_mem_imm(1), GUEST_MEM_SIZE, 1, 6);
+      tests.back().xcr0_override = 7;
+      e.aaa = 0;
+      run(name + "reserved z", e.encode_rm_mem_imm(0), GUEST_MEM_SIZE, 0, 6);
+      e.aaa = 1;
+      e.b = true;
+      run(name + "reserved b", e.encode_rm_mem_imm(1), GUEST_MEM_SIZE, 1, 6);
+      e.b = false;
+      e.LL = n == 16 ? 0 : 1;
+      run(name + "short VL", e.encode_rm_mem_imm(1), GUEST_MEM_SIZE, 1, 6);
+    }
+  }
+}
+
+// VMASKMOV uses the sign bit of each mask element. The load clears
+// disabled elements, while the store preserves the corresponding bytes.
+static void add_vmaskmov_tests(std::vector<TestCase> &tests) {
+  for (bool compat : {false, true}) for (bool wide : {false, true}) {
+    for (u8 op : {0x2c, 0x2d, 0x2e, 0x2f}) {
+      int elem = op & 1 ? 8 : 4;
+      int bytes = wide ? 32 : 16;
+      int last = 1 << (bytes / elem - 1);
+      std::string name = std::format("{} vmaskmovp{} {} VL={}", compat ? 32 : 64,
+                                     elem == 8 ? "d" : "s", op < 0x2e ? "load" : "store", bytes * 8);
+      Vex v{.mm = 2, .pp = 1, .L = wide, .reg = 2, .vvvv = 1, .rm = 1, .opcode = op};
+      auto run = [&](std::string label, u64 addr, int mask, int vector = -1) {
+        TestCase t{name + " " + label, "VMASKMOV", addr ? v.encode_rm_mem() : v.encode_rr()};
+        t.compat_mode = compat;
+        t.enable_paging = true;
+        t.initial.rdi = addr;
+        t.initial.mxcsr = 0x4004;
+        for (int i = 0; i < 64; ++i) {
+          t.initial.xmm[2].set<u8>(i, u8(i * 23 + 0x9a));
+          t.init_data.push_back(u8(i * 71 + 0x47));
+        }
+        for (int i = 0; i < 32 / elem; ++i) {
+          bool sign = mask & (1 << i);
+          if (elem == 4) t.initial.xmm[1].set<u32>(i, sign ? 0x80000000 : 0x7fffffff);
+          else t.initial.xmm[1].set<u64>(i, sign ? 0x8000000000000000 : 0x7fffffffffffffff);
+        }
+        t.expect_fault = vector >= 0;
+        t.expected_vector = vector;
+        tests.push_back(std::move(t));
+      };
+      run("alternating", DATA_ADDR, 0xaa);
+      run("unaligned", DATA_ADDR + 1, 0xff);
+      run("empty", GUEST_MEM_SIZE, last << 1);
+      run("inactive tail", GUEST_MEM_SIZE - elem, 1);
+      run("high only", GUEST_MEM_SIZE - bytes, last);
+      run("high split", GUEST_MEM_SIZE - bytes + 1, last, 14);
+      run("both ends", GUEST_MEM_SIZE - elem, last | 1, 14);
+      run("unmapped", GUEST_MEM_SIZE, last, 14);
+      if (!compat) {
+        run("empty noncanonical", 1ULL << 56, 0);
+        run("active noncanonical", 1ULL << 56, 1, 13);
+        run("mixed", (1ULL << 47) - elem, last | 1, amd_host() ? 14 : 13);
+      }
+      run("missing state", GUEST_MEM_SIZE, 1, 6);
+      tests.back().xcr0_override = 3;
+      v.reg = 1;
+      run("alias", DATA_ADDR, 0xaa);
+      run("register", 0, 0, 6);
+      v.W = true;
+      run("W=1", GUEST_MEM_SIZE, 1, 6);
+    }
+  }
+}
+
 void add_avx_perm_tests(std::vector<TestCase> &tests) {
+  add_vector_insert_tests(tests);
+  add_vmaskmov_tests(tests);
   add_broadcast_forms(tests);
   add_align_blend_compress(tests);
   add_masked_store_faults(tests);
