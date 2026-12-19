@@ -112,6 +112,15 @@ enabled.
   including 700,582 and 726,332 KVM harness cases, respectively.
   The 16-bit and VM86 KVM suites passed 17,766 on AMD and 17,770 on
   Intel. Both hosts passed 17,770 model-only cases.
+* At `0a867ac` the AMD run passed 1,004/1,009 tests and Intel
+  1,041/1,058. All 747,264 AMD and 800,853 Intel 32/64-bit cases
+  passed. The new VMX test switched CR3 to an empty page table,
+  preventing the guest from fetching CPUID. Commit `17576f7` maps
+  the next instruction. Both the 16-bit model and KVM suites failed
+  four cases on AMD and sixteen on Intel. The shared instruction
+  fetch checked the CS limit in VM86 only. A truncated TEST without
+  LOCK reproduced the same problem. Commit `09a94fb` checks the
+  limit outside 64-bit mode and tests complete and truncated forms.
 
 The per-template variant generator can select a different starting
 instruction from the whole suite. For one such divergence, see the
@@ -158,3 +167,10 @@ Their scope is the isolated expressions described in the
 [decimal](review-div.md) and [compare-exchange](review-cmpx.md) records.
 They do not establish instruction decoding, memory access order or
 exception behavior.
+
+An independent run of [check-additions.py](../proofs/check-additions.py)
+at `fd9cfbf` passed all 76 properties. The
+[arithmetic checks](../proofs/check-alu-arithmetic.py) at `c393a3a`
+passed all 20 ADD, SUB, ADC, SBB and CMP properties. See the
+[addition](review-add.md#independent-arithmetic-proof) and
+[subtraction](review-sub.md) records for their assumptions.
