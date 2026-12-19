@@ -94,3 +94,7 @@ covering all forms on registers, at the last complete operand
 and a byte over the segment limit in protected mode and VM86.
 VM86 rejected all VEX and EVEX prefixes with #UD. Real mode
 was checked in the decoder only.
+
+The integrated model at 7a429ad2 passed 1,448/1,448 on each
+CPU with the same comparison and test selection. This includes
+all 128 former failures per machine.
