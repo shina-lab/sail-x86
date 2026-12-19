@@ -566,6 +566,16 @@ function simd_0f3a_forms(op, mp) = {
   }
 }
 
+// Both hosts fetch the full 0F 38 or 0F 3A encoding even for an
+// invalid opcode or prefix. Only 0F 3A has a trailing immediate.
+// Do not access a data operand while determining the length.
+val reject_legacy_escape : (Prefixes, bool) -> unit
+function reject_legacy_escape(pfx, has_imm8) = {
+  let _ = fetch_modrm_raw(pfx);
+  if has_imm8 then { let _ = fetch(1); () };
+  raise_UD()
+}
+
 // The checks of a legacy-encoded SIMD instruction (MMX or SSE) of opcode
 // op in map 1 (0F), 2 (0F 38) or 3 (0F 3A), made once its opcode is
 // fetched and before its handler fetches and reads its operands: #UD for a
@@ -587,7 +597,7 @@ function check_legacy_simd(map, op, pfx) = {
     3 => simd_0f3a_forms(op, mp),
   };
   match forms {
-    RMF_None => raise_UD(),
+    RMF_None => if map == 1 then raise_UD() else reject_legacy_escape(pfx, map == 3),
     RMF_Reg  => if ~(is_reg) then raise_UD(),
     RMF_Mem  => if is_reg then raise_UD(),
     RMF_Any  => (),
@@ -632,11 +642,14 @@ function dispatch_opcode_2byte(opcode, pfx) = {
     raise_UD()
   };
   if pfx.has_lock & ~(defer_lock_2byte(op)) then {
-    // Group 7, the 0F 38 map and the hint and reserved NOP slots
-    // fetch ModR/M, SIB and displacement before rejecting LOCK.
     // No data access or privilege check precedes this LOCK fault.
-    if op == 1 | op == 13 | (24 <= op & op <= 31) | op == 56 then {
-      if op == 56 then { let _ = fetch(1); () };
+    if op == 56 | op == 58 then {
+      let _ = fetch(1);
+      reject_legacy_escape(pfx, op == 58)
+    };
+    // Group 7 and the hint and reserved NOP slots also fetch the
+    // ModR/M, SIB and displacement before rejecting LOCK.
+    if op == 1 | op == 13 | (24 <= op & op <= 31) then {
       let _ = fetch_modrm_raw(pfx);
       ()
     };
@@ -647,10 +660,10 @@ function dispatch_opcode_2byte(opcode, pfx) = {
     56 => {
       let opcode3 = fetch(1);
       let op3 : range(0, 255) = unsigned(opcode3);
-      if op3 == 245 & get_mandatory_prefix(pfx) == MP_66 then {
-        // WRUSS: fetch the whole address before #UD with CET disabled.
-        let _ = fetch_modrm_raw(pfx);
-        raise_UD()
+      if op3 == 245 then {
+        // 66 selects WRUSS with CET disabled. All other prefix
+        // combinations also fault after the addressing bytes.
+        reject_legacy_escape(pfx, false)
       } else if op3 == 246 then {
         // ADCX (66) / ADOX (F3)
         // The 66/F3 prefix is a mandatory prefix, NOT an operand size override.
@@ -722,11 +735,11 @@ function dispatch_opcode_2byte(opcode, pfx) = {
       } else if (op3 == 240 | op3 == 241) then {
         // MOVBE (0F 38 F0/F1) or CRC32 (F2 0F 38 F0/F1)
         let mp = get_mandatory_prefix(pfx);
+        let (reg, rm) = fetch_modrm(pfx);
         if mp == MP_F2 then {
           if ~(has_sse4_2) then raise_UD();
-          let (reg, src) = fetch_modrm(pfx);
           let os = if op3 == 240 then 8 else opsize(pfx);
-          let src_val = v(os, src);
+          let src_val = v(os, rm);
           let result : bits(32) = crc32c(v(32, reg), src_val);
           if pfx.rex_w then {
             v(reg) = zero_extend(64, result)
@@ -740,11 +753,10 @@ function dispatch_opcode_2byte(opcode, pfx) = {
           if mp == MP_F3 then raise_UD();
           if ~(has_movbe) then raise_UD();
           let os = opsize(pfx);
-          let (reg, dest) = fetch_modrm(pfx);
           if op3 == 240 then {
-            v(os, reg) = bswap(rm_mem(os, dest))
+            v(os, reg) = bswap(rm_mem(os, rm))
           } else {
-            rm_mem(dest) = bswap(v(os, reg))
+            rm_mem(rm) = bswap(v(os, reg))
           }
         }
       } else if op3 == 249 & get_mandatory_prefix(pfx) == MP_NONE then {

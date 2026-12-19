@@ -904,6 +904,12 @@ static void add_test_and_ud_tests(std::vector<Test> &ts, bool model_only) {
       boundary(name + " invalid data", {0x36,0x0f,op,0x06,0xff,0xff}, false);
     }
     boundary("ud2", {0x0f,0x0b}, false);
+    // Missing and conflicting mandatory prefixes do not suppress
+    // instruction fetch. The complete form must not touch SS:FFFF.
+    boundary("WRUSS missing 66 disp16", {0x36,0x0f,0x38,0xf5,0x06,0xff}, true);
+    boundary("WRUSS missing 66 complete", {0x36,0x0f,0x38,0xf5,0x06,0xff,0xff}, false);
+    boundary("WRUSS 66 F2 SIB", {0x67,0x66,0xf2,0x0f,0x38,0xf5,0x04}, true);
+    boundary("LOCK PALIGNR imm8", {0xf0,0x0f,0x3a,0x0f,0xc1}, true);
     // The ordinary immediate fetch must obey CS.limit too. With
     // LOCK, a complete TEST ending at the limit still faults #UD.
     boundary("TEST imm16", {0xa9,0xff}, true);

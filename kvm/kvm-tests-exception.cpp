@@ -244,6 +244,20 @@ void add_exception_tests(std::vector<TestCase> &tests) {
   direct("MOVDIRI", {0x0f,0x38,0xf9});
 
   cat = "UD fetch";
+  // Both hosts fetch the whole 0F 38 / 0F 3A escape before #UD,
+  // including a trailing immediate for 0F 3A. Leave a byte missing,
+  // then check complete invalid encodings ending at the boundary.
+  fetch_boundary("WRUSS missing 66 SIB", {0x0f,0x38,0xf5,0x04}, true);
+  fetch_boundary("WRUSS F3 66 disp8", {0xf3,0x66,0x0f,0x38,0xf5,0x47}, true);
+  fetch_boundary("WRUSS missing 66 complete", {0x0f,0x38,0xf5,0x47,0x40}, false);
+  fetch_boundary("F3 MOVBE disp8", {0xf3,0x0f,0x38,0xf1,0x47}, true);
+  fetch_boundary("reserved 0F 38 disp32", {0x0f,0x38,0xff,0x84,0x25,0,0,0}, true);
+  fetch_boundary("reserved 0F 3A disp8", {0x0f,0x3a,0xff,0x47}, true);
+  fetch_boundary("reserved 0F 3A imm8", {0x0f,0x3a,0xff,0x47,0x40}, true);
+  fetch_boundary("reserved 0F 3A complete", {0x0f,0x3a,0xff,0x47,0x40,0}, false);
+  fetch_boundary("LOCK PALIGNR imm8", {0xf0,0x0f,0x3a,0x0f,0xc1}, true);
+  fetch_boundary("LOCK PALIGNR complete", {0xf0,0x0f,0x3a,0x0f,0xc1,0}, false);
+
   // Zen 4 stops after the opcode. Emerald Rapids also fetches
   // ModR/M, SIB and displacement, without reading the data operand.
   for (u8 op : {0xFF, 0xB9}) {
