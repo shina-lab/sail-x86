@@ -510,9 +510,67 @@ static void add_extension_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// A4/A5 select both implicit addresses and update both indices. A fault
+// leaves the current element pending even when the read already succeeded.
+static void add_string_move_tests(std::vector<TestCase> &tests) {
+  std::vector<u8> data(128);
+  for (size_t i = 0; i < data.size(); ++i) data[i] = i + 0x80;
+  for (bool compat : {false, true}) {
+    auto add = [&](std::string name, std::vector<u8> code, ArchState input, int fault = -1) {
+      tests.push_back({.name = std::format("{} {}", compat ? 32 : 64, name),
+                       .category = "MOVS index", .code = std::move(code), .initial = input,
+                       .init_data = data, .expect_fault = fault >= 0, .expected_vector = fault,
+                       .compat_mode = compat, .enable_paging = true});
+    };
+    for (int n : {1, 2, 4, 8}) {
+      if (compat && n == 8) continue;
+      for (bool addr : {false, true}) for (bool df : {false, true}) {
+        std::vector<u8> code;
+        if (addr) code.push_back(0x67);
+        if (n == 2) code.push_back(0x66);
+        if (n == 8) code.push_back(0x48);
+        code.push_back(n == 1 ? 0xA4 : 0xA5);
+        auto name = std::format("movs{} 67={} DF={} ", n * 8, addr, df);
+        u64 hi = !addr ? 0 : compat ? 0xCDEF0000 : 0x1234567800000000;
+        ArchState s = {.rsi = hi | (DATA_ADDR + 32), .rdi = hi | (DATA_ADDR + 96),
+                       .rflags = initial_flags() | (df ? FL_DF : 0)};
+        // The flat guest does not map the low 64 KiB.
+        add(name + "single", code, s, compat && addr ? 14 : -1);
+        if (compat && addr) continue;
+        ArchState bad = s;
+        bad.rdi = hi | (GUEST_MEM_SIZE - n + 1);
+        add(name + "write fault", code, bad, 14);
+        bad = s;
+        bad.rsi = hi | (GUEST_MEM_SIZE - n + 1);
+        add(name + "read fault", code, bad, 14);
+
+        code.insert(code.begin(), 0xF3);
+        s.rcx = hi | 3;
+        s.rdi = df ? s.rsi - n : s.rsi + n;
+        add(name + "overlap", code, s);
+        s.rdi = hi | (DATA_ADDR + 96);
+        s.rsi = hi | (df ? CODE_ADDR : GUEST_MEM_SIZE - n);
+        add(name + "fault after first copy", code, s, 14);
+      }
+    }
+    add("lock movsb", {0xF0,0xA4}, {.rsi = GUEST_MEM_SIZE, .rdi = DATA_ADDR}, 6);
+    if (!compat) {
+      constexpr u64 bad = 0x0100000000000000;
+      add("movsb #PF before #GP", {0xA4}, {.rsi = GUEST_MEM_SIZE, .rdi = bad}, 14);
+      // In 64-bit mode the SS override is ignored on this implicit address.
+      add("ss movsb #GP before #PF", {0x36,0xA4}, {.rsi = bad, .rdi = GUEST_MEM_SIZE}, 13);
+      add("movsq #GP on store", {0x48,0xA5}, {.rsi = DATA_ADDR, .rdi = bad}, 13);
+      if (host_has(feature::FSGSBASE))
+        add("wrfsbase rbx; fs movsd", {0xF3,0x48,0x0F,0xAE,0xD3, 0x64,0xA5},
+            {.rbx = DATA_ADDR, .rsi = 4, .rdi = DATA_ADDR + 8});
+    }
+  }
+}
+
 void add_encoding_tests(std::vector<TestCase> &tests) {
   add_jump_tests(tests);
   add_interrupt_tests(tests);
+  add_string_move_tests(tests);
   add_extension_tests(tests);
   add_call_tests(tests);
   std::string cat;
