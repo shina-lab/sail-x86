@@ -397,6 +397,14 @@ TEST(vmlaunch_cpuid_exit) {
   // Check that guest RIP was saved (should be at CPUID instruction)
   ASSERT_EQ(model.zvmcs.zguest_rip, (u64)GUEST_CODE);
 
+  // VM exit saves the guest limits and installs fixed host limits.
+  ASSERT_EQ(model.zvmcs.zguest_idtr_limit, 0U);
+  ASSERT_EQ(model.zvmcs.zguest_gdtr_limit, 0U);
+  ASSERT_EQ(model.zvmcs.zguest_tr_limit, 0xFFU);
+  ASSERT_EQ(model.zIDTR_limit, 0xFFFFU);
+  ASSERT_EQ(model.zGDTR_limit, 0xFFFFU);
+  ASSERT_EQ(model.zTR_limit, 0x67U);
+
   model.model_fini();
 }
 

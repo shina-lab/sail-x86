@@ -629,11 +629,15 @@ function vmx_load_host_state() = {
   SegCache[FS].seg_base = vmcs.host_fs_base;
   SegCache[GS].seg_base = vmcs.host_gs_base;
   TR_base = vmcs.host_tr_base;
+  TR_limit = 0x00000067;
   TR_type = 0xB;
 
-  // Host GDTR/IDTR
+  // VM exits install fixed limits even when the guest's IDT is empty
+  // (SDM Vol. 3C §30.5.2).
   GDTR_base = vmcs.host_gdtr_base;
+  GDTR_limit = 0xFFFF;
   IDTR_base = vmcs.host_idtr_base;
+  IDTR_limit = 0xFFFF;
 
   // Host CS/SS/DS/ES get flat segment descriptors (SDM §30.5.2)
   // "Selector value is loaded. [...] The segment is loaded as a data
