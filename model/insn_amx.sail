@@ -236,6 +236,13 @@ function exec_tilestored(t, m, stride, pfx) = {
   let (start, rows, ndw) = amx_check_load_store(t);
   foreach (r from start to rows - 1) {
     tilecfg_start_row = to_bits(8, r);
+    // A fault leaves the entire failing row unwritten on Xeon 8562Y+.
+    // Preflight its dwords using the same address-size wrapping as the
+    // stores. Earlier rows remain committed across a restart.
+    foreach (j from 0 to ndw - 1) {
+      let dst = amx_row_dword(m, stride, r, j, pfx);
+      check_crossing_pages(seg_linear_write(dst, 4), 4, PT_Write)
+    };
     let row : zmmword = TMM[16 * t + r];
     foreach (j from 0 to ndw - 1) {
       write_mem(amx_row_dword(m, stride, r, j, pfx), velem(32, row, j))

@@ -395,6 +395,25 @@ void add_amx_tests(std::vector<TestCase> &tests) {
     add("ldtilecfg start_row=4; tilestored tmm0 (zero tile) rows 4-15",
         cat({ldtilecfg_rdi(), tilestored(0, RBX, RCX)}), p, PAGE);
   }
+  // Preserve complete rows on #PF. A fault within a row commits none of
+  // its stores. Compare the last mapped page, TILECFG.start_row and TMM
+  // for faults in the first, second and third row.
+  for (u8 cols : {12, 64}) {
+    Page p; p.cfg(tilecfg(1, 0, {cols}, {3}));
+    fill_bytes(p.data, A_OFF, 3, cols, pat_a);
+    for (int mapped : {0, 7, 64, 72, 127, 128}) {
+      ArchState r = base_regs;
+      r.rbx = GUEST_MEM_SIZE - mapped;
+      auto restart = [&](const char *name, std::vector<u8> op) {
+        add_fault(std::format("{} colsb={} mapped={} #PF", name, cols, mapped),
+                  cat({ldtilecfg_rdi(), tileloadd(0, RSI, RCX), op}), p, 14, amx_xcr0(), &r);
+        tests.back().enable_paging = true;
+      };
+      restart("tileloadd", tileloadd(0, RBX, RCX));
+      restart("tileloaddt1", tileloadd(0, RBX, RCX, 1, true));
+      restart("tilestored", tilestored(0, RBX, RCX));
+    }
+  }
   {
     // A tile load that faults on its third row: rows 0 and 1 are kept and
     // TILECFG.start_row records row 2 for the restart.  The rows sit just
