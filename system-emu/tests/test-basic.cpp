@@ -5,6 +5,7 @@
 #include "sail_x86_model.h"
 #include "x86-helpers.h"
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
@@ -374,6 +375,57 @@ TEST(fp16_reciprocal_status) {
   ASSERT_EQ(finite, 0x5C00);
   ASSERT_EQ(model.z__stmxcsr(UNIT), 0x8048);
   ASSERT_EQ(model.z__take_fp_flags(UNIT), 2);
+  model.model_fini();
+}
+
+// Evaluate the error against the mathematical function, independently
+// of which allowed approximation the host chooses. A product of three
+// finite binary16 values has at most 33 significant bits in binary64.
+TEST(fp16_reciprocal_error) {
+  x86::Model model;
+  init_model(model);
+  auto magnitude = [](unsigned x) {
+    int e = x >> 10;
+    return std::ldexp(double((x & 1023) + (e ? 1024 : 0)), e ? e - 25 : -24);
+  };
+  constexpr double bound = 0x1p-11 + 0x1p-14;
+  auto valid = [&](unsigned input, unsigned result, bool root) {
+    unsigned x = input & 0x7FFF, sign = input & 0x8000;
+    if (x > 0x7C00) return result == (input | 0x0200); // quiet NaN
+    if (x == 0) return result == (sign | 0x7C00);
+    if (root && sign) return result == 0xFE00;
+    if (x == 0x7C00) return result == sign;
+    if (!root && x <= 0x0100) return result == (sign | 0x7C00);
+    unsigned y = result & 0x7FFF;
+    if ((result & 0x8000) != sign || !y || y >= 0x7C00) return false;
+    double a = magnitude(x), b = magnitude(y);
+    if (root) {
+      // Square the positive bounds to avoid a rounded square root.
+      double p = a * b * b;
+      return (1 - bound) * (1 - bound) < p && p < (1 + bound) * (1 + bound);
+    }
+    // The model rounds subnormal reciprocals to nearest. Half a unit
+    // there is 2^-25. Some inputs have no representable result within
+    // the relative bound (SDM Vol. 2C pp. 5-682 and 5-684).
+    if (a > 0x1p14) return std::abs(1 - a * b) <= a * 0x1p-25;
+    return std::abs(1 - a * b) < bound;
+  };
+  for (u32 csr : {0x1F80, 0xE048}) {
+    model.z__ldmxcsr(csr);
+    model.z__put_fp_flags(2);
+    for (unsigned i = 0; i < 65536; ++i) for (bool root : {false, true}) {
+      unsigned r = root ? model.z__f16_rsqrt(i) : model.z__f16_rcp(i);
+      if (!valid(i, r, root)) {
+        printf("FAIL\n    %s input=%04x result=%04x mxcsr=%04x\n",
+               root ? "rsqrt" : "rcp", i, r, csr);
+        model.model_fini();
+        ++tests_failed;
+        return;
+      }
+    }
+    ASSERT_EQ(model.z__stmxcsr(UNIT), csr);
+    ASSERT_EQ(model.z__take_fp_flags(UNIT), 2);
+  }
   model.model_fini();
 }
 
@@ -5492,6 +5544,7 @@ int main() {
   run_test_reciprocal_status();
   run_test_fp16_extrema_moves();
   run_test_fp16_reciprocal_status();
+  run_test_fp16_reciprocal_error();
   run_test_bf16_dot_product_status();
   run_test_simd_compare_host_daz();
   run_test_packed_multiply_controls();
