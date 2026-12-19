@@ -605,25 +605,22 @@ function load_data_segment_register(idx, selector) = {
   }
 }
 
-// Validate and load CS for a far JMP in protected mode (same-privilege,
-// code segment only — no call gates or task switches).
-// SDM Vol.2A JMP — Protected Mode, non-64-bit:
-//   1. Selector must not be null (#GP(0))
-//   2. Selector index must be within GDT/LDT limits (#GP(selector))
-//   3. Descriptor must be a code segment (S=1, type bit 3 set) (#GP(selector))
-//   4. Non-conforming: DPL = CPL and RPL <= CPL (#GP(selector))
-//      Conforming: DPL <= CPL (#GP(selector))
-//   5. Segment must be present (#NP(selector))
-//   6. Load CS, set RPL = CPL
-val validate_far_jmp_cs : word -> SegDescCache
-function validate_far_jmp_cs(selector) = {
-  // Null selector check
-  if selector[15..2] == zeros() then {
-    throw Fault(EXN_GP, 0x00000000)
-  };
+// Far CALL and JMP read the selected descriptor once. Keep its raw
+// bits because a gate encodes the destination in place of base/limit.
+val read_far_descriptor : word -> (SegDescCache, qword)
+function read_far_descriptor(sel) = {
+  if sel[15..2] == zeros() then raise_GP0();
+  let addr = descriptor_address(sel);
+  if ~(descriptor_in_bounds(sel)) |
+     (EFER[10] == bitone & (~(is_canonical_linear(addr)) | ~(is_canonical_linear(addr + 7)))) then
+    raise_GP(selector_error_code(sel));
+  let raw = read_descriptor_entry(addr);
+  (parse_seg_descriptor(raw[31..0], raw[63..32]), raw)
+}
 
-  let desc = read_descriptor(selector);
-
+// Direct code targets have different privilege rules from gated transfers.
+val validate_far_jmp_cs : (word, SegDescCache) -> unit
+function validate_far_jmp_cs(selector, desc) = {
   // Must be a code/data segment (S=1), not a system descriptor
   if desc.seg_s == 0b0 then {
     throw Fault(EXN_GP, selector_error_code(selector))
@@ -655,9 +652,7 @@ function validate_far_jmp_cs(selector) = {
   // Segment must be present
   if desc.seg_present == 0b0 then {
     throw Fault(EXN_NP, selector_error_code(selector))
-  };
-
-  desc
+  }
 }
 
 // Complete a far transfer in protected mode: load CS from a validated
@@ -682,6 +677,39 @@ function finish_far_transfer(desc, selector, offset) = {
   next_rip = Some(target)
 }
 
+// SDM Vol.2A CALL and JMP, CALL-GATE. In IA-32e mode even a
+// compatibility caller uses a 16-byte gate and a 64-bit destination.
+// Neither the operand offset nor the target selector RPL is used.
+val read_call_gate : (word, SegDescCache, qword, bool) -> (word, SegDescCache, qword)
+function read_call_gate(sel, desc, gate, call) = {
+  let err = selector_error_code(sel);
+  let ia32e = EFER[10] == bitone;
+  let lo = gate[63..48] @ gate[15..0];
+  var dest : qword = if desc.seg_type == 0x4 then zero_extend(gate[15..0]) else zero_extend(lo);
+  if ia32e then {
+    let addr = descriptor_address(sel) + 8;
+    if desc.seg_type != 0xC | ~(descriptor_bytes_in_bounds(sel, 16)) |
+       ~(is_canonical_linear(addr)) | ~(is_canonical_linear(addr + 7)) then raise_GP(err);
+    let upper = read_descriptor_entry(addr);
+    if upper[44..40] != zeros() then raise_GP(err);
+    dest = upper[31..0] @ lo
+  };
+  if desc.seg_dpl < cur_cpl | unsigned(sel[1..0]) > desc.seg_dpl then raise_GP(err);
+  if desc.seg_present == bitzero then throw Fault(EXN_NP, err);
+  let cs = gate[31..16];
+  let (target, _) = read_far_descriptor(cs);
+  let target_err = selector_error_code(cs);
+  if target.seg_s == bitzero | target.seg_type[3] == bitzero | target.seg_dpl > cur_cpl |
+     (~(call) & target.seg_type[2] == bitzero & target.seg_dpl != cur_cpl) |
+     (ia32e & (target.seg_l == bitzero | target.seg_db == bitone)) then raise_GP(target_err);
+  if target.seg_present == bitzero then throw Fault(EXN_NP, target_err);
+  (cs, target, dest)
+}
+
+val is_call_gate : SegDescCache -> bool
+function is_call_gate(desc) =
+  desc.seg_s == bitzero & (desc.seg_type == 0x4 | desc.seg_type == 0xC)
+
 // Execute far JMP: load CS:RIP from selector:offset.
 val exec_far_jmp : (word, qword, {16, 32, 64}) -> unit
 function exec_far_jmp(selector, offset, os) = match cur_mode {
@@ -694,29 +722,14 @@ function exec_far_jmp(selector, offset, os) = match cur_mode {
     })
   },
   _ => {
-    if selector[15..2] == zeros() then raise_GP0();
-    let desc = read_descriptor(selector);
-    if EFER[10] == 0b0 & desc.seg_s == 0b0 &
-       (desc.seg_type == 0x4 | desc.seg_type == 0xC) then {
-      // SDM Vol.2A JMP, CALL-GATE: unlike CALL, JMP cannot enter a
-      // more-privileged nonconforming segment and never changes stacks.
-      let err = selector_error_code(selector);
-      if desc.seg_dpl < cur_cpl | unsigned(selector[1..0]) > desc.seg_dpl then raise_GP(err);
-      if desc.seg_present == 0b0 then throw Fault(EXN_NP, err);
-      let gate : qword = read_mem_implicit(descriptor_address(selector));
-      let target_sel : word = gate[31..16];
-      if target_sel[15..2] == zeros() then raise_GP0();
-      let target = read_descriptor(target_sel);
-      let target_err = selector_error_code(target_sel);
-      if target.seg_s == 0b0 | target.seg_type[3] == 0b0 |
-         (target.seg_type[2] == 0b1 & target.seg_dpl > cur_cpl) |
-         (target.seg_type[2] == 0b0 & target.seg_dpl != cur_cpl) then raise_GP(target_err);
-      if target.seg_present == 0b0 then throw Fault(EXN_NP, target_err);
-      let width : {16, 32} = if desc.seg_type == 0x4 then 16 else 32;
-      let dest : qword = if width == 16 then zero_extend(gate[15..0])
-                         else zero_extend(gate[63..48] @ gate[15..0]);
-      finish_far_transfer(target, target_sel, dest)
-    } else finish_far_transfer(validate_far_jmp_cs(selector), selector, offset)
+    let (desc, raw) = read_far_descriptor(selector);
+    if is_call_gate(desc) then {
+      let (cs, target, dest) = read_call_gate(selector, desc, raw, false);
+      finish_far_transfer(target, cs, dest)
+    } else {
+      validate_far_jmp_cs(selector, desc);
+      finish_far_transfer(desc, selector, offset)
+    }
   },
 }
 
@@ -791,20 +804,9 @@ function write_legacy_frame(desc, sp, frame, count, width, level, err) = {
 
 // Legacy 16/32-bit call gates (SDM Vol.2A CALL, CALL-GATE,
 // MORE-PRIVILEGE and SAME-PRIVILEGE). The operand's offset is ignored.
-val exec_legacy_call_gate : (word, SegDescCache) -> unit
-function exec_legacy_call_gate(selector, gate_desc) = {
-  let err = selector_error_code(selector);
-  if gate_desc.seg_dpl < cur_cpl | unsigned(selector[1..0]) > gate_desc.seg_dpl then raise_GP(err);
-  if gate_desc.seg_present == 0b0 then throw Fault(EXN_NP, err);
-  let gate : qword = read_mem_implicit(descriptor_address(selector));
-  let target_sel : word = gate[31..16];
-  if target_sel[15..2] == zeros() then raise_GP0();
-  let target = read_descriptor(target_sel);
-  if target.seg_s == 0b0 | target.seg_type[3] == 0b0 | target.seg_dpl > cur_cpl then
-    raise_GP(selector_error_code(target_sel));
-  if target.seg_present == 0b0 then throw Fault(EXN_NP, selector_error_code(target_sel));
-  let width : {16, 32} = if gate_desc.seg_type == 0x4 then 16 else 32;
-  let offset : qword = if width == 16 then zero_extend(gate[15..0]) else zero_extend(gate[63..48] @ gate[15..0]);
+val exec_legacy_call_gate : (word, SegDescCache, qword, qword) -> unit
+function exec_legacy_call_gate(target_sel, target, offset, gate) = {
+  let width : {16, 32} = if gate[43..40] == 0x4 then 16 else 32;
   if unsigned(offset) > unsigned(target.seg_limit) then raise_GP0();
   let inward : bool = target.seg_type[2] == 0b0 & target.seg_dpl < cur_cpl;
   let level : cpl_t = if inward then target.seg_dpl else cur_cpl;
@@ -851,6 +853,45 @@ function exec_legacy_call_gate(selector, gate_desc) = {
   finish_far_transfer(accessed_target, target_sel, offset)
 }
 
+// SDM pp.3-131–134, APM Vol.3 pp.142–143. Use 8-byte slots
+// regardless of operand size. Unlike interrupt delivery, a call gate
+// neither aligns RSP nor copies parameters from the caller's stack.
+val exec_ia32e_call_gate : (word, SegDescCache, qword) -> unit
+function exec_ia32e_call_gate(cs, target, dest) = {
+  let old_cpl = cur_cpl;
+  let old_rsp : qword = v(RSP);
+  let inward = target.seg_type[2] == bitzero & target.seg_dpl < old_cpl;
+  let level = if inward then target.seg_dpl else old_cpl;
+  var top = old_rsp;
+  if inward then {
+    let off = 4 + 8 * level;
+    if off + 7 > unsigned(TR_limit) then throw Fault(EXN_TS, selector_error_code(TR));
+    top = read_mem_implicit(TR_base + to_bits(64, off))
+  };
+  let size : {16, 32} = if inward then 32 else 16;
+  let sp = top - size;
+  check_canonical_range(SS, sp, size);
+  // Both vendors leave the return frame in memory on a noncanonical
+  // destination. finish_far_transfer checks it after the writes.
+  // Check and write each slot with the destination privilege. A fault
+  // must leave the caller's architectural stack and CPL in place.
+  cur_cpl = level;
+  try {
+    if inward then {
+      write_mem_linear(64, top - 8, zero_extend(read_segreg(SS)));
+      write_mem_linear(64, top - 16, old_rsp)
+    };
+    write_mem_linear(64, sp + 8, zero_extend(read_segreg(CS)));
+    write_mem_linear(64, sp, decode_pos);
+    finish_far_transfer(target, cs, dest)
+  } catch { e => { cur_cpl = old_cpl; throw e } };
+  if inward then {
+    write_segreg(SS, to_bits(16, level));
+    SegCache[SS] = {default_seg_desc_cache() with seg_dpl = level}
+  };
+  v(RSP) = sp
+}
+
 // The two writes are separately observable. A fault on the first
 // reports the address of the CS slot. A fault on the second leaves
 // that slot written. In either case step() restores the original SP.
@@ -867,15 +908,15 @@ function exec_far_call(selector, offset, os) = match cur_mode {
     exec_far_jmp(selector, offset, os)
   },
   _ => {
-    if cur_mode == ProtectedMode & selector[15..2] != zeros() then {
-      let gate = read_descriptor(selector);
-      if gate.seg_s == 0b0 & (gate.seg_type == 0x4 | gate.seg_type == 0xC) then {
-        exec_legacy_call_gate(selector, gate);
-        return ()
-      }
-    };
-    let desc = validate_far_jmp_cs(selector);
-    push_far_return(os);
-    finish_far_transfer(desc, selector, offset)
+    let (desc, raw) = read_far_descriptor(selector);
+    if is_call_gate(desc) then {
+      let (cs, target, dest) = read_call_gate(selector, desc, raw, true);
+      if EFER[10] == bitone then exec_ia32e_call_gate(cs, target, dest)
+      else exec_legacy_call_gate(cs, target, dest, raw)
+    } else {
+      validate_far_jmp_cs(selector, desc);
+      push_far_return(os);
+      finish_far_transfer(desc, selector, offset)
+    }
   },
 }

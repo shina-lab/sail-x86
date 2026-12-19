@@ -3941,6 +3941,73 @@ static void init_call_gate(x86::Model &model, bool tss32, bool gate32,
   model.phys_mem.write_bytes(0x10100, call, sizeof(call));
 }
 
+TEST(ia32e_call_gate) {
+  // Use an LDT gate and a GDT target. The old stack pointer names an
+  // unmapped page, so copying even one parameter would fault.
+  for (unsigned level : {0, 1, 2}) for (int variant = 0; variant < 6; ++variant) {
+    x86::Model m;
+    init_model(m);
+    m.phys_mem.write64(0x1000, 0x2007);
+    m.phys_mem.write64(0x2000, 0x3007);
+    m.phys_mem.write64(0x3000, 0x87); // caller pages, 2nd MiB pair is supervisor
+    m.zcur_cpl = 3;
+    m.zSegReg.data[x86::SEG_CS] = 0x1b;
+    m.zSegReg.data[x86::SEG_SS] = 0x23;
+    m.zSegCache.data[x86::SEG_CS].zseg_dpl = 3;
+    m.zSegCache.data[x86::SEG_SS].zseg_dpl = 3;
+    m.zGDTR_base = 0x4000;
+    m.zGDTR_limit = 0x27;
+    m.zLDTR_base = 0x5000;
+    m.zLDTR_limit = 0x17;
+    m.zLDTR_valid = true;
+    m.zTR = 0x28;
+    m.zTR_base = 0x6000;
+    m.zTR_limit = 11 + level * 8;
+    const u64 old_sp = 0x123456780000ULL;
+    const u64 top = 0x280003;
+    const u64 dest = 0x123400008000ULL;
+    m.zGPR.data[4] = old_sp;
+    m.zGPR.data[7] = 0x7000;
+    m.phys_mem.write64(0x4010, 0x00af9a000000ffffULL | (u64(level) << 45));
+    m.phys_mem.write64(0x5008, 0x0000ec1f00138000ULL);
+    m.phys_mem.write64(0x5010, dest >> 32);
+    m.phys_mem.write64(0x6004 + 8 * level, top);
+    m.phys_mem.write16(0x7004, 0xf); // gate in the LDT, RPL=3
+    if (variant == 1) m.zTR_limit--; // RSP ends one byte beyond the TSS
+    if (variant == 2) m.zLDTR_limit--; // upper gate entry truncated
+    if (variant == 3) m.phys_mem.write8(0x4016, 0xef); // L=D=1
+    if (variant == 4) m.phys_mem.write8(0x4015, 0x1a | (level << 5)); // absent
+    if (variant == 5) m.phys_mem.write64(0x6004 + 8 * level, 0x4000000000000000ULL);
+    const u8 code[] = {0xff, 0x1f};
+    auto rc = run_code(m, 0x8000, code, sizeof(code), 1);
+    if (variant == 0) {
+      ASSERT_EQ(rc, RUN_OK);
+      ASSERT_EQ(m.zcur_cpl, level);
+      ASSERT_EQ(m.zSegReg.data[x86::SEG_CS], 0x10U | level);
+      ASSERT_EQ(m.zSegReg.data[x86::SEG_SS], level);
+      ASSERT_EQ(m.zSegCache.data[x86::SEG_SS].zseg_dpl, level);
+      ASSERT_EQ(m.zRIP, dest);
+      ASSERT_EQ(m.zGPR.data[4], top - 32);
+      ASSERT_EQ(m.phys_mem.read64(top - 8), 0x23UL);
+      ASSERT_EQ(m.phys_mem.read64(top - 16), old_sp);
+      ASSERT_EQ(m.phys_mem.read64(top - 24), 0x1bUL);
+      ASSERT_EQ(m.phys_mem.read64(top - 32), 0x8002UL);
+      ASSERT_EQ(m.phys_mem.read8(0x4015), 0x9bU | (level << 5));
+    } else {
+      constexpr unsigned vec[] = {0, 10, 13, 13, 11, 12};
+      constexpr unsigned err[] = {0, 0x28, 0xc, 0x10, 0x10, 0};
+      ASSERT_EQ(rc, RUN_FAULTED);
+      ASSERT_EQ(m.zfault_vector, vec[variant]);
+      ASSERT_EQ(m.zfault_error_code, err[variant]);
+      ASSERT_EQ(m.zcur_cpl, 3U);
+      ASSERT_EQ(m.zGPR.data[4], old_sp);
+      ASSERT_EQ(m.zSegReg.data[x86::SEG_SS], 0x23U);
+      ASSERT_EQ(m.zRIP, 0x8000UL);
+    }
+    m.model_fini();
+  }
+}
+
 TEST(legacy_jmp_call_gate) {
   // SDM Vol.2A JMP, CALL-GATE: gate width selects the offset; JMP
   // ignores parameter count and never switches stacks or privilege.
@@ -6032,6 +6099,7 @@ int main() {
   printf("\nProtected mode far transfer tests:\n");
   run_test_segment_descriptor_accessed_bits();
   run_test_far_pointer_load_destination_width_and_faults();
+  run_test_ia32e_call_gate();
   run_test_legacy_jmp_call_gate();
   run_test_far_pointer_load_16_preserves_upper_register();
   run_test_far_pointer_load_32_zero_extends_register();

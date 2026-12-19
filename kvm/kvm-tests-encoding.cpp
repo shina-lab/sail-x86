@@ -375,6 +375,88 @@ static void add_call_tests(std::vector<TestCase> &tests) {
   check(false, "rex.w call far into compat", {0x48, 0xFF, 0x1F}, {.rdi = DATA_ADDR},
         -1, {3, 0, 1, 0, 0x48, 0, 0, 0, 0x48, 0});
 
+  // A 64-bit gate occupies two GDT entries even in compatibility mode.
+  // Write it with dword MOVs so both callers install the same descriptor.
+  for (bool compat : {false, true}) for (bool call : {false, true}) {
+    auto gate = [&](std::string name, u16 target, int fault, u8 attr = 0xec,
+                    u64 upper = 0, u16 sel = 0x28, u8 low = 0, bool short_op = false) {
+      u64 dest = CODE_ADDR + 0x40;
+      u64 entry = (dest & 0xffff) | (u64(target) << 16) | (u64(low) << 32) |
+                  (u64(attr) << 40) | ((dest >> 16) << 48);
+      Bytes code;
+      for (u64 q : {entry, upper}) {
+        for (int i : {0, 32}) {
+          u8 disp = code.size() / 7 * 4;
+          code.insert(code.end(), {0xc7, 0x47, disp, u8(q >> i), u8(q >> (i + 8)),
+                                   u8(q >> (i + 16)), u8(q >> (i + 24))});
+        }
+      }
+      if (short_op) code.push_back(0x66);
+      code.insert(code.end(), {0xff, u8(call ? 0x1e : 0x2e)}); // far [rSI]
+      code.resize(0x40, 0xcc);
+      code.insert(code.end(), {0x48, 0x89, 0xe0}); // mov rax,rsp in 64-bit code
+      Bytes data(short_op ? 2 : 4, 0xff); // ignored offset
+      data.insert(data.end(), {u8(sel), u8(sel >> 8)});
+      tests.push_back({
+          .name = std::format("{} {} gate {}", compat ? 32 : 64, call ? "call" : "jmp", name),
+          .category = "IA32e call gates", .code = std::move(code),
+          .initial = {.rsi = DATA_ADDR, .rdi = GDT_ADDR + (sel & ~7u), .rsp = STACK_TOP - 3},
+          .init_data = std::move(data), .expect_fault = fault >= 0, .expected_vector = fault,
+          .compat_mode = compat, .enable_paging = true, .system_mode = true});
+    };
+    gate("same CPL", 8, -1);
+    gate("target RPL", 11, -1);
+    gate("66", 8, -1, 0xec, 0, 0x28, 0, true);
+    gate("ignored parameter count", 8, -1, 0xec, 0, 0x28, 31);
+    gate("absent", 8, 11, 0x6c);
+    gate("not accessible", 8, 13, 0x8c, 0, 0x2b);
+    gate("16-bit gate", 8, 13, 0xe4);
+    gate("truncated", 8, 13, 0xec, 0, 0x58);
+    gate("upper type", 8, 13, 0xec, 1ULL << 40);
+    gate("upper S", 8, 13, 0xec, 1ULL << 44);
+    gate("reserved upper bits", 8, -1, 0xec, 1ULL << 63);
+    gate("noncanonical target", 8, 13, 0xec, 0x40000000);
+    gate("null target", 0, 13);
+    gate("data target", 0x10, 13);
+    gate("compat target", 0x48, 13);
+    gate("outer target", 0x53, 13);
+    gate("out of bounds target", 0x60, 13);
+  }
+
+  // IRETQ to CPL3, then call or jump through the DPL3 gate to CPL0.
+  // Offset 0x60 executes in the new CS and observes the new SS and RSP.
+  for (bool call : {false, true}) for (bool compat : {false, true})
+      for (bool null_ds : {false, true}) {
+    if (null_ds && !compat) continue;
+    Bytes code = {
+        0x48, 0xb8, 0x60, 0, 8, 0, 31, 0xec, 1, 0, // gate to 8:10060h
+        0x48, 0x89, 0x07,                          // mov [rdi],rax
+        0x48, 0xc7, 0x47, 8, 0, 0, 0, 0,          // clear upper qword
+        0x48, 0x89, 0x0b,                          // unaligned RSP0
+    };
+    if (compat) {
+      // Give the compatibility descriptor at 48h DPL 3.
+      code.insert(code.end(), {0xc6, 0x47, 0x25, 0xfb});
+    }
+    u8 next = code.size() + 17;
+    code.insert(code.end(), {
+        0x6a, 0x5b, 0x68, 0x01, 0xf8, 1, 0, 0x9c,  // SS, RSP, RFLAGS
+        0x6a, u8(compat ? 0x4b : 0x53), 0x68, next, 0, 1, 0, 0x48, 0xcf});
+    // IRETQ clears DS on the return to CPL3. Use the new SS to read
+    // the far pointer, and exercise null DS separately.
+    if (!null_ds) code.push_back(0x36);
+    code.insert(code.end(), {0xff, u8(call ? 0x1e : 0x2e)});
+    code.resize(0x60, 0xcc);
+    code.insert(code.end(), {0x8c, 0xd0, 0x48, 0x89, 0xe2}); // mov eax,ss; mov rdx,rsp
+    tests.push_back({
+        .name = std::format("{} {} gate from CPL3 via {}", compat ? 32 : 64, call ? "call" : "jmp", null_ds ? "DS" : "SS"),
+        .category = "IA32e call gates", .code = std::move(code),
+        .initial = {.rbx = TSS_ADDR + 4, .rcx = STACK_TOP - 0x83,
+                    .rsi = DATA_ADDR, .rdi = GDT_ADDR + 0x28},
+        .init_data = {0, 0, 0, 0, 0x2b, 0}, .expect_fault = !call || null_ds,
+        .expected_vector = call && !null_ds ? -1 : 13, .enable_paging = true, .system_mode = true});
+  }
+
   // Replace GDT entry 7 with a descriptor for just this case. Code at
   // CODE_ADDR+0x20 and +0x21 is mapped, so only segmentation can reject it.
   auto segment = [&](std::string name, u64 desc, Bytes insn, int fault, ArchState s = {}) {
