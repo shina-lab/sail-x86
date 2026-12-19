@@ -7,12 +7,56 @@ CTest run covers the cases registered on that host. An instruction
 that raises #UD because a feature is absent supplies no evidence for
 the enabled operation.
 
+## Second pass through partial entries
+
+At `dd82f278`, 742 of the 881 [entries](instruction-review.md)
+were reviewed, 45 partial and 94 out of scope. They accounted for
+4,516, 142 and 753 [form keys](instruction-forms.tsv) respectively.
+The six additional reviews cover [CMPccXADD](review-cmov.md#cmpccxadd)
+with synthetic feature enablement, both [ENDBR markers and both
+enqueue instructions](review-emms.md) with IBT disabled and ordinary
+memory, and [SYSENTER](review-syscall.md#sysenter-and-sysexit).
+The CMPccXADD-enabled path has no hardware result on these hosts.
+
+In the first integration at `fd45c7ba` AMD passed 695/695, Intel
+732/734. The two Intel failures contained four VM86 return cases.
+The model incorrectly skipped the padding of the last GS slot.
+The [IRETD correction](review-control.md#iret-selector-accesses) in
+`84bce498` restored full dword reads on VM86 entry. The final runs
+passed 344 interrupt and return comparisons and 156 IA-32e gate
+comparisons per host, including the invalid-target tests in
+[SDM-807](intel-sdm-issues.md#sdm-807). The [gate experiments](review-call.md#gate-fault-order)
+use the guest's own exception handlers and compare memory after the
+faults.
+
+### Independent comparisons at dd82f278
+
+The following direct comparisons run outside CTest. A nonzero result
+still means a mismatch or an unavailable test. The [gate RF check](review-control.md#legacy-gate-stack-faults)
+in CTest independently verifies the two expected frames, including
+the different RF values. Both hosts passed those 48 checks.
+
+| Program in the build tree | AMD | Intel |
+| --- | --- | --- |
+| `kvm/kvm_vm86 --gate-rf` | 40/48 differed | 48/48 agreed |
+| [`kvm/kvm_rep_io_probe`](review-io.md#open-kvm-difference) | 376/2,286 differed | 376/2,286 differed |
+| [`kvm/kvm_waitpkg_probe --category='WAITPKG deadline probe'`](review-wait.md#guest-deadline-discrepancy) | No WAITPKG, exit 77 | 4/16 differed in CF |
+
+Build the latter two targets explicitly. KVM batches the REP INS
+port requests and the Xeon wait limit can differ from the guest's
+readable control MSR. These observations do not establish errors in
+the ISA manuals. Additional experiments recorded [16 AMD SYSENTER
+internal errors](review-syscall.md#sysenter-and-sysexit), differences
+in [control registers and MSRs](review-rd.md#additional-profile-comparisons),
+[CPUID](review-cpuid.md#additional-profile-evidence) and
+[AMD VERW](review-verr.md#second-pass).
+
 ## First pass through the full index
 
-The [review order](instruction-review.md) accounts for all 881 entries.
+The first pass closed at `266f1497` with evidence for all 881 entries.
 Of the 5,411 keys in the [form index](instruction-forms.tsv), 4,475
-belong to the 736 reviewed entries, 183 to 51 partial entries and
-753 to 94 out-of-scope entries. No entry is pending. Hardware coverage
+belonged to the 736 reviewed entries, 183 to 51 partial entries and
+753 to 94 out-of-scope entries. No entry was pending. Hardware coverage
 is narrower than the index. For example, the [VMX checks](review-vmx-extra.md)
 exercise the system model. They do not run a nested hardware VMM.
 
@@ -182,6 +226,7 @@ The suite grew between revisions. These are individual measurements.
 | `a7467429` | 691/691 | 41.74 | 729/729 | 31.84 | 945,451 / 1,044,056 |
 | `e3f65f27` | 693/693 | 47.08 | 732/732 | 33.92 | 945,634 / 1,044,231 |
 | `fed5daf2` | 693/693 | 29.63 | 732/732 | 32.12 | 945,634 / 1,044,231 |
+| `dd82f278` | 696/696 | 54.87 | 735/735 | 28.23 | 945,987 / 1,044,584 |
 
 At `3a9d2486` all 32 AMD KVM shards of the separate 16-bit runner
 hit their 300-second timeout. Only 24,704 passes were recorded.
@@ -309,3 +354,12 @@ at `fd9cfbf` passed all 76 properties. The
 passed all 20 ADD, SUB, ADC, SBB and CMP properties. See the
 [addition](review-add.md#independent-arithmetic-proof) and
 [subtraction](review-sub.md) records for their assumptions.
+
+At `dd82f278` the repeated `time ctest -j128` run took 33.72 s on
+AMD and 27.70 s on Intel. Both runs agreed on all names and
+comparison counts. The KVM listings matched the registration and
+child totals. The legacy KVM monitor passed 35,260 cases on AMD
+and 35,360 on Intel. The model-only monitor passed 35,408 on each
+host. Both ran 176 basic checks, 39 VMX checks and eight SMM
+checks. The index check found five additional form markers per
+host, no lost markers and no unmapped normal input.
