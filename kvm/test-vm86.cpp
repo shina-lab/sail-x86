@@ -9,6 +9,7 @@
 #include "shuffle-forms.h"
 #include "packed-arithmetic.h"
 #include "ne-convert.h"
+#include "packed-conversions.h"
 #include "vector-moves.h"
 #include "packed-select.h"
 #include "packed-multiply.h"
@@ -2979,6 +2980,29 @@ static void add_simd_tests(std::vector<Test> &ts, bool model_only) {
     add("loadiwkey KL disabled", {0xf3, 0x0f, 0x38, 0xdc, 0xca}, true, false, false);
     ts.back().simd_reads = 0;
     ts.back().vector = 6;
+
+    // VL names the wider operand. Even with CS.D=0, an EVEX.128
+    // widening conversion takes two singles from the last eight bytes.
+    if (avx512) for (auto op : packed_conversions) {
+      if (op.needs_dq() && !(ebx7 & bit_AVX512DQ)) continue;
+      for (int ll = (ebx7 & bit_AVX512VL) ? 0 : 2; ll <= 2; ++ll) {
+        std::string name = std::format("conversion {}.{}", op.name, 128 << ll);
+        Bytes code{0x62,0xf1,u8((op.src == 8 ? 0xfc : 0x7c) | op.pp),
+                   u8(8 | (ll << 5)), op.opcode, 0xc2};
+        add(name + " reg", code, false, false, false);
+        code.back() = 5; // [di]
+        for (bool broadcast : {false, true}) {
+          if (broadcast) code[3] |= 0x10;
+          int bytes = op.src * (broadcast ? 1 : op.lanes(ll));
+          for (bool over : {false, true}) {
+            int pos = 0x10000 - bytes + over;
+            add(name + (broadcast ? " broadcast" : " memory") + (over ? " over limit" : " at limit"),
+                code, false, false, true, {0xbf,u8(pos),0xff}, pos);
+            if (over && !vm86) ts.back().vector = 13;
+          }
+        }
+      }
+    }
 
     packed_shift_forms(avx, avx && (ebx7 & bit_AVX2), avx512,
                        ebx7 & bit_AVX512VL, ebx7 & bit_AVX512BW,
