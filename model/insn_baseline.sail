@@ -970,18 +970,45 @@ function exec_sysexit(pfx) = {
   }
 }
 
+// IA32_MTRRCAP = 508h advertises eight variable ranges, the fixed
+// ranges and write combining. SDM Vol. 3A §14.11, APM Vol. 2 §7.7.
+val variable_mtrr : dword -> bool
+function variable_mtrr(idx) = idx >=_u 0x00000200 & idx <=_u 0x0000020F
+
+val fixed_mtrr : dword -> bool
+function fixed_mtrr(idx) =
+  idx == 0x00000250 | idx == 0x00000258 | idx == 0x00000259 |
+  (idx >=_u 0x00000268 & idx <=_u 0x0000026F)
+
+val is_mtrr : dword -> bool
+function is_mtrr(idx) = variable_mtrr(idx) | fixed_mtrr(idx) | idx == 0x000002FF
+
+// SDM Vol. 3A Fig. 14-7, Table 14-10 and APM Vol. 2 Tables 7-6,
+// 7-9. Check all eight type bytes in parallel. Codes 2 and 3 have
+// bit 1 set and bit 2 clear. Code 7 (UC-) is legal only in the PAT.
+// For a variable base or the default type only byte zero is a type.
+val invalid_memory_type_write : (dword, qword) -> bool
+function invalid_memory_type_write(idx, raw) = {
+  let bad_pat = (raw & 0xF8F8F8F8F8F8F8F8) |
+                (raw & ~(raw >> 1) & 0x0202020202020202);
+  let bad_mtrr = bad_pat | (raw & (raw >> 1) & (raw >> 2) & 0x0101010101010101);
+  let bad_type = bad_mtrr[7..0] != 0x00;
+  let address : qword = zero_extend(ones(sizeof(MAXPHYADDR))) & 0xFFFFFFFFFFFFF000;
+  let bad_base = (raw & ~(address | 0x00000000000000FF)) != zeros() | bad_type;
+  let bad_mask = (raw & ~(address | 0x0000000000000800)) != zeros();
+  (idx == 0x00000277 & bad_pat != zeros()) |
+  (fixed_mtrr(idx) & bad_mtrr != zeros()) |
+  (idx == 0x000002FF & ((raw & 0xFFFFFFFFFFFFF300) != zeros() | bad_type)) |
+  (variable_mtrr(idx) & ((idx[0] == bitzero & bad_base) | (idx[0] == bitone & bad_mask)))
+}
+
 // RDMSR/WRMSR check the address after VMX interception (SDM Vol. 3C
 // §28.1.1). The bitmap's coverage is independent of which addresses
 // the platform implements. SDM Vol. 2B p. 4-545, Vol. 2D p. 6-9:
 // an unimplemented address raises #GP(0), even inside the low range.
 val msr_unavailable : (dword, bool) -> bool
 function msr_unavailable(idx, writing) = {
-  // SDM Vol. 3A §14.11. The platform advertises eight variable
-  // ranges and fixed ranges in IA32_MTRRCAP (508h). No MCG_CTL
-  // or machine-check banks are advertised in IA32_MCG_CAP.
-  let mtrr = (idx >=_u 0x00000200 & idx <=_u 0x0000020F) |
-             idx == 0x00000250 | idx == 0x00000258 | idx == 0x00000259 |
-             (idx >=_u 0x00000268 & idx <=_u 0x0000026F) | idx == 0x000002FF;
+  // No MCG_CTL or machine-check banks are advertised in IA32_MCG_CAP.
   let read_only = idx == 0x000000FE | idx == 0x00000179 |
                   (has_vmx & idx >=_u 0x00000480 & idx <=_u 0x00000492);
   let platform = idx == 0x00000010 | idx == 0x00000017 | idx == 0x0000001B |
@@ -999,7 +1026,7 @@ function msr_unavailable(idx, writing) = {
   let sysenter_msrs = idx >=_u 0x00000174 & idx <=_u 0x00000176;
   let syscall_msrs = idx >=_u 0xC0000080 & idx <=_u 0xC0000084;
   let base_msrs = idx >=_u 0xC0000100 & idx <=_u 0xC0000102;
-  ~(mtrr | (read_only & ~(writing)) | platform | features |
+  ~(is_mtrr(idx) | (read_only & ~(writing)) | platform | features |
     sysenter_msrs | syscall_msrs | base_msrs)
 }
 
@@ -1684,7 +1711,11 @@ function dispatch_2byte_gpr(op, pfx) = {
       // Intel reserves the high half of IA32_TSC_AUX. AMD accepts a
       // qword write but reads back only the low dword.
       let aux = ecx == 0xC0000103;
+      // IA32_UMWAIT_CONTROL (SDM Vol. 2B TPAUSE/UMWAIT) reserves
+      // bits 63:32 and 1. All validation precedes the write.
+      let bad_wait = ecx == 0x000000E1 & (raw[63..32] != zeros() | raw[1] == bitone);
       if msr_unavailable(ecx, true) | (addr_msr & ~(canonical_cpu_address(raw))) |
+         invalid_memory_type_write(ecx, raw) | bad_wait |
          (ecx == 0xC0000080 & invalid_efer_write(raw)) |
          (aux & vendor == Vendor_Intel & raw[63..32] != zeros()) then raise_GP0();
       // AMD keeps only 32 bits of SYSENTER_ESP/EIP and SFMASK.
@@ -1713,12 +1744,10 @@ function dispatch_2byte_gpr(op, pfx) = {
         // be set in the IA32_XSS MSR if and only if the corresponding bit
         // is set in" CPUID.0DH.01H:EDX:ECX, which has none.
         if msr_val != zeros() then raise_GP0()
-      } else if ecx == 0x000000E1 then {
-        // IA32_UMWAIT_CONTROL (0xE1, SDM Vol.2B TPAUSE/UMWAIT): the OS
-        // limit on a wait in bits 31:2 and the C0.2 disable in bit 0; bit
-        // 1 and bits 63:32 are reserved.  Exists with WAITPKG.
-        if msr_val[63..32] != zeros() | msr_val[1] == bitone then raise_GP0();
-        __wrmsr(ecx, msr_val)
+      } else if is_mtrr(ecx) then {
+        // SDM Vol. 2D p. 6-8 includes global TLB entries.
+        __wrmsr(ecx, msr_val);
+        __tlb_flush()
       } else if ecx == 0x000001C4 | ecx == 0x000001C5 then {
         // IA32_XFD (1C4H) and IA32_XFD_ERR (1C5H), SDM Vol.1 §13.14
         // p.13-27: exist with XFD (CPUID.0DH.01H:EAX[4]); "Bit i of either

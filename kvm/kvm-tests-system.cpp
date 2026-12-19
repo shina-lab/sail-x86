@@ -316,6 +316,20 @@ static void add_register_write_tests(std::vector<TestCase> &tests) {
           {.rax = 0xBBBBCCCC00000000ULL | u32(value), .rcx = 0xAAAA555500000000ULL | msr,
            .rdx = 0xDDDD111100000000ULL | (value >> 32), .rflags = 0x8D7}, fault);
     };
+    // Reserved type bytes and field boundaries (SDM Vol. 3A §14.11,
+    // Table 14-10). Use legal writes that leave the guest defaults intact.
+    write(0x277, 0x0007040600070406ULL);
+    for (u32 msr : {0x250, 0x277}) {
+      write(msr, 0x0000000000000002ULL, 13);
+      write(msr, 0x0300000000000000ULL, 13);
+      write(msr, 0x0000000800000000ULL, 13);
+    }
+    for (u32 msr : {0x200, 0x20e, 0x250, 0x258, 0x259, 0x268, 0x26f, 0x2ff})
+      write(msr, 7, 13);
+    for (u32 msr : {0x200, 0x201, 0x20e, 0x20f, 0x2ff}) {
+      write(msr, 1ULL << 8, 13);
+      write(msr, 1ULL << 63, 13);
+    }
     // The initial EFER is 500h. LMA is preserved and LME is fixed
     // while paging is enabled. The guest may have SVM or FFXSR.
     for (u64 value : {0x500, 0x100, 0xD01, 0x901}) write(0xC0000080, value);

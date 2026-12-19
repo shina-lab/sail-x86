@@ -1921,6 +1921,76 @@ TEST(msr_addresses) {
   m.model_fini();
 }
 
+// SDM Vol. 3A §14.11 and Table 14-10, APM Vol. 2 Tables 7-6 and
+// 7-9. A rejected write must leave the complete old register intact.
+TEST(wrmsr_memory_types) {
+  const int failures_before = tests_failed;
+  x86::Model m;
+  init_model(m);
+  auto write = [&](u32 msr, u64 value, bool valid) {
+    if (tests_failed != failures_before) return;
+    constexpr u8 code[] = {0x0f, 0x30};
+    u64 old = m.z__rdmsr(msr);
+    m.zGPR.data[0] = u32(value);
+    m.zGPR.data[1] = msr;
+    m.zGPR.data[2] = value >> 32;
+    ASSERT_EQ(run_code(m, 0x100000, code, sizeof(code), 1), valid ? RUN_OK : RUN_FAULTED);
+    if (!valid) {
+      ASSERT_EQ(m.zfault_vector, 13);
+      ASSERT_EQ(m.zfault_error_code, 0);
+      ASSERT_EQ(m.zRIP, 0x100000);
+    }
+    ASSERT_EQ(m.z__rdmsr(msr), valid ? value : old);
+  };
+  for (u32 msr : {0x250, 0x277}) {
+    m.z__wrmsr(msr, 0);
+    for (int byte = 0; byte < 8; ++byte) {
+      for (u64 type = 0; type < 256; ++type) {
+        bool valid = type == 0 || type == 1 || type == 4 || type == 5 || type == 6 ||
+                     (msr == 0x277 && type == 7);
+        u64 fields = 0x0605040106050401ULL & ~(0xffULL << (8 * byte));
+        write(msr, fields | (type << (8 * byte)), valid);
+      }
+    }
+  }
+  const unsigned width = m.zcpuid(0x80000008, 0).ztup0 & 255;
+  for (u32 index : {0x200, 0x20e}) {
+    m.z__wrmsr(index, 0);
+    m.z__wrmsr(index + 1, 0);
+    for (unsigned bit = 0; bit < 64; ++bit) {
+      write(index, 1ULL << bit, bit == 0 || bit == 2 || (bit >= 12 && bit < width));
+      write(index + 1, 1ULL << bit, bit >= 11 && bit < width);
+    }
+    write(index, 0x1006, true);
+    write(index, 0x1007, false);
+  }
+  m.z__wrmsr(0x2ff, 0);
+  for (unsigned bit = 0; bit < 64; ++bit)
+    write(0x2ff, 1ULL << bit, bit == 0 || bit == 2 || bit == 10 || bit == 11);
+  write(0x2ff, 0xc06, true);
+  write(0x2ff, 0xc07, false);
+  m.model_fini();
+}
+
+// SDM Vol. 2D p. 6-8. Change a global mapping behind the software
+// TLB, then check that a successful WRMSR to each MTRR class evicts it.
+TEST(wrmsr_mtrr_flush) {
+  x86::Model m;
+  init_model(m);
+  m.zCR4 |= 1 << 7;
+  constexpr u8 code[] = {0x0f, 0x30};
+  for (u32 msr : {0x200, 0x20f, 0x250, 0x258, 0x259, 0x268, 0x26f, 0x2ff}) {
+    m.z__tlb_flush(UNIT);
+    m.phys_mem.write64(0x3008, 0x200183);
+    ASSERT_EQ(m.ztranslate_addr(0x209123, x86::zPT_Read), 0x209123);
+    m.phys_mem.write64(0x3008, 0x183);
+    m.zGPR.data[1] = msr;
+    ASSERT_EQ(run_code(m, 0x100000, code, sizeof(code), 1), RUN_OK);
+    ASSERT_EQ(m.ztranslate_addr(0x209123, x86::zPT_Read), 0x9123);
+  }
+  m.model_fini();
+}
+
 TEST(wrmsr_controls) {
   for (bool amd : {false, true}) for (bool guest : {false, true}) {
     x86::Model m;
@@ -6436,6 +6506,8 @@ int main() {
   run_test_lidt_sidt();
   run_test_msr_features();
   run_test_msr_addresses();
+  run_test_wrmsr_memory_types();
+  run_test_wrmsr_mtrr_flush();
   run_test_wrmsr_controls();
   run_test_wrmsr_rdmsr_star();
   run_test_wrmsr_rdmsr_efer();
