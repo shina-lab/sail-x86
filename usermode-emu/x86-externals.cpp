@@ -110,8 +110,14 @@ u64 Model::z__rdmsr(u64 msr) {
   if (msr == 0x10) return z__rdtsc(UNIT);
   auto it = msr_store.find(msr);
   if (it != msr_store.end()) return it->second;
-  // Start with the same APIC global enable as the system emulator.
-  return msr == 0x1B ? 0xFEE00900 : 0;
+  // Match the system emulator's initial APIC base, MTRR capabilities
+  // and default memory types in the KVM differential tests.
+  switch (msr) {
+  case 0x1B:  return 0xFEE00900;
+  case 0xFE:  return 0x508;
+  case 0x277: return 0x0007040600070406ULL;
+  default:    return 0;
+  }
 }
 unit Model::z__wrmsr(u64 msr, u64 value) {
   if (msr == 0x10) {

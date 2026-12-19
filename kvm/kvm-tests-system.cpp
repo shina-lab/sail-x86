@@ -174,6 +174,8 @@ static void add_register_read_tests(std::vector<TestCase> &tests) {
         add(std::format("{} reserved MSR {:x}", wr ? "write" : "read", msr),
             {0x0F,u8(wr ? 0x30 : 0x32)}, {.rax = 0, .rcx = msr, .rdx = 0}, 13);
     }
+    for (u32 msr : {0x1Bu, 0xFEu, 0x277u})
+      add(std::format("rdmsr reset value {:x}", msr), {0x0F,0x32}, {.rcx = msr});
     add("rdmsr EFER high RCX", {0x0F,0x32}, {.rcx = 0x12345678C0000080});
     add("rdmsr STAR", {0x66,0x0F,0x32}, {.rcx = 0xC0000081}).msrs =
         {{0xC0000081, 0x0043001000001234ULL}};
