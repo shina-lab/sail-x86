@@ -909,6 +909,31 @@ void add_avx_vex_only_tests(std::vector<TestCase> &tests) {
     add_vok("VPMASKMOVQ [rdi],xmm (st) misaligned", v.encode_rm_mem(), {0, 1});
   }
 
+  // The third input of VBLENDVPS/PD and VPBLENDVB uses /is4.
+  // With BFh the mask is register 3 in compatibility mode and 11
+  // in 64-bit mode. Low immediate bits are ignored in both modes.
+  if (host_has(feature::AVX)) {
+    for (u8 opcode : {0x4A, 0x4B, 0x4C}) {
+      for (bool wide : {false, true}) {
+        if (opcode == 0x4C && wide && !host_has(feature::AVX2)) continue;
+        Vex v{.mm = 3, .pp = 1, .L = wide, .vvvv = 1, .rm = 2, .opcode = opcode};
+        for (bool compat : {false, true}) {
+          ArchState s;
+          for (int i = 0; i < (wide ? 4 : 2); ++i) {
+            s.xmm[1].q[i] = 0x7FF000017F800001ULL + i;
+            s.xmm[2].q[i] = 0xDEADBEEF0BADF00DULL + i;
+            s.xmm[compat ? 3 : 11].q[i] = i % 2 ? 0x80007FFF7F80FF01ULL : 0x7FFF8000807F01FFULL;
+          }
+          auto name = std::format("0F3A {:02X} VL={} mode={} /is4=BF", opcode,
+                                  wide ? 256 : 128, compat ? 32 : 64);
+          TestCase tc{name, "Blend mask register", v.encode_rr_imm(0xBF), s};
+          tc.compat_mode = compat;
+          tests.push_back(std::move(tc));
+        }
+      }
+    }
+  }
+
   // VBLENDVPS: VEX.66.0F3A.W0 4A /r is4
   // VBLENDVPD: VEX.66.0F3A.W0 4B /r is4
   // VPBLENDVB: VEX.66.0F3A.W0 4C /r is4

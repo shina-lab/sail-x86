@@ -358,12 +358,15 @@ function dispatch_vex_0f3a(opcode, pfx) = {
   // the VEX.256 form with the VPCLMULQDQ extension (vex_feature_present)
   68 => vex_exec_lane_bin_imm(VLBI_Pclmulqdq, pfx),
 
-  // 0F3A 4A/4B/4C: VBLENDVPS/VPD/VB — variable blend, is4 (mask in imm8[7:4])
+  // 0F3A 4A/4B/4C: VBLENDVPS, VBLENDVPD, VPBLENDVB — variable blend, /is4
   op if 74 <= op & op <= 76 => {
     if pfx.vex_w then raise_UD();
     let (dst, src2, imm) = vex_fetch_xrm_imm(pfx);
     let eb : {8, 32, 64} = match op { 74 => 32, 75 => 64, _ => 8 };
-    let mask_idx : simd_idx = unsigned(imm[7..4]);
+    // Only 64-bit mode has vector registers 8–15. As with VEX.vvvv,
+    // ignore the high register bit elsewhere (SDM Vol. 2A pp. 3-82,
+    // 3-84 and Vol. 2B p. 4-231).
+    let mask_idx : simd_idx = if cur_mode == LongMode then unsigned(imm[7..4]) else unsigned(imm[6..4]);
     let vl = vex_vl(pfx);
     write_simd(vl, dst, avx_blendv(eb, read_simd(vl, pfx.vex_vvvv), decode_vex_src(vl, src2), read_simd(vl, mask_idx)))
   },
