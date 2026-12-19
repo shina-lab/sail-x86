@@ -1897,7 +1897,19 @@ function dispatch_2byte_gpr(op, pfx) = {
         // PTWRITE r/m32, r/m64 (REX.W): the operand goes to a PTW packet
         // when Intel PT traces it (SDM Vol.2B PTWRITE).  The model has no
         // processor trace, so only the read, and its faults, remain.
-        let _ = if pfx.rex_w then zero_extend(64, v(64, dest)) else zero_extend(64, v(32, dest));
+        match dest {
+          RM_reg(_) => (),
+          RM_mem(m) => {
+            // SDM Vol.2B pp.4-500–501. Emerald Rapids checks the
+            // linear address for #AC before translating either page.
+            let addr = seg_linear(m, if pfx.rex_w then 8 else 4);
+            let mask = bool_to_bit(pfx.rex_w) @ 0b11;
+            let ac = bool_to_bit(cur_cpl == 3) & CR0[18] & AC_flag;
+            if (ac & is_nonzero(addr[2..0] & mask)) == bitone then throw Fault(EXN_AC, 0x00000000);
+            let _ = if pfx.rex_w then read_mem(64, addr) else zero_extend(64, read_mem(32, addr));
+            ()
+          },
+        };
         return ()
       };
       // F3 0F AE /0-/3: RDFSBASE, RDGSBASE, WRFSBASE, WRGSBASE.

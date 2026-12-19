@@ -1498,6 +1498,22 @@ void add_system_tests(std::vector<TestCase> &tests) {
     const std::vector<u8> ud2 = {0x0F, 0x0B}, sysretq = {0x48, 0x0F, 0x07};
     const u64 TARGET = CODE_ADDR + 8;
     const std::vector<std::pair<u32, u64>> to_cpl3 = {{MSR_EFER, EFER_SCE}, {MSR_STAR, STAR}};
+    // Set CR0.AM, then return with RFLAGS.AC set. A dword at +4
+    // reaches UD2, but a qword there raises #AC. On Emerald Rapids
+    // #AC also wins over a missing page. Check the saved fault RIP.
+    for (bool wide : {false, true}) {
+      for (u64 addr : {u64(DATA_ADDR + 4), u64(GUEST_MEM_SIZE - 1)}) {
+        std::vector<u8> op = {0xF3};
+        if (wide) op.push_back(0x48);
+        op.insert(op.end(), {0x0F,0xAE,0x27, 0x0F,0x0B});
+        bool enabled = host_has(feature::PT) && host_has(feature::PTWRITE);
+        bool aligned = !wide && addr == DATA_ADDR + 4;
+        sys(std::format("ptwrite{} CPL3 AC at {:#x}", wide ? 64 : 32, addr),
+            layout({0x0F,0x22,0xC0, 0x48,0x0F,0x07}, op),
+            {.rax = CR0_GUEST | (1ULL << 18), .rcx = TARGET, .rdi = addr, .r11 = 0x40202},
+            to_cpl3, enabled && !aligned ? 17 : 6);
+      }
+    }
     // Read the selectors and the full RSP on entry. The 48h byte
     // also distinguishes 64-bit code from a compatibility-mode DEC.
     const std::vector<u8> entry = {0x8C,0xC8, 0x8C,0xD3, 0x48,0x89,0xE7};
