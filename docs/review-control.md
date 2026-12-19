@@ -116,6 +116,37 @@ left A20 disabled, so writes to the second MiB reached the first.
 Enabling A20 and checking INT3 after a store at 1FFFFFh separates
 that issue from the 12 remaining Intel SS access differences.
 
+### Data segments on outer returns
+
+[IRET and far RET](../model/insn_dispatch.sail) invalidate data
+selectors that are unusable at the new CPL. In IA-32e mode both
+hosts preserve the FS and GS bases across this implicit load. An
+interrupt that returned to a thread with a null selector used to
+destroy its thread pointer. See SDM Vol. 3A §3.4.4 and APM Vol. 2
+§4.5.1 p. 80. The AMD profile follows the
+[NullSelectorClearsBase](review-mov.md) rule. An explicit null load
+clears both fields, while a return that changes CPL preserves both
+base and limit for DS, ES, FS and GS. A null selector still marks
+the cache unusable. A processor with that AMD feature clear leaves
+these fields undefined on a null load and lies outside this profile.
+
+The 64-bit and compatibility probes varied IRETQ and RETFQ, FS
+and GS, selectors 0–3, 10h and 5Bh, WRMSR and WRFSBASE or WRGSBASE,
+and two initial fills. Each host failed 80/96 tests in each set
+before the base fix and passed 96/96 in each set afterwards.
+The compatibility probe returned to 64-bit code for readback.
+On AMD, KVM_GET_SREGS also showed limit zero after an explicit
+null load and FFFFFFFFh after invalidation of selector 10h.
+On the Xeon it showed FFFFFFFFh for both. The latter observation
+does not determine a portable value for the inaccessible limit.
+
+The [KVM regression](../kvm/kvm-tests-system.cpp) reads the
+selector and uses the full 64-bit base for a user load. A
+[protected-mode test](../system-emu/tests/test-basic.cpp) checks
+all four AMD cached bases and limits on IRETD and RETF, then loads
+an explicit null selector. The old cache reset lost the first
+base, 12003h, even with the IA-32e fix.
+
 ### Legacy gate stack faults
 
 INT and CALL share [stack validation and push order](review-call.md#gate-fault-order).

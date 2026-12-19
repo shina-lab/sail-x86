@@ -65,6 +65,8 @@ Two selector rules depend on the processor profile.
   both fields undefined when the bit is clear. The Threadripper
   returned 00062FCFh natively and KVM_GET_SUPPORTED_CPUID
   returned 18020367h. The guest setup leaves bit 6 set.
+  The [exception for outer returns](review-control.md#data-segments-on-outer-returns)
+  applies only to the implicit load during a CPL change.
   The [FS and GS readbacks](review-descriptors.md#lds-les-lfs-lgs-and-lss)
   also found a zero base on the Xeon. The model implements the
   clearing behavior, but its own extended CPUID range ends at

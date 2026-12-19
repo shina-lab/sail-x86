@@ -57,7 +57,8 @@ SS limit or a noncanonical stack access gives #SS(0).
   and DPL. A non-present SS gives #SS(selector). After validating
   both descriptors and completing accessed-bit writes, install the
   new stack, apply the same byte count on it, update CPL and clear
-  unusable data selectors. Loading CS determines whether execution
+  [unusable data selectors](review-control.md#data-segments-on-outer-returns).
+  Loading CS determines whether execution
   continues in 64-bit or compatibility mode. The old IA-32e path
   missed descriptor faults and the second argument release.
 
