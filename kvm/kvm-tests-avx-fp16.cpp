@@ -88,9 +88,167 @@ void add_scalar(std::vector<TestCase> &tests, const std::string &cat,
 
 const char *const vl_name[] = {"xmm", "ymm", "zmm"};
 
+// SDM Vol. 2C pp. 5-1–3 and 5-20–25. The same half inputs feed
+// vector sums, predicate masks and EFLAGS. FP16 ignores DAZ and FTZ.
+void add_fp16_add_compare(std::vector<TestCase> &tests) {
+  struct Op { const char *name; u8 op, pp; };
+  const Op ops[] = {
+    {"VADDPH", 0x58, 0}, {"VADDSH", 0x58, 2},
+    {"VCMPPH", 0xC2, 0}, {"VCMPSH", 0xC2, 2}, {"VCOMISH", 0x2F, 0},
+  };
+  for (bool compat : {false, true}) for (auto [name, op, pp] : ops) {
+    bool comi = op == 0x2F, cmp = op == 0xC2, scalar = pp || comi;
+    for (int ll : {0,1,2}) {
+      if (scalar && ll) continue;
+      int bytes = scalar ? 2 : 16 << ll;
+      Evex e{.mm=cmp ? 3 : 5, .pp=pp, .LL=ll, .reg=comi ? 1 : 0,
+             .vvvv=comi ? 0 : 1, .rm=2, .opcode=op};
+      auto rr = [&](u8 imm = 0) { return cmp ? e.encode_rr_imm(imm) : e.encode_rr(); };
+      auto mem = [&] { return cmp ? e.encode_rm_mem_imm(0x11) : e.encode_rm_mem(); };
+      auto label = std::format("{} {} {} ", compat ? 32 : 64, name, 128 << ll);
+      ArchState s;
+      s.rflags = 0x8D7;
+      s.kregs[0] = ~0ULL;
+      for (int i = 0; i < 32; i++) {
+        s.xmm[0].set<u16>(i, 0xCA00 + i);
+        s.xmm[1].set<u16>(i, 0x3C00 + i);
+        s.xmm[2].set<u16>(i, 0x3C00 + (i ^ 1));
+      }
+      auto add = [&](std::string desc, std::vector<u8> code, u16 a = 0x3C00, u16 b = 0x4000,
+                     u32 mxcsr = 0x1F84, int fault = -1, u64 mask = ~0ULL,
+                     u64 addr = DATA_ADDR) -> TestCase & {
+        TestCase t{label + desc, "FP16 add compare", std::move(code), s};
+        t.compat_mode = compat;
+        t.enable_paging = true;
+        t.initial.rdi = addr;
+        t.initial.kregs[1] = mask;
+        t.initial.mxcsr = mxcsr;
+        t.initial.xmm[1].set<u16>(0, a);
+        t.initial.xmm[2].set<u16>(0, b);
+        t.init_data.resize(65);
+        memcpy(t.init_data.data() + (addr == DATA_ADDR + 1), t.initial.xmm[2].q, 64);
+        t.expect_fault = fault >= 0;
+        t.expected_vector = fault;
+        return tests.emplace_back(std::move(t));
+      };
+      auto load = [&](std::string desc, u64 addr, int fault = -1, u64 mask = ~0ULL) -> TestCase & {
+        return add(desc, mem(), 0x3C00, 0x4000, 0x1F84, fault, mask, addr);
+      };
+      struct Pair { u16 a, b; };
+      const Pair pairs[] = {
+        {0x3C00,0x4000}, {0x4000,0x3C00}, {0x3C00,0x3C00}, {0x7E12,0x3C00},
+      };
+      if (cmp) {
+        // The second pass sets ignored immediate bits. QNaNs
+        // distinguish signaling and quiet predicates with equal truth tables.
+        for (u8 pred = 0; pred < 32; pred++) for (auto [a, b] : pairs) {
+          for (u8 imm : {pred, u8(pred | 0xE0)})
+            add(std::format("imm={:02x} {:04x}/{:04x}", imm, a, b), rr(imm), a, b);
+        }
+        add("SNaN quiet predicate", rr(), 0x7C01, 0x3C00, 0x1F04, 19);
+        add("QNaN signaling predicate", rr(0x10), 0x7E12, 0x3C00, 0x1F04, 19);
+      } else {
+        for (auto [a, b] : pairs)
+          add(std::format("{:04x}/{:04x}", a, b), rr(), a, b);
+      }
+      add("signed zero", rr(), 0x8000, 0);
+      add("opposite infinities", rr(), 0x7C00, 0xFC00);
+      add("QNaN SNaN", rr(), 0xFE44, 0x7C23);
+      add("SNaN QNaN", rr(), 0x7C23, 0xFE44);
+      add("NaN denormal", rr(), 0x7E21, 1);
+      add("DAZ FTZ", rr(), 1, 0, 0x9FC4);
+      add("denormal unmasked", rr(), 1, 0, 0x9EC4, 19);
+      add("invalid sticky", rr(), 0x7C01, 0, 0x1F05, 19);
+      add("invalid OSXMMEXCPT clear", rr(), 0x7C01, 0, 0x1F04, 6).cr4_override =
+          guest_cr4() & ~(1ULL << 10);
+      if (op == 0x58) {
+        for (int rc = 0; rc < 4; rc++) {
+          u32 csr = 0x1F84 | (rc << 13);
+          add(std::format("halfway RC={}", rc), rr(), 0x3C00, 0x1000, csr);
+          add(std::format("cancellation RC={}", rc), rr(), 0x3C00, 0xBC00, csr);
+          add(std::format("overflow RC={}", rc), rr(), 0x7BFF, 0x7BFF, csr);
+        }
+        add("precision", rr(), 0x3C00, 0x1000, 0x0F84, 19);
+        add("exact tiny", rr(), 0x0401, 0x8400, 0x1784, 19);
+        add("exact overflow", rr(), 0x7800, 0x7800, 0x1B84, 19);
+        add("inexact overflow", rr(), 0x7BFF, 0x7800, 0x1B84, 19);
+      }
+      if (!compat && !comi) {
+        e.vvvv = 17;
+        auto &t = add("V' source", rr(), 0x3800, 0x4000);
+        t.initial.xmm[17].set<u16>(0, 0x4000);
+        e.vvvv = 1;
+      }
+      load("unaligned", DATA_ADDR + 1);
+      load("last", GUEST_MEM_SIZE - bytes);
+      load("crossing", GUEST_MEM_SIZE - bytes + 1, 14);
+      load("OSXSAVE clear", GUEST_MEM_SIZE, 6).cr4_override = guest_cr4() & ~CR4_OSXSAVE;
+      load("missing state", GUEST_MEM_SIZE, 6).xcr0_override = 7;
+      if (!compat && cmp) {
+        auto code = mem();
+        code[5] = 5;
+        u32 disp = DATA_ADDR - (CODE_ADDR + code.size() + 4);
+        code.insert(code.end() - 1, {u8(disp),u8(disp >> 8),u8(disp >> 16),u8(disp >> 24)});
+        add("RIP with imm8", code);
+      }
+      e.W = true;
+      load("reserved W", GUEST_MEM_SIZE, 6);
+      e.W = false;
+      e.b = true;
+      if (scalar) {
+        load("reserved memory b", GUEST_MEM_SIZE, 6);
+      } else {
+        load("broadcast", DATA_ADDR);
+        load("broadcast last", GUEST_MEM_SIZE - 2);
+        load("broadcast crossing", GUEST_MEM_SIZE - 1, 14);
+      }
+      if (scalar || ll == 2) {
+        for (int rc = 0; rc < 4; rc++) {
+          e.LL = rc;
+          add(std::format("SAE L'L={}", rc), rr(), 0x7C12, 0, 0x1F04);
+          if (op == 0x58)
+            add(std::format("ER={}", rc), rr(), 0x3C00, 0x1000, 0x0F84 | ((rc ^ 3) << 13));
+        }
+        e.LL = ll;
+      }
+      e.b = false;
+      if (comi) {
+        add("QNaN invalid", rr(), 0x7E12, 0x3C00, 0x1F04, 19);
+        e.vvvv = 1;
+        load("reserved vvvv", GUEST_MEM_SIZE, 6);
+        e.vvvv = 0;
+        e.aaa = 1;
+        load("reserved mask", GUEST_MEM_SIZE, 6);
+        continue;
+      }
+      e.aaa = 1;
+      add("inactive SNaN", rr(), 0x7C01, 0x3C00, 0x1F04, -1, 0xAAAAAAAA);
+      load("masked", GUEST_MEM_SIZE, -1, 0);
+      load("first only", GUEST_MEM_SIZE - 2, -1, 1);
+      load("first crosses", GUEST_MEM_SIZE - 1, 14, 1);
+      if (!scalar) {
+        load("second faults", GUEST_MEM_SIZE - 2, 14, 2);
+        e.b = true;
+        load("masked broadcast", GUEST_MEM_SIZE, -1, 0);
+        e.b = false;
+      }
+      if (cmp) {
+        e.reg = 1;
+        add("mask alias", rr(0x0F), 0x3C00, 0x4000, 0x1F84, -1, 0x55555555);
+        e.z = true;
+        load("reserved z", GUEST_MEM_SIZE, 6);
+      } else {
+        e.z = true;
+        add("zero inactive", rr(), 0x7C01, 0, 0x1F04, -1, 0xAAAAAAAA);
+      }
+    }
+  }
+}
+
 }  // namespace
 
 void add_avx_fp16_tests(std::vector<TestCase> &tests) {
+  add_fp16_add_compare(tests);
   std::string cat = "AVX-512 FP16";
 
   // @@BLOCK fp16_exceptions
