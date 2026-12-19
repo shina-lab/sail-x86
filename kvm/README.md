@@ -83,7 +83,7 @@ also checks the expected outcome when a test specifies one. Any mismatch
 fails the case and gives the run a nonzero exit status.
 
 On both paths the harness compares the general-purpose registers, RIP,
-RFLAGS, all 32 ZMM registers, the opmask registers, DR6 status bits, DR7,
+RFLAGS, all 32 ZMM registers, the opmask registers, DR6, DR7,
 MXCSR, x87 state, port I/O and three complete pages of memory. The data
 page, stack page and last mapped page are initialized for every case.
 Comparing the last page catches partial stores at the mapping boundary

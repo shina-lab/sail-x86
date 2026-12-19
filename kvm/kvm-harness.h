@@ -395,12 +395,7 @@ struct ArchState {
         ok = false;
       }
     }
-    // Compare B0-B3, BD, BS and BT. DR6.BLD and RTM are vendor- and
-    // hypervisor-dependent constants. Compare DR7 in full.
-    if ((dr6 ^ other.dr6) & 0xE00Full) {
-      fprintf(stderr, "  MISMATCH DR6: kvm=%016lx sail=%016lx\n", dr6, other.dr6);
-      ok = false;
-    }
+    cmp("DR6", dr6, other.dr6);
     cmp("DR7", dr7, other.dr7);
     return ok;
   }
