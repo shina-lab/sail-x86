@@ -761,6 +761,113 @@ TEST(paging_32bit_4mb_page) {
   model.model_fini();
 }
 
+// SDM Vol.3A Table 5-4, APM Vol.2 Fig. 5-8. PSE-36 splits the frame
+// number around the PAT bit. Translate the high addresses without
+// allocating or accessing RAM at the returned physical addresses.
+TEST(paging_pse36) {
+  x86::Model m;
+  init_model_32(m);
+  const u64 pd = m.zCR3 = 0x10000;
+  m.phys_mem.write32(pd, 0x83);
+  const u8 cpuid[] = {0x0f,0xa2};
+  m.zGPR.data[0] = 1;
+  ASSERT_EQ(run_code(m, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+  ASSERT_EQ((m.zGPR.data[2] >> 17) & 1, 1);
+  m.zGPR.data[0] = 0x80000008;
+  ASSERT_EQ(run_code(m, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+  ASSERT_EQ(m.zGPR.data[0] & 255, 39);
+  for (u32 high : {1, 0x40, 0x7f}) {
+    u32 pde = 0x00c01083 | (high << 13);
+    m.phys_mem.write32(pd + 4, pde);
+    ASSERT_EQ(m.ztranslate_addr(0x523456, x86::zPT_Write),
+              (u64(high) << 32) | 0xd23456);
+    ASSERT_EQ(m.phys_mem.read32(pd + 4), pde | 0x60);
+  }
+  // With PSE clear, PS is ignored and the field points to a page table.
+  m.zCR4 &= ~(1UL << 4);
+  m.phys_mem.write32(pd + 4, 0x12083);
+  m.phys_mem.write32(0x12004, 0x200083);
+  ASSERT_EQ(m.ztranslate_addr(0x401234, x86::zPT_Read), 0x200234);
+  m.model_fini();
+}
+
+TEST(paging_pse36_reserved) {
+  x86::Model m;
+  init_model_32(m);
+  m.zCR3 = 0x10000;
+  m.phys_mem.write32(0x10000, 0x83);
+  m.zGPR.data[7] = 0x400000;
+  // Bit 20 would describe physical bit 39. Bit 21 is always reserved.
+  for (int bit : {20, 21}) for (bool present : {true, false}) {
+    const u32 pde = (1U << bit) | 0x82 | present;
+    m.phys_mem.write32(0x10004, pde);
+    for (bool store : {false, true}) {
+      const u8 mov[] = {u8(store ? 0x89 : 0x8b),0x07}; // [edi]
+      ASSERT_EQ(run_code(m, 0x100000, mov, sizeof(mov), 1), RUN_FAULTED);
+      ASSERT_EQ(m.zfault_vector, 14);
+      ASSERT_EQ(m.zfault_error_code, (present ? 9 : 0) | (store ? 2 : 0));
+      ASSERT_EQ(m.zCR2, 0x400000);
+      ASSERT_EQ(m.phys_mem.read32(0x10004), pde);
+    }
+  }
+  m.model_fini();
+}
+
+// SDM Vol.3A §§5.4.2, 5.5.4. Check both sizes of large pages and
+// distinguish ignored fields in IA-32e entries from PAE reserved bits.
+TEST(paging_reserved_frames) {
+  for (bool pae : {false, true}) {
+    x86::Model m;
+    if (pae) init_model_32(m);
+    else init_model(m);
+    m.zCR4 |= 1UL << 5;
+    m.zCR3 = pae ? 0x11000 : 0x10000;
+    m.phys_mem.write64(0x10000, 0x11003);
+    m.phys_mem.write64(0x11000, pae ? 0x12001 : 0x12003);
+    m.phys_mem.write64(0x12000, 0x83); // code
+    const u8 load[] = {0x8b,0x07};
+    auto read = [&](u64 addr) {
+      m.z__tlb_flush(UNIT);
+      m.zGPR.data[7] = addr;
+      return run_code(m, 0x100000, load, sizeof(load), 1);
+    };
+    for (int bit : {13, 20}) {
+      m.phys_mem.write64(0x12008, 0x83 | (1UL << bit));
+      ASSERT_EQ(read(0x200000), RUN_FAULTED);
+      ASSERT_EQ(m.zfault_error_code, 9);
+    }
+    if (!pae) {
+      m.phys_mem.write64(0x11008, 0x83 | (1UL << 29));
+      ASSERT_EQ(read(0x40000000), RUN_FAULTED);
+      ASSERT_EQ(m.zfault_error_code, 9);
+    }
+    m.phys_mem.write64(0x12008, 0x1083); // PAT, 2 MiB
+    ASSERT_EQ(read(0x200000), RUN_OK);
+    m.phys_mem.write64(0x12008, 0x13003);
+    m.phys_mem.write64(0x13000, 0x83 | (1UL << 62)); // PAT, 4 KiB
+    ASSERT_EQ(read(0x200000), pae ? RUN_FAULTED : RUN_OK);
+    if (pae) ASSERT_EQ(m.zfault_error_code, 9);
+    m.phys_mem.write64(0x13000, 3 | (1UL << 63));
+    m.zEFER |= 1UL << 11;
+    ASSERT_EQ(read(0x200000), RUN_OK);
+    m.zEFER &= ~(1UL << 11);
+    ASSERT_EQ(read(0x200000), RUN_FAULTED);
+    ASSERT_EQ(m.zfault_error_code, 9);
+    // Check the width limit directly without dereferencing the result.
+    m.phys_mem.write64(0x13000, 3 | (1UL << 39));
+    m.z__tlb_flush(UNIT);
+    m.zCR2 = 0;
+    m.ztranslate_addr(0x200000, x86::zPT_Read);
+    ASSERT_EQ(m.have_exception, true);
+    ASSERT_EQ(m.zCR2, 0x200000);
+    ASSERT_EQ(m.current_exception->kind, x86::Kind_zFault);
+    ASSERT_EQ(m.current_exception->variants.zFault.ztup0, 14);
+    ASSERT_EQ(m.current_exception->variants.zFault.ztup1, 9);
+    m.have_exception = false;
+    m.model_fini();
+  }
+}
+
 TEST(paging_32bit_fault_not_present) {
   // 32-bit paging: access unmapped page → #PF
   x86::Model model;
@@ -1200,6 +1307,9 @@ int main() {
   // 32-bit paging tests
   run_test_paging_32bit_identity_4kb();
   run_test_paging_32bit_4mb_page();
+  run_test_paging_pse36();
+  run_test_paging_pse36_reserved();
+  run_test_paging_reserved_frames();
   run_test_paging_32bit_fault_not_present();
   run_test_outs_page_boundary_width();
   run_test_rep_outs_page_fault_restart();

@@ -150,14 +150,14 @@ val mk_pf_error : (PTAccess, bool, bool) -> dword
 function mk_pf_error(access, present, reserved) = {
   var ec : dword = 0x00000000;
   // Bit 0: P — page was present (permission violation vs not-present)
-  if present then ec[0] = 0b1;
+  ec[0] = bool_to_bit(present);
   // Bit 1: W/R — write access caused the fault
   if (access == PT_Write | access == PT_ImplicitWrite) then ec[1] = 0b1;
   // Bit 2: U/S — user-mode access caused the fault.
   // Implicit (descriptor-table) accesses are supervisor regardless of CPL.
   if cur_cpl == 3 & (access != PT_Implicit & access != PT_ImplicitWrite) then ec[2] = 0b1;
   // Bit 3: RSVD — reserved bit set in PTE
-  if reserved then ec[3] = 0b1;
+  ec[3] = bool_to_bit(reserved);
   // Bit 4: I/D — instruction fetch caused the fault.  Hardware sets it
   // only when the paging mode can express execute permission: CR4.SMEP=1,
   // or NXE-capable paging (PAE/4-level/5-level, i.e. CR4.PAE=1) with
@@ -215,6 +215,28 @@ function update_accessed_dirty(pte_addr, pte, access) = {
   if changed then phys_write(pte_addr, new_pte)
 }
 
+// A non-present entry ignores the other bits. A present entry with
+// reserved bits faults with both P and RSVD set (SDM Vol.3A §5.7).
+val check_page_entry : (qword, PTAccess, bit, bool) -> unit
+function check_page_entry(linear, access, present, reserved) =
+  if present == bitzero | reserved then {
+    CR2 = linear;
+    throw Fault(EXN_PF, mk_pf_error(access, present == bitone, present == bitone))
+  }
+
+// SDM Vol.3A §§5.4.2 and 5.5.4. The physical width is the same one
+// CPUID.80000008H reports. PAE also reserves bits 62:52. Bit 7 is
+// PAT at the PTE level and PS at the PDE and PDPTE levels. The large
+// page masks exclude PAT (bit 12). This profile supports 1 GiB pages.
+val reserved_page_bits : (qword, range(0, 4), bool) -> bool
+function reserved_page_bits(entry, level, pae) =
+  entry[51..sizeof(MAXPHYADDR)] != zeros() |
+  (pae & entry[62..52] != zeros()) |
+  (entry[63] == bitone & EFER[11] == bitzero) |
+  (entry[7] == bitone & (level >= 3 |
+    (level == 2 & entry[29..13] != zeros()) |
+    (level == 1 & entry[20..13] != zeros())))
+
 // Page table walk.
 // Walks PML5 → PML4 → PDPT → PD → PT to translate a 64-bit linear address.
 // On success, returns the physical address.
@@ -239,24 +261,11 @@ function pt_walk(linear, access, table_base, level) = {
   // 2. Read PTE from physical memory (bypasses translation)
   let pte : qword = phys_read(pte_addr);
 
-  // 3. Check Present bit
-  if pte[0] == 0b0 then {
-    CR2 = linear;
-    throw Fault(EXN_PF, mk_pf_error(access, false, false))
-  };
-
-  // 4. Check reserved bits
-  //    PML5E and PML4E: PS (bit 7) must be 0 (reserved)
-  //    PDPTE/PDE: PS=1 allowed for huge pages
-  if (level == 4 | level == 3) & pte[7] == 0b1 then {
-    CR2 = linear;
-    throw Fault(EXN_PF, mk_pf_error(access, true, true))
-  };
+  // 3–4. Check presence and reserved bits before using the frame.
+  check_page_entry(linear, access, pte[0], reserved_page_bits(pte, level, false));
 
   // 5. Check if this is a leaf entry
-  let is_leaf : bool = if level == 0 then true
-    else if 1 <= level & level <= 2 & pte[7] == 0b1 then true  // PS=1
-    else false;
+  let is_leaf = level == 0 | pte[7] == bitone;
 
   if is_leaf then {
     // 6. Permission check
@@ -293,7 +302,7 @@ function pt_walk(linear, access, table_base, level) = {
 termination_measure pt_walk(_, _, _, level) = level
 
 // =========================================================================
-// 32-bit non-PAE paging (SDM Vol.3A §4.3)
+// 32-bit non-PAE paging (SDM Vol.3A §5.3)
 //
 // 2-level walk: CR3 → Page Directory (1024 × 4-byte PDEs) → Page Table
 // Linear address split: [31:22]=PDE index, [21:12]=PTE index, [11:0]=offset
@@ -309,11 +318,13 @@ function pt_walk_32(linear, access) = {
   let pde_addr : qword = pd_base + (pde_index << 2);
   let pde : dword = phys_read(pde_addr);
 
-  // Check present
-  if pde[0] == 0b0 then {
-    CR2 = linear;
-    throw Fault(EXN_PF, mk_pf_error(access, false, false))
-  };
+  // CPUID.1.EDX[17] advertises PSE-36. A 4 MiB PDE splits the
+  // frame number around PAT and a reserved bit (SDM Vol.3A Table
+  // 5-4, APM Vol.2 Fig. 5-8). Only implemented address bits may be set.
+  let large = CR4[4] == bitone & pde[7] == bitone;
+  let large_pa : qword = zero_extend(pde[20..13] @ pde[31..22] @ linear[21..0]);
+  check_page_entry(linear, access, pde[0], large &
+    (pde[21] == bitone | large_pa[63..sizeof(MAXPHYADDR)] != zeros()));
 
   // Check permissions (R/W, U/S).  Implicit (descriptor-table) accesses
   // run at supervisor and bypass the U/S check regardless of CPL.
@@ -329,7 +340,7 @@ function pt_walk_32(linear, access) = {
   };
 
   // 4MB page (CR4.PSE=1 and PDE.PS=1)
-  if CR4[4] == 0b1 & pde[7] == 0b1 then {
+  if large then {
     // Update A/D bits
     var new_pde = pde;
     var changed : bool = false;
@@ -338,9 +349,7 @@ function pt_walk_32(linear, access) = {
       new_pde[6] = 0b1; changed = true
     };
     if changed then phys_write(pde_addr, new_pde);
-    // Physical address: PDE[31:22] @ linear[21:0]
-    let ppn : dword = pde & 0xFFC00000;
-    zero_extend(ppn | zero_extend(linear[21..0]))
+    large_pa
   } else {
     // 2. PTE lookup: index = linear[21:12]
     let pt_base : qword = zero_extend(pde & 0xFFFFF000);
@@ -437,10 +446,7 @@ function pt_walk_pae(linear, access) = {
   let pde_addr : qword = pd_base + (pde_index << 3);
   let pde : qword = phys_read(pde_addr);
 
-  if pde[0] == 0b0 then {
-    CR2 = linear;
-    throw Fault(EXN_PF, mk_pf_error(access, false, false))
-  };
+  check_page_entry(linear, access, pde[0], reserved_page_bits(pde, 1, true));
 
   // Permission checks
   if ~(check_pte_permissions(pde, access)) then {
@@ -460,10 +466,7 @@ function pt_walk_pae(linear, access) = {
     let pte_addr : qword = pt_base + (pte_index << 3);
     let pte : qword = phys_read(pte_addr);
 
-    if pte[0] == 0b0 then {
-      CR2 = linear;
-      throw Fault(EXN_PF, mk_pf_error(access, false, false))
-    };
+    check_page_entry(linear, access, pte[0], reserved_page_bits(pte, 0, true));
 
     if ~(check_pte_permissions(pte, access)) then {
       CR2 = linear;
