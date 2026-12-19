@@ -139,7 +139,181 @@ static void add_extractps_tests(std::vector<TestCase> &tests) {
   }
 }
 
+// SDM Vol. 2B pp. 4-72–98 and 4-108–119. Use different data in every
+// lane, including signaling NaNs, with all SIMD exceptions unmasked.
+static void add_lane_move_tests(std::vector<TestCase> &tests) {
+  ZmmVal source{};
+  for (int i = 0; i < 16; i++) {
+    u32 sign = ((0xA65B >> i) & 1) ? 0x80000000 : 0;
+    source.set<u32>(i, sign | ((i & 1 ? 0x7FF00001 : 0x7F800001) + i));
+  }
+  for (bool compat : {false, true}) {
+    auto emit = [&](TestCase tc, int fault = -1) {
+      tc.name = (compat ? "32 " : "64 ") + tc.name;
+      tc.compat_mode = compat;
+      tc.initial.mxcsr = 4;
+      tc.expect_fault = fault >= 0;
+      tc.expected_vector = fault;
+      tests.push_back(std::move(tc));
+    };
+    auto memory = [&](TestCase tc, int bytes, bool aligned, bool suppressed = false) {
+      tc.enable_paging = true;
+      auto at = [&](u64 addr, int fault = -1) {
+        TestCase test = tc;
+        test.initial.rdi = addr;
+        test.name += std::format(" [{:#x}]", addr);
+        emit(std::move(test), fault);
+      };
+      // Nonzero sentinels beyond VL catch over-wide stores or zeroing.
+      tc.init_data.resize(128, 0x9D);
+      int offset = aligned ? 0 : 1;
+      for (int i = 0; i < bytes; i++) tc.init_data[offset + i] = 0x40 + i;
+      at(DATA_ADDR + offset);
+      if (aligned) at(DATA_ADDR + 1, 13);
+      at(GUEST_MEM_SIZE - bytes);
+      u64 faulting = aligned ? GUEST_MEM_SIZE : GUEST_MEM_SIZE - bytes + 1;
+      at(faulting, suppressed ? -1 : 14);
+    };
+    for (bool w : {false, true}) {
+      if (w && compat) continue;
+      TestCase tc{w ? "movnti qword" : "movnti dword", "Streaming moves", {0x0F, 0xC3, 0x17}};
+      if (w) tc.code.insert(tc.code.begin(), 0x48);
+      tc.initial.rdx = 0xFEDCBA9876543210;
+      memory(tc, w ? 8 : 4, false);
+    }
+    TestCase mm{"movntq", "Streaming moves", {0x0F, 0x6E, 0xD0, 0x0F, 0xE7, 0x17}};
+    mm.initial.rax = 0xDECAFBAD; // movd mm2,eax
+    memory(mm, 8, false);
+
+    // Bad encodings take #UD before an access to the unmapped page.
+    auto ud = [&](std::string name, std::vector<u8> code) {
+      TestCase tc{name, "Lane moves", code};
+      tc.initial.rdi = GUEST_MEM_SIZE;
+      tc.enable_paging = true;
+      emit(tc, 6);
+    };
+    ud("movnti register", {0x0F, 0xC3, 0xC2});
+    ud("movntq register", {0x0F, 0xE7, 0xC2});
+    ud("movmskps memory", {0x0F, 0x50, 0x07});
+    ud("movlpd register", {0x66, 0x0F, 0x12, 0xC2});
+    if (host_has(feature::AVX)) {
+      ud("vmovhlps L=1", {0xC5, 0xF4, 0x12, 0xC2});
+      ud("vmovhps vvvv store", {0xC5, 0xF0, 0x17, 0x07});
+      ud("vmovsd vvvv load", {0xC5, 0xF3, 0x10, 0x07});
+      ud("vmovss vvvv store", {0xC5, 0xF2, 0x11, 0x07});
+    }
+    if (host_has_avx512()) {
+      ud("vmovlps mask", {0x62, 0xF1, 0x74, 0x09, 0x12, 0x07});
+      ud("vmovntps mask", {0x62, 0xF1, 0x7C, 0x49, 0x2B, 0x07});
+      ud("vmovsd zeroing store", {0x62, 0xF1, 0xFF, 0x89, 0x11, 0x07});
+      ud("vmovshdup broadcast", {0x62, 0xF1, 0x7E, 0x58, 0x16, 0x07});
+    }
+    for (std::string form : {"legacy", "VEX", "EVEX"}) {
+      bool legacy = form == "legacy", evex = form == "EVEX";
+      if (evex && !host_has_avx512()) continue;
+      if (!legacy && !host_has(feature::AVX)) continue;
+      // Encode XMM0 as destination, XMM2 as data and XMM1 as the
+      // passthrough source. Opcode 11h reverses the ModRM fields.
+      enum Direction { Reg, ReverseReg, Load, Store };
+      auto move = [&](std::string name, int pp, u8 op, Direction dir,
+                      bool merge, int ll = 0, bool w = false,
+                      int mask = -1, bool zero = false) {
+        int map = op == 0x2A ? 2 : 1;
+        bool mem = dir == Load || dir == Store;
+        bool reverse = dir == Store || dir == ReverseReg;
+        int reg = reverse ? 2 : 0, rm = reverse ? 0 : 2, src = merge ? 1 : 0;
+        TestCase tc{std::format("{}.{} {}{}", form, 128 << ll, name, mem ? " mem" : " reg"),
+                    "Lane moves"};
+        if (legacy) {
+          constexpr u8 prefix[] = {0, 0x66, 0xF3, 0xF2};
+          if (pp) tc.code.push_back(prefix[pp]);
+          if (w) tc.code.push_back(0x48);
+          tc.code.push_back(0x0F);
+          if (map == 2) tc.code.push_back(0x38);
+          tc.code.insert(tc.code.end(), {op, u8(reg << 3 | (mem ? 7 : 0xC0 | rm))});
+        } else if (evex) {
+          Evex e{.mm = map, .pp = pp, .W = w, .LL = ll, .aaa = int(mask >= 0),
+                 .z = zero, .reg = reg, .vvvv = src, .rm = rm, .opcode = op};
+          tc.code = mem ? e.encode_rm_mem() : e.encode_rr();
+        } else {
+          Vex v{map, pp, w, bool(ll), reg, src, rm, op};
+          tc.code = mem ? v.encode_rm_mem() : v.encode_rr();
+        }
+        if (merge)
+          tc.initial.xmm[legacy ? 0 : 1] = xmm_from_u64(0x2233445566778899, 0xAABBCCDDEEFF0011);
+        if (dir != Load) tc.initial.xmm[2] = source;
+        if (mask >= 0) {
+          tc.name += std::format(" k1={:#x}{}", mask, zero ? " z" : "");
+          tc.initial.kregs[1] = mask;
+          if (!zero && dir != Store)
+            for (u64 &q : tc.initial.xmm[0].q) q = 0x1111222233334444;
+        }
+        return tc;
+      };
+      for (bool high : {false, true}) {
+        u8 op = high ? 0x16 : 0x12;
+        emit(move(high ? "movlhps" : "movhlps", 0, op, Reg, true));
+        for (bool pd : {false, true})
+        for (bool store : {false, true}) {
+          auto name = std::format("mov{}p{} {}", high ? 'h' : 'l', pd ? 'd' : 's',
+                                  store ? "store" : "load");
+          auto tc = move(name, pd, op + store, store ? Store : Load, !store, 0, evex && pd);
+          memory(tc, 8, false);
+        }
+      }
+      for (bool sd : {false, true})
+      for (bool reverse : {false, true})
+      for (bool mem : {false, true})
+      for (int mask : {-1, 1, 2})
+      for (bool zero : {false, true}) {
+        if ((mask >= 0 && !evex) || (zero && (mask < 0 || (mem && reverse)))) continue;
+        auto name = std::format("movs{} op={:x}", sd ? 'd' : 's', 0x10 + reverse);
+        auto dir = mem ? (reverse ? Store : Load) : (reverse ? ReverseReg : Reg);
+        auto tc = move(name, 2 + sd, 0x10 + reverse, dir, !mem, 0, evex && sd, mask, zero);
+        tc.category = "Scalar moves";
+        if (mem) memory(tc, sd ? 8 : 4, false, mask == 2);
+        else emit(tc);
+      }
+      for (int ll = 0; ll <= (legacy ? 0 : evex ? 2 : 1); ll++) {
+        if (evex && ll < 2 && !host_has(feature::AVX512VL)) continue;
+        for (bool pd : {false, true})
+        for (bool w : {false, true}) {
+          if (evex || (compat && w)) continue;
+          auto tc = move(pd ? "movmskpd" : "movmskps", pd, 0x50, Reg, false, ll, w);
+          tc.name += w ? " W1" : " W0";
+          tc.category = "Move masks";
+          emit(tc);
+        }
+        int bytes = 16 << ll;
+        for (auto [name, pp, op] : {std::tuple{"movntdq", 1, 0xE7}, {"movntdqa", 1, 0x2A},
+                                    {"movntps", 0, 0x2B}, {"movntpd", 1, 0x2B}}) {
+          if (op == 0x2A && ((legacy && !host_has(feature::SSE4_1)) ||
+                            (!evex && ll && !host_has(feature::AVX2)))) continue;
+          auto tc = move(name, pp, op, op == 0x2A ? Load : Store, false, ll,
+                         evex && pp && op == 0x2B);
+          tc.category = "Streaming moves";
+          memory(tc, bytes, true);
+        }
+        if (legacy && !host_has(feature::SSE3)) continue;
+        for (bool high : {false, true})
+        for (bool mem : {false, true})
+        for (int mask : {-1, 0, 0xA55A})
+        for (bool zero : {false, true}) {
+          if ((mask >= 0 && !evex) || (zero && mask <= 0)) continue;
+          auto tc = move(high ? "movshdup" : "movsldup", 2, high ? 0x16 : 0x12,
+                         mem ? Load : Reg, false, ll, false, mask, zero);
+          tc.category = "Duplicate moves";
+          // E4NF.nb reads even with every destination lane masked.
+          if (mem) memory(tc, bytes, legacy);
+          else emit(tc);
+        }
+      }
+    }
+  }
+}
+
 void add_avx_mov_tests(std::vector<TestCase> &tests) {
+  add_lane_move_tests(tests);
   add_extractps_tests(tests);
   add_vector_moves(tests);
   std::string cat = "AVX mov";
