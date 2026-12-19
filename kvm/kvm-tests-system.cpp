@@ -55,6 +55,92 @@ void add_system_tests(std::vector<TestCase> &tests) {
   const u64 CR0_GUEST = 0x80000011;  // PG + ET + PE, as the harness sets it
   const u64 CR4_GUEST = guest_cr4();  // as the harness sets it
 
+  cat = "System flag controls";
+  for (bool compat : {false, true}) {
+    const size_t first = tests.size();
+    std::string mode = compat ? "32 " : "64 ";
+    // Opposite signs on the two sides of each boundary distinguish
+    // AL, AX and EAX. Check partial writes and 32-bit zero extension.
+    for (u64 value : {0xABCD123480007F80ULL, 0xDCBA43217FFF807FULL}) {
+      ArchState s = {.rax = value};
+      auto name = std::format("{}rax={:#x} ", mode, value);
+      add(name + "cbw", {0x66, 0x98}, s);
+      add(name + "cwde", {0x98}, s);
+      if (!compat) {
+        add(name + "cdqe", {0x48, 0x98}, s);
+        add(name + "cdqe with 66", {0x66, 0x48, 0x98}, s);
+      }
+    }
+    add(mode + "clc", {0xF8}, {});
+    add(mode + "cld", {0xFC}, {.rflags = initial_flags() | FL_DF});
+    add(mode + "cmc CF=0", {0xF5}, {.rflags = initial_flags(FL_CF, 0)});
+    add(mode + "cmc CF=1", {0xF5}, {.rflags = initial_flags(FL_CF, FL_CF)});
+    add(mode + "cli IF=1", {0xFA}, {.rflags = initial_flags() | 0x200});
+    add(mode + "clts", {0x0F, 0x06}, {});
+    for (u8 op : {0x98, 0xF5, 0xF8, 0xFA, 0xFC})
+      add_fault(std::format("{}lock {:02x}", mode, op), {0xF0, op}, {}, 6);
+    add_fault(mode + "lock clac", {0xF0, 0x0F, 0x01, 0xCA}, {}, 6);
+    add_fault(mode + "lock clts", {0xF0, 0x0F, 0x06}, {}, 6);
+    if (compat) add_fault(mode + "clui", {0xF3, 0x0F, 0x01, 0xEE}, {}, 6);
+    for (size_t i = first; i < tests.size(); i++) tests[i].compat_mode = compat;
+  }
+
+  cat = "System cache operands";
+  for (bool compat : {false, true}) {
+    const size_t first = tests.size();
+    std::string mode = compat ? "32 " : "64 ";
+    // All four encodings refer to m8. CLDEMOTE remains a nonfaulting
+    // hint, including on hosts that treat it as a reserved NOP.
+    auto check = [&](std::string name, std::vector<u8> code, bool hint, bool enabled) {
+      if (enabled) {
+        add_paged(mode + name + " last byte", code, {.rdi = GUEST_MEM_SIZE - 1});
+        if (hint)
+          add_paged(mode + name + " unmapped", code, {.rdi = GUEST_MEM_SIZE});
+        else
+          add_fault(mode + name + " unmapped", code, {.rdi = GUEST_MEM_SIZE}, 14);
+      } else {
+        add_fault(mode + name + " disabled", code, {.rdi = GUEST_MEM_SIZE}, 6);
+      }
+      code.insert(code.begin(), 0xF0);
+      add_fault(mode + "lock " + name, code, {.rdi = GUEST_MEM_SIZE}, 6);
+    };
+    check("cldemote", {0x0F, 0x1C, 0x07}, true, true);
+    check("clflush", {0x0F, 0xAE, 0x3F}, false, true);
+    check("clflushopt", {0x66, 0x0F, 0xAE, 0x3F}, false, host_has(feature::CLFLUSHOPT));
+    check("clwb", {0x66, 0x0F, 0xAE, 0x37}, false, host_has(feature::CLWB));
+    // SDM Vol.2A p.3-147 excludes F2 and F3. On /6 F3 selects
+    // CLRSSBSY, which cannot access a token with CR4.CET clear.
+    for (u8 p : {0xF2, 0xF3})
+      add_fault(std::format("{}{:02x} clflushopt", mode, p),
+                {p, 0x66, 0x0F, 0xAE, 0x3F}, {.rdi = GUEST_MEM_SIZE}, 6);
+    add_fault(mode + "clrssbsy disabled", {0xF3, 0x0F, 0xAE, 0x37},
+              {.rdi = GUEST_MEM_SIZE}, 6);
+    if (compat) {
+      // Turn the execute-only GDT entry into 32-bit code (D=1, L=0).
+      // A far jump loads the descriptor into CS. Check the saved RIP
+      // at the final UD2 or at the CS-relative byte access itself.
+      auto execute_only = [&](const char *name, std::vector<u8> op, int vector) {
+        constexpr u32 target = CODE_ADDR + 10;
+        std::vector<u8> code = {
+          0xC6, 0x01, 0xCF,  // mov byte ptr [ecx],0xcf
+          0xEA, u8(target), u8(target >> 8), u8(target >> 16), u8(target >> 24), 0x40, 0,
+          0x2E,               // cs:
+        };
+        code.insert(code.end(), op.begin(), op.end());
+        code.insert(code.end(), {0x0F, 0x0B});
+        add_fault(mode + name + " through execute-only CS", code,
+                  {.rcx = GDT_ADDR + 0x46, .rdi = DATA_ADDR}, vector);
+      };
+      execute_only("mov al,[edi]", {0x8A, 0x07}, 13);
+      execute_only("clflush", {0x0F, 0xAE, 0x3F}, 6);
+      if (host_has(feature::CLFLUSHOPT))
+        execute_only("clflushopt", {0x66, 0x0F, 0xAE, 0x3F}, 6);
+      if (host_has(feature::CLWB))
+        execute_only("clwb", {0x66, 0x0F, 0xAE, 0x37}, 6);
+    }
+    for (size_t i = first; i < tests.size(); i++) tests[i].compat_mode = compat;
+  }
+
   // =====================================================================
   // MOV r64, CRn / MOV CRn, r64 (0F 20 /r, 0F 22 /r) and CLTS (0F 06)
   // =====================================================================
@@ -393,6 +479,29 @@ void add_system_tests(std::vector<TestCase> &tests) {
       sys("sysretq then swapgs at CPL 3 (#GP)", layout(sysretq, {0x0F, 0x01, 0xF8}), s, to_cpl3, 13);
       sys("sysretq then clac at CPL 3 (#UD)", layout(sysretq, {0x0F, 0x01, 0xCA}), s, to_cpl3, 6);
       sys("sysretq then stac at CPL 3 (#UD)", layout(sysretq, {0x0F, 0x01, 0xCB}), s, to_cpl3, 6);
+
+      // CLI at CPL 3 clears IF at IOPL 3, otherwise clears VIF with
+      // CR4.PVI set or raises #GP. A following UD2 captures both bits
+      // after success. VIP by itself must never prevent CLI.
+      for (bool compat : {false, true}) {
+        std::vector<u8> ret = compat ? std::vector<u8>{0x0F, 0x07} : sysretq;
+        auto mode = compat ? "32" : "64";
+        for (u64 iopl : {0, 3}) {
+          sys(std::format("sysret to {} then clts IOPL={}", mode, iopl),
+              layout(ret, {0x0F, 0x06}), {.rcx = TARGET, .r11 = 0x202 | (iopl << 12)},
+              to_cpl3, 13);
+          for (bool pvi : {false, true}) {
+            for (u64 flag : {1ULL << 19, 1ULL << 20}) {
+              auto name = std::format("sysret to {} then cli IOPL={} PVI={} {}",
+                                      mode, iopl, pvi, flag == (1ULL << 19) ? "VIF" : "VIP");
+              sys(name, layout(ret, {0xFA, 0x0F, 0x0B}),
+                  {.rcx = TARGET, .r11 = 0x202 | (iopl << 12) | flag},
+                  to_cpl3, iopl == 3 || pvi ? 6 : 13);
+              if (pvi) tests.back().cr4_override = CR4_GUEST | 2;
+            }
+          }
+        }
+      }
 
       // At CPL 3 an invalid encoding still raises #UD. A valid encoding
       // of a privileged instruction reaches the privilege check instead.
