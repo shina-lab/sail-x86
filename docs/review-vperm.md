@@ -37,7 +37,7 @@ A search for other constant 256-bit calls to `decode_vex_src`
 found only instructions restricted to YMM or paths guarded by
 VEX.L outside these three cases.
 
-Commit `5f39ba5c` reads each operand at VL and shares the
+Commit `db010004` reads each operand at VL and shares the
 [permutation helpers](../model/insn_simd.sail) with EVEX.
 Each 128-bit lane operates independently. A variable selection
 uses control bits 1 through 0 in each PS dword or bit 1 in each

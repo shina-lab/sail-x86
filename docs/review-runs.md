@@ -7,6 +7,36 @@ CTest run covers the cases registered on that host. An instruction
 that raises #UD because a feature is absent supplies no evidence for
 the enabled operation.
 
+## First pass through the full index
+
+The [review order](instruction-review.md) accounts for all 881 entries.
+Of the 5,411 keys in the [form index](instruction-forms.tsv), 4,475
+belong to the 736 reviewed entries, 183 to 51 partial entries and
+753 to 94 out-of-scope entries. No entry is pending. Hardware coverage
+is narrower than the index. For example, the [VMX checks](review-vmx-extra.md)
+exercise the system model. They do not run a nested hardware VMM.
+
+### Differences outside the passing suite
+
+* On both machines the [standalone REP I/O probe](review-io.md#open-kvm-difference)
+  at `fed5daf2` exited with status 1. Of 2,286 comparisons, 1,910
+  passed and 376 failed on each host. The failures were 360 REP INS
+  cases and 16 prefix variants. Both hosts passed the six direct
+  restart checks in the system model.
+* The [VEX gather tests](review-gather.md#vex-mask-writes-at-a-fault)
+  now cover the AMD mask update on faults. The [unused QPS and QD
+  mask dwords](review-gather.md#unused-vex-mask-dwords-on-xeon)
+  still differed on Intel in 32 isolated comparisons and eight
+  generated variants. See [SDM-790](intel-sdm-issues.md#sdm-790).
+* The [TDX probes](review-extra-profiles.md#intel-extensions)
+  encountered seven Intel KVM internal errors. These did not
+  establish guest #UD behavior.
+
+The individual reviews also describe earlier differences and
+unsupported cases, including [MONITOR](review-load.md#monitor),
+[TPAUSE](review-wait.md#tpause-and-umwait), [VERR and VERW](review-verr.md)
+and [related alignment gaps](review-insert.md#alignment-checking).
+
 ## Method
 
 Both hosts ran the same build. The AMD machine is a Ryzen Threadripper
@@ -151,6 +181,7 @@ The suite grew between revisions. These are individual measurements.
 | `921ed118` | 686/686 | 51.37 | 724/724 | 32.37 | 943,962 / 1,042,651 |
 | `a7467429` | 691/691 | 41.74 | 729/729 | 31.84 | 945,451 / 1,044,056 |
 | `e3f65f27` | 693/693 | 47.08 | 732/732 | 33.92 | 945,634 / 1,044,231 |
+| `fed5daf2` | 693/693 | 29.63 | 732/732 | 32.12 | 945,634 / 1,044,231 |
 
 At `3a9d2486` all 32 AMD KVM shards of the separate 16-bit runner
 hit their 300-second timeout. Only 24,704 passes were recorded.
@@ -213,6 +244,24 @@ variant listings matched byte for byte on AMD (553,644) and Intel
 (615,393). The 17 AMD variant categories alone took 24.65, 16.79,
 14.74 and 21.71 s in an A-B-B-A run, with the optimization active
 in the two middle runs. Each passed 553,644 comparisons.
+
+At `fed5daf2` both hosts used the optimization in all 17 variant
+categories. Excluding the first line, which now gives actual counts
+for templates and variants, both complete listings matched those of
+`e3f65f27` byte for byte. Each appeared in full in the registration
+and the totals from the child processes. The protected 16-bit and
+VM86 KVM suites passed 35,040 inputs on AMD and 35,140 on Intel.
+The model-only suite passed 35,140 inputs on each. The system tests
+included 168 basic and 38 VMX checks on both hosts. Both lacked
+VP2INTERSECT (12 filtered inputs) and AMD lacked AVX512_FP16
+(36,120 filtered inputs).
+
+A second run with `time ctest -j128` in the build directory took
+30.81 s on AMD and 26.59 s on xeon3, including CTest startup.
+Both runs passed with identical test names and per-test counts.
+The [index checks](../verify/instructions/README.md) passed all 17
+regressions, checked 4,227 SDM opcode rows and 1,163 APM instruction
+pages, and matched both host listings and the generated decoder.
 
 ## Undefined outputs
 
