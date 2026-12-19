@@ -1261,6 +1261,10 @@ void add_system_tests(std::vector<TestCase> &tests) {
                          .expected_vector = fault, .compat_mode = compat, .enable_paging = true});
       };
       bool pair = sel == 0x18 && (type == 2 || type == 9 || type == 11) && (!compat || amd_host());
+      // VERR and VERW reject system descriptors from the first
+      // eight bytes. Neither reads the missing second entry.
+      check("verr", 0, 0xE3, -1);
+      check("verw", 0, 0xEB, -1);
       check("lar", 2, 0xC3, pair || (sel == 0x18 && type == 12) ? 14 : -1);
       check("lsl", 3, 0xC3, pair ? 14 : -1);
       int valid = !present ? 11 : compat ? -1 : 14;
