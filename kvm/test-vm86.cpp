@@ -2734,6 +2734,11 @@ static void add_vme_redirect_tests(std::vector<Test> &ts) {
   auto &pf = redirect("CS push #PF", 0x1002, 14);
   pf.error = 6;
   pf.patches.push_back({PT + (VM_STACK >> 12) * 4, {0,0,0,0}});
+  // With SS=0, the return IP overwrites IVT[21h]. A late read would
+  // branch back to the UD2 following CD 21 instead of the IVT target.
+  auto &alias = redirect("IVT overlap", 0x8a);
+  alias.patches.push_back({ENTRY_SP + 16, {0,0}});
+  alias.patches.push_back({VM_CODE + 0x102, {0x0f,0x0b}});
   // Vector 21h selects the byte at I/O-map base - 32 + 4.
   for (u8 base : {27, 28}) {
     auto &t = redirect("I/O map=" + std::to_string(base), 0xff00, base == 28 ? 3 : 13);
@@ -5506,9 +5511,50 @@ static void add_io_ac_tests(std::vector<Test> &ts) {
       }
 }
 
+// SDM Vol.2A p.3-472 rejects a VM86 transfer to any of these targets
+// with #GP(CS). Xeon sets CS.A first, and consults SS1 or SS2 before
+// rejecting a nonconforming handler at the wrong privilege level.
+static void add_int_target_tests(std::vector<Test> &ts) {
+  for (u8 access : {0x9e, 0xba, 0xda, 0xfa}) {
+    Test t{std::format("VM86 INT target access={:x}", access), {0xcd,0x21}};
+    t.ring1_gate = true;
+    t.vector = 13;
+    t.error = 0x30;
+    t.patches.push_back({IDT + 8 * 0x21 + 2, {0x33}});
+    t.patches.push_back({GDT + 48, {0xff,0xff,0,0,0,access,0xcf,0}});
+    // SS1 is null. SS2 names an absent, writable DPL 2 segment.
+    t.patches.push_back({TSS + 24, {0x3a}});
+    t.patches.push_back({GDT + 56, {0xff,0xff,0,0,0,0x53,0xcf,0}});
+    ts.push_back(std::move(t));
+  }
+}
+
+static bool check_int_target(const Test &t, const Result &r, Bytes mem, u32 fill, bool hardware) {
+  const bool xeon = hardware && __builtin_cpu_is("intel");
+  const u8 access = mem[GDT + 53];
+  const bool ts = xeon && access == 0xba, ss = xeon && access == 0xda;
+  const unsigned vector = ts ? 10 : ss ? 12 : 13;
+  const u32 error = ts ? 0 : ss ? 0x38 : 0x30;
+  const u32 flags = t.flags | (fill & ARITH);
+  const u32 frame[] = {error, t.ip, t.cs, flags | (1 << 16), t.sp, VM_STACK >> 4,
+                       0x4000, 0x5000, 0x6000, 0x7000};
+  memcpy(mem.data() + KERNEL_SP - sizeof(frame), frame, sizeof(frame));
+  std::array<u32, 8> gpr;
+  gpr.fill(fill);
+  gpr[4] = KERNEL_SP - sizeof(frame);
+  const bool ok = r.ip == HANDLERS + 16 * vector + 1 && r.flags == (flags & ~VM_FLAG) &&
+                  r.gpr == gpr && r.seg == std::array<u16, 6>{0, 8, 16, 0, 0, 0} &&
+                  r.cr2 == 0 &&
+                  r.mem[GDT + 53] == (access | xeon) &&
+                  std::equal(mem.begin() + ENTRY_SP, mem.end(), r.mem.begin() + ENTRY_SP);
+  printf("  %s %s %s expected #%u error=%x CS.A=%u\n", ok ? "PASS" : "FAIL",
+         hardware ? "KVM" : "Sail", t.name.c_str(), vector, error, unsigned(xeon));
+  return ok;
+}
+
 int main(int argc, char **argv) {
   bool model_only = false, check_reuse = false, observations = false;
-  bool gate_rf = false, verw = false, io_ac = false, task_limit = false;
+  bool gate_rf = false, verw = false, io_ac = false, task_limit = false, int_target = false;
   unsigned slice = 0, slices = 1;
   for (int i = 1; i < argc; i++) {
     std::string arg = argv[i];
@@ -5518,6 +5564,10 @@ int main(int argc, char **argv) {
       gate_rf = true;
     } else if (arg == "--check-gate-rf") {
       observations = gate_rf = true;
+    } else if (arg == "--int-target") {
+      int_target = true;
+    } else if (arg == "--check-int-target") {
+      observations = int_target = true;
     } else if (arg == "--verw") {
       verw = true;
     } else if (arg == "--check-verw") {
@@ -5532,11 +5582,14 @@ int main(int argc, char **argv) {
       check_reuse = true;
     } else if (!arg.starts_with("--slice=") ||
                sscanf(argv[i] + 8, "%u/%u", &slice, &slices) != 2 || slice >= slices) {
-      fprintf(stderr, "usage: %s [--model-only] [--gate-rf|--check-gate-rf|--verw|--check-verw|--task-limit|--check-task-limit|--io-ac] [--check-reuse] [--slice=K/N]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--model-only] [--gate-rf|--check-gate-rf|"
+                      "--int-target|--check-int-target|--verw|--check-verw|--io-ac|"
+                      "--task-limit|--check-task-limit] "
+                      "[--check-reuse] [--slice=K/N]\n", argv[0]);
       return 2;
     }
   }
-  if (gate_rf + verw + task_limit + io_ac > 1 || (observations && model_only)) return 2;
+  if (gate_rf + int_target + verw + io_ac + task_limit > 1 || (observations && model_only)) return 2;
   if (!model_only && access("/dev/kvm", R_OK | W_OK)) return 77;
   std::optional<Kvm> guest;
   if (!model_only) guest.emplace();
@@ -5546,6 +5599,8 @@ int main(int argc, char **argv) {
     add_task_tests(all, true);
   } else if (gate_rf) {
     add_gate_tests(all, true);
+  } else if (int_target) {
+    add_int_target_tests(all);
   } else if (verw) {
     add_verw_tests(all);
   } else if (io_ac) {
@@ -5565,6 +5620,7 @@ int main(int argc, char **argv) {
         ok &= check_gate_rf(t, m, mem, fill, false);
       if (verw) ok &= check_verw(t, m, mem, fill, false);
       if (task_limit) ok &= check_task_limit(t, m, mem, fill, false);
+      if (int_target) ok &= check_int_target(t, m, mem, fill, false);
       // Require each byte to overwrite at least one of two distinct
       // sentinels on each side. Compare every specified bit as usual.
       auto check_env = [&](Result &r, u32 &writes, const char *which) {
@@ -5609,6 +5665,7 @@ int main(int argc, char **argv) {
           if (task_limit) {
             ok &= check_task_limit(t, hw, mem, fill, true) && m.seg == hw.seg;
           } else if (verw) ok &= check_verw(t, hw, mem, fill, true);
+          else if (int_target) ok &= check_int_target(t, hw, mem, fill, true);
           else ok &= check_gate_rf(t, hw, mem, fill, true);
           if (!task_limit) ok &= m.gpr == hw.gpr && m.seg == hw.seg;
           ok ? passed++ : failed++;
@@ -5676,6 +5733,11 @@ int main(int argc, char **argv) {
               same = false;
             }
           }
+        }
+        if (int_target && m.mem[GDT + 53] != hw.mem[GDT + 53]) {
+          fprintf(stderr, "%s: CS access byte model=%02x hardware=%02x\n",
+                  t.name.c_str(), m.mem[GDT + 53], hw.mem[GDT + 53]);
+          same = false;
         }
         if (t.check_descriptor_accessed) {
           for (u32 addr : {GDT + 13, GDT + 21}) {
