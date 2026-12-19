@@ -1,7 +1,55 @@
 #include "kvm-harness.h"
 
+// SDM Vol. 2A Table 3-2. A register offset selects a whole word,
+// dword or qword in the string before selecting a bit in that unit.
+static void add_bit_string_tests(std::vector<TestCase> &tests) {
+  struct Op { const char *name; u8 opcode; u8 digit; };
+  constexpr Op ops[] = {{"bt", 0xA3, 4}, {"btc", 0xBB, 7}, {"btr", 0xB3, 6}, {"bts", 0xAB, 5}};
+
+  for (auto op : ops) {
+    for (bool compat : {false, true}) {
+      auto add = [&](std::string suffix, std::vector<u8> code, ArchState input,
+                     int fault = -1, std::vector<u8> data = {}) {
+        tests.push_back({.name = std::format("{} {} {}", compat ? 32 : 64, op.name, suffix),
+                         .category = "BT addressing", .code = std::move(code), .initial = input,
+                         .flags_mask = fault < 0 ? FL_CF_ZF : FL_ALL, .init_data = std::move(data),
+                         .expect_fault = fault >= 0, .expected_vector = fault,
+                         .compat_mode = compat, .enable_paging = true});
+      };
+      for (int bits : {16, 32, 64}) {
+        if (compat && bits == 64) continue;
+        std::vector<u8> prefix;
+        if (bits == 16) prefix.push_back(0x66);
+        if (bits == 64) prefix.push_back(0x48);
+
+        // Crossing either end of the address space wraps before the
+        // segment check. Check CR2 even where both addresses fault.
+        for (bool override_size : {false, true}) {
+          int addr = (compat ? 32 : 64) / (override_size ? 2 : 1);
+          auto code = prefix;
+          if (override_size) code.insert(code.begin(), 0x67);
+          // [DI] uses r/m=5, [EDI] and [RDI] use r/m=7. Index in (E)CX or RCX.
+          code.insert(code.end(), {0x0F, op.opcode, u8(addr == 16 ? 0x0D : 0x0F)});
+          u64 mask = ~u64(0) >> (64 - addr);
+          auto label = std::format("m{} addr{}", bits, addr);
+          add(label + " previous", code, {.rcx = u64(-bits), .rdi = 0}, 14);
+          add(label + " next", code, {.rcx = u64(bits), .rdi = mask - bits / 8 + 1}, 14);
+        }
+      }
+      if (!compat) {
+        // EIP + disp32 gives FFFFFFFCh. Adding ECX / 8 gives zero.
+        std::vector<u8> code = {0x67, 0x0F, op.opcode, 0x0D};
+        u32 disp = 0xFFFFFFFC - (CODE_ADDR + 8);
+        for (int i = 0; i < 4; ++i) code.push_back(disp >> (8 * i));
+        add("m32 [eip+disp32] next", code, {.rcx = 32}, 14);
+      }
+    }
+  }
+}
+
 void add_encoding_tests(std::vector<TestCase> &tests) {
   std::string cat;
+  add_bit_string_tests(tests);
 
   // =====================================================================
   // REX R/B/X bit interactions

@@ -430,8 +430,9 @@ function exec_shrd(os, d, s, count_raw) = {
 // For memory rm: the full signed bit offset indexes into an arbitrarily long
 // bit string, so the effective address is displaced by (offset / op_bits) words.
 // Returns (possibly-adjusted RM, bit number within the accessed word).
-val bt_adjust : forall 'os, 'os in {16, 32, 64}. (implicit('os), RM, bits('os)) -> (RM, range(0, 'os - 1))
-function bt_adjust(os, rm, bit_idx) = {
+val bt_adjust : forall 'os, 'os in {16, 32, 64}.
+  (implicit('os), Prefixes, RM, bits('os)) -> (RM, range(0, 'os - 1))
+function bt_adjust(os, pfx, rm, bit_idx) = {
   match rm {
     RM_reg(_) => {
       let bit_num : range(0, 'os - 1) = unsigned(bit_idx) % os;
@@ -454,7 +455,15 @@ function bt_adjust(os, rm, bit_idx) = {
       let sign : int = negate(unsigned(r_bv[6]));
       let byte_disp : int = (q + sign) * (os / 8);
       let bit_num_int : int = r - sign * os;
-      let new_addr : qword = base_addr + get_slice_int(64, byte_disp, 0);
+      // The bit-string displacement is part of the effective address.
+      // Wrap the sum at the address size before adding a segment base
+      // or checking its limit, including after an EIP-relative fixup.
+      let sum : qword = base_addr + get_slice_int(64, byte_disp, 0);
+      let new_addr : qword = match get_address_size(pfx) {
+        16 => zero_extend(sum[15..0]),
+        32 => zero_extend(sum[31..0]),
+        64 => sum,
+      };
       let bit_num : range(0, 63) = unsigned(get_slice_int(6, bit_num_int, 0));
       assert(bit_num < os);
       (RM_mem(struct { seg = m.seg, addr = new_addr }), bit_num)
@@ -1979,7 +1988,7 @@ function dispatch_2byte_gpr(op, pfx) = {
       let os = opsize(pfx);
       let (reg, src) = fetch_modrm(pfx);
       let bit_idx = v(os, reg);
-      let (adj_rm, bit_num) = bt_adjust(src, bit_idx);
+      let (adj_rm, bit_num) = bt_adjust(pfx, src, bit_idx);
       CF = v(os, adj_rm)[bit_num];
       OF = undefined;
       SF = undefined;
@@ -2029,7 +2038,7 @@ function dispatch_2byte_gpr(op, pfx) = {
       let (reg, dest) = fetch_modrm(pfx);
       check_lock_rm(pfx, dest, false);
       let bit_idx = v(os, reg);
-      let (adj_rm, bit_num) = bt_adjust(dest, bit_idx);
+      let (adj_rm, bit_num) = bt_adjust(pfx, dest, bit_idx);
       var x = read_rmw(os, adj_rm);
       CF = x[bit_num];
       x[bit_num] = 0b1;
@@ -2081,7 +2090,7 @@ function dispatch_2byte_gpr(op, pfx) = {
       let (reg, dest) = fetch_modrm(pfx);
       check_lock_rm(pfx, dest, false);
       let bit_idx = v(os, reg);
-      let (adj_rm, bit_num) = bt_adjust(dest, bit_idx);
+      let (adj_rm, bit_num) = bt_adjust(pfx, dest, bit_idx);
       var x = read_rmw(os, adj_rm);
       CF = x[bit_num];
       x[bit_num] = 0b0;
@@ -2207,7 +2216,7 @@ function dispatch_2byte_gpr(op, pfx) = {
       let (reg, dest) = fetch_modrm(pfx);
       check_lock_rm(pfx, dest, false);
       let bit_idx = v(os, reg);
-      let (adj_rm, bit_num) = bt_adjust(dest, bit_idx);
+      let (adj_rm, bit_num) = bt_adjust(pfx, dest, bit_idx);
       var x = read_rmw(os, adj_rm);
       CF = x[bit_num];
       x[bit_num] = ~(x[bit_num]);
