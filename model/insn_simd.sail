@@ -112,6 +112,9 @@ function pmaddwd_pair(a, b, c, d) =
 val packed_horiz : forall 'ew, 'ew in {16, 32, 64}.
   (PackedBinOp, int('ew), bits(128)) -> bits(64)
 
+val horiz_in_base : forall 'eb, 'eb >= 0. bits('eb) -> bits('eb)
+function horiz_in_base(a) = { assert(false, "packed_elem_op_base: horizontal op"); a }
+
 // Shifting by the lane width gives zero for logical shifts and the
 // replicated sign for arithmetic shifts (SDM PSRL*, PSLL*, PSRA*).
 // Take the borrow from the full count before narrowing it, so large
@@ -128,7 +131,9 @@ function packed_shift_count(eb, raw) = {
 // Most ops work at eb in {8,16,32,64}; lane ops (PB_Pshufb etc.) work at eb=128.
 val packed_elem_op : forall 'eb, 'eb in {8, 16, 32, 64, 128}.
   (PackedBinOp, bits('eb), bits('eb)) -> bits('eb)
-function packed_elem_op(op, a, b) = match op {
+val packed_elem_op_base : forall 'eb, 'eb in {8, 16, 32, 64, 128}.
+  (PackedBinOp, bits('eb), bits('eb)) -> bits('eb)
+function packed_elem_op_base(op, a, b) = match op {
   PB_Add      => a + b,
   PB_Sub      => a - b,
   PB_SatAddS  => { assert('eb <= 64); sat_add_s(a, b) },
@@ -171,6 +176,28 @@ function packed_elem_op(op, a, b) = match op {
   PB_Pmuldq       => { assert('eb == 64);  to_bits_truncate(signed(a[31..0]) * signed(b[31..0])) },
   PB_Psadbw       => { assert('eb == 64);  psadbw(a, b) },
   PB_Pshufb       => { assert('eb == 128); pshufb(a, b) },
+  // ADDSUBPS: even dwords use SUB, odd dwords use ADD
+  PB_FAddSubS     => { assert('eb == 128); fp_add(a[127..96], b[127..96]) @ fp_sub(a[95..64], b[95..64]) @
+                                             fp_add(a[63..32], b[63..32]) @ fp_sub(a[31..0], b[31..0]) },
+  // ADDSUBPD: low qword uses SUB, high qword uses ADD
+  PB_FAddSubD     => { assert('eb == 128); fp_add(a[127..64], b[127..64]) @ fp_sub(a[63..0], b[63..0]) },
+  // Listed rather than matched by a wildcard, so that Sail still checks
+  // that every op is handled.  packed_elem_op handles these itself.
+  PB_HorizAddW    => horiz_in_base(a),
+  PB_HorizAddD    => horiz_in_base(a),
+  PB_HorizSatAddW => horiz_in_base(a),
+  PB_HorizSubW    => horiz_in_base(a),
+  PB_HorizSubD    => horiz_in_base(a),
+  PB_HorizSatSubW => horiz_in_base(a),
+  PB_HorizFAddS   => horiz_in_base(a),
+  PB_HorizFAddD   => horiz_in_base(a),
+  PB_HorizFSubS   => horiz_in_base(a),
+  PB_HorizFSubD   => horiz_in_base(a),
+}
+
+// The horizontal ops apply packed_horiz, whose elements use the other ops
+// (packed_elem_op_base): split so that the recursion is visibly structural.
+function packed_elem_op(op, a, b) = match op {
   PB_HorizAddW    => { assert('eb == 128); packed_horiz(PB_Add, 16, b)     @ packed_horiz(PB_Add, 16, a) },
   PB_HorizAddD    => { assert('eb == 128); packed_horiz(PB_Add, 32, b)     @ packed_horiz(PB_Add, 32, a) },
   PB_HorizSatAddW => { assert('eb == 128); packed_horiz(PB_SatAddS, 16, b) @ packed_horiz(PB_SatAddS, 16, a) },
@@ -181,11 +208,7 @@ function packed_elem_op(op, a, b) = match op {
   PB_HorizFAddD   => { assert('eb == 128); packed_horiz(PB_FAdd, 64, b) @ packed_horiz(PB_FAdd, 64, a) },
   PB_HorizFSubS   => { assert('eb == 128); packed_horiz(PB_FSub, 32, b) @ packed_horiz(PB_FSub, 32, a) },
   PB_HorizFSubD   => { assert('eb == 128); packed_horiz(PB_FSub, 64, b) @ packed_horiz(PB_FSub, 64, a) },
-  // ADDSUBPS: even dwords use SUB, odd dwords use ADD
-  PB_FAddSubS     => { assert('eb == 128); fp_add(a[127..96], b[127..96]) @ fp_sub(a[95..64], b[95..64]) @
-                                             fp_add(a[63..32], b[63..32]) @ fp_sub(a[31..0], b[31..0]) },
-  // ADDSUBPD: low qword uses SUB, high qword uses ADD
-  PB_FAddSubD     => { assert('eb == 128); fp_add(a[127..64], b[127..64]) @ fp_sub(a[63..0], b[63..0]) },
+  _ => packed_elem_op_base(op, a, b),
 }
 
 // Reduce adjacent ew-bit element pairs within a 128-bit vector, producing 64 bits.
@@ -194,7 +217,7 @@ function packed_horiz(op, ew, src) = {
   foreach (i from 0 to (64 / ew - 1)) {
     let s = i * 2 * ew;
     let d = i * ew;
-    r[(d + ew - 1)..d] = packed_elem_op(op, src[(s + ew - 1)..s], src[(s + 2 * ew - 1)..(s + ew)]);
+    r[(d + ew - 1)..d] = packed_elem_op_base(op, src[(s + ew - 1)..s], src[(s + 2 * ew - 1)..(s + ew)]);
   };
   r
 }
