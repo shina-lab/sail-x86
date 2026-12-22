@@ -5159,6 +5159,19 @@ TEST(real_to_protected_mode_transition) {
   model.model_fini();
 }
 
+TEST(mov_cr0_ignores_upper_half_outside_64bit) {
+  // SDM Vol.2B MOV CR: outside 64-bit mode the operand is 32 bits, so
+  // RAX[63:32] (undefined after a 32-bit write there) must not cause #GP.
+  x86::Model model;
+  init_model_16(model);
+  model.zGPR.data[0] = 0xFFFFFFFF00000011ULL;
+  const u8 code[] = {0x0F, 0x22, 0xC0, 0xF4};  // mov cr0, eax; hlt
+  ASSERT_EQ(run_code(model, 0x2000, code, sizeof(code)), RUN_HALTED);
+  ASSERT_EQ(model.zCR0, 0x11u);
+  ASSERT_EQ(model.zcur_mode, x86::zProtectedMode);
+  model.model_fini();
+}
+
 TEST(lmsw_enters_protected_mode) {
   // SDM Vol.2A LMSW: setting PE enters protected mode. The following
   // far jump must use the descriptor base, not selector << 4.
@@ -6863,6 +6876,7 @@ int main() {
 
   printf("\nMode transition tests:\n");
   run_test_real_to_protected_mode_transition();
+  run_test_mov_cr0_ignores_upper_half_outside_64bit();
   run_test_lmsw_enters_protected_mode();
   run_test_lmsw_preserves_cr0_and_cached_segments();
   run_test_lmsw_preserves_pe_and_long_mode();

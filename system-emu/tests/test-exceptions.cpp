@@ -47,6 +47,7 @@ static void write_idt_gate(PhysicalMemory &mem, u64 idt_base, int vector,
 
 static const u64 IDT_BASE   = 0x4000;   // IDT at 0x4000
 static const u64 TSS_BASE   = 0x5000;   // TSS at 0x5000
+static const u64 GDT_BASE   = 0x6000;   // GDT at 0x6000
 static const u64 STACK_ADDR = 0x80000;   // Stack top
 static const u64 CODE_ADDR  = 0x100000;  // Code address
 
@@ -93,10 +94,16 @@ static void init_model(x86::Model &model, u64 ram_size = 4 * 1024 * 1024) {
   // TSS RSP0 at offset 4
   model.phys_mem.write64(TSS_BASE + 4, STACK_ADDR);
 
-  // Every IA-32e gate below names the long code segment at selector 8.
-  model.zGDTR_base = 0x6000;
-  model.zGDTR_limit = 15;
-  model.phys_mem.write64(0x6008, 0x00af9b000000ffff);
+  // GDT: null, 64-bit ring-0 code (0x08), data (0x10), 64-bit ring-3 code
+  // (0x18), conforming 64-bit code of DPL 3 (0x20), 32-bit code (0x28).
+  model.phys_mem.write64(GDT_BASE + 0x00, 0);
+  model.phys_mem.write64(GDT_BASE + 0x08, 0x00209B0000000000ULL);
+  model.phys_mem.write64(GDT_BASE + 0x10, 0x0000930000000000ULL);
+  model.phys_mem.write64(GDT_BASE + 0x18, 0x0020FB0000000000ULL);
+  model.phys_mem.write64(GDT_BASE + 0x20, 0x0020FF0000000000ULL);
+  model.phys_mem.write64(GDT_BASE + 0x28, 0x00CF9B000000FFFFULL);
+  model.zGDTR_base = GDT_BASE;
+  model.zGDTR_limit = 0x2F;
   model.zKERNEL_GS_BASE = 0;
 
   // Clear flags
@@ -1196,6 +1203,109 @@ TEST(sti_sysexit_delivers_irq_in_user_context) {
   m.model_fini();
 }
 
+
+// =========================================================================
+// IA-32e delivery: target code segment, CPL and stack selection
+// =========================================================================
+
+// Make the identity map user-accessible and enter CPL 3 with CS = 0x1B,
+// SS = 0x23 and RSP = 0x70000.
+static void enter_user_mode(x86::Model &model) {
+  model.phys_mem.write64(0x1000, 0x2000 | 0x07);
+  model.phys_mem.write64(0x2000, 0x3000 | 0x07);
+  for (int i = 0; i < 512; i++)
+    model.phys_mem.write64(0x3000 + i * 8, (i * 0x200000ULL) | 0x87);
+  model.zcur_cpl = 3;
+  model.zSegReg.data[x86::SEG_CS] = 0x1B;
+  model.zSegReg.data[x86::SEG_SS] = 0x23;
+  model.zSegCache.data[x86::SEG_CS].zseg_dpl = 3;
+  model.zSegCache.data[x86::SEG_SS].zseg_dpl = 3;
+  model.zGPR.data[4] = 0x70000;
+}
+
+TEST(ia32e_user_fault_switches_to_rsp0) {
+  // #DE at CPL 3 through a gate to the ring-0 code segment: CPL 0, RSP
+  // from the TSS's RSP0, SS a null selector, the user SS:RSP in the frame.
+  x86::Model model;
+  init_model(model);
+  enter_user_mode(model);
+  u64 handler_addr = 0x200000;
+  model.phys_mem.write8(handler_addr, 0xF4);
+  write_idt_gate(model.phys_mem, IDT_BASE, 0, handler_addr, 0x08, 0, 0x0E, 0, true);
+  u8 code[] = { 0x48, 0xF7, 0xF1 };  // div rcx (rcx = 0)
+  ASSERT_EQ(run_code(model, code, sizeof(code)), RUN_HALTED);
+  ASSERT_EQ((u64)model.zcur_cpl, 0u);
+  ASSERT_EQ((u64)model.zSegReg.data[x86::SEG_CS], 0x08u);
+  ASSERT_EQ((u64)model.zSegReg.data[x86::SEG_SS], 0u);
+  u64 rsp = model.zGPR.data[4];
+  ASSERT_EQ(rsp, STACK_ADDR - 40);
+  ASSERT_EQ(model.phys_mem.read64(rsp), CODE_ADDR);
+  ASSERT_EQ(model.phys_mem.read64(rsp + 8), 0x1Bu);
+  ASSERT_EQ(model.phys_mem.read64(rsp + 24), 0x70000u);
+  ASSERT_EQ(model.phys_mem.read64(rsp + 32), 0x23u);
+  model.model_fini();
+}
+
+TEST(ia32e_conforming_handler_keeps_cpl) {
+  // A conforming code segment runs the handler at the interrupted CPL, on
+  // the interrupted stack, with SS unchanged.
+  x86::Model model;
+  init_model(model);
+  enter_user_mode(model);
+  u64 handler_addr = 0x200000;
+  write_idt_gate(model.phys_mem, IDT_BASE, 0, handler_addr, 0x20, 0, 0x0E, 0, true);
+  u8 code[] = { 0x48, 0xF7, 0xF1 };  // div rcx (rcx = 0)
+  run_code(model, code, sizeof(code), 1);
+  ASSERT_EQ((u64)model.zRIP, handler_addr);
+  ASSERT_EQ((u64)model.zcur_cpl, 3u);
+  ASSERT_EQ((u64)model.zSegReg.data[x86::SEG_CS], 0x23u);
+  ASSERT_EQ((u64)model.zSegReg.data[x86::SEG_SS], 0x23u);
+  u64 rsp = model.zGPR.data[4];
+  ASSERT_EQ(rsp, 0x70000u - 40);
+  ASSERT_EQ(model.phys_mem.read64(rsp + 8), 0x1Bu);
+  model.model_fini();
+}
+
+TEST(ia32e_bad_handler_cs_faults_in_interrupted_context) {
+  // A gate to a 32-bit code segment is #GP(selector + EXT).  The #GP is
+  // delivered from the interrupted CPL 3 context: stack switch to RSP0 and
+  // the user CS in the frame.
+  x86::Model model;
+  init_model(model);
+  enter_user_mode(model);
+  u64 handler_addr = 0x200000;
+  model.phys_mem.write8(handler_addr, 0xF4);
+  // #UD is benign, so the #GP is not promoted to #DF.
+  write_idt_gate(model.phys_mem, IDT_BASE, 6, 0x210000, 0x28, 0, 0x0E, 0, true);
+  write_idt_gate(model.phys_mem, IDT_BASE, 13, handler_addr, 0x08, 0, 0x0E, 0, true);
+  u8 code[] = { 0x0F, 0x0B };  // ud2
+  ASSERT_EQ(run_code(model, code, sizeof(code)), RUN_HALTED);
+  ASSERT_EQ((u64)model.zcur_cpl, 0u);
+  u64 rsp = model.zGPR.data[4];
+  ASSERT_EQ(rsp, STACK_ADDR - 48);
+  ASSERT_EQ(model.phys_mem.read64(rsp), 0x29u);
+  ASSERT_EQ(model.phys_mem.read64(rsp + 8), CODE_ADDR);
+  ASSERT_EQ(model.phys_mem.read64(rsp + 16), 0x1Bu);
+  ASSERT_EQ(model.phys_mem.read64(rsp + 32), 0x70000u);
+  model.model_fini();
+}
+
+TEST(ia32e_ist_without_privilege_change_keeps_ss) {
+  // At CPL 0 a gate with IST 1 switches to the IST stack but keeps SS.
+  x86::Model model;
+  init_model(model);
+  model.zSegReg.data[x86::SEG_SS] = 0x10;
+  u64 handler_addr = 0x200000;
+  model.phys_mem.write8(handler_addr, 0xF4);
+  model.phys_mem.write64(TSS_BASE + 36, 0x60008);
+  write_idt_gate(model.phys_mem, IDT_BASE, 0, handler_addr, 0x08, 1, 0x0E, 0, true);
+  u8 code[] = { 0x48, 0xF7, 0xF1 };  // div rcx (rcx = 0)
+  ASSERT_EQ(run_code(model, code, sizeof(code)), RUN_HALTED);
+  ASSERT_EQ((u64)model.zSegReg.data[x86::SEG_SS], 0x10u);
+  ASSERT_EQ(model.zGPR.data[4], 0x60000u - 40);
+  model.model_fini();
+}
+
 // =========================================================================
 
 int main() {
@@ -1214,6 +1324,10 @@ int main() {
   run_test_long_int_conforming_target();
   run_test_long_int_short_tss();
   run_test_triple_fault();
+  run_test_ia32e_user_fault_switches_to_rsp0();
+  run_test_ia32e_conforming_handler_keeps_cpl();
+  run_test_ia32e_bad_handler_cs_faults_in_interrupted_context();
+  run_test_ia32e_ist_without_privilege_change_keeps_ss();
 
   // Protected mode (32-bit) exception delivery
   run_test_pm32_divide_error_delivery();

@@ -344,7 +344,7 @@ function exec_rsm() = {
   if cur_mode == Virtual8086Mode then {
     cur_cpl = 3;
     foreach (seg from 0 to 5) load_vm86_segment(seg, read_segreg(seg))
-  };
+  } else if cur_mode == RealMode then cur_cpl = 0;
 
   // Handle Auto HALT Restart (SDM §34.10)
   if smram_load16(0x7F02)[0] == 0b1 then {

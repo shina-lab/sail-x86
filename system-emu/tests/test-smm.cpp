@@ -429,6 +429,49 @@ TEST(rsm_restores_virtual_8086_context) {
   model.model_fini();
 }
 
+
+TEST(rsm_restores_protected_mode_caches_and_cpl) {
+  // RSM restores the hidden segment state and CPL as saved, without
+  // reading the (here empty) GDT.
+  x86::Model model;
+  init_model(model);
+  model.zcur_mode = x86::zProtectedMode;
+  model.zcur_cpl = 3;
+  model.zCR0 |= 1;
+  model.zRIP = 0x40;
+  for (int i = 0; i < 6; i++) {
+    model.zSegReg.data[i] = 0x23;
+    model.zSegCache.data[i].zseg_base = 0x50000;
+    model.zSegCache.data[i].zseg_limit = 0xFFFFF;
+    model.zSegCache.data[i].zseg_dpl = 3;
+    model.zSegCache.data[i].zseg_db = 1;
+  }
+  model.zSegReg.data[x86::SEG_CS] = 0x1B;
+  model.zSegCache.data[x86::SEG_CS].zseg_type = 0xB;
+  model.zGDTR_limit = 0x2F;
+  model.zIDTR_limit = 0x7FF;
+  model.zTR = 0x28;
+  model.zTR_base = 0x6000;
+  model.zTR_limit = 0x67;
+  model.zdeliver_smi(UNIT);
+
+  static const u8 rsm[] = {0x0f, 0xaa};
+  model.phys_mem.write_bytes(SMBASE_DEFAULT + 0x8000, rsm, sizeof(rsm));
+  model.zstep(UNIT);
+  ASSERT_EQ(model.zfault_pending, false);
+  ASSERT_EQ(model.zcur_mode, x86::zProtectedMode);
+  ASSERT_EQ(model.zcur_cpl, 3L);
+  ASSERT_EQ((u64)model.zRIP, 0x40UL);
+  ASSERT_EQ((u64)model.zSegReg.data[x86::SEG_CS], 0x1BUL);
+  ASSERT_EQ((u64)model.zSegCache.data[x86::SEG_CS].zseg_base, 0x50000UL);
+  ASSERT_EQ((u64)model.zSegCache.data[x86::SEG_CS].zseg_db, 1UL);
+  ASSERT_EQ((u64)model.zSegCache.data[x86::SEG_SS].zseg_dpl, 3UL);
+  ASSERT_EQ((u64)model.zGDTR_limit, 0x2FUL);
+  ASSERT_EQ((u64)model.zIDTR_limit, 0x7FFUL);
+  ASSERT_EQ((u64)model.zTR, 0x28UL);
+  ASSERT_EQ((u64)model.zTR_base, 0x6000UL);
+}
+
 // SDM Vol. 3C §34.8 and APM Vol. 2 §10.3.3. A pending NMI
 // precedes the interrupted instruction unless it was already blocked.
 TEST(rsm_pending_nmi) {
@@ -494,6 +537,7 @@ int main() {
   run_test_rsm_restores_saved_gprs_and_dr6();
   run_test_rsm_restores_mode_and_hidden_descriptors();
   run_test_rsm_restores_virtual_8086_context();
+  run_test_rsm_restores_protected_mode_caches_and_cpl();
   printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
   return tests_failed ? 1 : 0;
 }

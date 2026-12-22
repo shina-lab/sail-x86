@@ -393,29 +393,27 @@ function deliver_exception_real(vec) = {
   RF = 0b0;
 }
 
-// Top-level inner delivery: dispatches by mode.
-// May throw Fault if gate is not present or stack push faults.
-// kind: EV_SoftwareInt for INT n, INT3 and INTO (gate DPL check, no error
-//       code); EV_ExternalInt for an interrupt from the PIC/APIC (no error
-//       code whatever the vector); EV_Exception otherwise, including INT1.
-val deliver_exception_inner : (exception_vector, dword, EventKind) -> unit
-function deliver_exception_inner(vec, err_code, kind) = {
-  // Dispatch by mode
-  if cur_mode == RealMode then {
-    deliver_exception_real(vec);
-    return ()
-  };
-  if cur_mode == Virtual8086Mode then {
-    deliver_exception_vm86(vec, err_code, kind);
-    return ()
-  };
-  if EFER[10] != 0b1 then {
-    deliver_exception_inner_32(vec, err_code, kind);
-    return ()
-  };
-
-  // IA-32e mode below
-  // Save old state before doing anything.
+// IA-32e mode delivery through a 64-bit interrupt or trap gate (SDM
+// Vol.2A INT n, "IA-32e-MODE", INTER- and INTRA-PRIVILEGE-LEVEL-INTERRUPT;
+// Vol.3A §7.14; APM Vol.2 §8.9).  Every check precedes the first change of
+// state, and CPL stays the interrupted one until the frame is pushed, so a
+// fault in delivery is itself delivered from the interrupted context.
+//   - The 16-byte gate must lie within the IDT limit and be a 64-bit
+//     interrupt (E) or trap (F) gate; INT n, INT3 and INTO also need gate
+//     DPL >= CPL; all #GP(vector*8+2+EXT); a not-present gate #NP(same).
+//   - The target selector must not be null (#GP(EXT)), and must name a
+//     present (#NP(sel+EXT)) 64-bit code segment (L = 1, D = 0) with
+//     DPL <= CPL (#GP(sel+EXT)).
+//   - A nonconforming segment with DPL < CPL raises CPL to its DPL and
+//     takes RSP from the TSS's RSP[DPL] (or the gate's IST entry), with SS
+//     a null selector of RPL = new CPL; otherwise CPL, and SS, stay, and
+//     RSP is the interrupted one (or the IST entry).  A TSS entry beyond
+//     the TSS limit is #TS(TSS selector+EXT), a non-canonical new stack
+//     #SS(EXT), and a non-canonical handler address #GP(EXT).
+// EXT (bit 0 of those error codes) is clear for INT n, INT3 and INTO, and
+// set for everything else, INT1 included (Vol.3A §7.13).
+val deliver_exception_ia32e : (exception_vector, dword, EventKind) -> unit
+function deliver_exception_ia32e(vec, err_code, kind) = {
   let old_rip : qword = match sw_return_rip {
     Some(addr) => addr,
     None() => RIP,
@@ -426,6 +424,8 @@ function deliver_exception_inner(vec, err_code, kind) = {
   let old_rsp : qword = v(RSP);
   let old_ss  : word  = read_segreg(SS);
   let old_cpl : cpl_t = cur_cpl;
+  let ext : dword = if kind == EV_SoftwareInt then 0x00000000 else 0x00000001;
+  let idt_err : dword = to_bits(32, vec * 8 + 2) | ext;
 
   // SDM Vol.2A INT, IA-32e-MODE and TRAP-OR-INTERRUPT-GATE.
   // The IDT uses 16-byte entries, but an error code uses vector * 8.
@@ -455,6 +455,10 @@ function deliver_exception_inner(vec, err_code, kind) = {
   };
   if ~(is_canonical_linear(new_rsp)) then throw Fault(EXN_SS, ext);
   if ~(is_canonical_linear(gate.gate_offset)) then raise_GP(ext);
+  // The whole frame must be canonical (SDM Vol.2A INT n, IA-32e-MODE).
+  let frame_bottom : qword = (new_rsp & 0xFFFFFFFFFFFFFFF0)
+                             - (if kind == EV_Exception & has_error_code(vec) then 48 else 40);
+  if ~(is_canonical_linear(frame_bottom)) then throw Fault(EXN_SS, ext);
   let code = access_segment_descriptor(gate.gate_sel, target);
   // The IDT, GDT and TSS lookups above are implicit supervisor accesses.
   // The stack write uses the destination CPL. Restore the old CPL on a
@@ -482,7 +486,7 @@ function deliver_exception_inner(vec, err_code, kind) = {
   // 6. Update RSP
   v(RSP) = new_rsp;
 
-  if inward | gate.gate_ist != 0 then {
+  if inward then {
     write_segreg(SS, to_bits(16, level));
     SegCache[SS] = {default_seg_desc_cache() with seg_dpl = level}
   };
@@ -490,18 +494,25 @@ function deliver_exception_inner(vec, err_code, kind) = {
   SegCache[CS] = code;
   cur_mode = LongMode;
   RIP = gate.gate_offset;
-
-  // 10. If interrupt gate (type 0xE), clear IF
-  if gate.gate_type == 0xE then {
-    IF_flag = 0b0
-  };
-
-  // 11. Clear TF, NT, RF (SDM Vol.3 §7.12.1.3: "the processor also
-  //     clears the VM, RF, and NT flags after saving RFLAGS on the stack")
+  if gate.gate_type == 0xE then IF_flag = 0b0;
+  // "the processor also clears the VM, RF, and NT flags after saving
+  // RFLAGS on the stack" (SDM Vol.3A §7.12.1.3).
   TF = 0b0;
   NT = 0b0;
-  RF = 0b0;
+  RF = 0b0
 }
+
+// Top-level inner delivery: dispatches by mode.
+// May throw Fault if gate is not present or stack push faults.
+// kind: EV_SoftwareInt for INT n, INT3 and INTO (gate DPL check, no error
+//       code); EV_ExternalInt for an interrupt from the PIC/APIC (no error
+//       code whatever the vector); EV_Exception otherwise, including INT1.
+val deliver_exception_inner : (exception_vector, dword, EventKind) -> unit
+function deliver_exception_inner(vec, err_code, kind) =
+  if cur_mode == RealMode then deliver_exception_real(vec)
+  else if cur_mode == Virtual8086Mode then deliver_exception_vm86(vec, err_code, kind)
+  else if EFER[10] != 0b1 then deliver_exception_inner_32(vec, err_code, kind)
+  else deliver_exception_ia32e(vec, err_code, kind)
 
 // Deliver an exception/interrupt through the IDT.
 //

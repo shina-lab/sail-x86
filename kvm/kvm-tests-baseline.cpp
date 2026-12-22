@@ -1813,6 +1813,14 @@ void add_baseline_tests(std::vector<TestCase> &tests) {
     }
   }
 
+  // CMPXCHG ECX, EAX: 0F B1 C1.  A failed compare leaves the register
+  // destination's upper half alone; EAX is loaded zero-extended.
+  cx.rcx = 0xbbbbbbbb00000002ULL;
+  cx.rax = 0xaaaaaaaa00000001ULL;
+  add("cmpxchg ecx,eax not equal", {0x0F, 0xB1, 0xC1}, cx);
+  cx.rax = 0xaaaaaaaa00000002ULL;
+  add("cmpxchg ecx,eax equal", {0x0F, 0xB1, 0xC1}, cx);
+
   // =====================================================================
   // 20. Multi-instruction sequences — tests instruction interaction
   // =====================================================================
