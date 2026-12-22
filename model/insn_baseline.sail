@@ -1234,7 +1234,7 @@ function dispatch_2byte_gpr(op, pfx) = {
             var xcr : qword = XCR0;
             if ecx_val == 0x00000001 then {
               xcr = XCR0 & xinuse();
-              xcr[1] = xcr[1] | (XCR0[1] & is_ne(__stmxcsr(), 0x00001F80))
+              xcr[1] = xcr[1] | (XCR0[1] & is_ne(MXCSR, 0x00001F80))
             };
             v(RAX) = xcr[31..0];
             v(RDX) = xcr[63..32]
@@ -1889,8 +1889,8 @@ function dispatch_2byte_gpr(op, pfx) = {
     },
 
     // 0F 77: EMMS — set x87 tag word to all empty.  NP 0F 77 (SDM Vol.2A
-    // EMMS): 66, F2 or F3 leaves it undefined; then #UD if CR0.EM = 1 and
-    // #NM if CR0.TS = 1, as for MMX.
+    // EMMS): 66, F2 or F3 leaves it undefined; then #UD if CR0.EM = 1,
+    // #NM if CR0.TS = 1 and #MF for a pending x87 exception, as for MMX.
     119 => {
       if get_mandatory_prefix(pfx) != MP_NONE then raise_UD();
       check_cr0_sse();
@@ -2022,7 +2022,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         // LDMXCSR m32 and STMXCSR m32 (SDM Vol.2A LDMXCSR and Vol.2B
         // STMXCSR: exception class 5)
         2 => { check_legacy_sse(); load_mxcsr(rm_mem(dest)) },
-        3 => { check_legacy_sse(); rm_mem(dest) = __stmxcsr() },
+        3 => { check_legacy_sse(); rm_mem(dest) = MXCSR },
 
         // XSAVE m (#NM if CR0.TS = 1, whatever CR0.EM, as for the whole
         // XSAVE family: SDM Vol.2D XSAVE)

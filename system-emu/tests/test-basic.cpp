@@ -2,6 +2,7 @@
 // Tests that the emulator can execute simple instructions with
 // physical memory backed by the PhysicalMemory manager.
 
+#include <vector>
 #include "sail_x86_model.h"
 #include "x86-helpers.h"
 #include <cassert>
@@ -6441,6 +6442,231 @@ TEST(push_seg_ud_in_64bit) {
   model.model_fini();
 }
 
+TEST(rcl_rcr_count_multiple_of_width_plus_one) {
+  // RCL/RCR AL, 9 rotate the 9-bit CF:AL by 0, but the masked count is not
+  // 0, so the flags are affected: OF is undefined (0 here), not preserved.
+  for (u8 ext : {0xD0, 0xD8}) {  // /2 RCL, /3 RCR
+    x86::Model model;
+    init_model(model);
+    model.zGPR.data[0] = 0x81;
+    model.zCF = 1; model.zOF = 1;
+    u8 code[] = { 0xC0, ext, 9, 0xF4 };  // RCL/RCR AL, 9
+    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_HALTED);
+    ASSERT_EQ(model.zGPR.data[0], 0x81UL);
+    ASSERT_EQ((u64)model.zCF, 1UL);
+    ASSERT_EQ((u64)model.zOF, 0UL);
+    model.model_fini();
+  }
+}
+
+TEST(cmpxchg32_register_destination) {
+  // A failed compare loads EAX (zero-extended) but leaves a register
+  // destination alone, upper half included (Intel and AMD hardware).
+  for (bool equal : {false, true}) {
+    x86::Model model;
+    init_model(model);
+    model.zGPR.data[0] = equal ? 0xaaaaaaaa00000002ULL : 0xaaaaaaaa00000001ULL;
+    model.zGPR.data[1] = 0xbbbbbbbb00000002ULL;
+    u8 code[] = { 0x0F, 0xB1, 0xC1, 0xF4 };  // CMPXCHG ECX, EAX
+    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_HALTED);
+    ASSERT_EQ((u64)model.zZF, equal ? 1UL : 0UL);
+    ASSERT_EQ(model.zGPR.data[0], equal ? 0xaaaaaaaa00000002ULL : 0x2ULL);
+    ASSERT_EQ(model.zGPR.data[1], equal ? 0x2ULL : 0xbbbbbbbb00000002ULL);
+    model.model_fini();
+  }
+}
+
+static void set_xmm(x86::Model &model, int reg, u64 lo, u64 hi = 0) {
+  u64 v[8] = {lo, hi, 0, 0, 0, 0, 0, 0};
+  lbits value;
+  CREATE(lbits)(&value);
+  x86::bytes_to_bits(&value, reinterpret_cast<const u8 *>(v), 64, 512);
+  COPY(lbits)(&model.zZMM.data[reg], value);
+  KILL(lbits)(&value);
+}
+
+static u64 get_xmm_lo(x86::Model &model, int reg) {
+  u64 v[8];
+  x86::bits_to_bytes(model.zZMM.data[reg], reinterpret_cast<u8 *>(v), 64);
+  return v[0];
+}
+
+static constexpr u64 F64_ONE = 0x3FF0000000000000ULL;
+static constexpr u64 F64_THREE = 0x4008000000000000ULL;
+static constexpr u64 F64_MAX = 0x7FEFFFFFFFFFFFFFULL;
+static constexpr u64 F64_MIN_NORMAL = 0x0010000000000000ULL;
+static constexpr u64 F64_DENORMAL = 0x0000000000000001ULL;
+static constexpr u64 F64_THIRD = 0x3FD5555555555555ULL;
+
+TEST(sse_mxcsr_exception_flags) {
+  // The SSE arithmetic sets the MXCSR exception flags (shina-lab/sail-x86#2).
+  struct Case { u8 op; u64 a, b; u32 mxcsr; } cases[] = {
+    {0x5E, F64_ONE, 0, 0x1F84},                  // DIVSD 1/0: ZE
+    {0x5E, 0, 0, 0x1F81},                        // DIVSD 0/0: IE
+    {0x5E, F64_ONE, F64_THREE, 0x1FA0},          // DIVSD 1/3: PE
+    {0x59, F64_MAX, F64_MAX, 0x1FA8},            // MULSD: OE|PE
+    {0x59, F64_MIN_NORMAL, F64_THIRD, 0x1FB0},   // MULSD: UE|PE
+    {0x58, F64_DENORMAL, 0, 0x1F82},             // ADDSD: DE
+  };
+  for (const Case &c : cases) {
+    x86::Model model;
+    init_model(model);
+    set_xmm(model, 0, c.a);
+    set_xmm(model, 1, c.b);
+    u8 code[] = {0xF2, 0x0F, c.op, 0xC1, 0xF4};
+    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_HALTED);
+    ASSERT_EQ(model.zMXCSR, c.mxcsr);
+    model.model_fini();
+  }
+}
+
+TEST(sse_unmasked_exception_xm) {
+  // An unmasked exception leaves the destination unaltered and raises #XM,
+  // or #UD when CR4.OSXMMEXCPT is clear.
+  for (bool osxmmexcpt : {true, false}) {
+    x86::Model model;
+    init_model(model);
+    if (osxmmexcpt) model.zCR4 |= 1UL << 10;
+    model.zMXCSR = 0x1F80 & ~0x200;  // unmask ZE
+    set_xmm(model, 0, F64_ONE);
+    set_xmm(model, 1, 0);
+    u8 code[] = {0xF2, 0x0F, 0x5E, 0xC1, 0xF4};  // DIVSD XMM0, XMM1
+    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_FAULTED);
+    ASSERT_EQ((u64)model.zfault_vector, osxmmexcpt ? 19UL : 6UL);
+    ASSERT_EQ(get_xmm_lo(model, 0), F64_ONE);
+    ASSERT_EQ(model.zMXCSR, 0x1D84U);
+    model.model_fini();
+  }
+}
+
+TEST(sse_comis_signals_qnan) {
+  // COMISS raises IE for a QNaN operand, UCOMISS only for an SNaN.
+  for (bool signaling : {true, false}) {
+    x86::Model model;
+    init_model(model);
+    set_xmm(model, 0, 0x7FC00000);  // QNaN
+    set_xmm(model, 1, 0x3F800000);
+    u8 code[] = {0x0F, (u8)(signaling ? 0x2F : 0x2E), 0xC1, 0xF4};
+    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_HALTED);
+    ASSERT_EQ(model.zMXCSR, signaling ? 0x1F81U : 0x1F80U);
+    model.model_fini();
+  }
+}
+
+TEST(x87_exception_flags) {
+  // FNINIT; FLD1; FLD1; FADDP; FLD1; FADDP; FLD1; FDIVRP: 1/3 sets PE,
+  // and C1 since it rounds up.
+  {
+    x86::Model model;
+    init_model(model);
+    u8 code[] = {0xDB, 0xE3, 0xD9, 0xE8, 0xD9, 0xE8, 0xDE, 0xC1, 0xD9, 0xE8, 0xDE, 0xC1,
+                 0xD9, 0xE8, 0xDE, 0xF1, 0xF4};
+    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_HALTED);
+    ASSERT_EQ(model.zx87_sw & 0xC2FF, 0x0220U);
+    model.model_fini();
+  }
+  // FLD1; FLDZ; FDIVP after FNINIT: 1/0 sets ZE.  Unmasked, it also sets
+  // ES and B and leaves both registers and TOP as they were.
+  for (bool unmasked : {false, true}) {
+    x86::Model model;
+    init_model(model);
+    model.zx87_cw = unmasked ? 0x037B : 0x037F;
+    model.zx87_sw = 0;
+    model.zx87_tw = 0xFFFF;
+    u8 code[] = {0xD9, 0xE8, 0xD9, 0xEE, 0xDE, 0xF9, 0xF4};
+    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_HALTED);
+    u64 top = (model.zx87_sw >> 11) & 7;
+    ASSERT_EQ(model.zx87_sw & 0x80FF, unmasked ? 0x8084U : 0x0004U);
+    ASSERT_EQ(top, unmasked ? 6U : 7U);
+    model.model_fini();
+  }
+}
+
+TEST(x87_mf_delivery) {
+  // FLD1; FLDZ; FDIVP with ZE unmasked, then a waiting instruction: #MF
+  // at it with CR0.NE = 1 (FWAIT, FLD1, EMMS, PADDB MM0, MM0), none for a
+  // non-waiting one (FNSTSW AX) or with CR0.NE = 0 (the C emulator lets
+  // the instruction proceed).
+  struct Case { std::vector<u8> insn; bool ne; bool faults; };
+  const Case cases[] = {
+    {{0x9B}, true, true},
+    {{0xD9, 0xE8}, true, true},
+    {{0x0F, 0x77}, true, true},
+    {{0x0F, 0xFC, 0xC0}, true, true},
+    {{0xDF, 0xE0}, true, false},
+    {{0x9B}, false, false},
+  };
+  for (const Case &c : cases) {
+    x86::Model model;
+    init_model(model);
+    if (!c.ne) model.zCR0 = (u64)model.zCR0 & ~(1UL << 5);
+    model.zx87_cw = 0x037B;
+    model.zx87_sw = 0;
+    model.zx87_tw = 0xFFFF;
+    std::vector<u8> code = {0xD9, 0xE8, 0xD9, 0xEE, 0xDE, 0xF9};
+    code.insert(code.end(), c.insn.begin(), c.insn.end());
+    code.push_back(0xF4);
+    int kind = run_code(model, 0x100000, code.data(), code.size());
+    ASSERT_EQ(kind, c.faults ? RUN_FAULTED : RUN_HALTED);
+    if (c.faults) {
+      ASSERT_EQ((u64)model.zfault_vector, 16UL);
+      ASSERT_EQ((u64)model.zRIP, 0x100006UL);
+    }
+    ASSERT_EQ(model.zx87_sw & 0x80FF, 0x8084U);
+    model.model_fini();
+  }
+}
+
+static void enable_avx512(x86::Model &model) {
+  model.zCR4 |= 1UL << 18;  // OSXSAVE
+  model.zXCR0 = 0xE7;       // x87, SSE, AVX, opmask, ZMM_Hi256, Hi16_ZMM
+}
+
+TEST(evex_masked_lane_and_sae_suppress_flags) {
+  // VDIVPS XMM0{k1}, XMM1, XMM2 with 1/0 in lane 1: a masked-off lane
+  // raises nothing.
+  for (u64 k : {1UL, 3UL}) {
+    x86::Model model;
+    init_model(model);
+    enable_avx512(model);
+    set_xmm(model, 1, 0x3F8000003F800000ULL);
+    set_xmm(model, 2, 0x000000003F800000ULL);
+    model.zKREG.data[1] = k;
+    u8 code[] = {0x62, 0xF1, 0x74, 0x09, 0x5E, 0xC2, 0xF4};
+    ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_HALTED);
+    ASSERT_EQ(model.zMXCSR, k == 3 ? 0x1F84U : 0x1F80U);
+    model.model_fini();
+  }
+  // VDIVSS XMM0, XMM1, XMM2 {rn-sae}: 1/0 raises nothing.
+  x86::Model model;
+  init_model(model);
+  enable_avx512(model);
+  set_xmm(model, 1, 0x3F800000);
+  set_xmm(model, 2, 0);
+  u8 code[] = {0x62, 0xF1, 0x76, 0x18, 0x5E, 0xC2, 0xF4};
+  ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_HALTED);
+  ASSERT_EQ(model.zMXCSR, 0x1F80U);
+  ASSERT_EQ(get_xmm_lo(model, 0) & 0xFFFFFFFF, 0x7F800000ULL);
+  model.model_fini();
+}
+
+TEST(fxrstor_fxsave_xmm8_15_in_long_mode) {
+  // In 64-bit mode FXRSTOR and FXSAVE transfer XMM8-15 too. Sail's
+  // --Oconstant-fold once folded the cur_mode test that decides this.
+  x86::Model model;
+  init_model(model);
+  for (int i = 0; i < 16; i++) model.phys_mem.write64(0x200000 + 0xA0 + 16 * i, 0x1000 + i);
+  model.phys_mem.write64(0x200018, 0x1F80);  // MXCSR
+  model.zGPR.data[7] = 0x200000;             // RDI
+  // FXRSTOR [RDI]; ADD RDI, 0x200; FXSAVE [RDI]; HLT
+  u8 code[] = {0x0F, 0xAE, 0x0F, 0x48, 0x81, 0xC7, 0x00, 0x02, 0x00, 0x00,
+               0x0F, 0xAE, 0x07, 0xF4};
+  ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code)), RUN_HALTED);
+  ASSERT_EQ(get_xmm_lo(model, 15), 0x100FULL);
+  ASSERT_EQ(model.phys_mem.read64(0x200200 + 0xA0 + 16 * 15), 0x100FULL);
+  model.model_fini();
+}
+
 // =========================================================================
 
 TEST(sse_shuffle_rip_relative_immediate) {
@@ -6921,6 +7147,15 @@ int main() {
   run_test_push_ss_pop_ss_16bit();
   run_test_pop_ds_real_mode();
   run_test_push_seg_ud_in_64bit();
+  run_test_rcl_rcr_count_multiple_of_width_plus_one();
+  run_test_cmpxchg32_register_destination();
+  run_test_sse_mxcsr_exception_flags();
+  run_test_sse_unmasked_exception_xm();
+  run_test_sse_comis_signals_qnan();
+  run_test_x87_exception_flags();
+  run_test_x87_mf_delivery();
+  run_test_evex_masked_lane_and_sae_suppress_flags();
+  run_test_fxrstor_fxsave_xmm8_15_in_long_mode();
 
   printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
   return tests_failed > 0 ? 1 : 0;

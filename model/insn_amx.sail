@@ -329,8 +329,8 @@ function amx_bf16_to_fp32(x) = x @ 0x0000
 val exec_tdpbf16ps : (range(0, 7), range(0, 7), range(0, 7)) -> unit
 function exec_tdpbf16ps(dst, src1, src2) = {
   let (m_rows, k, n) = amx_check_tmul(dst, src1, src2);
-  let saved_mxcsr = __stmxcsr();
-  __ldmxcsr(0x00009FC0);  // FTZ, RC = nearest, all exceptions masked, DAZ
+  let saved_mxcsr = MXCSR;
+  MXCSR = 0x00009FC0;  // FTZ, RC = nearest, all exceptions masked, DAZ
   foreach (m from 0 to m_rows - 1) {
     var even : zmmword = zeros();
     var odd : zmmword = zeros();
@@ -357,7 +357,9 @@ function exec_tdpbf16ps(dst, src1, src2) = {
   foreach (r from m_rows to 15) {
     TMM[16 * dst + r] = zeros()
   };
-  __ldmxcsr(saved_mxcsr);
+  // TDPBF16PS neither consults nor updates MXCSR.
+  simd_fp_discard();
+  MXCSR = saved_mxcsr;
   tilecfg_start_row = 0x00
 }
 

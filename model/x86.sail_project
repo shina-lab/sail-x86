@@ -14,6 +14,8 @@ core {
     mem_interface.sail,
     rflags.sail,
     exceptions.sail,
+    simd_fp_exceptions.sail,
+    x87_fp_exceptions.sail,
     paging.sail,
     mem.sail,
     interrupts.sail,

@@ -280,7 +280,7 @@ function dispatch_vex_0f3a(opcode, pfx) = {
   // 0F3A 1D: VCVTPS2PH
   29 => {
     let (src, dest, imm) = vex_fetch_xrm_imm(pfx);
-    let rc : bits(2) = if imm[2] == 0b0 then imm[1..0] else __stmxcsr()[14..13];
+    let rc : bits(2) = if imm[2] == 0b0 then imm[1..0] else MXCSR[14..13];
     let vl = vex_vl(pfx);
     check_vcvtps2ph_store(dest, vl / 16, 0);
     let (res, flags) = avx_vcvtps2ph(read_simd(vl, src), rc, ones());

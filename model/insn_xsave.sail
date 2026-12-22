@@ -296,7 +296,7 @@ function mxcsr_mask() = if MXCSR_MASK == zeros() then 0x0000FFBF else MXCSR_MASK
 val load_mxcsr : dword -> unit
 function load_mxcsr(value) = {
   if (value & ~(mxcsr_mask())) != zeros() then raise_GP0();
-  __ldmxcsr(value)
+  MXCSR = value
 }
 
 // Save just MXCSR and MXCSR_MASK (shared between SSE and AVX)
@@ -572,7 +572,7 @@ function xinit_xmm() = {
 val xinit_sse : unit -> unit
 function xinit_sse() = {
   xinit_xmm();
-  __ldmxcsr(0x00001F80)
+  MXCSR = 0x00001F80
 }
 
 val xinit_avx : unit -> unit

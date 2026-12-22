@@ -187,6 +187,7 @@ interpretation, register proofs, KVM coverage and remaining limits.
 - [x] FPTAN, FPATAN — verified: D9 F2 (FPTAN: tan + push 1.0), D9 F3 (FPATAN: atan2 + pop)
 - [x] F2XM1 (2^x - 1) — verified: D9 F0
 - [x] FYL2X, FYL2XP1 (y * log2(x), y * log2(x+1)) — verified: D9 F1, D9 F9
+- [x] Transcendental results are the host x87's (the C emulator runs the instruction itself); they differ between processors, so the model's externs are opaque functions of the control word and operands
 
 #### 1.2.4 Comparison
 - [x] FCOM, FCOMP, FCOMPP — verified: D8/2,3 (f32), DC/2,3 (f64), DE D9 (FCOMPP); fixed memory FCOM bug
@@ -209,7 +210,7 @@ interpretation, register proofs, KVM coverage and remaining limits.
 - [x] FFREE (free ST(i) register) — verified: DD/0 reg
 - [x] FDECSTP, FINCSTP (decrement/increment stack pointer) — verified: D9 F6, D9 F7
 - [x] FNOP (x87 no-op) — verified: D9 D0 (reg=2, sti=0)
-- [x] FWAIT/WAIT (wait for pending FPU exceptions) — verified: opcode 9B
+- [x] FWAIT/WAIT (wait for pending FPU exceptions) — verified: opcode 9B; #MF for a pending unmasked exception (x87_wait)
 
 #### 1.2.7 x87 State Save/Restore (SSE era)
 - [x] FXSAVE, FXRSTOR (save/restore x87+SSE state) — verified: 0F AE /0 (FXSAVE), /1 (FXRSTOR), REX.W variants
@@ -230,8 +231,8 @@ interpretation, register proofs, KVM coverage and remaining limits.
 - [x] MULPS, MULSS — verified + KVM tests
 - [x] DIVPS, DIVSS — verified + KVM tests
 - [x] SQRTPS, SQRTSS — verified + KVM tests
-- [x] RCPPS, RCPSS (reciprocal approximation) — verified + KVM tests
-- [x] RSQRTPS, RSQRTSS (reciprocal sqrt approximation) — verified + KVM tests
+- [x] RCPPS, RCPSS (reciprocal approximation) — verified + KVM tests; the model leaves the result undefined except for ±0, ±inf and NaN inputs (the approximation differs between Intel and AMD), the C emulator returns the exact quotient
+- [x] RSQRTPS, RSQRTSS (reciprocal sqrt approximation) — verified + KVM tests; result undefined except for ±0, ±inf, NaN and negative inputs, as for RCPPS
 - [x] MAXPS, MAXSS (NaN handling per SDM) — verified, NaN bug fixed
 - [x] MINPS, MINSS (NaN handling per SDM) — verified, NaN bug fixed
 
@@ -565,8 +566,8 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 #### 1.15.11 AVX-512F Math/Special
 - [x] VGETEXPPD/PS/SD/SS (extract float exponent) — verified: implemented in insn_evex_fma.sail + 2 KVM tests
 - [x] VGETMANTPD/PS/SD/SS (extract float mantissa) — verified and **BUG FIXED**: imm8 field mapping was swapped (used [1:0] as sign control instead of [3:2]); added normalization interval support + 2 KVM tests
-- [x] VRCP14PD/PS/SD/SS (approximate reciprocal) — verified: implemented in insn_evex_fma.sail
-- [x] VRSQRT14PD/PS/SD/SS (approximate reciprocal sqrt) — verified: implemented in insn_evex_fma.sail
+- [x] VRCP14PD/PS/SD/SS (approximate reciprocal) — verified: implemented in insn_evex_fma.sail; result undefined except for special inputs
+- [x] VRSQRT14PD/PS/SD/SS (approximate reciprocal sqrt) — verified: implemented in insn_evex_fma.sail; result undefined except for special inputs
 - [N/A] VRCP28PD/PS/SD/SS (high-precision reciprocal, AVX-512ER) — AVX-512ER (Xeon Phi only) not targeted
 - [N/A] VRSQRT28PD/PS/SD/SS (high-precision recip sqrt, AVX-512ER) — AVX-512ER (Xeon Phi only) not targeted
 - [N/A] VEXP2PD/PS (base-2 exponential, AVX-512ER) — AVX-512ER (Xeon Phi only) not targeted
@@ -604,7 +605,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [x] VCVTPH2PD, VCVTDQ2PH, VCVTQQ2PH — FP16 conversions (MAP5)
 - [x] VFMADD132/213/231PH, VFMSUB132/213/231PH, VFNMADD132/213/231PH, VFNMSUB132/213/231PH — all 12 FP16 FMA forms (MAP6, 66 W=0)
 - [x] VCMPPH/SH, VCOMISH, VUCOMISH — FP16 compare (MAP3 0xC2 + MAP5 0x2E/0x2F)
-- [x] VRCPPH/SH, VRSQRTPH/SH — FP16 reciprocal/rsqrt (MAP6 0x4C-0x4F)
+- [x] VRCPPH/SH, VRSQRTPH/SH — FP16 reciprocal/rsqrt (MAP6 0x4C-0x4F); result undefined except for special inputs
 - [x] VSCALEFPH/SH, VGETEXPPH/SH, VGETMANTPH/SH — FP16 special ops (MAP6 0x2C/0x2D/0x42/0x43, MAP3 0x26/0x27)
 - [x] VREDUCEPH/SH, VRNDSCALEPH/SH, VFPCLASSPH/SH — FP16 reduce/round/classify (MAP3 0x56/0x57/0x08/0x0A/0x66/0x67)
 - [x] VFMADDSUBPH, VFMSUBADDPH — FP16 interleaved FMA (MAP6 0x96/0x97/0xA6/0xA7/0xB6/0xB7)
@@ -839,7 +840,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 ### 3.5 x87 FPU Registers
 - [x] ST(0)-ST(7) (80-bit extended precision) — verified: x87_ST vector, TOP-relative addressing
 - [x] FPU control word (precision, rounding, exception masks) — verified: x87_cw, default 0x037F
-- [x] FPU status word (TOP, condition codes C0-C3, exception flags) — verified: x87_sw, TOP at bits 13:11
+- [x] FPU status word (TOP, condition codes C0-C3, exception flags) — verified: x87_sw, TOP at bits 13:11; exception flags, SF, ES/B and C1 (rounded up) from the x87 externs (x87_fp_exceptions.sail), compared with hardware by the KVM harness
 - [x] FPU tag word (valid/zero/special/empty per register) — verified: x87_tw, 2-bit tags
 - [N/A] Last instruction/operand pointers — x87 FIP/FDP not modeled (no x87 exception delivery)
 
@@ -850,7 +851,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [x] XMM0-XMM15 (128-bit, base SSE) — verified: ZMM vector(32, zmmword), read_xmm/write_xmm access low 128 bits
 - [x] YMM0-YMM15 (256-bit, AVX) — verified: read_ymm/write_ymm access low 256 bits
 - [x] XMM16-XMM31, YMM16-YMM31, ZMM0-ZMM31 (512-bit, AVX-512) — verified: simd_idx = range(0,31), all 32 registers
-- [x] MXCSR (SSE control/status register) — __ldmxcsr/__stmxcsr hold the guest state. Sail checks active lanes against the exception masks before writing results.
+- [x] MXCSR (SSE control/status register) — verified: a model register passed explicitly to each SSE/AVX FP extern (__fpe_*), which returns its result together with the exceptions raised; the externs are pure functions of their arguments (sound as opaque functions in extracted Lean); rounding/FTZ/DAZ computed with the host FPU
 
 ### 3.8 Opmask Registers
 - [x] k0-k7 (64-bit each in AVX-512) — verified: KREG vector(8, qword) in regs.sail:169
@@ -962,10 +963,10 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [N/A] #SS (12) — stack-segment fault; stack segment limits not enforced in 64-bit mode (canonical check covers this)
 - [x] #GP (13) — general protection — verified: raised for privilege violations, bad MSR, etc. with error code
 - [x] #PF (14) — page fault (error code: P, W/R, U/S, RSVD, I/D) — verified in paging.sail, tested
-- [x] #MF (16) — with CR0.NE set, pending unmasked x87 exceptions fault at the next waiting x87 instruction, WAIT/FWAIT or MMX instruction. See the KVM x87 pending exception tests.
+- [x] #MF (16) — x87 FPU floating-point error: raised by a waiting x87 instruction, FWAIT, EMMS or an MMX instruction while FSW.ES = 1 and CR0.NE = 1; with CR0.NE = 0 the instruction proceeds (IGNNE#) or freezes in the halt state until an interrupt, undefined which (x87_wait)
 - [N/A] #AC (17) — alignment check; not modeled (see 4.5)
 - [x] #MC (18) — machine check — used as triple fault signal
-- [x] #XM (19) — report_simd_exceptions raises a fault for unmasked SIMD exceptions. KVM tests check the saved instruction pointer, MXCSR and destination.
+- [x] #XM (19) — SIMD floating-point exception: unmasked SSE/AVX exceptions raise #XM (#UD if CR4.OSXMMEXCPT=0), simd_fp_exceptions.sail
 - [N/A] #VE (20) — virtualization exception; VMX/EPT not modeled
 - [N/A] #CP (21) — control protection exception; CET not modeled
 - [N/A] #HV (28) — hypervisor injection; SEV-ES not modeled
@@ -1032,8 +1033,8 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [x] Denormals-are-zeros (MXCSR.DAZ) — verified + KVM FP Edge tests
 
 ### 7.2 FP Exception Reporting
-- [x] SIMD exception flag reporting (IE, DE, ZE, OE, UE, PE) — KVM tests cover all six flags, including repeated exceptions and mixed packed results.
-- [x] Masked vs unmasked SIMD exceptions — the KVM SIMD exceptions group also tests inactive lanes and SAE.
+- [x] FP exception flag reporting (IE, DE, ZE, OE, UE, PE) — SSE/AVX: the __fpe_* externs return the flags for MXCSR (simd_fp_exceptions.sail); x87: the __fpx_* externs, pure functions of the control word and operands run on the host x87, return the flags and C1 for FSW (x87_fp_exceptions.sail); KVM compares both with hardware
+- [x] Masked vs unmasked exception behavior — SSE/AVX: destinations unaltered and #XM/#UD; x87: unmasked IE/DE/ZE leave registers, TOP and memory unchanged, unmasked OE/UE leave a register destination undefined (biased result) and store nothing to memory, ES/B set and #MF at the next waiting instruction
 
 ### 7.3 x87 vs SSE FP Differences
 - [x] x87 uses 80-bit internal precision — verified: x87_ST stores 80-bit extended precision values

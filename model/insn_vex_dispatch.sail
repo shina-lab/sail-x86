@@ -26,7 +26,7 @@ function dispatch_vex_0f(opcode, pfx) = {
       let (reg_field, dest) = fetch_modrm_raw(pfx);
       match (reg_field, dest) {
         (2, RM_mem(_)) => load_mxcsr(rm_mem(dest)),
-        (3, RM_mem(_)) => rm_mem(dest) = __stmxcsr(),
+        (3, RM_mem(_)) => rm_mem(dest) = MXCSR,
         _ => raise_UD(),
       }
     },
