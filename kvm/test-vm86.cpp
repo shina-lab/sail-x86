@@ -334,11 +334,10 @@ static Result run_model(const Test &t, const Bytes &mem, u32 fill, bool kvm_gues
     cache.zseg_l = 0;
     cache.zseg_g = 1;
   }
-  // The externals keep the MSRs across models: set each.
-  m.z__wrmsr(MSR_STAR, t.star);
-  m.z__wrmsr(MSR_SYSENTER_CS, t.sysenter_cs);
-  m.z__wrmsr(MSR_SYSENTER_ESP, t.sysenter_esp);
-  m.z__wrmsr(MSR_SYSENTER_EIP, t.sysenter_eip);
+  m.zIA32_STAR = t.star;
+  m.zIA32_SYSENTER_CS = t.sysenter_cs;
+  m.zIA32_SYSENTER_ESP = t.sysenter_esp;
+  m.zIA32_SYSENTER_EIP = t.sysenter_eip;
   assert(m.phys_mem.init(MEM_SIZE));
   m.phys_mem.write_bytes(0, mem.data(), mem.size());
   for (unsigned n = 0; n < 1000; n++) {

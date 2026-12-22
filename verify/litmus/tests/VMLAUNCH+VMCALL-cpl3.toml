@@ -1,0 +1,130 @@
+# R-VMEXIT-VM: VMCALL at guest CPL 3 exits before the CPL check
+arch = "x86"
+name = "VMLAUNCH+VMCALL-cpl3"
+symbolic = ["vmxon_ptr", "vmxon", "vmcs_ptr", "vmcs"]
+
+[locations]
+vmxon_ptr = "vmxon"
+vmxon = "1"
+vmcs_ptr = "vmcs"
+vmcs = "1"
+
+[section.vmxon_ptr_s]
+address = "0x600000"
+code = """
+	.quad 0x601000
+"""
+
+[section.vmxon_s]
+address = "0x601000"
+code = """
+	.long 1
+"""
+
+[section.vmcs_ptr_s]
+address = "0x602000"
+code = """
+	.quad 0x603000
+"""
+
+[section.vmcs_s]
+address = "0x603000"
+code = """
+	.long 1
+	.fill 1020, 1, 0
+"""
+
+[thread.0]
+init = { cpl = "0x0", cr4 = "0x2620", rsi = "vmxon_ptr", rdi = "vmcs_ptr" }
+code = """
+	jmp start
+guest:
+	vmcall
+start:
+	vmxon qword ptr [rsi]
+	vmclear qword ptr [rdi]
+	vmptrld qword ptr [rdi]
+	mov eax, 0x6800          # guest CR0
+	mov ebx, 0x80050033
+	vmwrite rax, rbx
+	mov eax, 0x6C00          # host CR0
+	vmwrite rax, rbx
+	mov eax, 0x6804          # guest CR4
+	mov ebx, 0x2620
+	vmwrite rax, rbx
+	mov eax, 0x6C04          # host CR4
+	vmwrite rax, rbx
+	mov eax, 0x2806          # guest IA32_EFER
+	mov ebx, 0xD01
+	vmwrite rax, rbx
+	mov eax, 0x2C02          # host IA32_EFER
+	vmwrite rax, rbx
+	mov eax, 0x4000          # pin-based controls: default1
+	mov ebx, 0x16
+	vmwrite rax, rbx
+	mov eax, 0x4002          # primary controls: default1
+	mov ebx, 0x04006172
+	vmwrite rax, rbx
+	mov eax, 0x4012          # VM-entry controls: default1, IA-32e mode guest
+	mov ebx, 0x13FB
+	vmwrite rax, rbx
+	mov eax, 0x400C          # VM-exit controls: default1, ack, host address-space size
+	mov ebx, 0x3EFFB
+	vmwrite rax, rbx
+	mov ebx, 0x10000         # unusable ES, SS, DS, FS, GS, LDTR
+	mov eax, 0x4814
+	vmwrite rax, rbx
+	mov eax, 0x4818
+	vmwrite rax, rbx
+	mov eax, 0x481A
+	vmwrite rax, rbx
+	mov eax, 0x481C
+	vmwrite rax, rbx
+	mov eax, 0x481E
+	vmwrite rax, rbx
+	mov eax, 0x4820
+	vmwrite rax, rbx
+	mov eax, 0x4802          # guest CS limit (G = 1)
+	mov ebx, -1
+	vmwrite rax, rbx
+	mov eax, 0x4822          # guest TR access rights: busy 64-bit TSS
+	mov ebx, 0x8B
+	vmwrite rax, rbx
+	mov eax, 0x2800          # VMCS link pointer
+	mov rbx, -1
+	vmwrite rax, rbx
+	mov eax, 0x6820          # guest RFLAGS
+	mov ebx, 0x2
+	vmwrite rax, rbx
+	mov eax, 0x4816          # guest CS access rights: 64-bit code
+	mov ebx, 0xA09B
+	vmwrite rax, rbx
+	mov eax, 0x0C02          # host CS selector
+	mov ebx, 0x8
+	vmwrite rax, rbx
+	mov eax, 0x0C0C          # host TR selector
+	vmwrite rax, rbx
+	mov eax, 0x681E          # guest RIP
+	lea rbx, [rip + guest]
+	vmwrite rax, rbx
+	mov eax, 0x6C16          # host RIP
+	lea rbx, [rip + host]
+	vmwrite rax, rbx
+	mov eax, 0x0802
+	mov ebx, 0x3
+	vmwrite rax, rbx
+	mov eax, 0x0804          # guest SS selector, RPL 3
+	vmwrite rax, rbx
+	mov eax, 0x4818          # guest SS: unusable, DPL 3
+	mov ebx, 0x10060
+	vmwrite rax, rbx
+	mov eax, 0x4816          # guest CS: 64-bit code, DPL 3
+	mov ebx, 0xA0FB
+	vmwrite rax, rbx
+	vmlaunch
+host:
+"""
+
+[final]
+expect = "sat"
+assertion = "0:fault_vec = 256 & 0:vmx_mode = 1 & 0:exit_rsn = 18"

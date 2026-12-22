@@ -1,0 +1,54 @@
+# SDM VMPTRLD: address beyond the physical-address width is VMfailValid(9)
+arch = "x86"
+name = "VMPTRLD+addr-width"
+symbolic = ["vmxon_ptr", "vmxon", "vmcs_ptr", "vmcs", "bad_ptr"]
+
+[locations]
+vmxon_ptr = "vmxon"
+vmxon = "1"
+vmcs_ptr = "vmcs"
+vmcs = "1"
+bad_ptr = "549762125824"
+
+[section.vmxon_ptr_s]
+address = "0x600000"
+code = """
+	.quad 0x601000
+"""
+
+[section.vmxon_s]
+address = "0x601000"
+code = """
+	.long 1
+"""
+
+[section.vmcs_ptr_s]
+address = "0x602000"
+code = """
+	.quad 0x603000
+"""
+
+[section.vmcs_s]
+address = "0x603000"
+code = """
+	.long 1
+	.fill 1020, 1, 0
+"""
+
+[section.bad_ptr_s]
+address = "0x604000"
+code = """
+	.quad 0x8000605000
+"""
+
+[thread.0]
+init = { cpl = "0x0", cr4 = "0x2620", rsi = "vmxon_ptr", rdi = "vmcs_ptr", rdx = "bad_ptr" }
+code = """
+	vmxon qword ptr [rsi]
+	vmptrld qword ptr [rdi]
+	vmptrld qword ptr [rdx]
+"""
+
+[final]
+expect = "sat"
+assertion = "0:sflags = 64 & 0:vm_err = 9 & 0:vmcs_cur = 0x0000000000603000"

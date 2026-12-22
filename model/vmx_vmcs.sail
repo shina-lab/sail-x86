@@ -59,6 +59,8 @@ function vmcs_read_field(encoding) = {
     // --- 64-bit control fields (continued) ---
     0x00002012 => Some(vmcs.virtual_apic_page_addr),
     0x0000201A => Some(vmcs.ept_pointer),
+    0x00002018 => Some(vmcs.vm_function_controls),
+    0x00002024 => Some(vmcs.eptp_list_address),
     0x0000202C => Some(vmcs.xss_exiting_bitmap),
 
     // --- 64-bit guest-state fields ---
@@ -67,10 +69,10 @@ function vmcs_read_field(encoding) = {
     0x00002804 => Some(vmcs.guest_pat),
     0x00002806 => Some(vmcs.guest_efer),
     0x00002808 => Some(vmcs.guest_perf_global_ctrl),
-    0x0000280A => Some(vmcs.guest_pdpte0),
-    0x0000280C => Some(vmcs.guest_pdpte1),
-    0x0000280E => Some(vmcs.guest_pdpte2),
-    0x00002810 => Some(vmcs.guest_pdpte3),
+    0x0000280A => Some(vmcs.guest_pdpte[0]),
+    0x0000280C => Some(vmcs.guest_pdpte[1]),
+    0x0000280E => Some(vmcs.guest_pdpte[2]),
+    0x00002810 => Some(vmcs.guest_pdpte[3]),
 
     // --- 64-bit host-state fields ---
     0x00002C00 => Some(vmcs.host_pat),
@@ -242,6 +244,8 @@ function vmcs_write_field(encoding, value) = {
     // --- 64-bit control fields (continued) ---
     0x00002012 => { vmcs.virtual_apic_page_addr = value; true },
     0x0000201A => { vmcs.ept_pointer = value; true },
+    0x00002018 => { vmcs.vm_function_controls = value; true },
+    0x00002024 => { vmcs.eptp_list_address = value; true },
     0x0000202C => { vmcs.xss_exiting_bitmap = value; true },
 
     // --- 64-bit guest-state fields ---
@@ -250,10 +254,10 @@ function vmcs_write_field(encoding, value) = {
     0x00002804 => { vmcs.guest_pat = value; true },
     0x00002806 => { vmcs.guest_efer = value; true },
     0x00002808 => { vmcs.guest_perf_global_ctrl = value; true },
-    0x0000280A => { vmcs.guest_pdpte0 = value; true },
-    0x0000280C => { vmcs.guest_pdpte1 = value; true },
-    0x0000280E => { vmcs.guest_pdpte2 = value; true },
-    0x00002810 => { vmcs.guest_pdpte3 = value; true },
+    0x0000280A => { vmcs.guest_pdpte[0] = value; true },
+    0x0000280C => { vmcs.guest_pdpte[1] = value; true },
+    0x0000280E => { vmcs.guest_pdpte[2] = value; true },
+    0x00002810 => { vmcs.guest_pdpte[3] = value; true },
 
     // --- 64-bit host-state fields ---
     0x00002C00 => { vmcs.host_pat = value; true },
@@ -376,338 +380,392 @@ function vmcs_write_field(encoding, value) = {
 // =========================================================================
 // VMCS Serialize/Deserialize
 //
-// Writes/reads the VMCS struct to/from physical memory at vmcs_ptr.
-// Layout: we use a simple sequential layout starting at the VMCS
-// physical address + 8 (first 4 bytes = revision ID, next 4 = abort).
-//
-// This is a simplified layout — real hardware uses an implementation-
-// specific format. What matters for the formal model is that
-// VMCLEAR→VMPTRLD round-trips correctly.
+// The format of the VMCS data in the VMCS region is implementation-specific
+// (SDM Vol.3C §25.2): software may access only the revision identifier and
+// the VMX-abort indicator.  The model stores the fields at fixed offsets from
+// the start of the region and XORs every byte with vmcs_format_key, whose
+// value is unspecified, so the bytes software sees in a cleared region are
+// arbitrary, while VMCLEAR followed by VMPTRLD restores the data exactly.
+// Neither function writes the revision identifier or the abort indicator.
 // =========================================================================
 
-val vmcs_serialize : qword -> unit
-function vmcs_serialize(pa) = {
-  // Write revision ID at offset 0
-  phys_write(32, pa, VMCS_REVISION_ID);
-  // VMX abort indicator at offset 4 (0 = no abort)
-  phys_write(32, pa + 4, 0x00000000);
+val vmcs_key_byte : (qword, qword) -> byte
+function vmcs_key_byte(pa, addr) = {
+  let off = unsigned(addr - pa);
+  assert(0 <= off & off < 792, "VMCS image offset");
+  vmcs_format_key[off]
+}
 
+val vmcs_key : forall 'n, 'n in {16, 32, 64}. (int('n), qword, qword) -> bits('n)
+function vmcs_key(n, pa, addr) = {
+  var k : bits('n) = zeros();
+  foreach (i from 0 to (n / 8 - 1))
+    k = k | sail_shiftleft(sail_zero_extend(vmcs_key_byte(pa, addr + i), n), 8 * i);
+  k
+}
+
+val vmcs_put : forall 'n, 'n in {16, 32, 64}. (int('n), qword, qword, bits('n)) -> unit
+function vmcs_put(n, pa, addr, v) = phys_write(addr, v ^ vmcs_key(n, pa, addr))
+
+val vmcs_get : forall 'n, 'n in {16, 32, 64}. (int('n), qword, qword) -> bits('n)
+function vmcs_get(n, pa, addr) = phys_read(addr) ^ vmcs_key(n, pa, addr)
+
+val vmcs_serialize : (qword, VMCS_data) -> unit
+function vmcs_serialize(pa, d) = {
   // Control fields (offset 8)
   let base : qword = pa + 8;
-  phys_write(32, base + 0, vmcs.pin_based_controls);
-  phys_write(32, base + 4, vmcs.primary_proc_controls);
-  phys_write(32, base + 8, vmcs.secondary_proc_controls);
-  phys_write(32, base + 12, vmcs.exception_bitmap);
-  phys_write(64, base + 16, vmcs.io_bitmap_a);
-  phys_write(64, base + 24, vmcs.io_bitmap_b);
-  phys_write(64, base + 32, vmcs.msr_bitmap);
-  phys_write(64, base + 40, vmcs.tsc_offset);
-  phys_write(64, base + 48, vmcs.cr0_guest_host_mask);
-  phys_write(64, base + 56, vmcs.cr0_read_shadow);
-  phys_write(64, base + 64, vmcs.cr4_guest_host_mask);
-  phys_write(64, base + 72, vmcs.cr4_read_shadow);
-  phys_write(32, base + 80, vmcs.cr3_target_count);
-  phys_write(64, base + 84, vmcs.cr3_target_0);
-  phys_write(64, base + 92, vmcs.cr3_target_1);
-  phys_write(64, base + 100, vmcs.cr3_target_2);
-  phys_write(64, base + 108, vmcs.cr3_target_3);
-  phys_write(16, base + 116, vmcs.vpid);
+  vmcs_put(32, pa, base + 0, d.pin_based_controls);
+  vmcs_put(32, pa, base + 4, d.primary_proc_controls);
+  vmcs_put(32, pa, base + 8, d.secondary_proc_controls);
+  vmcs_put(32, pa, base + 12, d.exception_bitmap);
+  vmcs_put(64, pa, base + 16, d.io_bitmap_a);
+  vmcs_put(64, pa, base + 24, d.io_bitmap_b);
+  vmcs_put(64, pa, base + 32, d.msr_bitmap);
+  vmcs_put(64, pa, base + 40, d.tsc_offset);
+  vmcs_put(64, pa, base + 48, d.cr0_guest_host_mask);
+  vmcs_put(64, pa, base + 56, d.cr0_read_shadow);
+  vmcs_put(64, pa, base + 64, d.cr4_guest_host_mask);
+  vmcs_put(64, pa, base + 72, d.cr4_read_shadow);
+  vmcs_put(32, pa, base + 80, d.cr3_target_count);
+  vmcs_put(64, pa, base + 84, d.cr3_target_0);
+  vmcs_put(64, pa, base + 92, d.cr3_target_1);
+  vmcs_put(64, pa, base + 100, d.cr3_target_2);
+  vmcs_put(64, pa, base + 108, d.cr3_target_3);
+  vmcs_put(16, pa, base + 116, d.vpid);
 
   // Exit control fields (offset 126)
   let exit_base : qword = base + 126;
-  phys_write(32, exit_base + 0, vmcs.exit_controls);
-  phys_write(32, exit_base + 4, vmcs.exit_msr_store_count);
-  phys_write(64, exit_base + 8, vmcs.exit_msr_store_addr);
-  phys_write(32, exit_base + 16, vmcs.exit_msr_load_count);
-  phys_write(64, exit_base + 20, vmcs.exit_msr_load_addr);
+  vmcs_put(32, pa, exit_base + 0, d.exit_controls);
+  vmcs_put(32, pa, exit_base + 4, d.exit_msr_store_count);
+  vmcs_put(64, pa, exit_base + 8, d.exit_msr_store_addr);
+  vmcs_put(32, pa, exit_base + 16, d.exit_msr_load_count);
+  vmcs_put(64, pa, exit_base + 20, d.exit_msr_load_addr);
 
   // Entry control fields (offset 154)
   let entry_base : qword = base + 154;
-  phys_write(32, entry_base + 0, vmcs.entry_controls);
-  phys_write(32, entry_base + 4, vmcs.entry_msr_load_count);
-  phys_write(64, entry_base + 8, vmcs.entry_msr_load_addr);
-  phys_write(32, entry_base + 16, vmcs.entry_interruption_info);
-  phys_write(32, entry_base + 20, vmcs.entry_exception_errcode);
-  phys_write(32, entry_base + 24, vmcs.entry_instr_length);
+  vmcs_put(32, pa, entry_base + 0, d.entry_controls);
+  vmcs_put(32, pa, entry_base + 4, d.entry_msr_load_count);
+  vmcs_put(64, pa, entry_base + 8, d.entry_msr_load_addr);
+  vmcs_put(32, pa, entry_base + 16, d.entry_interruption_info);
+  vmcs_put(32, pa, entry_base + 20, d.entry_exception_errcode);
+  vmcs_put(32, pa, entry_base + 24, d.entry_instr_length);
 
   // Guest-state area (offset 186)
   let guest_base : qword = base + 186;
-  phys_write(64, guest_base + 0, vmcs.guest_cr0);
-  phys_write(64, guest_base + 8, vmcs.guest_cr3);
-  phys_write(64, guest_base + 16, vmcs.guest_cr4);
-  phys_write(64, guest_base + 24, vmcs.guest_dr7);
-  phys_write(64, guest_base + 32, vmcs.guest_rsp);
-  phys_write(64, guest_base + 40, vmcs.guest_rip);
-  phys_write(64, guest_base + 48, vmcs.guest_rflags);
+  vmcs_put(64, pa, guest_base + 0, d.guest_cr0);
+  vmcs_put(64, pa, guest_base + 8, d.guest_cr3);
+  vmcs_put(64, pa, guest_base + 16, d.guest_cr4);
+  vmcs_put(64, pa, guest_base + 24, d.guest_dr7);
+  vmcs_put(64, pa, guest_base + 32, d.guest_rsp);
+  vmcs_put(64, pa, guest_base + 40, d.guest_rip);
+  vmcs_put(64, pa, guest_base + 48, d.guest_rflags);
 
-  phys_write(16, guest_base + 56, vmcs.guest_es_selector);
-  phys_write(16, guest_base + 58, vmcs.guest_cs_selector);
-  phys_write(16, guest_base + 60, vmcs.guest_ss_selector);
-  phys_write(16, guest_base + 62, vmcs.guest_ds_selector);
-  phys_write(16, guest_base + 64, vmcs.guest_fs_selector);
-  phys_write(16, guest_base + 66, vmcs.guest_gs_selector);
-  phys_write(16, guest_base + 68, vmcs.guest_ldtr_selector);
-  phys_write(16, guest_base + 70, vmcs.guest_tr_selector);
+  vmcs_put(16, pa, guest_base + 56, d.guest_es_selector);
+  vmcs_put(16, pa, guest_base + 58, d.guest_cs_selector);
+  vmcs_put(16, pa, guest_base + 60, d.guest_ss_selector);
+  vmcs_put(16, pa, guest_base + 62, d.guest_ds_selector);
+  vmcs_put(16, pa, guest_base + 64, d.guest_fs_selector);
+  vmcs_put(16, pa, guest_base + 66, d.guest_gs_selector);
+  vmcs_put(16, pa, guest_base + 68, d.guest_ldtr_selector);
+  vmcs_put(16, pa, guest_base + 70, d.guest_tr_selector);
 
-  phys_write(64, guest_base + 72, vmcs.guest_es_base);
-  phys_write(64, guest_base + 80, vmcs.guest_cs_base);
-  phys_write(64, guest_base + 88, vmcs.guest_ss_base);
-  phys_write(64, guest_base + 96, vmcs.guest_ds_base);
-  phys_write(64, guest_base + 104, vmcs.guest_fs_base);
-  phys_write(64, guest_base + 112, vmcs.guest_gs_base);
-  phys_write(64, guest_base + 120, vmcs.guest_ldtr_base);
-  phys_write(64, guest_base + 128, vmcs.guest_tr_base);
+  vmcs_put(64, pa, guest_base + 72, d.guest_es_base);
+  vmcs_put(64, pa, guest_base + 80, d.guest_cs_base);
+  vmcs_put(64, pa, guest_base + 88, d.guest_ss_base);
+  vmcs_put(64, pa, guest_base + 96, d.guest_ds_base);
+  vmcs_put(64, pa, guest_base + 104, d.guest_fs_base);
+  vmcs_put(64, pa, guest_base + 112, d.guest_gs_base);
+  vmcs_put(64, pa, guest_base + 120, d.guest_ldtr_base);
+  vmcs_put(64, pa, guest_base + 128, d.guest_tr_base);
 
-  phys_write(32, guest_base + 136, vmcs.guest_es_limit);
-  phys_write(32, guest_base + 140, vmcs.guest_cs_limit);
-  phys_write(32, guest_base + 144, vmcs.guest_ss_limit);
-  phys_write(32, guest_base + 148, vmcs.guest_ds_limit);
-  phys_write(32, guest_base + 152, vmcs.guest_fs_limit);
-  phys_write(32, guest_base + 156, vmcs.guest_gs_limit);
-  phys_write(32, guest_base + 160, vmcs.guest_ldtr_limit);
-  phys_write(32, guest_base + 164, vmcs.guest_tr_limit);
+  vmcs_put(32, pa, guest_base + 136, d.guest_es_limit);
+  vmcs_put(32, pa, guest_base + 140, d.guest_cs_limit);
+  vmcs_put(32, pa, guest_base + 144, d.guest_ss_limit);
+  vmcs_put(32, pa, guest_base + 148, d.guest_ds_limit);
+  vmcs_put(32, pa, guest_base + 152, d.guest_fs_limit);
+  vmcs_put(32, pa, guest_base + 156, d.guest_gs_limit);
+  vmcs_put(32, pa, guest_base + 160, d.guest_ldtr_limit);
+  vmcs_put(32, pa, guest_base + 164, d.guest_tr_limit);
 
-  phys_write(32, guest_base + 168, vmcs.guest_es_access);
-  phys_write(32, guest_base + 172, vmcs.guest_cs_access);
-  phys_write(32, guest_base + 176, vmcs.guest_ss_access);
-  phys_write(32, guest_base + 180, vmcs.guest_ds_access);
-  phys_write(32, guest_base + 184, vmcs.guest_fs_access);
-  phys_write(32, guest_base + 188, vmcs.guest_gs_access);
-  phys_write(32, guest_base + 192, vmcs.guest_ldtr_access);
-  phys_write(32, guest_base + 196, vmcs.guest_tr_access);
+  vmcs_put(32, pa, guest_base + 168, d.guest_es_access);
+  vmcs_put(32, pa, guest_base + 172, d.guest_cs_access);
+  vmcs_put(32, pa, guest_base + 176, d.guest_ss_access);
+  vmcs_put(32, pa, guest_base + 180, d.guest_ds_access);
+  vmcs_put(32, pa, guest_base + 184, d.guest_fs_access);
+  vmcs_put(32, pa, guest_base + 188, d.guest_gs_access);
+  vmcs_put(32, pa, guest_base + 192, d.guest_ldtr_access);
+  vmcs_put(32, pa, guest_base + 196, d.guest_tr_access);
 
-  phys_write(64, guest_base + 200, vmcs.guest_gdtr_base);
-  phys_write(32, guest_base + 208, vmcs.guest_gdtr_limit);
-  phys_write(64, guest_base + 212, vmcs.guest_idtr_base);
-  phys_write(32, guest_base + 220, vmcs.guest_idtr_limit);
+  vmcs_put(64, pa, guest_base + 200, d.guest_gdtr_base);
+  vmcs_put(32, pa, guest_base + 208, d.guest_gdtr_limit);
+  vmcs_put(64, pa, guest_base + 212, d.guest_idtr_base);
+  vmcs_put(32, pa, guest_base + 220, d.guest_idtr_limit);
 
-  phys_write(64, guest_base + 224, vmcs.guest_efer);
-  phys_write(64, guest_base + 232, vmcs.guest_debugctl);
-  phys_write(32, guest_base + 240, vmcs.guest_sysenter_cs);
-  phys_write(64, guest_base + 244, vmcs.guest_sysenter_esp);
-  phys_write(64, guest_base + 252, vmcs.guest_sysenter_eip);
-  phys_write(32, guest_base + 260, vmcs.guest_activity_state);
-  phys_write(32, guest_base + 264, vmcs.guest_interruptibility);
-  phys_write(64, guest_base + 268, vmcs.guest_pending_dbg_exc);
-  phys_write(64, guest_base + 276, vmcs.guest_vmcs_link_pointer);
-  phys_write(32, guest_base + 284, vmcs.guest_smbase);
+  vmcs_put(64, pa, guest_base + 224, d.guest_efer);
+  vmcs_put(64, pa, guest_base + 232, d.guest_debugctl);
+  vmcs_put(32, pa, guest_base + 240, d.guest_sysenter_cs);
+  vmcs_put(64, pa, guest_base + 244, d.guest_sysenter_esp);
+  vmcs_put(64, pa, guest_base + 252, d.guest_sysenter_eip);
+  vmcs_put(32, pa, guest_base + 260, d.guest_activity_state);
+  vmcs_put(32, pa, guest_base + 264, d.guest_interruptibility);
+  vmcs_put(64, pa, guest_base + 268, d.guest_pending_dbg_exc);
+  vmcs_put(64, pa, guest_base + 276, d.guest_vmcs_link_pointer);
+  vmcs_put(32, pa, guest_base + 284, d.guest_smbase);
 
   // Host-state area (offset 474)
   let host_base : qword = base + 474;
-  phys_write(64, host_base + 0, vmcs.host_cr0);
-  phys_write(64, host_base + 8, vmcs.host_cr3);
-  phys_write(64, host_base + 16, vmcs.host_cr4);
-  phys_write(64, host_base + 24, vmcs.host_rsp);
-  phys_write(64, host_base + 32, vmcs.host_rip);
+  vmcs_put(64, pa, host_base + 0, d.host_cr0);
+  vmcs_put(64, pa, host_base + 8, d.host_cr3);
+  vmcs_put(64, pa, host_base + 16, d.host_cr4);
+  vmcs_put(64, pa, host_base + 24, d.host_rsp);
+  vmcs_put(64, pa, host_base + 32, d.host_rip);
 
-  phys_write(16, host_base + 40, vmcs.host_es_selector);
-  phys_write(16, host_base + 42, vmcs.host_cs_selector);
-  phys_write(16, host_base + 44, vmcs.host_ss_selector);
-  phys_write(16, host_base + 46, vmcs.host_ds_selector);
-  phys_write(16, host_base + 48, vmcs.host_fs_selector);
-  phys_write(16, host_base + 50, vmcs.host_gs_selector);
-  phys_write(16, host_base + 52, vmcs.host_tr_selector);
+  vmcs_put(16, pa, host_base + 40, d.host_es_selector);
+  vmcs_put(16, pa, host_base + 42, d.host_cs_selector);
+  vmcs_put(16, pa, host_base + 44, d.host_ss_selector);
+  vmcs_put(16, pa, host_base + 46, d.host_ds_selector);
+  vmcs_put(16, pa, host_base + 48, d.host_fs_selector);
+  vmcs_put(16, pa, host_base + 50, d.host_gs_selector);
+  vmcs_put(16, pa, host_base + 52, d.host_tr_selector);
 
-  phys_write(64, host_base + 54, vmcs.host_fs_base);
-  phys_write(64, host_base + 62, vmcs.host_gs_base);
-  phys_write(64, host_base + 70, vmcs.host_tr_base);
-  phys_write(64, host_base + 78, vmcs.host_gdtr_base);
-  phys_write(64, host_base + 86, vmcs.host_idtr_base);
+  vmcs_put(64, pa, host_base + 54, d.host_fs_base);
+  vmcs_put(64, pa, host_base + 62, d.host_gs_base);
+  vmcs_put(64, pa, host_base + 70, d.host_tr_base);
+  vmcs_put(64, pa, host_base + 78, d.host_gdtr_base);
+  vmcs_put(64, pa, host_base + 86, d.host_idtr_base);
 
-  phys_write(64, host_base + 94, vmcs.host_efer);
-  phys_write(32, host_base + 102, vmcs.host_sysenter_cs);
-  phys_write(64, host_base + 106, vmcs.host_sysenter_esp);
-  phys_write(64, host_base + 114, vmcs.host_sysenter_eip);
+  vmcs_put(64, pa, host_base + 94, d.host_efer);
+  vmcs_put(32, pa, host_base + 102, d.host_sysenter_cs);
+  vmcs_put(64, pa, host_base + 106, d.host_sysenter_esp);
+  vmcs_put(64, pa, host_base + 114, d.host_sysenter_eip);
 
   // VM-exit information (offset 596)
   let exit_info_base : qword = base + 596;
-  phys_write(32, exit_info_base + 0, vmcs.exit_reason);
-  phys_write(64, exit_info_base + 4, vmcs.exit_qualification);
-  phys_write(32, exit_info_base + 12, vmcs.exit_interruption_info);
-  phys_write(32, exit_info_base + 16, vmcs.exit_interruption_errcode);
-  phys_write(32, exit_info_base + 20, vmcs.idt_vectoring_info);
-  phys_write(32, exit_info_base + 24, vmcs.idt_vectoring_errcode);
-  phys_write(32, exit_info_base + 28, vmcs.exit_instr_length);
-  phys_write(32, exit_info_base + 32, vmcs.exit_instr_info);
-  phys_write(64, exit_info_base + 36, vmcs.guest_linear_address);
-  phys_write(64, exit_info_base + 44, vmcs.guest_physical_address);
-  phys_write(32, exit_info_base + 52, vmcs.vm_instruction_error);
+  vmcs_put(32, pa, exit_info_base + 0, d.exit_reason);
+  vmcs_put(64, pa, exit_info_base + 4, d.exit_qualification);
+  vmcs_put(32, pa, exit_info_base + 12, d.exit_interruption_info);
+  vmcs_put(32, pa, exit_info_base + 16, d.exit_interruption_errcode);
+  vmcs_put(32, pa, exit_info_base + 20, d.idt_vectoring_info);
+  vmcs_put(32, pa, exit_info_base + 24, d.idt_vectoring_errcode);
+  vmcs_put(32, pa, exit_info_base + 28, d.exit_instr_length);
+  vmcs_put(32, pa, exit_info_base + 32, d.exit_instr_info);
+  vmcs_put(64, pa, exit_info_base + 36, d.guest_linear_address);
+  vmcs_put(64, pa, exit_info_base + 44, d.guest_physical_address);
+  vmcs_put(32, pa, exit_info_base + 52, d.vm_instruction_error);
 
   // Launch state (offset 656)
-  phys_write(32, base + 656, vmcs.launch_state);
+  vmcs_put(32, pa, base + 656, d.launch_state);
 
   // Extended fields (offset 660)
-  phys_write(64, base + 660, vmcs.virtual_apic_page_addr);
-  phys_write(32, base + 668, vmcs.page_fault_error_mask);
-  phys_write(32, base + 672, vmcs.page_fault_error_match);
-  phys_write(32, base + 676, vmcs.tpr_threshold);
-  phys_write(64, base + 680, vmcs.guest_pat);
-  phys_write(64, base + 688, vmcs.host_pat);
-  phys_write(64, base + 696, vmcs.ept_pointer);
-  phys_write(64, base + 704, vmcs.executive_vmcs_pointer);
-  phys_write(64, base + 712, vmcs.xss_exiting_bitmap);
-  phys_write(64, base + 720, vmcs.guest_perf_global_ctrl);
-  phys_write(64, base + 728, vmcs.guest_pdpte0);
-  phys_write(64, base + 736, vmcs.guest_pdpte1);
-  phys_write(64, base + 744, vmcs.guest_pdpte2);
-  phys_write(64, base + 752, vmcs.guest_pdpte3);
-  phys_write(64, base + 760, vmcs.host_perf_global_ctrl)
+  vmcs_put(64, pa, base + 660, d.virtual_apic_page_addr);
+  vmcs_put(32, pa, base + 668, d.page_fault_error_mask);
+  vmcs_put(32, pa, base + 672, d.page_fault_error_match);
+  vmcs_put(32, pa, base + 676, d.tpr_threshold);
+  vmcs_put(64, pa, base + 680, d.guest_pat);
+  vmcs_put(64, pa, base + 688, d.host_pat);
+  vmcs_put(64, pa, base + 696, d.ept_pointer);
+  vmcs_put(64, pa, base + 704, d.vm_function_controls);
+  vmcs_put(64, pa, base + 712, d.eptp_list_address);
+  vmcs_put(64, pa, base + 720, d.guest_pdpte[0]);
+  vmcs_put(64, pa, base + 728, d.guest_pdpte[1]);
+  vmcs_put(64, pa, base + 736, d.guest_pdpte[2]);
+  vmcs_put(64, pa, base + 744, d.guest_pdpte[3]);
+  vmcs_put(64, pa, base + 752, d.executive_vmcs_pointer);
+  vmcs_put(64, pa, base + 760, d.xss_exiting_bitmap);
+  vmcs_put(64, pa, base + 768, d.guest_perf_global_ctrl);
+  vmcs_put(64, pa, base + 776, d.host_perf_global_ctrl)
 }
 
 val vmcs_deserialize : qword -> unit
 function vmcs_deserialize(pa) = {
   let base : qword = pa + 8;
 
-  vmcs.pin_based_controls = phys_read(32, base + 0);
-  vmcs.primary_proc_controls = phys_read(32, base + 4);
-  vmcs.secondary_proc_controls = phys_read(32, base + 8);
-  vmcs.exception_bitmap = phys_read(32, base + 12);
-  vmcs.io_bitmap_a = phys_read(64, base + 16);
-  vmcs.io_bitmap_b = phys_read(64, base + 24);
-  vmcs.msr_bitmap = phys_read(64, base + 32);
-  vmcs.tsc_offset = phys_read(64, base + 40);
-  vmcs.cr0_guest_host_mask = phys_read(64, base + 48);
-  vmcs.cr0_read_shadow = phys_read(64, base + 56);
-  vmcs.cr4_guest_host_mask = phys_read(64, base + 64);
-  vmcs.cr4_read_shadow = phys_read(64, base + 72);
-  vmcs.cr3_target_count = phys_read(32, base + 80);
-  vmcs.cr3_target_0 = phys_read(64, base + 84);
-  vmcs.cr3_target_1 = phys_read(64, base + 92);
-  vmcs.cr3_target_2 = phys_read(64, base + 100);
-  vmcs.cr3_target_3 = phys_read(64, base + 108);
-  vmcs.vpid = phys_read(16, base + 116);
+  vmcs.pin_based_controls = vmcs_get(32, pa, base + 0);
+  vmcs.primary_proc_controls = vmcs_get(32, pa, base + 4);
+  vmcs.secondary_proc_controls = vmcs_get(32, pa, base + 8);
+  vmcs.exception_bitmap = vmcs_get(32, pa, base + 12);
+  vmcs.io_bitmap_a = vmcs_get(64, pa, base + 16);
+  vmcs.io_bitmap_b = vmcs_get(64, pa, base + 24);
+  vmcs.msr_bitmap = vmcs_get(64, pa, base + 32);
+  vmcs.tsc_offset = vmcs_get(64, pa, base + 40);
+  vmcs.cr0_guest_host_mask = vmcs_get(64, pa, base + 48);
+  vmcs.cr0_read_shadow = vmcs_get(64, pa, base + 56);
+  vmcs.cr4_guest_host_mask = vmcs_get(64, pa, base + 64);
+  vmcs.cr4_read_shadow = vmcs_get(64, pa, base + 72);
+  vmcs.cr3_target_count = vmcs_get(32, pa, base + 80);
+  vmcs.cr3_target_0 = vmcs_get(64, pa, base + 84);
+  vmcs.cr3_target_1 = vmcs_get(64, pa, base + 92);
+  vmcs.cr3_target_2 = vmcs_get(64, pa, base + 100);
+  vmcs.cr3_target_3 = vmcs_get(64, pa, base + 108);
+  vmcs.vpid = vmcs_get(16, pa, base + 116);
 
   let exit_base : qword = base + 126;
-  vmcs.exit_controls = phys_read(32, exit_base + 0);
-  vmcs.exit_msr_store_count = phys_read(32, exit_base + 4);
-  vmcs.exit_msr_store_addr = phys_read(64, exit_base + 8);
-  vmcs.exit_msr_load_count = phys_read(32, exit_base + 16);
-  vmcs.exit_msr_load_addr = phys_read(64, exit_base + 20);
+  vmcs.exit_controls = vmcs_get(32, pa, exit_base + 0);
+  vmcs.exit_msr_store_count = vmcs_get(32, pa, exit_base + 4);
+  vmcs.exit_msr_store_addr = vmcs_get(64, pa, exit_base + 8);
+  vmcs.exit_msr_load_count = vmcs_get(32, pa, exit_base + 16);
+  vmcs.exit_msr_load_addr = vmcs_get(64, pa, exit_base + 20);
 
   let entry_base : qword = base + 154;
-  vmcs.entry_controls = phys_read(32, entry_base + 0);
-  vmcs.entry_msr_load_count = phys_read(32, entry_base + 4);
-  vmcs.entry_msr_load_addr = phys_read(64, entry_base + 8);
-  vmcs.entry_interruption_info = phys_read(32, entry_base + 16);
-  vmcs.entry_exception_errcode = phys_read(32, entry_base + 20);
-  vmcs.entry_instr_length = phys_read(32, entry_base + 24);
+  vmcs.entry_controls = vmcs_get(32, pa, entry_base + 0);
+  vmcs.entry_msr_load_count = vmcs_get(32, pa, entry_base + 4);
+  vmcs.entry_msr_load_addr = vmcs_get(64, pa, entry_base + 8);
+  vmcs.entry_interruption_info = vmcs_get(32, pa, entry_base + 16);
+  vmcs.entry_exception_errcode = vmcs_get(32, pa, entry_base + 20);
+  vmcs.entry_instr_length = vmcs_get(32, pa, entry_base + 24);
 
   let guest_base : qword = base + 186;
-  vmcs.guest_cr0 = phys_read(64, guest_base + 0);
-  vmcs.guest_cr3 = phys_read(64, guest_base + 8);
-  vmcs.guest_cr4 = phys_read(64, guest_base + 16);
-  vmcs.guest_dr7 = phys_read(64, guest_base + 24);
-  vmcs.guest_rsp = phys_read(64, guest_base + 32);
-  vmcs.guest_rip = phys_read(64, guest_base + 40);
-  vmcs.guest_rflags = phys_read(64, guest_base + 48);
+  vmcs.guest_cr0 = vmcs_get(64, pa, guest_base + 0);
+  vmcs.guest_cr3 = vmcs_get(64, pa, guest_base + 8);
+  vmcs.guest_cr4 = vmcs_get(64, pa, guest_base + 16);
+  vmcs.guest_dr7 = vmcs_get(64, pa, guest_base + 24);
+  vmcs.guest_rsp = vmcs_get(64, pa, guest_base + 32);
+  vmcs.guest_rip = vmcs_get(64, pa, guest_base + 40);
+  vmcs.guest_rflags = vmcs_get(64, pa, guest_base + 48);
 
-  vmcs.guest_es_selector = phys_read(16, guest_base + 56);
-  vmcs.guest_cs_selector = phys_read(16, guest_base + 58);
-  vmcs.guest_ss_selector = phys_read(16, guest_base + 60);
-  vmcs.guest_ds_selector = phys_read(16, guest_base + 62);
-  vmcs.guest_fs_selector = phys_read(16, guest_base + 64);
-  vmcs.guest_gs_selector = phys_read(16, guest_base + 66);
-  vmcs.guest_ldtr_selector = phys_read(16, guest_base + 68);
-  vmcs.guest_tr_selector = phys_read(16, guest_base + 70);
+  vmcs.guest_es_selector = vmcs_get(16, pa, guest_base + 56);
+  vmcs.guest_cs_selector = vmcs_get(16, pa, guest_base + 58);
+  vmcs.guest_ss_selector = vmcs_get(16, pa, guest_base + 60);
+  vmcs.guest_ds_selector = vmcs_get(16, pa, guest_base + 62);
+  vmcs.guest_fs_selector = vmcs_get(16, pa, guest_base + 64);
+  vmcs.guest_gs_selector = vmcs_get(16, pa, guest_base + 66);
+  vmcs.guest_ldtr_selector = vmcs_get(16, pa, guest_base + 68);
+  vmcs.guest_tr_selector = vmcs_get(16, pa, guest_base + 70);
 
-  vmcs.guest_es_base = phys_read(64, guest_base + 72);
-  vmcs.guest_cs_base = phys_read(64, guest_base + 80);
-  vmcs.guest_ss_base = phys_read(64, guest_base + 88);
-  vmcs.guest_ds_base = phys_read(64, guest_base + 96);
-  vmcs.guest_fs_base = phys_read(64, guest_base + 104);
-  vmcs.guest_gs_base = phys_read(64, guest_base + 112);
-  vmcs.guest_ldtr_base = phys_read(64, guest_base + 120);
-  vmcs.guest_tr_base = phys_read(64, guest_base + 128);
+  vmcs.guest_es_base = vmcs_get(64, pa, guest_base + 72);
+  vmcs.guest_cs_base = vmcs_get(64, pa, guest_base + 80);
+  vmcs.guest_ss_base = vmcs_get(64, pa, guest_base + 88);
+  vmcs.guest_ds_base = vmcs_get(64, pa, guest_base + 96);
+  vmcs.guest_fs_base = vmcs_get(64, pa, guest_base + 104);
+  vmcs.guest_gs_base = vmcs_get(64, pa, guest_base + 112);
+  vmcs.guest_ldtr_base = vmcs_get(64, pa, guest_base + 120);
+  vmcs.guest_tr_base = vmcs_get(64, pa, guest_base + 128);
 
-  vmcs.guest_es_limit = phys_read(32, guest_base + 136);
-  vmcs.guest_cs_limit = phys_read(32, guest_base + 140);
-  vmcs.guest_ss_limit = phys_read(32, guest_base + 144);
-  vmcs.guest_ds_limit = phys_read(32, guest_base + 148);
-  vmcs.guest_fs_limit = phys_read(32, guest_base + 152);
-  vmcs.guest_gs_limit = phys_read(32, guest_base + 156);
-  vmcs.guest_ldtr_limit = phys_read(32, guest_base + 160);
-  vmcs.guest_tr_limit = phys_read(32, guest_base + 164);
+  vmcs.guest_es_limit = vmcs_get(32, pa, guest_base + 136);
+  vmcs.guest_cs_limit = vmcs_get(32, pa, guest_base + 140);
+  vmcs.guest_ss_limit = vmcs_get(32, pa, guest_base + 144);
+  vmcs.guest_ds_limit = vmcs_get(32, pa, guest_base + 148);
+  vmcs.guest_fs_limit = vmcs_get(32, pa, guest_base + 152);
+  vmcs.guest_gs_limit = vmcs_get(32, pa, guest_base + 156);
+  vmcs.guest_ldtr_limit = vmcs_get(32, pa, guest_base + 160);
+  vmcs.guest_tr_limit = vmcs_get(32, pa, guest_base + 164);
 
-  vmcs.guest_es_access = phys_read(32, guest_base + 168);
-  vmcs.guest_cs_access = phys_read(32, guest_base + 172);
-  vmcs.guest_ss_access = phys_read(32, guest_base + 176);
-  vmcs.guest_ds_access = phys_read(32, guest_base + 180);
-  vmcs.guest_fs_access = phys_read(32, guest_base + 184);
-  vmcs.guest_gs_access = phys_read(32, guest_base + 188);
-  vmcs.guest_ldtr_access = phys_read(32, guest_base + 192);
-  vmcs.guest_tr_access = phys_read(32, guest_base + 196);
+  vmcs.guest_es_access = vmcs_get(32, pa, guest_base + 168);
+  vmcs.guest_cs_access = vmcs_get(32, pa, guest_base + 172);
+  vmcs.guest_ss_access = vmcs_get(32, pa, guest_base + 176);
+  vmcs.guest_ds_access = vmcs_get(32, pa, guest_base + 180);
+  vmcs.guest_fs_access = vmcs_get(32, pa, guest_base + 184);
+  vmcs.guest_gs_access = vmcs_get(32, pa, guest_base + 188);
+  vmcs.guest_ldtr_access = vmcs_get(32, pa, guest_base + 192);
+  vmcs.guest_tr_access = vmcs_get(32, pa, guest_base + 196);
 
-  vmcs.guest_gdtr_base = phys_read(64, guest_base + 200);
-  vmcs.guest_gdtr_limit = phys_read(32, guest_base + 208);
-  vmcs.guest_idtr_base = phys_read(64, guest_base + 212);
-  vmcs.guest_idtr_limit = phys_read(32, guest_base + 220);
+  vmcs.guest_gdtr_base = vmcs_get(64, pa, guest_base + 200);
+  vmcs.guest_gdtr_limit = vmcs_get(32, pa, guest_base + 208);
+  vmcs.guest_idtr_base = vmcs_get(64, pa, guest_base + 212);
+  vmcs.guest_idtr_limit = vmcs_get(32, pa, guest_base + 220);
 
-  vmcs.guest_efer = phys_read(64, guest_base + 224);
-  vmcs.guest_debugctl = phys_read(64, guest_base + 232);
-  vmcs.guest_sysenter_cs = phys_read(32, guest_base + 240);
-  vmcs.guest_sysenter_esp = phys_read(64, guest_base + 244);
-  vmcs.guest_sysenter_eip = phys_read(64, guest_base + 252);
-  vmcs.guest_activity_state = phys_read(32, guest_base + 260);
-  vmcs.guest_interruptibility = phys_read(32, guest_base + 264);
-  vmcs.guest_pending_dbg_exc = phys_read(64, guest_base + 268);
-  vmcs.guest_vmcs_link_pointer = phys_read(64, guest_base + 276);
-  vmcs.guest_smbase = phys_read(32, guest_base + 284);
+  vmcs.guest_efer = vmcs_get(64, pa, guest_base + 224);
+  vmcs.guest_debugctl = vmcs_get(64, pa, guest_base + 232);
+  vmcs.guest_sysenter_cs = vmcs_get(32, pa, guest_base + 240);
+  vmcs.guest_sysenter_esp = vmcs_get(64, pa, guest_base + 244);
+  vmcs.guest_sysenter_eip = vmcs_get(64, pa, guest_base + 252);
+  vmcs.guest_activity_state = vmcs_get(32, pa, guest_base + 260);
+  vmcs.guest_interruptibility = vmcs_get(32, pa, guest_base + 264);
+  vmcs.guest_pending_dbg_exc = vmcs_get(64, pa, guest_base + 268);
+  vmcs.guest_vmcs_link_pointer = vmcs_get(64, pa, guest_base + 276);
+  vmcs.guest_smbase = vmcs_get(32, pa, guest_base + 284);
 
   let host_base : qword = base + 474;
-  vmcs.host_cr0 = phys_read(64, host_base + 0);
-  vmcs.host_cr3 = phys_read(64, host_base + 8);
-  vmcs.host_cr4 = phys_read(64, host_base + 16);
-  vmcs.host_rsp = phys_read(64, host_base + 24);
-  vmcs.host_rip = phys_read(64, host_base + 32);
+  vmcs.host_cr0 = vmcs_get(64, pa, host_base + 0);
+  vmcs.host_cr3 = vmcs_get(64, pa, host_base + 8);
+  vmcs.host_cr4 = vmcs_get(64, pa, host_base + 16);
+  vmcs.host_rsp = vmcs_get(64, pa, host_base + 24);
+  vmcs.host_rip = vmcs_get(64, pa, host_base + 32);
 
-  vmcs.host_es_selector = phys_read(16, host_base + 40);
-  vmcs.host_cs_selector = phys_read(16, host_base + 42);
-  vmcs.host_ss_selector = phys_read(16, host_base + 44);
-  vmcs.host_ds_selector = phys_read(16, host_base + 46);
-  vmcs.host_fs_selector = phys_read(16, host_base + 48);
-  vmcs.host_gs_selector = phys_read(16, host_base + 50);
-  vmcs.host_tr_selector = phys_read(16, host_base + 52);
+  vmcs.host_es_selector = vmcs_get(16, pa, host_base + 40);
+  vmcs.host_cs_selector = vmcs_get(16, pa, host_base + 42);
+  vmcs.host_ss_selector = vmcs_get(16, pa, host_base + 44);
+  vmcs.host_ds_selector = vmcs_get(16, pa, host_base + 46);
+  vmcs.host_fs_selector = vmcs_get(16, pa, host_base + 48);
+  vmcs.host_gs_selector = vmcs_get(16, pa, host_base + 50);
+  vmcs.host_tr_selector = vmcs_get(16, pa, host_base + 52);
 
-  vmcs.host_fs_base = phys_read(64, host_base + 54);
-  vmcs.host_gs_base = phys_read(64, host_base + 62);
-  vmcs.host_tr_base = phys_read(64, host_base + 70);
-  vmcs.host_gdtr_base = phys_read(64, host_base + 78);
-  vmcs.host_idtr_base = phys_read(64, host_base + 86);
+  vmcs.host_fs_base = vmcs_get(64, pa, host_base + 54);
+  vmcs.host_gs_base = vmcs_get(64, pa, host_base + 62);
+  vmcs.host_tr_base = vmcs_get(64, pa, host_base + 70);
+  vmcs.host_gdtr_base = vmcs_get(64, pa, host_base + 78);
+  vmcs.host_idtr_base = vmcs_get(64, pa, host_base + 86);
 
-  vmcs.host_efer = phys_read(64, host_base + 94);
-  vmcs.host_sysenter_cs = phys_read(32, host_base + 102);
-  vmcs.host_sysenter_esp = phys_read(64, host_base + 106);
-  vmcs.host_sysenter_eip = phys_read(64, host_base + 114);
+  vmcs.host_efer = vmcs_get(64, pa, host_base + 94);
+  vmcs.host_sysenter_cs = vmcs_get(32, pa, host_base + 102);
+  vmcs.host_sysenter_esp = vmcs_get(64, pa, host_base + 106);
+  vmcs.host_sysenter_eip = vmcs_get(64, pa, host_base + 114);
 
   let exit_info_base : qword = base + 596;
-  vmcs.exit_reason = phys_read(32, exit_info_base + 0);
-  vmcs.exit_qualification = phys_read(64, exit_info_base + 4);
-  vmcs.exit_interruption_info = phys_read(32, exit_info_base + 12);
-  vmcs.exit_interruption_errcode = phys_read(32, exit_info_base + 16);
-  vmcs.idt_vectoring_info = phys_read(32, exit_info_base + 20);
-  vmcs.idt_vectoring_errcode = phys_read(32, exit_info_base + 24);
-  vmcs.exit_instr_length = phys_read(32, exit_info_base + 28);
-  vmcs.exit_instr_info = phys_read(32, exit_info_base + 32);
-  vmcs.guest_linear_address = phys_read(64, exit_info_base + 36);
-  vmcs.guest_physical_address = phys_read(64, exit_info_base + 44);
-  vmcs.vm_instruction_error = phys_read(32, exit_info_base + 52);
+  vmcs.exit_reason = vmcs_get(32, pa, exit_info_base + 0);
+  vmcs.exit_qualification = vmcs_get(64, pa, exit_info_base + 4);
+  vmcs.exit_interruption_info = vmcs_get(32, pa, exit_info_base + 12);
+  vmcs.exit_interruption_errcode = vmcs_get(32, pa, exit_info_base + 16);
+  vmcs.idt_vectoring_info = vmcs_get(32, pa, exit_info_base + 20);
+  vmcs.idt_vectoring_errcode = vmcs_get(32, pa, exit_info_base + 24);
+  vmcs.exit_instr_length = vmcs_get(32, pa, exit_info_base + 28);
+  vmcs.exit_instr_info = vmcs_get(32, pa, exit_info_base + 32);
+  vmcs.guest_linear_address = vmcs_get(64, pa, exit_info_base + 36);
+  vmcs.guest_physical_address = vmcs_get(64, pa, exit_info_base + 44);
+  vmcs.vm_instruction_error = vmcs_get(32, pa, exit_info_base + 52);
 
-  vmcs.launch_state = phys_read(32, base + 656);
+  vmcs.launch_state = vmcs_get(32, pa, base + 656);
 
   // Extended fields (offset 660)
-  vmcs.virtual_apic_page_addr = phys_read(64, base + 660);
-  vmcs.page_fault_error_mask = phys_read(32, base + 668);
-  vmcs.page_fault_error_match = phys_read(32, base + 672);
-  vmcs.tpr_threshold = phys_read(32, base + 676);
-  vmcs.guest_pat = phys_read(64, base + 680);
-  vmcs.host_pat = phys_read(64, base + 688);
-  vmcs.ept_pointer = phys_read(64, base + 696);
-  vmcs.executive_vmcs_pointer = phys_read(64, base + 704);
-  vmcs.xss_exiting_bitmap = phys_read(64, base + 712);
-  vmcs.guest_perf_global_ctrl = phys_read(64, base + 720);
-  vmcs.guest_pdpte0 = phys_read(64, base + 728);
-  vmcs.guest_pdpte1 = phys_read(64, base + 736);
-  vmcs.guest_pdpte2 = phys_read(64, base + 744);
-  vmcs.guest_pdpte3 = phys_read(64, base + 752);
-  vmcs.host_perf_global_ctrl = phys_read(64, base + 760)
+  vmcs.virtual_apic_page_addr = vmcs_get(64, pa, base + 660);
+  vmcs.page_fault_error_mask = vmcs_get(32, pa, base + 668);
+  vmcs.page_fault_error_match = vmcs_get(32, pa, base + 672);
+  vmcs.tpr_threshold = vmcs_get(32, pa, base + 676);
+  vmcs.guest_pat = vmcs_get(64, pa, base + 680);
+  vmcs.host_pat = vmcs_get(64, pa, base + 688);
+  vmcs.ept_pointer = vmcs_get(64, pa, base + 696);
+  vmcs.vm_function_controls = vmcs_get(64, pa, base + 704);
+  vmcs.eptp_list_address = vmcs_get(64, pa, base + 712);
+  vmcs.guest_pdpte[0] = vmcs_get(64, pa, base + 720);
+  vmcs.guest_pdpte[1] = vmcs_get(64, pa, base + 728);
+  vmcs.guest_pdpte[2] = vmcs_get(64, pa, base + 736);
+  vmcs.guest_pdpte[3] = vmcs_get(64, pa, base + 744);
+  vmcs.executive_vmcs_pointer = vmcs_get(64, pa, base + 752);
+  vmcs.xss_exiting_bitmap = vmcs_get(64, pa, base + 760);
+  vmcs.guest_perf_global_ctrl = vmcs_get(64, pa, base + 768);
+  vmcs.host_perf_global_ctrl = vmcs_get(64, pa, base + 776)
 }
+
+// =========================================================================
+// Active VMCS slots
+// =========================================================================
+
+val vmcs_slot_find : qword -> option(range(0, 3))
+function vmcs_slot_find(pa) = {
+  var r : option(range(0, 3)) = None();
+  foreach (i from 0 to 3)
+    match vmcs_slot_pa[i] { Some(p) => if p == pa then r = Some(i), None() => () };
+  r
+}
+
+// Keeps an active VMCS on the processor, writing slot 0 back to memory
+// if no slot is free.
+val vmcs_slot_put : (qword, VMCS_data) -> unit
+function vmcs_slot_put(pa, d) = {
+  var free : option(range(0, 3)) = None();
+  foreach (i from 0 to 3)
+    match vmcs_slot_pa[i] { Some(_) => (), None() => free = Some(i) };
+  let i : range(0, 3) = match free {
+    Some(i) => i,
+    None() => {
+      match vmcs_slot_pa[0] { Some(old) => vmcs_serialize(old, vmcs_slot_data[0]), None() => () };
+      0
+    },
+  };
+  vmcs_slot_pa[i] = Some(pa);
+  vmcs_slot_data[i] = d
+}
+
+val vmcs_slots_drop : unit -> unit
+function vmcs_slots_drop() =
+  foreach (i from 0 to 3) vmcs_slot_pa[i] = None()

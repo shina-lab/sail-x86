@@ -707,6 +707,16 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 
 #### 1.25.7 VMX (Virtual Machine Extensions)
 - [x] All VMX instructions (VMXON/OFF, VMLAUNCH/RESUME, VMCALL, VMCLEAR/PTRLD/PTRST, VMREAD/WRITE, VMFUNC, INVEPT/INVVPID) — implemented (insn_vmx.sail, vmx.sail, vmx_vmcs.sail); hosts Linux/KVM as a nested hypervisor with EPT
+- [x] MOV CR exits: CR3-load (with CR3-target values), CR3-store, CR8-load, CR8-store, with the full exit qualification — vmx.sail vmx_exit_if_cr_write/vmx_exit_if_cr_read
+- [x] CR0/CR4 guest/host masks and read shadows: MOV to CR0/CR4, CLTS and LMSW exit when they would change a host-owned bit's shadow value, otherwise leave host-owned bits unmodified; MOV from CR0/CR4 and SMSW read the shadow; VMX fixed bits enforced on MOV to CR0/CR4 in VMX operation — vmx.sail
+- [x] Use TPR shadow: CR8 accesses go to VTPR on the virtual-APIC page, trap-like TPR-below-threshold VM exit, VM-entry checks — vmx.sail write_vtpr, fetch_execute.sail
+- [x] EPT misconfigurations (SDM §29.3.3.1): write without read, bits 51:MAXPHYADDR, bits 7:3 of a non-leaf entry, memory type 2/3/7, large-page reserved bits — VM exit 49 (paging.sail `ept_misconfigured`)
+- [x] VMCS data in memory (SDM §25.2, §25.11): active VMCSs other than the current one are kept in 4 on-processor slots (VMPTRLD does not write the previous VMCS back; VMCLEAR does); the memory format is masked byte-wise with the unspecified `vmcs_format_key`, so a cleared region's bytes are arbitrary but VMCLEAR→VMPTRLD round-trips — vmx_vmcs.sail
+- [x] VM-entry checks (SDM §27.2-27.3): controls against the TRUE capability MSRs (constants in vmx.sail, also returned by RDMSR 0x480-0x491), host state, guest state including segments, interruptibility and activity state, VMCS link pointer, event injection — vmx.sail check_vmentry_*
+- [x] Exception bitmap with interruption types: hardware exceptions, INT1, INT3 and INTO (not INT n, interrupts or injected events), #PF error-code mask/match, #PF/#DB exits leave CR2/DR6/DR7 unchanged and report the address/bits; IDT-vectoring information — interrupts.sail deliver_exception_fuel
+- [x] Interrupt-window exiting; external-interrupt exits always acknowledge (the platform consumes the interrupt) — fetch_execute.sail step
+- [x] RDTSCP/INVPCID #UD unless enabled, INVPCID exit with INVLPG exiting; XSAVES/XRSTORS #UD in non-root (not advertised) — vmx.sail
+- [ ] Virtualize APIC accesses, APIC-register virtualization, virtual-interrupt delivery — not advertised
 
 #### 1.25.8 SMX (Safer Mode Extensions)
 - [N/A] SENTER, SEXIT (measured launch) — SMX not targeted
@@ -866,7 +876,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [x] CR3 (page-directory base, PCID) — verified: register CR3 : qword, used in pt_walk for paging
 - [x] CR4 (VME, PVI, TSD, DE, PSE, PAE, MCE, PGE, PCE, OSFXSR, OSXMMEXCPT,
         LA57, FSGSBASE, PCIDE, OSXSAVE) — verified: bit positions defined in regs.sail:305-320; SMEP/SMAP/PKE/CET/PKS not yet modeled
-- [N/A] CR8 (TPR, 64-bit mode only) — APIC task priority register not modeled
+- [x] CR8 (TPR, 64-bit mode only) — aliases the local APIC TPR via __read_cr8/__write_cr8; VMX TPR shadow and CR8 exits
 - [x] XCR0 (XSAVE feature enable) — verified: XGETBV returns 0xE7 for XCR0
 
 ### 3.11 Debug Registers
@@ -1043,7 +1053,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [x] x87 uses 80-bit internal precision — verified: x87_ST stores 80-bit extended precision values
 - [x] SSE uses operand precision (32 or 64-bit) — verified: SSE ops use f32/f64 via C++ externals
 - [x] SSE exceptions via #XM or #UD — see section 7.2
-- [x] x87 exceptions via #MF — deferred until a waiting instruction. External FERR#/IGNNE# signaling with CR0.NE clear is outside the model.
+- [x] x87 exceptions via #MF — at the next waiting x87/MMX instruction (non-waiting FN* control instructions excepted)
 - [x] x87 condition codes (C0-C3) vs SSE EFLAGS setting — verified: FCOM sets C0/C2/C3 in SW, COMISS sets EFLAGS
 
 ---

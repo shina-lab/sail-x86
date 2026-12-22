@@ -1,0 +1,61 @@
+# SDM VMPTRLD: revision identifier with bit 31 set is VMfailValid(11)
+arch = "x86"
+name = "VMPTRLD+rev31"
+symbolic = ["vmxon_ptr", "vmxon", "vmcs_ptr", "vmcs", "bad_ptr", "bad"]
+
+[locations]
+vmxon_ptr = "vmxon"
+vmxon = "1"
+vmcs_ptr = "vmcs"
+vmcs = "1"
+bad_ptr = "bad"
+bad = "2147483649"
+
+[section.vmxon_ptr_s]
+address = "0x600000"
+code = """
+	.quad 0x601000
+"""
+
+[section.vmxon_s]
+address = "0x601000"
+code = """
+	.long 1
+"""
+
+[section.vmcs_ptr_s]
+address = "0x602000"
+code = """
+	.quad 0x603000
+"""
+
+[section.vmcs_s]
+address = "0x603000"
+code = """
+	.long 1
+	.fill 1020, 1, 0
+"""
+
+[section.bad_ptr_s]
+address = "0x604000"
+code = """
+	.quad 0x605000
+"""
+
+[section.bad_s]
+address = "0x605000"
+code = """
+	.long 0x80000001
+"""
+
+[thread.0]
+init = { cpl = "0x0", cr4 = "0x2620", rsi = "vmxon_ptr", rdi = "vmcs_ptr", rdx = "bad_ptr" }
+code = """
+	vmxon qword ptr [rsi]
+	vmptrld qword ptr [rdi]
+	vmptrld qword ptr [rdx]
+"""
+
+[final]
+expect = "sat"
+assertion = "0:sflags = 64 & 0:vm_err = 11 & 0:vmcs_cur = 0x0000000000603000"

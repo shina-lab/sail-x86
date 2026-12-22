@@ -125,6 +125,8 @@ struct VMCS_data = {
   page_fault_error_match  : dword,   // Page-fault error-code match
   tpr_threshold           : dword,   // TPR threshold
   ept_pointer             : qword,   // EPT pointer (root of EPT page tables)
+  vm_function_controls    : qword,   // VM-function controls
+  eptp_list_address       : qword,   // EPTP-list address (EPTP switching)
   executive_vmcs_pointer  : qword,
   xss_exiting_bitmap      : qword,
   cr0_guest_host_mask     : qword,   // CR0 guest/host mask
@@ -204,12 +206,9 @@ struct VMCS_data = {
   guest_idtr_limit        : dword,
 
   guest_efer              : qword,
+  guest_pdpte             : vector(4, qword),  // Guest PDPTEs (PAE paging with EPT)
   guest_pat               : qword,   // Guest IA32_PAT
   guest_perf_global_ctrl  : qword,
-  guest_pdpte0            : qword,
-  guest_pdpte1            : qword,
-  guest_pdpte2            : qword,
-  guest_pdpte3            : qword,
   guest_debugctl          : qword,
   guest_sysenter_cs       : dword,
   guest_sysenter_esp      : qword,
@@ -281,6 +280,8 @@ function default_vmcs() = struct {
   page_fault_error_match  = zeros(),
   tpr_threshold           = zeros(),
   ept_pointer             = zeros(),
+  vm_function_controls    = zeros(),
+  eptp_list_address       = zeros(),
   executive_vmcs_pointer  = zeros(),
   xss_exiting_bitmap      = zeros(),
   cr0_guest_host_mask     = zeros(),
@@ -357,12 +358,9 @@ function default_vmcs() = struct {
   guest_idtr_limit        = zeros(),
 
   guest_efer              = zeros(),
+  guest_pdpte             = [zeros(), zeros(), zeros(), zeros()],
   guest_pat               = zeros(),
   guest_perf_global_ctrl  = zeros(),
-  guest_pdpte0            = zeros(),
-  guest_pdpte1            = zeros(),
-  guest_pdpte2            = zeros(),
-  guest_pdpte3            = zeros(),
   guest_debugctl          = zeros(),
   guest_sysenter_cs       = zeros(),
   guest_sysenter_esp      = zeros(),

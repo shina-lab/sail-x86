@@ -205,3 +205,46 @@ add_executable(system_test_smm tests/test-smm.cpp)
 target_link_libraries(system_test_smm PRIVATE x86_system_model)
 add_dependencies(system_test_smm generated_sail_x86_model)
 add_test(NAME system_smm COMMAND system_test_smm)
+
+# Fuzz test: NecoFuzz's VMX harness VM (github.com/shina-lab/artifact_NecoFuzz)
+# runs as guest code on the model.  Off by default: configuring with it on
+# fetches NecoFuzz, which is GPL-2.0 and so is not vendored.
+option(SAIL_X86_NECOFUZZ "Register the NecoFuzz VMX fuzz test" OFF)
+if(SAIL_X86_NECOFUZZ)
+  include(FetchContent)
+  FetchContent_Declare(necofuzz
+    GIT_REPOSITORY https://github.com/shina-lab/artifact_NecoFuzz.git
+    GIT_TAG dd475356b8387a045842413c2b5433718ec2f120
+    GIT_SUBMODULES "")
+  FetchContent_MakeAvailable(necofuzz)
+  find_program(NECOFUZZ_GCC gcc REQUIRED)  # the harness uses GCC nested functions
+  set(neco "${necofuzz_SOURCE_DIR}/src")
+  set(neco_dir "${CMAKE_CURRENT_SOURCE_DIR}/tests/necofuzz")
+  set(neco_elf "${CMAKE_CURRENT_BINARY_DIR}/necofuzz-vmx.elf")
+  set(neco_bin "${CMAKE_CURRENT_BINARY_DIR}/necofuzz-vmx.bin")
+  # No -O flag: the harness relies on -O0 code (a failed LAR/LSL leaves its
+  # output register holding the selector), and the exception handler in shim.c
+  # relies on its frame pointers.
+  add_custom_command(OUTPUT "${neco_bin}"
+    COMMAND ${NECOFUZZ_GCC} -std=gnu11 -ffreestanding -fshort-wchar
+            -fno-stack-protector -fcf-protection=none -fno-pic -no-pie
+            -mno-red-zone -mno-sse -static -nostdlib
+            -DSTATE_VALIDATOR -DHARNESS_COUNT=1 -DL2_HARNESS_COUNT=20
+            -I${neco}/common -Wl,-T,${neco_dir}/harness.ld
+            ${neco}/vmx/main.c ${neco}/vmx/vmx.c ${neco}/vmx/fuzz.c
+            ${neco}/common/msr.c ${neco}/common/uefi.c ${neco}/common/cpu.c
+            ${neco_dir}/shim.c -o ${neco_elf}
+    COMMAND ${CMAKE_OBJCOPY} -O binary ${neco_elf} ${neco_bin}
+    DEPENDS ${neco_dir}/shim.c ${neco_dir}/harness.ld
+    VERBATIM)
+  add_custom_target(necofuzz_harness DEPENDS "${neco_bin}")
+
+  add_executable(system_fuzz_vmx_necofuzz tests/fuzz-vmx-necofuzz.cpp)
+  target_link_libraries(system_fuzz_vmx_necofuzz PRIVATE x86_system_model)
+  add_dependencies(system_fuzz_vmx_necofuzz generated_sail_x86_model necofuzz_harness)
+  # 1000 inputs: about 3.3 CPU-seconds each on every core, after a 30 s
+  # harness setup.
+  add_test(NAME system_vmx_necofuzz
+           COMMAND system_fuzz_vmx_necofuzz "${neco_bin}" --seed 1 --count 1000)
+  set_tests_properties(system_vmx_necofuzz PROPERTIES TIMEOUT 1800 LABELS "fuzz")
+endif()

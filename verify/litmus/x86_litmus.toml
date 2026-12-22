@@ -34,7 +34,8 @@ stride = "0x10000"
 [symbolic_addrs]
 base = "0x600000"
 top = "0x700000"
-stride = "0x10"
+# Page-aligned, as VMXON and VMCS regions must be.
+stride = "0x1000"
 
 [registers.defaults]
 rax = "0x0000000000000000"
@@ -47,3 +48,7 @@ r8 = "0x0000000000000000"
 r9 = "0x0000000000000000"
 r10 = "0x0000000000000000"
 r11 = "0x0000000000000000"
+cpl = "0x0000000000000003"
+cr4 = "0x0000000000000620"
+cpuid_vmx = "0x0000000000000001"
+cs_l = "0x0000000000000001"

@@ -4,6 +4,7 @@
 // VMWRITE, VMREAD, VMLAUNCH/VMRESUME, VM exits.
 // Runs entirely within the Sail model (no KVM).
 
+#include <vector>
 #include "sail_x86_model.h"
 #include "x86-helpers.h"
 #include <cassert>
@@ -20,6 +21,14 @@ static constexpr u64 DATA_ADDR     = 0x202000;  // scratch data
 static constexpr u64 STACK_TOP     = 0x280000;
 static constexpr u64 GUEST_CODE    = 0x300000;  // guest code runs here
 static constexpr u64 GUEST_STACK   = 0x380000;
+
+// The default1 bits of the VMX TRUE control MSRs (SDM Appendix A.3-A.5),
+// which VM entry requires set.  The exit controls include "acknowledge
+// interrupt on exit", which the model requires.
+static constexpr u32 PIN_DEFAULT1   = 0x16;
+static constexpr u32 PROC_DEFAULT1  = 0x04006172;
+static constexpr u32 EXIT_DEFAULT1  = 0x3EDFB;
+static constexpr u32 ENTRY_DEFAULT1 = 0x11FB;
 
 static void init_vmx_model(x86::Model &model) {
   model.model_init();
@@ -248,6 +257,92 @@ TEST(vmcs_write_read) {
   ASSERT_EQ(model.zZF, 0UL);
   ASSERT_EQ(model.zGPR.data[1], 0xDEADUL);  // RCX = read-back value
 
+  // VMCLEAR the current VMCS: it is written back and no VMCS is current
+  run_code(model, CODE_ADDR, vmclear, sizeof(vmclear));
+  ASSERT_EQ(model.zCF, 0UL);
+  ASSERT_EQ(model.zZF, 0UL);
+  u8 vmptrst[] = {
+    0x0F, 0xC7, 0x3C, 0x25,  // VMPTRST [DATA_ADDR + 8]
+    (u8)(DATA_ADDR + 8), (u8)((DATA_ADDR + 8) >> 8),
+    (u8)((DATA_ADDR + 8) >> 16), (u8)((DATA_ADDR + 8) >> 24),
+    0xF4,
+  };
+  run_code(model, CODE_ADDR, vmptrst, sizeof(vmptrst));
+  ASSERT_EQ(model.phys_mem.read64(DATA_ADDR + 8), ~0ULL);
+
+  // Reloading it restores the field
+  run_code(model, CODE_ADDR, vmptrld, sizeof(vmptrld));
+  ASSERT_EQ(model.zZF, 0UL);
+  model.zGPR.data[1] = 0;
+  run_code(model, CODE_ADDR, vmread, sizeof(vmread));
+  ASSERT_EQ(model.zGPR.data[1], 0xDEADUL);
+
+  model.model_fini();
+}
+
+// =========================================================================
+// Test: active VMCSs stay on the processor; the memory image is masked
+// =========================================================================
+TEST(vmcs_active_slots) {
+  static constexpr u64 VMCS_B = 0x208000;
+  static constexpr u64 RIP_OFF = 8 + 186 + 40;
+  x86::Model model;
+  init_vmx_model(model);
+  model.phys_mem.write32(VMCS_B, 1);
+  for (size_t i = 0; i < model.zvmcs_format_key.len; i++)
+    model.zvmcs_format_key.data[i] = (i * 7 + 1) & 0xFF;
+
+  auto mem_insn = [&](std::vector<u8> op, u64 pa) {
+    model.phys_mem.write64(DATA_ADDR, pa);
+    op.insert(op.end(), { 0x34, 0x25, (u8)DATA_ADDR, (u8)(DATA_ADDR >> 8),
+                          (u8)(DATA_ADDR >> 16), (u8)(DATA_ADDR >> 24), 0xF4 });
+    run_code(model, CODE_ADDR, op.data(), op.size());
+  };
+  const std::vector<u8> VMXON = { 0xF3, 0x0F, 0xC7 };
+  const std::vector<u8> VMCLEAR = { 0x66, 0x0F, 0xC7 };
+  const std::vector<u8> VMPTRLD = { 0x0F, 0xC7 };
+  auto guest_rip = [&]() -> u64 {
+    model.zGPR.data[0] = 0x681E;
+    model.zGPR.data[1] = 0;
+    u8 vmread[] = { 0x0F, 0x78, 0xC1, 0xF4 };
+    run_code(model, CODE_ADDR, vmread, sizeof(vmread));
+    return model.zGPR.data[1];
+  };
+  u64 key = 0;
+  for (int i = 0; i < 8; i++)
+    key |= (u64)((((RIP_OFF + i) * 7) + 1) & 0xFF) << (8 * i);
+
+  mem_insn(VMXON, VMXON_REGION);
+  mem_insn(VMCLEAR, VMCS_REGION);
+  mem_insn(VMCLEAR, VMCS_B);
+  mem_insn(VMPTRLD, VMCS_REGION);
+  model.zGPR.data[0] = 0x681E;
+  model.zGPR.data[1] = 0xDEAD;
+  u8 vmwrite[] = { 0x0F, 0x79, 0xC1, 0xF4 };
+  run_code(model, CODE_ADDR, vmwrite, sizeof(vmwrite));
+
+  // Switching to B keeps A on the processor: writes to A's region while
+  // it is active do not reach its data.
+  mem_insn(VMPTRLD, VMCS_B);
+  ASSERT_EQ(model.zZF, 0UL);
+  model.phys_mem.write64(VMCS_REGION + RIP_OFF, 0x1234);
+  mem_insn(VMPTRLD, VMCS_REGION);
+  ASSERT_EQ(guest_rip(), 0xDEADUL);
+
+  // VMCLEAR writes A back in the masked format, leaving the revision ID.
+  mem_insn(VMCLEAR, VMCS_REGION);
+  ASSERT_EQ(model.zZF, 0UL);
+  ASSERT_EQ(model.phys_mem.read64(VMCS_REGION + RIP_OFF), 0xDEADUL ^ key);
+  ASSERT_EQ(model.phys_mem.read32(VMCS_REGION), 1U);
+  mem_insn(VMPTRLD, VMCS_REGION);
+  ASSERT_EQ(guest_rip(), 0xDEADUL);
+
+  // VMCLEAR of the active, non-current B frees its slot.
+  mem_insn(VMCLEAR, VMCS_B);
+  ASSERT_EQ(model.zZF, 0UL);
+  for (size_t i = 0; i < model.zvmcs_slot_pa.len; i++)
+    ASSERT_EQ(model.zvmcs_slot_pa.data[i].kind, x86::Kind_zNonezIbzK);
+
   model.model_fini();
 }
 
@@ -323,12 +418,12 @@ TEST(vmlaunch_cpuid_exit) {
   model.zvmcs.zguest_fs_selector = 0;
   model.zvmcs.zguest_fs_base = 0;
   model.zvmcs.zguest_fs_limit = 0xFFFFFFFF;
-  model.zvmcs.zguest_fs_access = 0x0093;
+  model.zvmcs.zguest_fs_access = 0x8093;
 
   model.zvmcs.zguest_gs_selector = 0;
   model.zvmcs.zguest_gs_base = 0;
   model.zvmcs.zguest_gs_limit = 0xFFFFFFFF;
-  model.zvmcs.zguest_gs_access = 0x0093;
+  model.zvmcs.zguest_gs_access = 0x8093;
 
   model.zvmcs.zguest_tr_selector = 0;
   model.zvmcs.zguest_tr_base = 0;
@@ -366,10 +461,12 @@ TEST(vmlaunch_cpuid_exit) {
   model.zvmcs.zhost_idtr_base = 0;
 
   // VM-exit controls: host address-space size = 64-bit (bit 9)
-  model.zvmcs.zexit_controls = (1U << 9);
+  model.zvmcs.zpin_based_controls = PIN_DEFAULT1;
+  model.zvmcs.zprimary_proc_controls = PROC_DEFAULT1;
+  model.zvmcs.zexit_controls = EXIT_DEFAULT1 | (1U << 9);
 
   // VM-entry controls: IA-32e mode guest (bit 9)
-  model.zvmcs.zentry_controls = (1U << 9);
+  model.zvmcs.zentry_controls = ENTRY_DEFAULT1 | (1U << 9);
 
   // Write guest code: CPUID (causes unconditional VM exit)
   u8 guest_code[] = {
@@ -476,12 +573,12 @@ TEST(vmcall_exit) {
   model.zvmcs.zguest_fs_selector = 0;
   model.zvmcs.zguest_fs_base = 0;
   model.zvmcs.zguest_fs_limit = 0xFFFFFFFF;
-  model.zvmcs.zguest_fs_access = 0x0093;
+  model.zvmcs.zguest_fs_access = 0x8093;
 
   model.zvmcs.zguest_gs_selector = 0;
   model.zvmcs.zguest_gs_base = 0;
   model.zvmcs.zguest_gs_limit = 0xFFFFFFFF;
-  model.zvmcs.zguest_gs_access = 0x0093;
+  model.zvmcs.zguest_gs_access = 0x8093;
 
   model.zvmcs.zguest_tr_selector = 0;
   model.zvmcs.zguest_tr_base = 0;
@@ -516,8 +613,10 @@ TEST(vmcall_exit) {
   model.zvmcs.zhost_gdtr_base = 0;
   model.zvmcs.zhost_idtr_base = 0;
 
-  model.zvmcs.zexit_controls = (1U << 9);
-  model.zvmcs.zentry_controls = (1U << 9);
+  model.zvmcs.zpin_based_controls = PIN_DEFAULT1;
+  model.zvmcs.zprimary_proc_controls = PROC_DEFAULT1;
+  model.zvmcs.zexit_controls = EXIT_DEFAULT1 | (1U << 9);
+  model.zvmcs.zentry_controls = ENTRY_DEFAULT1 | (1U << 9);
 
   // Guest code: VMCALL
   u8 guest_code[] = {
@@ -683,12 +782,12 @@ static void setup_guest_vmcs(x86::Model &model, const u8 *guest_code_bytes, size
   model.zvmcs.zguest_fs_selector = 0;
   model.zvmcs.zguest_fs_base = 0;
   model.zvmcs.zguest_fs_limit = 0xFFFFFFFF;
-  model.zvmcs.zguest_fs_access = 0x0093;
+  model.zvmcs.zguest_fs_access = 0x8093;
 
   model.zvmcs.zguest_gs_selector = 0;
   model.zvmcs.zguest_gs_base = 0;
   model.zvmcs.zguest_gs_limit = 0xFFFFFFFF;
-  model.zvmcs.zguest_gs_access = 0x0093;
+  model.zvmcs.zguest_gs_access = 0x8093;
 
   model.zvmcs.zguest_tr_selector = 0;
   model.zvmcs.zguest_tr_base = 0;
@@ -724,11 +823,50 @@ static void setup_guest_vmcs(x86::Model &model, const u8 *guest_code_bytes, size
   model.zvmcs.zhost_gdtr_base = 0;
   model.zvmcs.zhost_idtr_base = 0;
 
-  model.zvmcs.zexit_controls = (1U << 9);
-  model.zvmcs.zentry_controls = (1U << 9);
+  model.zvmcs.zpin_based_controls = PIN_DEFAULT1;
+  model.zvmcs.zprimary_proc_controls = PROC_DEFAULT1;
+  model.zvmcs.zexit_controls = EXIT_DEFAULT1 | (1U << 9);
+  model.zvmcs.zentry_controls = ENTRY_DEFAULT1 | (1U << 9);
 
   // Write guest code
   model.phys_mem.write_bytes(GUEST_CODE, guest_code_bytes, len);
+}
+
+// =========================================================================
+// Test: VM entry and VM exit without VPID flush the TLB
+// =========================================================================
+TEST(vm_entry_exit_flush_tlb) {
+  x86::Model model;
+  init_vmx_model(model);
+  // The guest maps linear 0x600000 to physical 0x400000.
+  static constexpr u64 G_PML4 = 0x209000, G_PDPT = 0x20A000, G_PD = 0x20B000;
+  model.phys_mem.write64(G_PML4, G_PDPT | 0x03);
+  model.phys_mem.write64(G_PDPT, G_PD | 0x03);
+  for (u64 j = 0; j < 4; j++)
+    model.phys_mem.write64(G_PD + j * 8, (j << 21) | 0x83);
+  model.phys_mem.write64(G_PD + 3 * 8, 0x400000 | 0x83);
+  model.phys_mem.write64(0x600010, 0x1111);
+  model.phys_mem.write64(0x400010, 0x2222);
+
+  u8 guest_code[] = { 0x48, 0x8B, 0x1C, 0x25, 0x10, 0x00, 0x60, 0x00,  // mov rbx, [0x600010]
+                      0x0F, 0xA2 };                                    // cpuid
+  setup_guest_vmcs(model, guest_code, sizeof(guest_code));
+  model.zvmcs.zguest_cr3 = G_PML4;
+  // The host reads the address before VMLAUNCH and after the exit.
+  u8 code[] = { 0x48, 0x8B, 0x0C, 0x25, 0x10, 0x00, 0x60, 0x00,  // mov rcx, [0x600010]
+                0x0F, 0x01, 0xC2,                                  // vmlaunch
+                0xF4 };
+  model.zvmcs.zhost_rip = CODE_ADDR + 11;
+  model.zsystem_state = x86::zSysRunning;
+  run_code(model, CODE_ADDR, code, sizeof(code));
+  ASSERT_EQ(model.zvmcs.zexit_reason, 0x0AU);
+  ASSERT_EQ(model.zGPR.data[1], 0x1111UL);
+  ASSERT_EQ(model.zGPR.data[3], 0x2222UL);
+  model.zsystem_state = x86::zSysRunning;
+  u8 after[] = { 0x48, 0x8B, 0x0C, 0x25, 0x10, 0x00, 0x60, 0x00, 0xF4 };
+  run_code(model, CODE_ADDR, after, sizeof(after));
+  ASSERT_EQ(model.zGPR.data[1], 0x1111UL);
+  model.model_fini();
 }
 
 // =========================================================================
@@ -931,7 +1069,7 @@ TEST(mov_cr3_exits) {
     const u8 guest[] = {0x41,0x0f,u8(read ? 0x20 : 0x22),0xda, 0x0f,0xa2}; // R10, CR3
     setup_guest_vmcs(model, guest, sizeof(guest));
     auto &vmcs = model.zvmcs;
-    vmcs.zprimary_proc_controls = 1U << (read == exiting ? 16 : 15);
+    vmcs.zprimary_proc_controls = PROC_DEFAULT1 | (1U << (read == exiting ? 16 : 15));
     const u64 original = vmcs.zguest_cr3;
     // A successful CR3 load must still map the following CPUID.
     const u64 other = 0x4000;
@@ -1022,7 +1160,7 @@ TEST(pause_exiting) {
       const u8 plain[] = {0xf3,0x90, 0x0f,0xa2};
       const u8 rex[] = {u8(form == 1 ? 0xf3 : 0xf2),0x49,0x90, 0x0f,0xa2};
       setup_guest_vmcs(model, form ? rex : plain, form ? sizeof(rex) : sizeof(plain));
-      model.zvmcs.zprimary_proc_controls = u32(exiting) << 30;
+      model.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | (u32(exiting) << 30);
       model.zGPR.data[0] = 1;
       model.zGPR.data[8] = 2;
       const u8 launch[] = {0x0f,0x01,0xc2, 0xf4};
@@ -1049,7 +1187,7 @@ TEST(rdpmc_controls) {
     init_vmx_model(model);
     const u8 guest[] = {0x0F,0x33};
     setup_guest_vmcs(model, guest, sizeof(guest));
-    model.zvmcs.zprimary_proc_controls = u32(intercept) << 11;
+    model.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | (u32(intercept) << 11);
     if (user) {
       model.zvmcs.zguest_cs_selector = 0x1B;
       model.zvmcs.zguest_ss_selector = 0x23;
@@ -1092,7 +1230,7 @@ TEST(waitpkg_controls) {
       const u8 guest[] = {prefix,0x0F,0xAE,0xF3, 0x0F,0xA2}; // ebx or rbx, then cpuid
       setup_guest_vmcs(m, guest, sizeof(guest));
       m.zsystem_state = x86::zSysRunning;
-      m.zvmcs.zprimary_proc_controls = (u32(active) << 31) | (1U << 12);
+      m.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | (u32(active) << 31) | (1U << 12);
       m.zvmcs.zsecondary_proc_controls = active ? 0 : 1U << 26;
       u64 valid = prefix == 0xF3 ? DATA_ADDR : 0;
       m.zGPR.data[3] = invalid ? (1ULL << 63) | 2 : valid;
@@ -1115,7 +1253,7 @@ TEST(waitpkg_controls) {
     m.zGPR.data[1] = 0x48B;
     ASSERT_EQ(run_code(m, CODE_ADDR, read, sizeof(read), 1), RUN_OK);
     ASSERT_EQ((m.zGPR.data[2] >> bit) & 1, 0);
-    m.zvmcs.zprimary_proc_controls = 1U << 31;
+    m.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | 1U << 31;
     m.zvmcs.zsecondary_proc_controls = 1U << bit;
     ASSERT_EQ(run_code(m, CODE_ADDR, launch, sizeof(launch)), RUN_HALTED);
     ASSERT_EQ(m.zvmcs.zvm_instruction_error, 7);
@@ -1137,10 +1275,10 @@ TEST(rdtscp_controls) {
     const u8 rdpid_guest[] = {0xF3,0x0F,0xC7,0xF9, 0x0F,0xA2}; // rdpid rcx
     setup_guest_vmcs(model, rdpid ? rdpid_guest : rdtscp_guest,
                      rdpid ? sizeof(rdpid_guest) : sizeof(rdtscp_guest));
-    model.zvmcs.zprimary_proc_controls = (u32(active) << 31) | (u32(exiting) << 12);
+    model.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | (u32(active) << 31) | (u32(exiting) << 12);
     model.zvmcs.zsecondary_proc_controls = u32(enabled) << 3;
     model.zGPR.data[1] = ~0ULL;
-    model.z__wrmsr(0xC0000103, 0x89ABCDEF);
+    model.zmsr_write(0xC0000103, 0x89ABCDEF);
     const u8 launch[] = {0x0F,0x01,0xC2, 0xF4};
     int result = run_code(model, CODE_ADDR, launch, sizeof(launch));
     if (!active || !enabled) {
@@ -1168,7 +1306,7 @@ TEST(hlt_exit) {
 
   u8 guest_code[] = { 0xF4 };  // HLT
   setup_guest_vmcs(model, guest_code, sizeof(guest_code));
-  model.zvmcs.zprimary_proc_controls = (1U << 7);  // HLT exiting
+  model.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | (1U << 7);  // HLT exiting
 
   u8 launch_code[] = {
     0x0F, 0x01, 0xC2,  // VMLAUNCH
@@ -1193,7 +1331,7 @@ TEST(invalidation_exits) {
     const u8 guest[] = {0x66,0x0F,0x38,0x82,0x07, 0x0F,0xA2}; // INVPCID, CPUID
     setup_guest_vmcs(model, guest, sizeof(guest));
     auto &vmcs = model.zvmcs;
-    vmcs.zprimary_proc_controls = (variant == 0 ? 0 : secondary) | (variant == 2 ? 0 : intercept);
+    vmcs.zprimary_proc_controls = PROC_DEFAULT1 | ((variant == 0 ? 0 : secondary) | (variant == 2 ? 0 : intercept));
     vmcs.zsecondary_proc_controls = variant == 1 ? 0 : invpcid;
     model.zGPR.data[0] = 2;
     model.zGPR.data[7] = DATA_ADDR + 0x100;
@@ -1234,7 +1372,7 @@ TEST(invalidation_exits) {
     } else if (variant == 6) {
       const u8 invd[] = {0x0F,0x08};
       model.phys_mem.write_bytes(GUEST_CODE, invd, sizeof(invd));
-      vmcs.zprimary_proc_controls = 0;
+      vmcs.zprimary_proc_controls = PROC_DEFAULT1;
       length = sizeof(invd);
       reason = 13;
     } else if (variant == 7 || variant == 8) {
@@ -1302,7 +1440,7 @@ TEST(io_exit) {
     x86::Model model;
     init_vmx_model(model);
     setup_guest_vmcs(model, t.code, t.len);
-    model.zvmcs.zprimary_proc_controls = 1U << (t.bitmap ? 25 : 24);
+    model.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | (1U << (t.bitmap ? 25 : 24));
     model.zvmcs.zio_bitmap_a = 0x203000;
     model.zvmcs.zio_bitmap_b = 0x204000;
     model.zGPR.data[1] = 3;
@@ -1327,7 +1465,7 @@ TEST(io_exit_permission) {
     x86::Model model;
     init_vmx_model(model);
     model.zin_vmx_non_root = true;
-    model.zvmcs.zprimary_proc_controls = 1U << 24;
+    model.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | 1U << 24;
     model.zcur_cpl = 3;
     model.zIOPL = 0;
     model.zTR_limit = 0x67;
@@ -1396,13 +1534,13 @@ TEST(tsc_offset) {
     model.zsystem_mode = model.za20_enabled = true;
     model.tsc = 0xFFFFFFFFFEDCBA98;
     model.zvmcs.ztsc_offset = 0x123456789;
-    model.zvmcs.zprimary_proc_controls = (1U << 31) | (1U << 28) | (u32(offset) << 3);
+    model.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | (1U << 31) | (1U << 28) | (u32(offset) << 3);
     model.zvmcs.zsecondary_proc_controls = 1U << 3;
     memset(model.phys_mem.ram_ptr() + MSR_BITMAP_ADDR, 0, 4096);
     model.zvmcs.zmsr_bitmap = MSR_BITMAP_ADDR;
     model.zGPR.data[0] = model.zGPR.data[2] = ~0ULL;
     model.zGPR.data[1] = op == 3 ? 0xC0000103 : 0x10;
-    model.z__wrmsr(0xC0000103, 0x89ABCDEF);
+    model.zmsr_write(0xC0000103, 0x89ABCDEF);
     const u8 launch[] = {0x0F,0x01,0xC2};
     ASSERT_EQ(run_code(model, CODE_ADDR, launch, sizeof(launch), 2), RUN_OK);
     ASSERT_EQ(model.zRIP, GUEST_CODE + (op == 1 ? 3 : 2));
@@ -1434,7 +1572,7 @@ TEST(msr_bitmap) {
     0x0F, 0x32,                      // RDMSR
   };
   setup_guest_vmcs(model, guest_code, sizeof(guest_code));
-  model.zvmcs.zprimary_proc_controls = (1U << 28);  // Use MSR bitmaps
+  model.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | (1U << 28);  // Use MSR bitmaps
   model.zvmcs.zmsr_bitmap = MSR_BITMAP_ADDR;
 
   u8 launch_code[] = {
@@ -1458,13 +1596,15 @@ TEST(wrmsr_bitmap) {
       init_vmx_model(m);
       const u8 code[] = {0x66,0x0F,0x30, 0x0F,0xA2}; // WRMSR then CPUID
       setup_guest_vmcs(m, code, sizeof(code));
-      m.zvmcs.zprimary_proc_controls = mode ? 1U << 28 : 0;
+      m.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | (mode ? 1U << 28 : 0);
       m.zvmcs.zmsr_bitmap = MSR_BITMAP_ADDR;
       auto *bitmap = m.phys_mem.ram_ptr() + MSR_BITMAP_ADDR;
       memset(bitmap, 0, 4096);
       u32 base = (mode == 2 ? 2048 : 0) + (msr >> 31 ? 1024 : 0);
       if (mode) bitmap[base + ((msr & 0x1fff) >> 3)] |= 1 << (msr & 7);
-      m.z__wrmsr(msr, 0xABCD);
+      m.zmsr_write(msr, 0xABCD);
+      // VM entry loads IA32_SYSENTER_CS and VM exit saves it.
+      m.zvmcs.zguest_sysenter_cs = 0xABCD;
       m.zGPR.data[0] = 0x1234;
       m.zGPR.data[1] = 0x1234567800000000 | msr;
       m.zGPR.data[2] = 0;
@@ -1482,13 +1622,454 @@ TEST(wrmsr_bitmap) {
         ASSERT_EQ(m.zvmcs.zexit_instr_length, intercept ? 3 : 2);
         ASSERT_EQ(m.zvmcs.zguest_rip, GUEST_CODE + (intercept ? 0 : 3));
       }
-      ASSERT_EQ(m.z__rdmsr(msr), intercept || fault ? 0xABCD : 0x1234);
+      u64 value = msr == 0x174 ? m.zvmcs.zguest_sysenter_cs : m.zmsr_read(msr);
+      ASSERT_EQ(value, intercept || fault ? 0xABCD : 0x1234);
       m.model_fini();
     }
   }
 }
 
 // =========================================================================
+// MOV to/from CR exits and the TPR shadow
+// =========================================================================
+static void launch_guest(x86::Model &model) {
+  u8 launch_code[] = {
+    0x0F, 0x01, 0xC2,  // VMLAUNCH
+    0xF4,              // HLT (host resumes here)
+  };
+  run_code(model, CODE_ADDR, launch_code, sizeof(launch_code));
+}
+
+TEST(cr8_load_exit) {
+  x86::Model model;
+  init_vmx_model(model);
+  u8 guest_code[] = { 0x44, 0x0F, 0x22, 0xC1 };  // MOV CR8, RCX
+  setup_guest_vmcs(model, guest_code, sizeof(guest_code));
+  model.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | (1U << 19);  // CR8-load exiting
+  model.zGPR.data[1] = 5;
+  launch_guest(model);
+  ASSERT_TRUE(model.zin_vmx_root && !model.zin_vmx_non_root);
+  ASSERT_EQ(model.zvmcs.zexit_reason, 0x1CU);
+  ASSERT_EQ(model.zvmcs.zexit_qualification, 0x108UL);  // CR8, MOV to, RCX
+  ASSERT_EQ(model.zvmcs.zexit_instr_length, 4U);
+  ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE);
+  ASSERT_EQ(model.zCR8, 0U);
+  model.model_fini();
+}
+
+TEST(cr8_store_exit) {
+  x86::Model model;
+  init_vmx_model(model);
+  u8 guest_code[] = { 0x44, 0x0F, 0x20, 0xC2 };  // MOV RDX, CR8
+  setup_guest_vmcs(model, guest_code, sizeof(guest_code));
+  model.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | (1U << 20);  // CR8-store exiting
+  launch_guest(model);
+  ASSERT_EQ(model.zvmcs.zexit_reason, 0x1CU);
+  ASSERT_EQ(model.zvmcs.zexit_qualification, 0x218UL);  // CR8, MOV from, RDX
+  model.model_fini();
+}
+
+TEST(cr3_store_exit) {
+  x86::Model model;
+  init_vmx_model(model);
+  u8 guest_code[] = { 0x0F, 0x20, 0xD8 };  // MOV RAX, CR3
+  setup_guest_vmcs(model, guest_code, sizeof(guest_code));
+  model.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | (1U << 16);  // CR3-store exiting
+  launch_guest(model);
+  ASSERT_EQ(model.zvmcs.zexit_reason, 0x1CU);
+  ASSERT_EQ(model.zvmcs.zexit_qualification, 0x13UL);  // CR3, MOV from, RAX
+  model.model_fini();
+}
+
+TEST(cr3_load_targets) {
+  x86::Model model;
+  init_vmx_model(model);
+  u8 guest_code[] = {
+    0x0F, 0x20, 0xD8,  // MOV RAX, CR3
+    0x0F, 0x22, 0xD8,  // MOV CR3, RAX
+    0x0F, 0xA2,        // CPUID
+  };
+  setup_guest_vmcs(model, guest_code, sizeof(guest_code));
+  model.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | (1U << 15);  // CR3-load exiting
+  model.zvmcs.zcr3_target_count = 2;
+  model.zvmcs.zcr3_target_1 = model.zCR3;
+  launch_guest(model);
+  ASSERT_EQ(model.zvmcs.zexit_reason, 0x0AU);  // CR3 matched a target
+  model.model_fini();
+
+  x86::Model model2;
+  init_vmx_model(model2);
+  setup_guest_vmcs(model2, guest_code, sizeof(guest_code));
+  model2.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | (1U << 15);
+  model2.zvmcs.zcr3_target_count = 1;  // target 1 is not considered
+  model2.zvmcs.zcr3_target_1 = model2.zCR3;
+  launch_guest(model2);
+  ASSERT_EQ(model2.zvmcs.zexit_reason, 0x1CU);
+  ASSERT_EQ(model2.zvmcs.zexit_qualification, 0x3UL);  // CR3, MOV to, RAX
+  ASSERT_EQ(model2.zvmcs.zguest_rip, GUEST_CODE + 3);
+  model2.model_fini();
+}
+
+static constexpr u64 VAPIC_ADDR = 0x205000;  // 4KB aligned
+TEST(tpr_shadow) {
+  x86::Model model;
+  init_vmx_model(model);
+  u8 guest_code[] = {
+    0x44, 0x0F, 0x20, 0xC0,        // MOV RAX, CR8
+    0xB9, 0x04, 0x00, 0x00, 0x00,  // MOV ECX, 4
+    0x44, 0x0F, 0x22, 0xC1,        // MOV CR8, RCX (4 >= threshold: no exit)
+    0x44, 0x0F, 0x20, 0xC2,        // MOV RDX, CR8
+    0xB9, 0x02, 0x00, 0x00, 0x00,  // MOV ECX, 2
+    0x44, 0x0F, 0x22, 0xC1,        // MOV CR8, RCX (2 < 3: TPR below threshold)
+    0x0F, 0xA2,                    // CPUID
+  };
+  setup_guest_vmcs(model, guest_code, sizeof(guest_code));
+  model.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | (1U << 21);  // Use TPR shadow
+  model.zvmcs.zvirtual_apic_page_addr = VAPIC_ADDR;
+  model.zvmcs.ztpr_threshold = 3;
+  model.phys_mem.write32(VAPIC_ADDR + 0x80, 0x0000AB57);
+  launch_guest(model);
+  ASSERT_TRUE(model.zin_vmx_root && !model.zin_vmx_non_root);
+  ASSERT_EQ(model.zGPR.data[0], 5UL);  // VTPR[7:4]
+  ASSERT_EQ(model.zGPR.data[2], 4UL);
+  ASSERT_EQ(model.phys_mem.read32(VAPIC_ADDR + 0x80), 0x20U);
+  ASSERT_EQ(model.zvmcs.zexit_reason, 0x2BU);  // TPR below threshold
+  ASSERT_EQ(model.zvmcs.zexit_qualification, 0UL);
+  ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE + 26);  // trap-like
+  ASSERT_EQ(model.zCR8, 0U);  // the APIC TPR is untouched
+  model.model_fini();
+}
+
+TEST(tpr_shadow_entry_checks) {
+  x86::Model model;
+  init_vmx_model(model);
+  u8 guest_code[] = { 0x0F, 0xA2 };
+  setup_guest_vmcs(model, guest_code, sizeof(guest_code));
+  model.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | (1U << 21);
+  model.zvmcs.zvirtual_apic_page_addr = VAPIC_ADDR;
+  model.phys_mem.write32(VAPIC_ADDR + 0x80, 0x50);
+  model.zvmcs.ztpr_threshold = 6;  // above VTPR[7:4]
+  launch_guest(model);
+  ASSERT_TRUE(!model.zin_vmx_non_root);
+  ASSERT_EQ(model.zvmcs.zvm_instruction_error, 7U);
+
+  model.zvmcs.ztpr_threshold = 5;
+  model.zvmcs.zvirtual_apic_page_addr = VAPIC_ADDR + 0x80;  // misaligned
+  launch_guest(model);
+  ASSERT_TRUE(!model.zin_vmx_non_root);
+
+  model.zvmcs.zvirtual_apic_page_addr = VAPIC_ADDR;
+  launch_guest(model);
+  ASSERT_EQ(model.zvmcs.zexit_reason, 0x0AU);  // entered and exited on CPUID
+  model.model_fini();
+}
+
+// Invalid guest control registers are a VM-entry failure (SDM §27.3.1.1,
+// §27.8): exit reason 33 with bit 31 set, not VMfailValid.
+TEST(guest_cr_entry_failure) {
+  for (int which = 0; which < 4; which++) {
+    x86::Model model;
+    init_vmx_model(model);
+    u8 guest_code[] = { 0x0F, 0xA2 };
+    setup_guest_vmcs(model, guest_code, sizeof(guest_code));
+    model.zvmcs.zvm_instruction_error = 0;
+    switch (which) {
+    case 0: model.zvmcs.zguest_cr0 &= ~1ULL; break;           // PE without unrestricted guest
+    case 1: model.zvmcs.zguest_cr0 |= 1ULL << 32; break;      // reserved CR0 bit
+    case 2: model.zvmcs.zguest_cr4 &= ~(1ULL << 5); break;    // IA-32e guest without PAE
+    case 3: model.zvmcs.zguest_cr4 |= 1ULL << 40; break;      // reserved CR4 bit
+    }
+    launch_guest(model);
+    ASSERT_TRUE(model.zin_vmx_root && !model.zin_vmx_non_root);
+    ASSERT_EQ(model.zvmcs.zexit_reason, 0x80000021U);
+    ASSERT_EQ(model.zvmcs.zvm_instruction_error, 0U);
+    ASSERT_EQ(model.zvmcs.zlaunch_state, 0U);
+    model.model_fini();
+  }
+}
+
+// =========================================================================
+// Test: a guest fault intercepted by the exception bitmap exits to the host
+// =========================================================================
+TEST(exception_bitmap_exit) {
+  x86::Model model;
+  init_vmx_model(model);
+  u8 guest_code[] = { 0x0F, 0x0B };  // UD2
+  setup_guest_vmcs(model, guest_code, sizeof(guest_code));
+  model.zvmcs.zexception_bitmap = (1U << 6);  // #UD
+  model.zsystem_state = x86::zSysRunning;  // setup_guest_vmcs ends in HLT
+  u8 launch[] = { 0x0F, 0x01, 0xC2 };  // VMLAUNCH
+  run_code(model, CODE_ADDR, launch, sizeof(launch), 1);
+  ASSERT_TRUE(model.zin_vmx_non_root);
+  // Deliver the guest's #UD (system mode) so the exception bitmap applies.
+  model.zsystem_mode = true;
+  model.za20_enabled = true;
+  model.zstep(UNIT);
+  ASSERT_TRUE(model.zin_vmx_root && !model.zin_vmx_non_root);
+  ASSERT_EQ(model.zvmcs.zexit_reason, 0x0U);  // exception or NMI
+  ASSERT_EQ(model.zvmcs.zexit_interruption_info, 0x80000306U);
+  ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE);  // fault: at the UD2
+  ASSERT_EQ(model.zexception_depth, 0L);
+  model.model_fini();
+}
+
+// =========================================================================
+// Test: a VM exit saves the guest's DR7 and sets DR7 to 400H (SDM §28.5.1)
+// =========================================================================
+TEST(vm_exit_resets_dr7) {
+  x86::Model model;
+  init_vmx_model(model);
+  u8 guest_code[] = { 0x0F, 0xA2 };  // CPUID
+  setup_guest_vmcs(model, guest_code, sizeof(guest_code));
+  model.zvmcs.zguest_dr7 = 0x700;  // LE and GE: no breakpoint enabled
+  launch_guest(model);
+  ASSERT_EQ(model.zvmcs.zexit_reason, 0x0AU);  // CPUID
+  ASSERT_EQ(model.zvmcs.zguest_dr7, 0x700UL);
+  ASSERT_EQ(model.zDR7, 0x400UL);
+  model.model_fini();
+}
+
+// =========================================================================
+// Test: a triple fault in the guest causes VM exit 2, with no IDT-vectoring
+// information (SDM §26.2, §28.2.4)
+// =========================================================================
+TEST(guest_triple_fault_exit) {
+  x86::Model model;
+  init_vmx_model(model);
+  u8 guest_code[] = { 0x0F, 0x0B };  // UD2; the guest's IDT is empty
+  setup_guest_vmcs(model, guest_code, sizeof(guest_code));
+  model.zsystem_state = x86::zSysRunning;  // setup_guest_vmcs ends in HLT
+  u8 launch[] = { 0x0F, 0x01, 0xC2 };  // VMLAUNCH
+  run_code(model, CODE_ADDR, launch, sizeof(launch), 1);
+  ASSERT_TRUE(model.zin_vmx_non_root);
+  // Deliver the guest's #UD (system mode): #UD, #GP, #DF, then a triple fault.
+  model.zsystem_mode = true;
+  model.za20_enabled = true;
+  model.zstep(UNIT);
+  ASSERT_TRUE(!model.zfault_pending);
+  ASSERT_TRUE(model.zin_vmx_root && !model.zin_vmx_non_root);
+  ASSERT_EQ(model.zvmcs.zexit_reason, 0x2U);  // triple fault
+  ASSERT_EQ(model.zvmcs.zexit_qualification, 0UL);
+  ASSERT_EQ(model.zvmcs.zidt_vectoring_info, 0U);
+  ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE);
+  model.model_fini();
+}
+
+// =========================================================================
+// Test: VM entry delivers an injected event whatever the exception bitmap
+// says; an exception that the delivery raises is subject to it (SDM §27.6.1.2)
+// =========================================================================
+static constexpr u64 GUEST_IDT     = 0x206000;  // 4KB aligned
+static constexpr u64 GUEST_GDT     = 0x206800;  // same page as the IDT
+static constexpr u64 GUEST_HANDLER = 0x301000;
+
+TEST(injected_event_ignores_exception_bitmap) {
+  x86::Model model;
+  init_vmx_model(model);
+  u8 guest_code[] = { 0x90 };  // NOP
+  setup_guest_vmcs(model, guest_code, sizeof(guest_code));
+  // Guest GDT: selector 08H is a 64-bit code segment; guest IDT: vector 6
+  // is a 64-bit interrupt gate to GUEST_HANDLER through it.
+  model.phys_mem.write64(GUEST_GDT + 0x08, 0x00AF9B000000FFFFUL);
+  model.phys_mem.write64(GUEST_IDT + 6 * 16,
+                         (GUEST_HANDLER & 0xFFFF) | 0x08UL << 16 | 0x8E00UL << 32 | (GUEST_HANDLER >> 16) << 48);
+  model.zvmcs.zguest_gdtr_base = GUEST_GDT;
+  model.zvmcs.zguest_gdtr_limit = 0x17;
+  model.zvmcs.zguest_idtr_base = GUEST_IDT;
+  model.zvmcs.zguest_idtr_limit = 0xFFF;
+  model.zvmcs.zexception_bitmap = (1U << 6);          // intercept #UD
+  model.zvmcs.zentry_interruption_info = 0x80000306;  // inject #UD
+  model.zsystem_state = x86::zSysRunning;  // setup_guest_vmcs ends in HLT
+  model.zsystem_mode = true;
+  model.za20_enabled = true;
+  u8 launch[] = { 0x0F, 0x01, 0xC2 };  // VMLAUNCH
+  run_code(model, CODE_ADDR, launch, sizeof(launch), 1);
+  ASSERT_TRUE(model.zin_vmx_non_root);
+  ASSERT_EQ(model.zRIP, GUEST_HANDLER);
+  ASSERT_EQ(model.zvmcs.zentry_interruption_info, 0x00000306U);
+  model.model_fini();
+}
+
+TEST(injected_event_delivery_fault_exits) {
+  x86::Model model;
+  init_vmx_model(model);
+  u8 guest_code[] = { 0x90 };  // NOP; the guest's IDT is empty
+  setup_guest_vmcs(model, guest_code, sizeof(guest_code));
+  model.zvmcs.zexception_bitmap = (1U << 13);         // intercept #GP
+  model.zvmcs.zentry_interruption_info = 0x80000306;  // inject #UD
+  model.zsystem_state = x86::zSysRunning;  // setup_guest_vmcs ends in HLT
+  model.zsystem_mode = true;
+  model.za20_enabled = true;
+  u8 launch[] = { 0x0F, 0x01, 0xC2 };  // VMLAUNCH
+  run_code(model, CODE_ADDR, launch, sizeof(launch), 1);
+  // Delivering the #UD raises #GP (no gate), which the bitmap intercepts.
+  ASSERT_TRUE(model.zin_vmx_root && !model.zin_vmx_non_root);
+  ASSERT_EQ(model.zvmcs.zexit_reason, 0x0U);  // exception or NMI
+  ASSERT_EQ(model.zvmcs.zexit_interruption_info, 0x80000B0DU);
+  model.model_fini();
+}
+
+// =========================================================================
+// Test: VM entry checks the controls against the capability MSRs and the
+// host state (SDM Vol.3C §27.2)
+// =========================================================================
+TEST(vmentry_control_and_host_checks) {
+  for (int which = 0; which < 4; which++) {
+    x86::Model model;
+    init_vmx_model(model);
+    u8 guest_code[] = { 0x0F, 0xA2 };
+    setup_guest_vmcs(model, guest_code, sizeof(guest_code));
+    u64 expected = 7;  // invalid control field(s)
+    switch (which) {
+    case 0: model.zvmcs.zpin_based_controls &= ~0x10U; break;   // default1 bit clear
+    case 1: model.zvmcs.zexit_controls &= ~(1U << 15); break;   // no ack on exit
+    case 2: model.zvmcs.zhost_rip = 1ULL << 63; expected = 8; break;  // non-canonical
+    case 3: model.zvmcs.zhost_tr_selector = 0; expected = 8; break;   // null TR
+    }
+    launch_guest(model);
+    ASSERT_TRUE(model.zin_vmx_root && !model.zin_vmx_non_root);
+    ASSERT_EQ((u64)model.zvmcs.zvm_instruction_error, expected);
+    model.model_fini();
+  }
+}
+
+// Launch the guest, then run one guest step in system mode.
+static void launch_and_step_guest(x86::Model &model) {
+  model.zsystem_state = x86::zSysRunning;  // setup_guest_vmcs ends in HLT
+  u8 launch[] = { 0x0F, 0x01, 0xC2 };  // VMLAUNCH
+  run_code(model, CODE_ADDR, launch, sizeof(launch), 1);
+  ASSERT_TRUE(model.zin_vmx_non_root);
+  model.zsystem_mode = true;
+  model.za20_enabled = true;
+  model.zstep(UNIT);
+  ASSERT_TRUE(model.zin_vmx_root && !model.zin_vmx_non_root);
+}
+
+// =========================================================================
+// Test: the exception bitmap applies to INT3 (a software exception) but
+// not to INT n; a fault in the delivery of INT n reports it as IDT-vectoring
+// information (SDM Vol.3C §26.2, §28.2.4)
+// =========================================================================
+TEST(exception_bitmap_event_types) {
+  for (int int_n = 0; int_n < 2; int_n++) {
+    x86::Model model;
+    init_vmx_model(model);
+    u8 int3[] = { 0xCC };
+    u8 intn3[] = { 0xCD, 0x03 };
+    if (int_n) setup_guest_vmcs(model, intn3, sizeof(intn3));
+    else setup_guest_vmcs(model, int3, sizeof(int3));
+    // The IDT limit is 0: the delivery of vector 3 raises #GP.
+    model.zvmcs.zexception_bitmap = (1U << 3) | (1U << 13);
+    launch_and_step_guest(model);
+    ASSERT_EQ(model.zvmcs.zexit_reason, 0x0U);
+    ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE);
+    if (int_n) {
+      ASSERT_EQ(model.zvmcs.zexit_interruption_info, 0x80000B0DU);  // #GP
+      ASSERT_EQ(model.zvmcs.zexit_interruption_errcode, 0x1AU);     // IDT, vector 3
+      ASSERT_EQ(model.zvmcs.zidt_vectoring_info, 0x80000403U);      // INT 3
+      ASSERT_EQ(model.zvmcs.zexit_instr_length, 2U);
+    } else {
+      ASSERT_EQ(model.zvmcs.zexit_interruption_info, 0x80000603U);  // INT3
+      ASSERT_EQ(model.zvmcs.zidt_vectoring_info, 0U);
+      ASSERT_EQ(model.zvmcs.zexit_instr_length, 1U);
+    }
+    model.model_fini();
+  }
+}
+
+// =========================================================================
+// Test: a #PF VM exit reports the address in the exit qualification and
+// leaves CR2 unchanged (SDM Vol.3C §28.2.1)
+// =========================================================================
+TEST(page_fault_exit_keeps_cr2) {
+  x86::Model model;
+  init_vmx_model(model);
+  u8 guest_code[] = { 0x48, 0x8B, 0x04, 0x25, 0x00, 0x00, 0x80, 0x00 };  // mov rax, [0x800000]
+  setup_guest_vmcs(model, guest_code, sizeof(guest_code));
+  model.zvmcs.zexception_bitmap = 1U << 14;
+  model.zCR2 = 0x1234;
+  launch_and_step_guest(model);
+  ASSERT_EQ(model.zvmcs.zexit_reason, 0x0U);
+  ASSERT_EQ(model.zvmcs.zexit_interruption_info, 0x80000B0EU);
+  ASSERT_EQ(model.zvmcs.zexit_interruption_errcode, 0U);  // not present, read
+  ASSERT_EQ(model.zvmcs.zexit_qualification, 0x800000UL);
+  ASSERT_EQ(model.zCR2, 0x1234UL);
+  model.model_fini();
+}
+
+// =========================================================================
+// Test: interrupt-window exiting exits once IF=1 (SDM Vol.3C §26.7.5)
+// =========================================================================
+TEST(interrupt_window_exit) {
+  x86::Model model;
+  init_vmx_model(model);
+  u8 guest_code[] = { 0x90 };
+  setup_guest_vmcs(model, guest_code, sizeof(guest_code));
+  model.zvmcs.zprimary_proc_controls |= 1U << 2;
+  model.zvmcs.zguest_rflags = 0x202;
+  launch_and_step_guest(model);
+  ASSERT_EQ(model.zvmcs.zexit_reason, 0x7U);
+  ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE);
+  model.model_fini();
+}
+
+// =========================================================================
+// Test: CR0 bits owned by the host (guest/host mask) read from the read
+// shadow, and writes, CLTS and LMSW exit when they would change the shadow
+// value; writes that do not exit leave the host-owned bits (SDM Vol.3C
+// §26.1.3, §26.3)
+// =========================================================================
+TEST(cr0_guest_host_mask) {
+  for (int which = 0; which < 5; which++) {
+    x86::Model model;
+    init_vmx_model(model);
+    std::vector<u8> code;
+    switch (which) {
+    case 0: code = { 0x0F, 0x20, 0xC0, 0x0F, 0xA2 }; break;   // mov rax, cr0; cpuid
+    case 1: code = { 0x0F, 0x06 }; break;                     // clts
+    case 2: code = { 0x0F, 0x20, 0xC0, 0x48, 0x83, 0xC8, 0x08,
+                     0x0F, 0x22, 0xC0 }; break;               // set TS via mov cr0
+    case 3: code = { 0x0F, 0x20, 0xC0, 0x0F, 0x22, 0xC0,
+                     0x0F, 0xA2 }; break;                     // mov cr0, (shadowed) cr0; cpuid
+    case 4: code = { 0xB8, 0x08, 0x00, 0x00, 0x00,
+                     0x0F, 0x01, 0xF0 }; break;               // lmsw ax (TS)
+    }
+    setup_guest_vmcs(model, code.data(), code.size());
+    model.zvmcs.zcr0_guest_host_mask = 8;                     // TS
+    model.zvmcs.zcr0_read_shadow = (which == 2 || which == 4) ? 0 : 8;
+    launch_guest(model);
+    ASSERT_TRUE(model.zin_vmx_root && !model.zin_vmx_non_root);
+    switch (which) {
+    case 0:
+      ASSERT_EQ(model.zvmcs.zexit_reason, 0xAU);
+      ASSERT_EQ(model.zGPR.data[0] & 8, 8UL);
+      break;
+    case 1:
+      ASSERT_EQ(model.zvmcs.zexit_reason, 0x1CU);
+      ASSERT_EQ(model.zvmcs.zexit_qualification, 0x20UL);  // CLTS
+      break;
+    case 2:
+      ASSERT_EQ(model.zvmcs.zexit_reason, 0x1CU);
+      ASSERT_EQ(model.zvmcs.zexit_qualification, 0UL);     // CR0, MOV to, RAX
+      ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE + 7);
+      break;
+    case 3:
+      ASSERT_EQ(model.zvmcs.zexit_reason, 0xAU);
+      ASSERT_EQ(model.zvmcs.zguest_cr0 & 8, 0UL);          // TS left as it was
+      break;
+    case 4:
+      ASSERT_EQ(model.zvmcs.zexit_reason, 0x1CU);
+      ASSERT_EQ(model.zvmcs.zexit_qualification, 0x80030UL);  // LMSW, source 8
+      break;
+    }
+    model.model_fini();
+  }
+}
+
+// =========================================================================
+
+static constexpr u64 EPT_PML4 = 0x206000;
+static constexpr u64 EPT_PDPT = 0x207000;
 
 static void setup_vm86_guest(x86::Model &model) {
   static const u8 cpuid[] = {0x0f, 0xa2};
@@ -1497,14 +2078,13 @@ static void setup_vm86_guest(x86::Model &model) {
   v.zguest_cr0 = 0x21; // PE, NE; unrestricted guest without paging
   v.zguest_cr4 = 0x2000;
   v.zguest_efer = 0;
-  v.zentry_controls = 0;
-  v.zprimary_proc_controls = 1U << 31;
-  // An unrestricted guest requires EPT. Identity-map the first 2 MiB.
+  v.zentry_controls = ENTRY_DEFAULT1;
+  v.zprimary_proc_controls = PROC_DEFAULT1 | (1U << 31);
+  // Unrestricted guest, which requires EPT: identity-map the first 1GB.
   v.zsecondary_proc_controls = (1U << 7) | (1U << 1);
-  v.zept_pointer = 0x601e;
-  model.phys_mem.write64(0x6000, 0x7007);
-  model.phys_mem.write64(0x7000, 0x8007);
-  model.phys_mem.write64(0x8000, 0xb7);
+  model.phys_mem.write64(EPT_PML4, EPT_PDPT | 7);
+  model.phys_mem.write64(EPT_PDPT, (6 << 3) | 0x80 | 7);
+  v.zept_pointer = EPT_PML4 | (3 << 3) | 6;
   v.zguest_rip = 0x100;
   v.zguest_rsp = 0x8000;
   v.zguest_rflags = 2 | (1U << 17) | (1U << 19) | (1U << 20);
@@ -1548,6 +2128,9 @@ TEST(vm86_guest_entry_and_exit) {
   ASSERT_EQ(model.zcur_cpl, 3L);
   ASSERT_EQ((u64)model.zRIP, 0x100UL);
   ASSERT_EQ((u64)model.zread_rflags(UNIT), flags);
+  // Without "load IA32_EFER", the "IA-32e mode guest" control (0) gives LMA,
+  // but LME stays set when the guest's CR0.PG is 0 (SDM Vol.3C §27.3.2.1).
+  ASSERT_EQ((u64)model.zEFER & 0x500, 0x100UL);
 
   model.zstep(UNIT); // CPUID exits to the 64-bit host.
   ASSERT_EQ(model.zfault_pending, false);
@@ -1582,6 +2165,283 @@ TEST(vm86_guest_segment_checks) {
   model.model_fini();
 }
 
+
+TEST(ept_misconfig_exit) {
+  // An EPT leaf with memory type 2 is a misconfiguration (SDM Vol.3C
+  // §29.3.3.1): the guest's first fetch exits with reason 49.
+  x86::Model model;
+  init_vmx_model(model);
+  setup_vm86_guest(model);
+  model.phys_mem.write64(EPT_PDPT, (2 << 3) | 0x80 | 7);
+  static const u8 launch[] = {0x0f, 0x01, 0xc2};
+  model.phys_mem.write_bytes(CODE_ADDR, launch, sizeof(launch));
+  model.zRIP = CODE_ADDR;
+  model.zsystem_state = x86::zSysRunning;
+  model.zstep(UNIT);
+  ASSERT_EQ(model.zin_vmx_non_root, true);
+  model.zstep(UNIT);
+  ASSERT_EQ(model.zin_vmx_non_root, false);
+  ASSERT_EQ((u64)model.zvmcs.zexit_reason, 49UL);
+  ASSERT_EQ((u64)model.zvmcs.zguest_physical_address, 0x20100UL);
+  model.model_fini();
+}
+
+// A guest with MTF (primary control 27) and a 64-bit #UD gate to
+// GUEST_HANDLER; the VMLAUNCH has run, in system mode.
+static void launch_mtf_guest(x86::Model &model, const u8 *code, size_t len,
+                             u32 inject = 0) {
+  init_vmx_model(model);
+  setup_guest_vmcs(model, code, len);
+  model.phys_mem.write64(GUEST_GDT + 0x08, 0x00AF9B000000FFFFUL);
+  model.phys_mem.write64(GUEST_IDT + 6 * 16,
+                         (GUEST_HANDLER & 0xFFFF) | 0x08UL << 16 | 0x8E00UL << 32 | (GUEST_HANDLER >> 16) << 48);
+  model.zvmcs.zguest_gdtr_base = GUEST_GDT;
+  model.zvmcs.zguest_gdtr_limit = 0x17;
+  model.zvmcs.zguest_idtr_base = GUEST_IDT;
+  model.zvmcs.zguest_idtr_limit = 0xFFF;
+  model.zvmcs.zprimary_proc_controls |= 1U << 27;
+  model.zvmcs.zentry_interruption_info = inject;
+  model.zsystem_state = x86::zSysRunning;  // setup_guest_vmcs ends in HLT
+  model.zsystem_mode = true;
+  model.za20_enabled = true;
+  u8 launch[] = { 0x0F, 0x01, 0xC2 };  // VMLAUNCH
+  run_code(model, CODE_ADDR, launch, sizeof(launch), 1);
+}
+
+// =========================================================================
+// Test: the monitor trap flag (SDM Vol.3C §26.5.2): an MTF VM exit after
+// one guest instruction, the delivery of its fault, one REP iteration, or
+// HLT; before the first instruction after an injection.
+// =========================================================================
+TEST(monitor_trap_flag) {
+  {  // One instruction; the VM entry itself is not followed by an MTF exit.
+    x86::Model model;
+    u8 code[] = { 0x90, 0x90 };  // NOP; NOP
+    launch_mtf_guest(model, code, sizeof(code));
+    ASSERT_TRUE(model.zin_vmx_non_root);
+    model.zstep(UNIT);
+    ASSERT_TRUE(model.zin_vmx_root && !model.zin_vmx_non_root);
+    ASSERT_EQ(model.zvmcs.zexit_reason, 0x25U);
+    ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE + 1);
+    model.model_fini();
+  }
+  {  // A fault: after its delivery.
+    x86::Model model;
+    u8 code[] = { 0x0F, 0x0B };  // UD2
+    launch_mtf_guest(model, code, sizeof(code));
+    model.zstep(UNIT);
+    ASSERT_TRUE(!model.zin_vmx_non_root);
+    ASSERT_EQ(model.zvmcs.zexit_reason, 0x25U);
+    ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_HANDLER);
+    ASSERT_EQ(model.zvmcs.zidt_vectoring_info, 0U);
+    model.model_fini();
+  }
+  {  // REP STOSB: after the first iteration.
+    x86::Model model;
+    u8 code[] = { 0xF3, 0xAA };
+    launch_mtf_guest(model, code, sizeof(code));
+    model.zGPR.data[1] = 3;
+    model.zGPR.data[7] = DATA_ADDR;
+    model.zstep(UNIT);
+    ASSERT_TRUE(!model.zin_vmx_non_root);
+    ASSERT_EQ(model.zvmcs.zexit_reason, 0x25U);
+    ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE);
+    ASSERT_EQ(model.zGPR.data[1], 2UL);
+    model.model_fini();
+  }
+  {  // HLT: from the HLT activity state.
+    x86::Model model;
+    u8 code[] = { 0xF4 };
+    launch_mtf_guest(model, code, sizeof(code));
+    model.zstep(UNIT);
+    ASSERT_TRUE(!model.zin_vmx_non_root);
+    ASSERT_EQ(model.zvmcs.zexit_reason, 0x25U);
+    ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE + 1);
+    ASSERT_EQ(model.zvmcs.zguest_activity_state, 1U);
+    model.model_fini();
+  }
+  {  // An injected #UD: before the first instruction of its handler.
+    x86::Model model;
+    u8 code[] = { 0x90 };
+    launch_mtf_guest(model, code, sizeof(code), 0x80000306);
+    ASSERT_TRUE(!model.zin_vmx_non_root);
+    ASSERT_EQ(model.zvmcs.zexit_reason, 0x25U);
+    ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_HANDLER);
+    model.model_fini();
+  }
+  {  // Injected type 7, a pending MTF VM exit: before the first instruction.
+    x86::Model model;
+    u8 code[] = { 0x90 };
+    launch_mtf_guest(model, code, sizeof(code), 0x80000700);
+    ASSERT_TRUE(!model.zin_vmx_non_root);
+    ASSERT_EQ(model.zvmcs.zexit_reason, 0x25U);
+    ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE);
+    model.model_fini();
+  }
+}
+
+TEST(vmx_structures_bypass_ept) {
+  // The I/O bitmaps and the VM-exit MSR-store area are at host-physical
+  // addresses (SDM Vol.3C §25.6.4, §25.7.2): EPT, which here maps the
+  // guest-physical 2-4MB to host-physical 4-6MB, does not apply to them.
+  static constexpr u64 EPT_PD = 0x20C000, IO_BITMAP_A = 0x208000, IO_BITMAP_B = 0x209000,
+                       MSR_STORE = 0x20A000, EPT_SHIFT = 0x200000;
+  x86::Model model;
+  init_vmx_model(model);
+  setup_vm86_guest(model);
+  static const u8 out_e9[] = {0xe6, 0xe9};  // OUT 0E9H, AL
+  model.phys_mem.write_bytes(0x20100, out_e9, sizeof(out_e9));
+  model.phys_mem.write64(EPT_PDPT, EPT_PD | 7);
+  model.phys_mem.write64(EPT_PD, (6 << 3) | 0x80 | 7);
+  model.phys_mem.write64(EPT_PD + 8, (0x200000 + EPT_SHIFT) | (6 << 3) | 0x80 | 7);
+  memset(model.phys_mem.ram_ptr() + IO_BITMAP_A, 0, 0x2000);
+  memset(model.phys_mem.ram_ptr() + IO_BITMAP_A + EPT_SHIFT, 0, 0x2000);
+  model.phys_mem.write8(IO_BITMAP_A + 0xe9 / 8, 1 << (0xe9 % 8));
+  model.zvmcs.zprimary_proc_controls |= 1U << 25;  // use I/O bitmaps
+  model.zvmcs.zio_bitmap_a = IO_BITMAP_A;
+  model.zvmcs.zio_bitmap_b = IO_BITMAP_B;
+  model.phys_mem.write32(MSR_STORE, 0xC0000102);  // IA32_KERNEL_GS_BASE
+  model.phys_mem.write64(MSR_STORE + 8, 0);
+  model.phys_mem.write32(MSR_STORE + EPT_SHIFT, 0xC0000102);
+  model.phys_mem.write64(MSR_STORE + EPT_SHIFT + 8, 0);
+  model.zvmcs.zexit_msr_store_addr = MSR_STORE;
+  model.zvmcs.zexit_msr_store_count = 1;
+  model.zKERNEL_GS_BASE = 0x1234;
+  static const u8 launch[] = {0x0f, 0x01, 0xc2};
+  model.phys_mem.write_bytes(CODE_ADDR, launch, sizeof(launch));
+  model.zRIP = CODE_ADDR;
+  model.zsystem_state = x86::zSysRunning;
+  model.zstep(UNIT);
+  ASSERT_EQ(model.zin_vmx_non_root, true);
+  model.zstep(UNIT);
+  ASSERT_EQ(model.zin_vmx_non_root, false);
+  ASSERT_EQ((u64)model.zvmcs.zexit_reason, 0x1EUL);  // I/O instruction
+  ASSERT_EQ(model.phys_mem.read64(MSR_STORE + 8), 0x1234UL);
+  ASSERT_EQ(model.phys_mem.read64(MSR_STORE + EPT_SHIFT + 8), 0UL);
+  model.model_fini();
+}
+
+TEST(entry_msr_load_efer_fails) {
+  // A VM-entry MSR-load entry that WRMSR would #GP on fails VM entry with
+  // exit reason 34 and its 1-based index as qualification (SDM Vol.3C
+  // §27.4, §27.8); the entries before it are loaded.
+  x86::Model model;
+  init_vmx_model(model);
+  setup_vm86_guest(model);
+  model.phys_mem.write32(DATA_ADDR, 0xC0000102);
+  model.phys_mem.write64(DATA_ADDR + 8, 0x1234);
+  model.phys_mem.write32(DATA_ADDR + 16, 0xC0000080);
+  model.phys_mem.write64(DATA_ADDR + 24, 0x1000);  // SVME: reserved
+  model.zvmcs.zentry_msr_load_addr = DATA_ADDR;
+  model.zvmcs.zentry_msr_load_count = 2;
+  u64 efer = model.zEFER;
+  static const u8 launch[] = {0x0f, 0x01, 0xc2};
+  model.phys_mem.write_bytes(CODE_ADDR, launch, sizeof(launch));
+  model.zRIP = CODE_ADDR;
+  model.zsystem_state = x86::zSysRunning;
+  model.zstep(UNIT);
+  ASSERT_EQ(model.zin_vmx_non_root, false);
+  ASSERT_EQ((u64)model.zvmcs.zexit_reason, 0x80000022UL);
+  ASSERT_EQ((u64)model.zvmcs.zexit_qualification, 2UL);
+  ASSERT_EQ((u64)model.zKERNEL_GS_BASE, 0x1234UL);
+  ASSERT_EQ((u64)model.zEFER, efer);
+  model.model_fini();
+}
+
+TEST(pae_guest_pdptes_from_vmcs) {
+  // With EPT, VM entry of a guest using PAE paging loads the PDPTEs from
+  // the guest-PDPTE fields; a reserved bit fails it with exit
+  // qualification 2 (SDM Vol.3C §27.3.1.6, §27.8).
+  for (u64 pdpte : {0x1003ULL, 0x1001ULL}) {
+    x86::Model model;
+    init_vmx_model(model);
+    setup_vm86_guest(model);
+    model.zvmcs.zguest_cr0 = 0x80000021;
+    model.zvmcs.zguest_cr4 = 0x2020;
+    model.zvmcs.zguest_pdpte.data[0] = pdpte;
+    static const u8 launch[] = {0x0f, 0x01, 0xc2};
+    model.phys_mem.write_bytes(CODE_ADDR, launch, sizeof(launch));
+    model.zRIP = CODE_ADDR;
+    model.zsystem_state = x86::zSysRunning;
+    model.zstep(UNIT);
+    if (pdpte & 2) {
+      ASSERT_EQ(model.zin_vmx_non_root, false);
+      ASSERT_EQ((u64)model.zvmcs.zexit_reason, 0x80000021UL);
+      ASSERT_EQ((u64)model.zvmcs.zexit_qualification, 2UL);
+    } else {
+      ASSERT_EQ(model.zin_vmx_non_root, true);
+      ASSERT_TRUE(model.zpae_pdptes.kind == x86::Kind_zSomezIbzK);
+      ASSERT_EQ((u64)mpz_get_ui(*model.zpae_pdptes.variants.zSomezIbzK.bits), pdpte);
+    }
+    model.model_fini();
+  }
+}
+
+// =========================================================================
+// Test: outside 64-bit mode VMREAD/VMWRITE use 32-bit operands
+// =========================================================================
+TEST(vmread_vmwrite_32bit) {
+  x86::Model model;
+  init_vmx_model(model);
+
+  model.phys_mem.write64(DATA_ADDR, VMXON_REGION);
+  u8 vmxon[] = {
+    0xF3, 0x0F, 0xC7, 0x34, 0x25,
+    (u8)(DATA_ADDR), (u8)(DATA_ADDR >> 8),
+    (u8)(DATA_ADDR >> 16), (u8)(DATA_ADDR >> 24),
+    0xF4,
+  };
+  run_code(model, CODE_ADDR, vmxon, sizeof(vmxon));
+  ASSERT_TRUE(model.zin_vmx_root);
+  model.phys_mem.write64(DATA_ADDR, VMCS_REGION);
+  u8 vmclear[] = {
+    0x66, 0x0F, 0xC7, 0x34, 0x25,
+    (u8)(DATA_ADDR), (u8)(DATA_ADDR >> 8),
+    (u8)(DATA_ADDR >> 16), (u8)(DATA_ADDR >> 24),
+    0xF4,
+  };
+  run_code(model, CODE_ADDR, vmclear, sizeof(vmclear));
+  u8 vmptrld[] = {
+    0x0F, 0xC7, 0x34, 0x25,
+    (u8)(DATA_ADDR), (u8)(DATA_ADDR >> 8),
+    (u8)(DATA_ADDR >> 16), (u8)(DATA_ADDR >> 24),
+    0xF4,
+  };
+  run_code(model, CODE_ADDR, vmptrld, sizeof(vmptrld));
+  ASSERT_EQ(model.zZF, 0UL);
+
+  // 32-bit protected mode, paging off
+  model.zcur_mode = x86::zProtectedMode;
+  model.zCR0 &= ~(1UL << 31);
+  model.zEFER &= ~((1UL << 8) | (1UL << 10));
+  model.zSegCache.data[x86::SEG_CS].zseg_l = 0;
+  model.zSegCache.data[x86::SEG_CS].zseg_db = 1;
+
+  // VMWRITE EAX, EBX: only EBX[31:0] is written
+  model.zGPR.data[0] = 0x681E;                 // RAX = guest RIP encoding
+  model.zGPR.data[3] = 0xFFFFFFFF00000002ULL;  // RBX
+  u8 vmwrite[] = { 0x0F, 0x79, 0xC3, 0xF4 };
+  run_code(model, CODE_ADDR, vmwrite, sizeof(vmwrite));
+  ASSERT_EQ(model.zZF, 0UL);
+  ASSERT_EQ((u64)model.zvmcs.zguest_rip, 0x2UL);
+
+  // VMREAD [disp32], EAX: only 4 bytes of the field are stored
+  model.phys_mem.write64(DATA_ADDR, ~0ULL);
+  model.zvmcs.zguest_rip = 0x100000005ULL;
+  model.zGPR.data[0] = 0x681E;
+  u8 vmread[] = {
+    0x0F, 0x78, 0x05,
+    (u8)(DATA_ADDR), (u8)(DATA_ADDR >> 8),
+    (u8)(DATA_ADDR >> 16), (u8)(DATA_ADDR >> 24),
+    0xF4,
+  };
+  run_code(model, CODE_ADDR, vmread, sizeof(vmread));
+  ASSERT_EQ(model.zZF, 0UL);
+  ASSERT_EQ(model.phys_mem.read64(DATA_ADDR), 0xFFFFFFFF00000005ULL);
+
+  model.model_fini();
+}
+
 // Use one step so a following HLT cannot obscure faults or privilege checks.
 static int run_one(x86::Model &m, std::initializer_list<u8> op) {
   m.zsystem_state = x86::zSysRunning;
@@ -1604,7 +2464,7 @@ TEST(vmexit_host_segments) {
       m.zEFER = v.zhost_efer = 0;
       m.zCR4 = v.zhost_cr4 = 0x2010; // VMXE and PSE
       m.phys_mem.write32(0x1000, 0x83); // Map the first 4 MiB.
-      v.zexit_controls = 0;
+      v.zexit_controls = EXIT_DEFAULT1;
     }
     v.zhost_fs_selector = nulls ? 0 : 0x20;
     v.zhost_gs_selector = nulls ? 0 : 0x28;
@@ -1892,8 +2752,10 @@ TEST(vmcs_operand_size) {
     m.zGPR.data[0] = 0x10001;
     ASSERT_EQ(run_one(m, {0x66,0x0f,0x38,0x80,rm}), RUN_OK);
     ASSERT_EQ(m.zvmcs.zvm_instruction_error, 28);
-    ASSERT_EQ(run_one(m, {0x66,0x0f,0x38,0x81,rm}), RUN_FAULTED); // INVVPID
-    ASSERT_EQ(m.zfault_vector, 6);
+    m.zvmcs.zvm_instruction_error = 0;
+    ASSERT_EQ(run_one(m, {0x66,0x0f,0x38,0x81,rm}), RUN_OK); // INVVPID
+    ASSERT_TRUE(!m.zCF && m.zZF);
+    ASSERT_EQ(m.zvmcs.zvm_instruction_error, 28);
     m.model_fini();
   }
 }
@@ -1918,7 +2780,7 @@ TEST(nmi_exit_with_if_clear) {
   const u8 guest[] = {0x90};
   setup_guest_vmcs(model, guest, sizeof(guest));
   auto &v = model.zvmcs;
-  v.zpin_based_controls = 1U << 3; // NMI exiting alone
+  v.zpin_based_controls = PIN_DEFAULT1 | 1U << 3; // NMI exiting alone
   v.zguest_rflags = 2;
   const u8 launch[] = {0x0f, 0x01, 0xc2};
   ASSERT_EQ(run_code(model, CODE_ADDR, launch, sizeof(launch), 1), RUN_OK);
@@ -2007,7 +2869,7 @@ TEST(invept_operands) {
     ASSERT_EQ(invept(), RUN_OK);
     ASSERT_TRUE(!m.zCF && !m.zZF);
   }
-  m.zvmcs.zprimary_proc_controls = 1U << 31;
+  m.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | 1U << 31;
   m.zvmcs.zsecondary_proc_controls = 2;
   m.zvmcs.zept_pointer = 0x5e;
   ASSERT_EQ(run_one(m, {0x0f,0x01,0xc2}), RUN_OK);
@@ -2059,8 +2921,8 @@ TEST(vmx_unsupported_forms) {
     m.zGPR.data[7] = 1UL << 60;
     int result = i == 0 ? run_one(m, {0x66,0x0f,0x38,0x80,0x07}) : // outside VMX
                  i == 1 ? run_one(m, {0x66,0x0f,0x38,0x80,0xc0}) : // register
-                 i == 2 ? run_one(m, {0x66,0x0f,0x38,0x81,0x07}) : // INVVPID
-                          run_one(m, {0x0f,0x01,0xd4});            // VMFUNC
+                 i == 2 ? run_one(m, {0x66,0x0f,0x38,0x81,0xc0}) : // INVVPID register
+                          run_one(m, {0x0f,0x01,0xd4});            // VMFUNC in root
     ASSERT_EQ(result, RUN_FAULTED);
     ASSERT_EQ(m.zfault_vector, 6);
     m.model_fini();
@@ -2115,14 +2977,14 @@ TEST(vmcs_profile_fields) {
 }
 
 // Structurally well-formed encodings of absent fields still fail.
-// Include unsupported VM functions, shadowing, the preemption timer,
+// Include virtual-interrupt delivery, shadowing, the preemption timer,
 // CET, PML and an index above IA32_VMX_VMCS_ENUM.
 TEST(vmcs_unsupported_fields) {
   x86::Model m;
   init_vmx_model(m);
   const u8 cpuid[] = {0x0f,0xa2};
   setup_guest_vmcs(m, cpuid, sizeof(cpuid));
-  for (u64 f : {0x0002,0x0812,0x200e,0x2018,0x2019,0x2026,0x2034,
+  for (u64 f : {0x0002,0x0812,0x200e,0x201c,0x201d,0x2026,0x2034,
                 0x2820,0x4020,0x482e,0x4830,0x6828,0x6c18}) {
     m.zGPR.data[0] = f;
     m.zGPR.data[1] = 0xabcdef;
@@ -2146,8 +3008,9 @@ TEST(vmentry_control_dependencies) {
   setup_guest_vmcs(m, cpuid, sizeof(cpuid));
   auto &v = m.zvmcs;
   for (int i = 0; i < 6; i++) {
-    v.zpin_based_controls = i == 0 ? 1U << 6 : 0; // preemption timer
-    v.zprimary_proc_controls = i == 1 ? 1U << 17 : 1U << 31; // tertiary
+    v.zpin_based_controls = PIN_DEFAULT1 | (i == 0 ? 1U << 6 : 0); // preemption timer
+    v.zprimary_proc_controls = PROC_DEFAULT1 | (i == 1 ? 1U << 17 : 1U << 31); // tertiary
+    v.zvm_function_controls = i == 2 ? 2 : 0; // VM function 1
     v.zsecondary_proc_controls = i == 2 ? 1U << 13 : // VM functions
                                  i == 3 ? 1U << 14 : // shadowing
                                  i == 4 ? 1U << 5 :  // VPID = 0
@@ -2157,10 +3020,10 @@ TEST(vmentry_control_dependencies) {
     ASSERT_EQ(v.zvm_instruction_error, 7);
     ASSERT_TRUE(m.zZF && !m.zCF && !m.zin_vmx_non_root);
   }
-  v.zprimary_proc_controls = 0;
+  v.zprimary_proc_controls = PROC_DEFAULT1;
   v.zsecondary_proc_controls = ~0U;
   ASSERT_TRUE(m.zcheck_vmentry_controls(UNIT));
-  v.zprimary_proc_controls = 1U << 31;
+  v.zprimary_proc_controls = PROC_DEFAULT1 | 1U << 31;
   v.zsecondary_proc_controls = 1U << 5;
   v.zvpid = 1;
   ASSERT_TRUE(m.zcheck_vmentry_controls(UNIT));
@@ -2177,11 +3040,11 @@ TEST(vmentry_physical_ranges) {
   constexpr u64 limit = 1UL << 39;
   v.zio_bitmap_a = v.zmsr_bitmap = limit;
   ASSERT_TRUE(m.zcheck_vmentry_controls(UNIT));
-  v.zprimary_proc_controls = 1U << 25;
+  v.zprimary_proc_controls = PROC_DEFAULT1 | 1U << 25;
   ASSERT_TRUE(!m.zcheck_vmentry_controls(UNIT));
-  v.zprimary_proc_controls = 1U << 28;
+  v.zprimary_proc_controls = PROC_DEFAULT1 | 1U << 28;
   ASSERT_TRUE(!m.zcheck_vmentry_controls(UNIT));
-  v.zprimary_proc_controls = 0;
+  v.zprimary_proc_controls = PROC_DEFAULT1;
   for (auto [addr, count] : {
          std::pair{&v.zentry_msr_load_addr, &v.zentry_msr_load_count},
          std::pair{&v.zexit_msr_load_addr, &v.zexit_msr_load_count},
@@ -2212,7 +3075,7 @@ TEST(cr3_target_count) {
     m.zGPR.data[1] = 0x485; // IA32_VMX_MISC
     ASSERT_EQ(run_one(m, {0x0f,0x32}), RUN_OK);
     ASSERT_EQ((m.zGPR.data[0] >> 16) & 511, 4);
-    m.zvmcs.zprimary_proc_controls = 1U << 15;
+    m.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | 1U << 15;
     m.zvmcs.zcr3_target_count = count;
     m.zGPR.data[0] = m.zvmcs.zcr3_target_3 = m.zvmcs.zguest_cr3;
     const u8 launch[] = {0x0f,0x01,0xc2,0xf4};
@@ -2233,7 +3096,7 @@ TEST(xsaves_guest_controls) {
     setup_guest_vmcs(m, guest, sizeof(guest));
     m.zvmcs.zguest_cr4 |= 1U << 18;
     m.zvmcs.zguest_cr0 |= 8;
-    m.zvmcs.zprimary_proc_controls = setting ? 1U << 31 : 0;
+    m.zvmcs.zprimary_proc_controls = PROC_DEFAULT1 | (setting ? 1U << 31 : 0);
     m.zvmcs.zsecondary_proc_controls = setting == 1 ? 0 : 1U << 20;
     const u8 launch[] = {0x0f,0x01,0xc2,0xf4};
     ASSERT_EQ(run_code(m, CODE_ADDR, launch, sizeof(launch), 2), RUN_FAULTED);
@@ -2291,10 +3154,35 @@ int main() {
   run_test_vmresume();
   run_test_tsc_offset();
   run_test_msr_bitmap();
+  run_test_cr8_load_exit();
+  run_test_cr8_store_exit();
+  run_test_cr3_store_exit();
+  run_test_cr3_load_targets();
+  run_test_tpr_shadow();
+  run_test_tpr_shadow_entry_checks();
+  run_test_guest_cr_entry_failure();
+  run_test_exception_bitmap_exit();
+  run_test_vm_exit_resets_dr7();
+  run_test_guest_triple_fault_exit();
+  run_test_injected_event_ignores_exception_bitmap();
+  run_test_injected_event_delivery_fault_exits();
+  run_test_vmentry_control_and_host_checks();
+  run_test_exception_bitmap_event_types();
+  run_test_page_fault_exit_keeps_cr2();
+  run_test_interrupt_window_exit();
+  run_test_cr0_guest_host_mask();
+  run_test_vmcs_active_slots();
+  run_test_vm_entry_exit_flush_tlb();
   run_test_wrmsr_bitmap();
   run_test_vm86_guest_entry_and_exit();
   run_test_vmexit_host_segments();
   run_test_vm86_guest_segment_checks();
+  run_test_ept_misconfig_exit();
+  run_test_vmx_structures_bypass_ept();
+  run_test_monitor_trap_flag();
+  run_test_pae_guest_pdptes_from_vmcs();
+  run_test_entry_msr_load_efer_fails();
+  run_test_vmread_vmwrite_32bit();
   printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
   return tests_failed > 0 ? 1 : 0;
 }

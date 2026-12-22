@@ -1,0 +1,11 @@
+"x86-TSO, one thread"
+(* For a single thread x86-TSO allows exactly the sequentially consistent
+   executions, which uniprocessor coherence alone characterises.  The
+   single-threaded tests (the VMX tests) use this model: with the ~100
+   VMCS reads of VMPTRLD, x86tso.cat's transitive closure over program
+   order takes Z3 over 10 minutes, this model under one. *)
+
+include "cos.cat"
+
+let com = rf | co | fr
+acyclic po-loc | com as sc-per-location

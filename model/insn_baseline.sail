@@ -22,6 +22,9 @@ function dr6_after_db(icebp) = {
 val general_detect_check : unit -> unit
 function general_detect_check() = {
   if DR7[13] == bitone then {
+    db_prev_dr6 = DR6;
+    db_prev_dr7 = DR7;
+    db_exit_qual = 0x0000000000002000;
     DR7[13] = bitzero;
     DR6 = (dr6_after_db(false) & 0xFFFFFFFFFFFFFFF0) | 0x0000000000002000;
     RF = bool_to_bit(~(kvm_guest));
@@ -632,7 +635,7 @@ function exec_tpause_umwait(r, is_umwait) = {
   let ctl : dword = v(32, r);
   if ctl[31..1] != zeros() then raise_GP0();
   if CR4[2] == 0b1 & cur_cpl != 0 then raise_GP0();
-  let limit : qword = zero_extend(__rdmsr(0x000000E1)[31..2] @ 0b00);
+  let limit : qword = zero_extend(IA32_UMWAIT_CONTROL[31..2] @ 0b00);
   let tsc : qword = __rdtsc() + vmx_tsc_offset();
   let instr_deadline : qword = v(32, RDX) @ v(32, RAX);
   let rests : bool = ~(is_umwait) | umonitor_armed;
@@ -847,17 +850,17 @@ function check_syscall_mode() =
 // from STAR before the CS selector's RPL bits are cleared.
 val exec_syscall : unit -> unit
 function exec_syscall() = {
-  let star : qword = __rdmsr(0xC0000081);
+  let star : qword = IA32_STAR;
   let flags = read_rflags();
   if EFER[10] == 0b1 then {
     // A CPU-canonical MSR may still exceed the current paging
     // width (SDM Vol. 3A §4.5.2). Check before changing state.
-    let target : qword = __rdmsr(if cur_mode == LongMode then 0xC0000082 else 0xC0000083);
+    let target : qword = if cur_mode == LongMode then IA32_LSTAR else IA32_CSTAR;
     check_canonical_range(CS, target, 1);
     v(RCX) = decode_pos;
     // Fetch clears RF before the save on both processors.
     v(R11) = flags;
-    let fmask : qword = __rdmsr(0xC0000084);
+    let fmask : qword = IA32_FMASK;
     write_rflags(flags & ~(fmask));
     VIF = VIF & ~(fmask[19]);
     VIP = VIP & ~(fmask[20]);
@@ -883,7 +886,7 @@ val exec_sysret : Prefixes -> unit
 function exec_sysret(pfx) = {
   check_syscall_mode();
   if cur_mode == RealMode | cur_mode == Virtual8086Mode | cur_cpl != 0 then raise_GP0();
-  let star : qword = __rdmsr(0xC0000081);
+  let star : qword = IA32_STAR;
   let sysret_cs : word = star[63..48];
   if cur_mode == LongMode then {
     // SDM Vol. 2B p. 4-710 checks RCX at CPL 0 for SYSRETQ. AMD
@@ -929,10 +932,10 @@ val exec_sysenter : unit -> unit
 function exec_sysenter() = {
   let ia32e : bool = EFER[10] == bitone;
   if vendor == Vendor_AMD & ia32e then raise_UD();
-  let sysenter_cs : qword = __rdmsr(0x00000174);
+  let sysenter_cs : qword = IA32_SYSENTER_CS;
   if CR0[0] == 0b0 | sysenter_cs[15..2] == zeros() then raise_GP0();
   // Only the target RIP must be paging canonical on entry.
-  let sysenter_eip : qword = __rdmsr(0x00000176);
+  let sysenter_eip : qword = IA32_SYSENTER_EIP;
   if ia32e then check_canonical_range(CS, sysenter_eip, 1);
   let cs_sel : word = sysenter_cs[15..0] & 0xFFFC;
   write_segreg(CS, cs_sel);
@@ -943,7 +946,7 @@ function exec_sysenter() = {
   // Leaving virtual-8086 mode clears VM.
   cur_mode = if ia32e then LongMode else ProtectedMode;
   IF_flag = 0b0;
-  let sysenter_esp : qword = __rdmsr(0x00000175);
+  let sysenter_esp : qword = IA32_SYSENTER_ESP;
   v(RSP) = if ia32e then sysenter_esp else zero_extend(sysenter_esp[31..0]);
   next_rip = Some(if ia32e then sysenter_eip else zero_extend(sysenter_eip[31..0]))
 }
@@ -956,7 +959,7 @@ val exec_sysexit : Prefixes -> unit
 function exec_sysexit(pfx) = {
   let amd_long = vendor == Vendor_AMD & EFER[10] == bitone;
   if amd_long & ~(kvm_guest) then raise_UD();
-  let sysenter_cs : qword = __rdmsr(0x00000174);
+  let sysenter_cs : qword = IA32_SYSENTER_CS;
   let null_cs = if amd_long & pfx.rex_w then sysenter_cs == zeros()
                 else sysenter_cs[15..2] == zeros();
   if null_cs | CR0[0] == 0b0 | cur_cpl != 0 then raise_GP0();
@@ -1329,15 +1332,22 @@ function dispatch_2byte_gpr(op, pfx) = {
           // (SDM Vol. 2B p. 4-561).
           v(RAX) = zero_extend(64, tsc[31..0]);
           v(RDX) = zero_extend(64, tsc[63..32]);
-          v(RCX) = zero_extend(64, __rdmsr(0xC0000103)[31..0])
+          v(RCX) = zero_extend(64, IA32_TSC_AUX[31..0])
         },
 
         // SDM Vol.3C Ch.33. VM functions are unavailable (MSR 48BH).
         193 => exec_vmcall(),
         194 => exec_vmlaunch(),
         195 => exec_vmresume(),
+
+        // 0F 01 C4: VMXOFF (SDM Vol.3C §31.2.2)
         196 => exec_vmxoff(),
-        212 => raise_UD(), // VMFUNC
+
+        // NP 0F 01 D4: VMFUNC (SDM Vol.3C §31.3)
+        212 => {
+          if get_mandatory_prefix(pfx) != MP_NONE then raise_UD();
+          exec_vmfunc()
+        },
 
         // 0F 01 F8: SWAPGS, in 64-bit mode at CPL 0: "IF CS.L ≠ 1 (* Not
         // in 64-Bit Mode *) ... THEN #UD; FI; IF CPL ≠ 0 THEN #GP(0)" (SDM
@@ -1570,10 +1580,12 @@ function dispatch_2byte_gpr(op, pfx) = {
     // REX.R extends reg field to access CR8
     32 => {
       let (cr_idx, rm_idx) = decode_mov_cr(pfx);
-      // CR3-store exiting intercepts a read before the destination
-      // changes (SDM Vol. 3C §28.1.3 and Table 30-3).
-      if in_vmx_non_root & cr_idx == 3 & vmcs.primary_proc_controls[16] == bitone then {
-        let qual : qword = zero_extend(to_bits(4, rm_idx) @ 0x13);
+      // CR3-store and CR8-store exiting intercept a read before the
+      // destination changes (SDM Vol. 3C §28.1.3 and Table 30-3).
+      let store_exit = (cr_idx == 3 & vmcs.primary_proc_controls[16] == bitone) |
+                       (cr_idx == 8 & vmcs.primary_proc_controls[20] == bitone);
+      if in_vmx_non_root & store_exit then {
+        let qual : qword = zero_extend(to_bits(4, rm_idx) @ 0x1 @ to_bits(4, cr_idx));
         vmcs.exit_instr_length = (decode_pos - insn_start)[31..0];
         throw VMExit(VMEXIT_CR_ACCESS, qual)
       };
@@ -1596,6 +1608,12 @@ function dispatch_2byte_gpr(op, pfx) = {
     // REX.R extends reg field to access CR8
     34 => {
       let (cr_idx, rm_idx) = decode_mov_cr(pfx);
+      // CR8-load exiting (SDM Vol. 3C §28.1.3 and Table 30-3).
+      if in_vmx_non_root & cr_idx == 8 & vmcs.primary_proc_controls[19] == bitone then {
+        let qual : qword = zero_extend(to_bits(4, rm_idx) @ 0x08);
+        vmcs.exit_instr_length = (decode_pos - insn_start)[31..0];
+        throw VMExit(VMEXIT_CR_ACCESS, qual)
+      };
       let cr_val = vmx_prepare_cr_write(cr_idx, rm_idx, read_system_gpr(rm_idx));
       if (cr_val & cr_reserved_mask(cr_idx)) != zeros() then raise_GP0();
       match cr_idx {
@@ -1617,6 +1635,7 @@ function dispatch_2byte_gpr(op, pfx) = {
           let bad_pg = (pg & ~(cr_val[0])) | (pg_required & ~(pg));
           let bad_cache = cr_val[29] & ~(cr_val[30]);
           if (bad_pg | bad_entry | bad_cache) == bitone then raise_GP0();
+          vmx_cr_fixed_check(0, cr_val);
           // SDM Vol.3A §5.4.1. A change to PG, CD or NW reloads the
           // PDPTEs only if the resulting mode uses legacy PAE.
           if vendor == Vendor_Intel & pg == bitone & CR4[5] == bitone &
@@ -1664,6 +1683,7 @@ function dispatch_2byte_gpr(op, pfx) = {
           let bad_la57 = CR0[31] & (cr_val[12] ^ CR4[12]);
           let bad_pcid = cr_val[17] & ~(CR4[17]) & (~(EFER[10]) | is_nonzero(CR3[11..0]));
           if (bad_pae | bad_la57 | bad_pcid) == bitone then raise_GP0();
+          vmx_cr_fixed_check(4, cr_val);
           // PSE, PAE, PGE and SMEP participate in PDPTE reloads.
           if vendor == Vendor_Intel & CR0[31] == bitone & cr_val[5] == bitone &
              EFER[10] == bitzero &
@@ -1680,8 +1700,12 @@ function dispatch_2byte_gpr(op, pfx) = {
           __tlb_flush()
         },
         8 => {
-          CR8 = cr_val[3..0];
-          __write_cr8(CR8)
+          // With the TPR shadow, MOV to CR8 writes VTPR (SDM Vol.3C §30.3).
+          if vmx_tpr_shadow() then write_vtpr(cr_val[3..0])
+          else {
+            CR8 = cr_val[3..0];
+            __write_cr8(CR8)
+          }
         },
         _ => raise_UD(),
       };
@@ -1807,7 +1831,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         if (msr_val & ~(0x00000000800FFFFF : qword)) != zeros() then raise_GP0();
         IA32_PASID = msr_val
       } else {
-        __wrmsr(ecx, msr_val)
+        msr_write(ecx, msr_val)
       }
     },
 
@@ -1868,7 +1892,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         // components supported)
         0x00000DA0 => zeros(),
         // IA32_UMWAIT_CONTROL exists with WAITPKG; the value written, 0 at reset
-        0x000000E1 => __rdmsr(ecx),
+        0x000000E1 => msr_read(ecx),
         // IA32_XFD and IA32_XFD_ERR exist with XFD
         0x000001C4 => IA32_XFD,
         0x000001C5 => IA32_XFD_ERR,
@@ -1878,26 +1902,26 @@ function dispatch_2byte_gpr(op, pfx) = {
         0xC0000101 => SegCache[GS].seg_base,
         0xC0000102 => KERNEL_GS_BASE,
         // VMX Capability MSRs (SDM Appendix A) — read-only
-        0x00000480 => 0x0098040000000001, // VMX_BASIC: rev=1, size=1024, WB, TRUE controls
-        0x00000481 => VMX_PIN_ALLOWED1 @ 0x00000016, // VMX_PINBASED_CTLS
-        0x00000482 => VMX_PRIMARY_ALLOWED1 @ 0x0401E172, // VMX_PROCBASED_CTLS
-        0x00000483 => 0x003FFFFF00036DFF, // VMX_EXIT_CTLS
-        0x00000484 => 0x0000F3FF000011FF, // VMX_ENTRY_CTLS
-        0x00000485 => 0x0000000000040120, // VMX_MISC: LMA store, wait-for-SIPI activity state, four CR3 targets
+        0x00000480 => VMX_BASIC,              // rev=1, size=1024, WB, TRUE controls
+        0x00000481 => VMX_PINBASED_CTLS,
+        0x00000482 => VMX_PROCBASED_CTLS,
+        0x00000483 => VMX_EXIT_CTLS,
+        0x00000484 => VMX_ENTRY_CTLS,
+        0x00000485 => 0x0000000000040160,     // VMX_MISC: LMA store, HLT and wait-for-SIPI activity states, four CR3 targets
         0x00000486 => VMX_CR0_FIXED0,
         0x00000487 => VMX_CR0_FIXED1,
         0x00000488 => VMX_CR4_FIXED0,
         0x00000489 => cr4_supported_mask(),
-        0x0000048A => 0x000000000000002C, // VMX_VMCS_ENUM: XSS-exiting bitmap (202CH)
-        0x0000048B => VMX_SECONDARY_ALLOWED1 @ 0x00000000, // IA32_VMX_PROCBASED_CTLS2
-        0x0000048C => 0x0000000006134141, // VMX_EPT_VPID_CAP: exec-only, 4-level walk, UC, WB, 2MB, 1GB, INVEPT
-        0x0000048D => VMX_PIN_ALLOWED1 @ 0x00000000, // VMX_TRUE_PINBASED_CTLS
-        0x0000048E => VMX_PRIMARY_ALLOWED1 @ 0x04006172, // VMX_TRUE_PROCBASED_CTLS
-        0x0000048F => 0x003FFFFF00036DFB, // VMX_TRUE_EXIT_CTLS
-        0x00000490 => 0x0000F3FF000011FB, // VMX_TRUE_ENTRY_CTLS
-        0x00000491 => 0x0000000000000000, // VMX_VMFUNC: no VM functions
+        0x0000048A => 0x000000000000002C,     // VMX_VMCS_ENUM: XSS-exiting bitmap (202CH)
+        0x0000048B => VMX_PROCBASED_CTLS2,
+        0x0000048C => 0x00000F0106134141,     // VMX_EPT_VPID_CAP: exec-only, 4-level walk, UC, WB, 2MB, 1GB, INVEPT, INVVPID types 0-3
+        0x0000048D => VMX_TRUE_PINBASED_CTLS,
+        0x0000048E => VMX_TRUE_PROCBASED_CTLS,
+        0x0000048F => VMX_TRUE_EXIT_CTLS,
+        0x00000490 => VMX_TRUE_ENTRY_CTLS,
+        0x00000491 => 0x0000000000000001, // VMX_VMFUNC: EPTP switching
         0x00000492 => 0x0000000000000000, // VMX_PROCBASED_CTLS3: no tertiary controls
-        _ => __rdmsr(ecx),
+        _ => msr_read(ecx),
       };
       let mask : qword = sign_extend(bool_to_bit(ecx == 0x00000010));
       let value = msr + (vmx_tsc_offset() & mask);
@@ -2655,7 +2679,7 @@ function dispatch_2byte_gpr(op, pfx) = {
               // (66H and REX.W) do not affect the behavior", so the
               // destination is r64 in 64-bit mode and r32 otherwise.
               if ~(has_rdpid & vmx_rdtscp_enabled()) then raise_UD();
-              let aux : dword = __rdmsr(0xC0000103)[31..0];
+              let aux : dword = IA32_TSC_AUX[31..0];
               if cur_mode == LongMode then v(r) = zero_extend(64, aux) else v(r) = aux
             } else {
               // /7 mod=11: NFx RDSEED r16/r32/r64
