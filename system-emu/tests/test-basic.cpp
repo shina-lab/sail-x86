@@ -40,8 +40,8 @@ static void init_model(x86::Model &model, u64 ram_size = 4 * 1024 * 1024) {
 
   // Set up identity-mapped page tables using 2MB pages
   // PML4 at 0x1000, PDPT at 0x2000, PD at 0x3000
-  model.phys_mem.write64(0x1000, 0x2000 | 0x03);  // PML4[0] -> PDPT
-  model.phys_mem.write64(0x2000, 0x3000 | 0x03);  // PDPT[0] -> PD
+  model.phys_mem.write64(0x1000, 0x2000 | 0x07);  // PML4[0] -> PDPT (user: the leaves decide)
+  model.phys_mem.write64(0x2000, 0x3000 | 0x07);  // PDPT[0] -> PD
   for (u64 j = 0; j < 512; j++) {
     u64 phys = j << 21;
     if (phys >= ram_size) break;
@@ -1498,21 +1498,21 @@ TEST(invalidation_effects) {
   // Guest instruction and operand accesses are in other TLB slots.
   constexpr u64 page = 0x7000;
   constexpr unsigned slot = page >> 12;
-  model.z__tlb_insert(page, page, true);
+  model.z__tlb_insert(page, page, 0);
 
   const u8 invd[] = {0x0F, 0x08};
   ASSERT_EQ(run_code(model, 0x100000, invd, sizeof(invd), 1), RUN_OK);
-  ASSERT_EQ(model.tlb[slot].valid, true);
+  ASSERT_EQ(model.tlb[slot].keys != 0, true);
 
   const u8 invlpg[] = {0x0F, 0x01, 0x3F};
   // CR4.LA57=0. This address is noncanonical for paging, so INVLPG
   // preserves the TLB even though INVPCID type 0 can accept the address.
   model.zGPR.data[7] = 0x0000800000000000;
   ASSERT_EQ(run_code(model, 0x100000, invlpg, sizeof(invlpg), 1), RUN_OK);
-  ASSERT_EQ(model.tlb[slot].valid, true);
+  ASSERT_EQ(model.tlb[slot].keys != 0, true);
   model.zGPR.data[7] = page + 7;
   ASSERT_EQ(run_code(model, 0x100000, invlpg, sizeof(invlpg), 1), RUN_OK);
-  ASSERT_EQ(model.tlb[slot].valid, false);
+  ASSERT_EQ(model.tlb[slot].keys != 0, false);
 
   const u8 invpcid[] = {0x66, 0x0F, 0x38, 0x82, 0x07};
   model.zGPR.data[7] = 0x8000;
@@ -1529,10 +1529,10 @@ TEST(invalidation_effects) {
   model.phys_mem.write64(0x8000, 0xFFF);
   for (int type = 0; type < 4; type++) {
     model.zGPR.data[0] = type;
-    model.z__tlb_insert(page, page, true);
+    model.z__tlb_insert(page, page, 0);
     ASSERT_EQ(run_code(model, 0x100000, invpcid, sizeof(invpcid), 1), RUN_OK);
     // This emulator always flushes every entry. Type 2 requires it.
-    if (type == 2) ASSERT_EQ(model.tlb[slot].valid, false);
+    if (type == 2) ASSERT_EQ(model.tlb[slot].keys != 0, false);
   }
 
   const u8 cpuid[] = {0x0F, 0xA2};
@@ -1709,6 +1709,7 @@ TEST(mov_cr_reserved_bits) {
   // CR3 is aligned and WP is set, so neither hides a missing
   // feature check for PCIDE or CET.
   m.zhas_la57 = m.zhas_vmx = m.zhas_fsgsbase = m.zhas_xsave = m.zhas_smap = false;
+  m.zhas_pcid = false;
   for (int bit = 11; bit < 64; bit++) {
     ASSERT_EQ(write(0xE0, cr4 | (1ULL << bit)), RUN_FAULTED);
     ASSERT_EQ(m.zfault_vector, 13);
@@ -1716,6 +1717,7 @@ TEST(mov_cr_reserved_bits) {
   }
 
   // PCIDE is also invalid with a nonzero PCID.
+  m.zhas_pcid = true;
   const u64 pcide = 1ULL << 17;
   m.zCR3 = cr3 | 7;
   ASSERT_EQ(write(0xE0, cr4 | pcide), RUN_FAULTED);
@@ -2082,6 +2084,34 @@ TEST(wrmsr_rdmsr_efer) {
   ASSERT_EQ((u64)model.zGPR.data[0], 0x0D01UL);
 
   model.model_fini();
+}
+
+TEST(wrmsr_efer_checks) {
+  // SDM Vol.4 Table 2-2, Vol.3 §10.8.5: a reserved bit or a change of LME
+  // while CR0.PG = 1 is #GP(0); LMA is read-only, so a write leaves it.
+  struct Case { u32 eax; bool faults; u64 efer; };
+  const Case cases[] = {
+    {0x00001D01, true, 0x0D01},   // SVME (AMD, not in the model's CPUID)
+    {0x00000C01, true, 0x0D01},   // clears LME with PG = 1
+    {0x00000901, false, 0x0D01},  // clears LMA: ignored
+    {0x00000501, false, 0x0501},  // clears NXE
+  };
+  for (const Case &c : cases) {
+    x86::Model model;
+    init_model(model);
+    u8 code[] = {
+      0xB9, 0x80, 0x00, 0x00, 0xC0,              // mov ecx, 0xC0000080
+      0x31, 0xD2,                                 // xor edx, edx
+      0xB8, (u8)c.eax, (u8)(c.eax >> 8), (u8)(c.eax >> 16), (u8)(c.eax >> 24),
+      0x0F, 0x30,                                 // wrmsr
+      0xF4,                                       // hlt
+    };
+    int kind = run_code(model, 0x100000, code, sizeof(code));
+    ASSERT_EQ(kind, c.faults ? RUN_FAULTED : RUN_HALTED);
+    if (c.faults) ASSERT_EQ(model.zfault_vector, 13);
+    ASSERT_EQ((u64)model.zEFER, c.efer);
+    model.model_fini();
+  }
 }
 
 TEST(swapgs) {
@@ -7009,6 +7039,7 @@ int main() {
   run_test_wrmsr_controls();
   run_test_wrmsr_rdmsr_star();
   run_test_wrmsr_rdmsr_efer();
+  run_test_wrmsr_efer_checks();
   run_test_swapgs();
   run_test_cli_sti();
   run_test_vptest_masks();

@@ -51,11 +51,47 @@ function insn_breakpoint_matches(lin, enabled) = {
 
 // Decode and execute one instruction.
 // Sets fault_pending/fault_vector/fault_error_code on exception.
+// A speculative walk for an arbitrary address, which may fill the TLBs
+// and paging-structure caches (SDM Vol.3A §4.10.2.3, §4.10.3.1) and set
+// accessed flags.  Its faults and VM exits do not happen.
+val ptc_speculate_one : unit -> unit
+function ptc_speculate_one() = {
+  let cr2 = CR2;
+  let gpa = vmcs.guest_physical_address;
+  let len = vmcs.exit_instr_length;
+  ptc_speculating = true;
+  let linear : qword = undefined;
+  try { let _ = translate_addr(linear, PT_Implicit); () } catch { _ => () };
+  if ept_active then {
+    let gpa2 : qword = undefined;
+    try { let _ = ept_translate(gpa2, PT_Read); () } catch { _ => () }
+  };
+  ptc_speculating = false;
+  CR2 = cr2;
+  vmcs.guest_physical_address = gpa;
+  vmcs.exit_instr_length = len
+}
+
+// The processor may fill its caches at any time: before an instruction,
+// any number of speculative walks.  Never in the C emulator, where
+// undefined is false.
+val ptc_speculate : unit -> unit
+function ptc_speculate() = {
+  let speculate : bool = undefined;
+  if system_mode & CR0[31] == 0b1 & speculate then {
+    let n : bits(16) = undefined;
+    foreach (i from 1 to unsigned(n)) ptc_speculate_one()
+  }
+}
+
+// A trap-like VM exit after an instruction (TPR below threshold, MTF): the
+
 val step : unit -> unit
 function step() = {
   // A processor in the wait-for-SIPI state executes nothing (SDM Vol.3A
   // §10.4); it leaves the state only through x86_startup_ipi.
   if system_state == SysWaitForSIPI then return ();
+  ptc_speculate();
   fault_pending = false;
   event_delivered = false;
   locked_insn = false;

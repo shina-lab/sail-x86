@@ -654,6 +654,12 @@ register CR4  : qword   // PAE, PSE, OSFXSR, OSXSAVE, etc.
 register CR8  : bits(4) // Task Priority Register (TPR), bits 3:0
 register EFER : qword   // Extended Feature Enable Register
 
+// A physical address within MAXPHYADDR (core_types.sail), on which the
+// reserved-bit checks of paging-structure entries, CR3 and the VMX
+// physical-address fields depend.
+val phys_addr_ok : qword -> bool
+function phys_addr_ok(pa) = pa[63..sizeof(MAXPHYADDR)] == zeros()
+
 // Intel legacy PAE takes a snapshot of all four PDPTEs on specific
 // control-register loads. AMD uses the table directly. None also covers
 // externally supplied processor state with no captured PDPTEs.
@@ -866,6 +872,8 @@ register has_xfd       : bool
 register has_avx512_fp16 : bool  // CPUID.07H:EDX[23] — AVX512-FP16 (EVEX maps 5 and 6, and 0F3A forms)
 register has_avx512_bf16  : bool  // CPUID.(07H,1):EAX[5]
 register has_la57      : bool  // CPUID.07H:ECX[16] — 5-Level Paging
+register has_page1gb   : bool  // CPUID.80000001H:EDX[26] — 1-GByte pages
+register has_pcid      : bool  // CPUID.01H:ECX[17] — process-context identifiers
 register has_vmx       : bool  // CPUID.01H:ECX[5] — VMX support
 register has_amx_tile  : bool  // CPUID.07H:EDX[24] — AMX tile architecture (LDTILECFG, TILELOADD, ...)
 register has_amx_int8  : bool  // CPUID.07H:EDX[25] — TDPBSSD/TDPBSUD/TDPBUSD/TDPBUUD
@@ -1030,6 +1038,7 @@ function cr4_supported_mask() = {
   mask[12] = bool_to_bit(has_la57);
   mask[13] = bool_to_bit(has_vmx);
   mask[16] = bool_to_bit(has_fsgsbase);
+  mask[17] = bool_to_bit(has_pcid);
   mask[18] = bool_to_bit(has_xsave);
   mask[21] = bool_to_bit(has_smap);
   mask
@@ -1102,6 +1111,9 @@ function enable_features_v1() = {
   has_avx512_bf16 = false;
   has_vmx = false;
   has_la57 = false;
+  // Every CPU level enumerates 1-GByte pages.
+  has_page1gb = true;
+  has_pcid = false;
   has_amx_tile = false;
   has_amx_int8 = false;
   has_amx_bf16 = false;
@@ -1233,6 +1245,8 @@ function enable_features_all() = {
   has_amx_tile = true;
   has_amx_int8 = true;
   has_amx_bf16 = true;
+  has_page1gb = true;
+  has_pcid = true;
   has_cldemote = true;
   has_serialize = true;
   has_waitpkg = true;

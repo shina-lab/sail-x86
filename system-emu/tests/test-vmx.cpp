@@ -1642,7 +1642,7 @@ TEST(vmx_cr4_fixed_bits) {
   x86::Model m;
   init_vmx_model(m);
   for (bool enabled : {false, true}) {
-    m.zhas_la57 = m.zhas_smap = m.zhas_fsgsbase = m.zhas_xsave = enabled;
+    m.zhas_la57 = m.zhas_smap = m.zhas_fsgsbase = m.zhas_xsave = m.zhas_pcid = enabled;
     m.zGPR.data[0] = 1;
     m.zGPR.data[1] = 0;
     ASSERT_EQ(run_one(m, {0x0f,0xa2}), RUN_OK);
@@ -1650,16 +1650,17 @@ TEST(vmx_cr4_fixed_bits) {
     m.zGPR.data[0] = 7;
     m.zGPR.data[1] = 0;
     ASSERT_EQ(run_one(m, {0x0f,0xa2}), RUN_OK);
-    u64 supported = 0x7ff | ((ecx >> 5 & 1) << 13) | ((ecx >> 26 & 1) << 18)
-                  | ((m.zGPR.data[3] & 1) << 16) | ((m.zGPR.data[3] >> 20 & 1) << 21)
+    u64 supported = 0x7ff | ((ecx >> 5 & 1) << 13) | ((ecx >> 17 & 1) << 17)
+                  | ((ecx >> 26 & 1) << 18) | ((m.zGPR.data[3] & 1) << 16) | ((m.zGPR.data[3] >> 20 & 1) << 21)
                   | ((m.zGPR.data[1] >> 16 & 1) << 12);
-    ASSERT_EQ(supported, enabled ? 0x2537ffUL : 0x27ffUL);
+    ASSERT_EQ(supported, enabled ? 0x2737ffUL : 0x27ffUL);
     m.zGPR.data[1] = 0x489;
     ASSERT_EQ(run_one(m, {0x0f,0x32}), RUN_OK);
     ASSERT_EQ(m.zGPR.data[0], supported);
     ASSERT_EQ(m.zGPR.data[2], 0);
   }
   // A stale PCIDE bit must fault before reading an unmapped operand.
+  m.zhas_pcid = false;
   m.zCR4 |= 1UL << 17;
   m.zGPR.data[7] = 0x800000;
   ASSERT_EQ(run_one(m, {0xf3,0x0f,0xc7,0x37}), RUN_FAULTED);
@@ -1684,6 +1685,7 @@ TEST(vmentry_fixed_bits) {
   ASSERT_EQ(m.zcheck_vmentry_host_state(UNIT), false);
   v.zhost_cr0 = m.zCR0;
   v.zhost_rip = CODE_ADDR + 0x80;
+  m.zhas_pcid = false;
   v.zhost_cr4 |= 1UL << 17; // PCIDE is absent.
   v.zguest_cr4 |= 1UL << 14; // SMXE is absent.
   ASSERT_EQ(run_one(m, {0x0f,0x01,0xc2}), RUN_OK);

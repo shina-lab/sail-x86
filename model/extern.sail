@@ -11,8 +11,10 @@
 // __write_mem and __mem_barrier primitives the C/C++ emulators implement.
 
 // Software TLB (purely an optimization; removing does not affect correctness).
-val __tlb_lookup : (qword, bool) -> option(qword)
-val __tlb_insert : (qword, qword, bool) -> unit
+// The key names the access the cached translation was checked for (see
+// tlb_key in paging.sail); a lookup hits only for an already-checked key.
+val __tlb_lookup : (qword, bits(4)) -> option(qword)
+val __tlb_insert : (qword, qword, bits(4)) -> unit
 val __tlb_flush : unit -> unit
 
 // =========================================================================
