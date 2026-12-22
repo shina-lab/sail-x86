@@ -915,6 +915,33 @@ function validate_privilege_stack(sel, level) = {
   desc
 }
 
+// The writes of write_legacy_frame (a separate function: Lean 4.32's `do`
+// elaborator fails on the loops inline in its `try`).  SDM Vol.3A §6.8.5.
+// Save SS:SP before copying parameters.  With no parameters this writes
+// the ordinary interrupt frame or CALL frame in descending slot order.
+val write_legacy_frame_at : (qword, vector(6, dword), range(2, 6), range(0, 31), {16, 32}, cpl_t, cpl_t, {16, 32, 64}, qword) -> unit
+function write_legacy_frame_at(addr, frame, count, params, width, level, old_cpl, old_sas, caller_sp) = {
+  foreach (i from 0 to count - 3) {
+    let slot = count - 1 - i;
+    let dest = addr + to_bits(64, (slot + params) * (width / 8));
+    write_mem_linear(width, dest, frame[slot][width - 1 .. 0])
+  };
+  foreach (i from 0 to params - 1) {
+    let slot = params - 1 - i;
+    let offset = caller_sp + to_bits(64, slot * (width / 8));
+    // The old SS still names the caller's stack. Zen 4 already
+    // uses the new CPL for paging (APM Vol.3 p.143). Xeon uses
+    // the caller's CPL until the read completes.
+    cur_cpl = if vendor == Vendor_Intel then old_cpl else level;
+    let src = stack_linear(zero_extend(offset[old_sas - 1 .. 0]), width / 8);
+    let param = read_mem_data(width, src);
+    cur_cpl = level;
+    write_mem_linear(width, addr + to_bits(64, (slot + 2) * (width / 8)), param)
+  };
+  write_mem_linear(width, addr + to_bits(64, width / 8), frame[1][width - 1 .. 0]);
+  write_mem_linear(width, addr, frame[0][width - 1 .. 0])
+}
+
 // Write a checked legacy transfer frame without changing segment registers.
 // Check the segment as a whole, then access each slot in push order.
 // A #PF records the first failing push and leaves earlier stores visible.
@@ -936,30 +963,8 @@ function write_legacy_frame(desc, sp, frame, count, params, width, level, err) =
   let old_sas = stack_addr_size();
   let caller_sp : qword = v(RSP);
   cur_cpl = level;
-  try {
-    // SDM Vol.3A §6.8.5. Save SS:SP before copying parameters.
-    // With no parameters this writes the ordinary interrupt frame
-    // or CALL frame in descending slot order.
-    foreach (i from 0 to count - 3) {
-      let slot = count - 1 - i;
-      let dest = addr + to_bits(64, (slot + params) * (width / 8));
-      write_mem_linear(width, dest, frame[slot][width - 1 .. 0])
-    };
-    foreach (i from 0 to params - 1) {
-      let slot = params - 1 - i;
-      let offset = caller_sp + to_bits(64, slot * (width / 8));
-      // The old SS still names the caller's stack. Zen 4 already
-      // uses the new CPL for paging (APM Vol.3 p.143). Xeon uses
-      // the caller's CPL until the read completes.
-      cur_cpl = if vendor == Vendor_Intel then old_cpl else level;
-      let src = stack_linear(zero_extend(offset[old_sas - 1 .. 0]), width / 8);
-      let param = read_mem_data(width, src);
-      cur_cpl = level;
-      write_mem_linear(width, addr + to_bits(64, (slot + 2) * (width / 8)), param)
-    };
-    write_mem_linear(width, addr + to_bits(64, width / 8), frame[1][width - 1 .. 0]);
-    write_mem_linear(width, addr, frame[0][width - 1 .. 0])
-  } catch { e => { cur_cpl = old_cpl; throw e } };
+  try write_legacy_frame_at(addr, frame, count, params, width, level, old_cpl, old_sas, caller_sp)
+  catch { e => { cur_cpl = old_cpl; throw e } };
   cur_cpl = old_cpl;
   to_bits(64, bottom)
 }

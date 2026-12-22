@@ -292,7 +292,7 @@ enum RepPrefix = { REP_none, REP_rep, REP_repe, REP_repne }
 enum StringOp = { STR_movs, STR_stos, STR_lods, STR_cmps, STR_scas, STR_ins, STR_outs }
 
 val exec_rep : (RepPrefix, StringOp, operand_size, address_size, Prefixes) -> unit
-function exec_rep(prefix, op, os, asz, pfx) = {
+function exec_rep(rep, op, os, asz, pfx) = {
   // On a fault Intel restores the original flags (SDM Vol. 2B
   // pp. 4-566, 4-568). Zen 4 saves the flags of the last completed
   // comparison. A fault in the first iteration leaves them untouched.
@@ -322,8 +322,8 @@ function exec_rep(prefix, op, os, asz, pfx) = {
       STR_outs => exec_outs(os, asz, pfx),
     };
     v(RCX) = v(asz, RCX) - 1;
-    if prefix == REP_repe  & ZF == 0b0 then return ();
-    if prefix == REP_repne & ZF == 0b1 then return ();
+    if rep == REP_repe  & ZF == 0b0 then return ();
+    if rep == REP_repne & ZF == 0b1 then return ();
     // A data breakpoint hit by this iteration, or single-step, is reported
     // after the iteration: the instruction resumes for the remaining count
     // (RIP back at its first byte; SDM Vol.3B §20.3.1.1, §20.3.1.2).  A
@@ -2291,7 +2291,9 @@ function decode_execute() = {
       // Address size selects CX (16), ECX (32), or RCX (64).
       227 => {
         let rel : qword = sign_extend(fetch(1));
-        let count_reg = v(get_address_size(pfx), RCX);
+        // Bound first: the Lean backend cannot infer a size computed inline.
+        let asz = get_address_size(pfx);
+        let count_reg = v(asz, RCX);
         if count_reg == zeros() then {
           let os = opsize_forced64(pfx);
           branch_near(relative_target(os, rel))

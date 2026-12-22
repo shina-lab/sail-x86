@@ -120,8 +120,9 @@ function redirect_vm86_interrupt(vec, return_ip) = {
       // APM Vol.3 INT_N_VIRTUAL uses three word pushes. SP can wrap
       // between slots. On a later #SS or #PF, step restores RSP but
       // the earlier stores remain visible.
-      var flags : word = read_rflags()[15..0];
-      if IOPL != 0b11 then { flags[9] = VIF; flags[13..12] = 0b11 };
+      // No `var` updated under an `if`: the Lean backend rejects it here.
+      let flags0 : word = read_rflags()[15..0];
+      let flags : word = if IOPL != 0b11 then [flags0 with 9 = VIF, 13..12 = 0b11] else flags0;
       push(flags);
       push(read_segreg(CS));
       push(return_ip[15..0]);
