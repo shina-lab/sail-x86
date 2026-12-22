@@ -111,6 +111,9 @@ struct Test {
   bool ring1_gate = false;
   bool invalid_ss1 = false;
   std::optional<Nmi> nmi;
+  // KVM emulates what the case observes differently from the processor:
+  // compare it with the model only.
+  bool model_only = false;
   u16 gdt_limit() const { return ring1_gate ? 71 : (flags & VM_FLAG) ? 31 : 55; }
 };
 
@@ -626,6 +629,17 @@ static void add_iret_fault_tests(std::vector<Test> &ts) {
   }
 }
 
+// Whether KVM virtualizes NMI blocking with the AMD vNMI feature, as
+// opposed to tracking it in software.
+static bool kvm_amd_vnmi() {
+  char c = 'N';
+  if (FILE *f = fopen("/sys/module/kvm_amd/parameters/vnmi", "r")) {
+    c = char(fgetc(f));
+    fclose(f);
+  }
+  return c == 'Y' || c == '1';
+}
+
 // Start in the monitor with NMI delivery blocked. A pending request
 // makes the point at which an IRET unblocks NMIs visible in the saved IP.
 static void add_iret_nmi_tests(std::vector<Test> &ts) {
@@ -645,8 +659,12 @@ static void add_iret_nmi_tests(std::vector<Test> &ts) {
     add(user, 3, true);
 
     // #GP and a contributory fault entering its handler. Intel unblocks
-    // before the first exception, AMD keeps the request pending.
+    // before the first exception, AMD keeps the request pending. Without
+    // vNMI, KVM on AMD tracks NMI blocking itself: it unblocks once RIP
+    // moves past an intercepted IRET, even to a fault handler, and leaks
+    // the TF of its NMI-window single step into the exception frame.
     user.name = "IRETD null CS";
+    user.model_only = __builtin_cpu_is("amd") && !kvm_amd_vnmi();
     user.patches.push_back({ENTRY_SP + 4, Bytes(4)});
     add(user, 13, !__builtin_cpu_is("amd"));
     user.name += " absent #GP gate";
@@ -5462,7 +5480,8 @@ static bool check_task_limit(const Test &t, const Result &r, Bytes mem, u32 fill
 }
 
 // SDM Vol. 2C p. 5-163 and APM Vol. 3 pp. 11, 502 require #UD
-// for LOCK or VM86. Zen 4 still executes the memory form of VERW.
+// for LOCK or VM86. Zen 4 still executes the memory form of VERW;
+// Zen 2 raises the #UD.
 static void add_verw_tests(std::vector<Test> &ts) {
   for (bool vm : {false, true}) for (bool lock : {false, true}) {
     for (u8 sel : {0, 0x18}) {
@@ -5484,8 +5503,10 @@ static void add_verw_tests(std::vector<Test> &ts) {
 
 // Check the entire saved frame and the flags after interrupt entry.
 // Normal completion reaches INT3. #UD saves the original IP and sets RF.
+// AMD hardware may take either outcome (add_verw_tests).
 static bool check_verw(const Test &t, const Result &r, Bytes mem, u32 fill, bool hardware) {
-  const bool complete = t.vector == 3 || (hardware && __builtin_cpu_is("amd"));
+  const bool complete = t.vector == 3 || (hardware && __builtin_cpu_is("amd") &&
+                                          r.ip == HANDLERS + 3 * 16 + 1);
   const bool writable = mem[VM_STACK + 0xfffe] == 0x18;
   const unsigned vector = complete ? 3 : 6;
   u32 flags = t.flags | (fill & ARITH);
@@ -5785,7 +5806,7 @@ int main(int argc, char **argv) {
                (t.gate_type & 8) ? 4 : 2);
         ok &= saved == t.error;
       }
-      if (!model_only) {
+      if (!model_only && !t.model_only) {
         Result hw = guest->execute(t, mem, fill);
         // On AMD a queued virtual NMI can survive KVM_SET_VCPU_EVENTS
         // with pending=0 and enter the next test before its first byte.

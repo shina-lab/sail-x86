@@ -339,10 +339,14 @@ static void add_register_write_tests(std::vector<TestCase> &tests) {
     // The initial EFER is 500h. LMA is preserved and LME is fixed
     // while paging is enabled. The guest may have SVM or FFXSR.
     for (u64 value : {0x500, 0x100, 0xD01, 0x901}) write(0xC0000080, value);
-    for (u64 value : {0ULL, 0x400ULL, 0x502ULL, 0x700ULL, 0x2500ULL, 0x8500ULL,
+    for (u64 value : {0ULL, 0x400ULL, 0x502ULL, 0x700ULL, 0x8500ULL,
                       0x10500ULL, 0x8000000000000500ULL, 0x100000500ULL})
       write(0xC0000080, value, 13);
     write(0xC0000080, 0x1500, host_has(0x80000001, 0, CPUID_ECX, 2) ? -1 : 13);
+    // KVM with nested SVM accepts LMSLE even where the processor has
+    // made it must-be-zero, so that combination is not tested.
+    if (efer_lmsle_writable() || !host_has(0x80000001, 0, CPUID_ECX, 2))
+      write(0xC0000080, 0x2500, efer_lmsle_writable() ? -1 : 13);
     write(0xC0000080, 0x4500, host_has(0x80000001, 0, CPUID_EDX, 25) ? -1 : 13);
     if (host_has(feature::RDTSCP) || host_has(feature::RDPID)) {
       write(0xC0000103, 0xFFFFFFFF);
@@ -1776,11 +1780,15 @@ void add_system_tests(std::vector<TestCase> &tests) {
       sys("sysret to compatibility mode, mov al,1; ud2", layout({0x0F, 0x07}, {0xB0, 1, 0x0F, 0x0B}),
           high, to_cpl3, 6);
       // Intel faults at SYSRETQ. AMD saves the attempted fetch RIP
-      // and the new flags at CPL 3. SYSRETD uses ECX on both.
-      for (u64 bad : {1ULL << 47, 1ULL << 56}) {
+      // and the new flags at CPL 3. SYSRETD uses ECX on both. AMD
+      // sign-extends RIP from one bit above the linear-address width:
+      // on hosts without LA57, bit 48 reaches bits 63:49 and bit 56 is
+      // dropped.
+      for (u64 bad : {1ULL << 47, 1ULL << 48, 1ULL << 56}) {
         ArchState target = {.rcx = TARGET | bad, .r11 = 0x202};
+        bool dropped = bad == 1ULL << 56 && amd_host() && !host_has(feature::LA57);
         sys(std::format("sysretq noncanonical RCX {:#x}", bad),
-            layout(sysretq, user), target, to_cpl3, 13);
+            layout(sysretq, user), target, to_cpl3, dropped ? 6 : 13);
         sys(std::format("sysretd ignored high RCX {:#x}", bad),
             layout(sysretd, user), target, to_cpl3, 6);
       }

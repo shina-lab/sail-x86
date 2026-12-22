@@ -234,5 +234,6 @@ It checks each complete saved frame, handler IP, flags, registers
 and CR2 against separate expectations. Sail follows the manuals
 on both hosts. The KVM expectation uses the CPU vendor to select
 the observed Zen 4 behavior on AMD and the manual rules on Intel.
-A different observation on another AMD processor would fail the test.
+A Zen 2 EPYC 7V12 raised #UD for LOCK VERW and VM86 VERW as
+the manuals require, so on AMD either outcome is accepted.
 Both hosts passed all 16 cases.

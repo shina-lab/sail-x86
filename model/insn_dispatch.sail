@@ -265,9 +265,10 @@ function exec_cmps(os, asz, pfx) = {
   let src : MemRef = struct { seg = src_seg, addr = src_off };
   let dst : MemRef = struct { seg = ES, addr = dst_off };
   // When both loads fault, Zen 4 and Emerald Rapids report ES:DI
-  // first except for REPE CMPSB on Zen 4. The subtraction order is
-  // always source minus destination (SDM Vol. 2A p. 3-182).
-  let (a, b) = if vendor == Vendor_AMD & pfx.has_rep & os == 8 then {
+  // first except for REPE CMPSB on Zen 4 (repe_cmpsb_source_first).
+  // The subtraction order is always source minus destination (SDM
+  // Vol. 2A p. 3-182).
+  let (a, b) = if vendor == Vendor_AMD & pfx.has_rep & os == 8 & repe_cmpsb_source_first then {
     let a = v(os, src);
     (a, v(os, dst))
   } else {

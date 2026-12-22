@@ -690,6 +690,12 @@ bool amd_host();
 enum CpuidReg { CPUID_EAX, CPUID_EBX, CPUID_ECX, CPUID_EDX };
 bool host_has(u32 leaf, u32 subleaf, CpuidReg reg, unsigned bit);
 
+// EFER.LMSLE (bit 13). KVM lets a guest with nested SVM set it (Linux
+// svm_hardware_setup), but processors with CPUID.80000008h:EBX[20]
+// (EferLmsleUnsupported, Zen 3 onwards) make it must-be-zero.
+bool efer_lmsle_mbz();
+bool efer_lmsle_writable();
+
 struct CpuidBit {
   u32 leaf, subleaf;
   CpuidReg reg;

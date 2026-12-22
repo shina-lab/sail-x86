@@ -203,6 +203,12 @@ AMD a pending NMI could survive KVM_SET_VCPU_EVENTS with
 pending = 0 between tests. The harness now starts a fresh vCPU
 after observing a pending request.
 
+Without vNMI (Zen 2, or `kvm_amd vnmi=0`), KVM tracks NMI masking
+in software. Its IRET intercept unmasks once RIP changes, even when
+the IRET faults, and the NMI-window single step leaks TF into the
+#GP frame. The null-CS cases are therefore checked only against
+the model on such hosts.
+
 [System tests](../system-emu/tests/test-smm.cpp) check IRET
 inside SMM and restoration of the pre-SMI block by RSM. The
 [VMX test](../system-emu/tests/test-vmx.cpp) checks a direct

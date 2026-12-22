@@ -892,7 +892,13 @@ function exec_sysret(pfx) = {
     // SDM Vol. 2B p. 4-710 checks RCX at CPL 0 for SYSRETQ. AMD
     // commits the return first and faults on the CPL 3 instruction
     // fetch (APM Vol. 3 p. 497). ECX alone supplies a 32-bit target.
-    let new_rip : qword = if pfx.rex_w then v(RCX) else zero_extend(v(32, RCX));
+    // AMD keeps one bit above the linear-address width of RCX and
+    // sign-extends it: Zen 2 runs a target with only bit 56 set, and
+    // saves FFFF0000_00010008h for 00010000_00010008h at the #GP.
+    let rcx : qword = if pfx.rex_w then v(RCX) else zero_extend(v(32, RCX));
+    let new_rip : qword = if vendor == Vendor_Intel then rcx
+                          else if has_la57 then sign_extend(rcx[57..0])
+                          else sign_extend(rcx[48..0]);
     if vendor == Vendor_Intel then check_canonical_range(CS, new_rip, 1);
     // "RFLAGS := (R11 & 3C7FD7H) | 2" (SDM), "RFLAGS.q = R11 // RF=0,VM=0"
     // (APM): R11 but for RF, VM and the reserved bits, VIF and VIP included.

@@ -39,7 +39,11 @@ an address-size override selecting CX in compatibility mode. The
   first except for REPE CMPSB on Zen 4, which reports the SI operand.
   Reversing DF and changing the count and page offset in separate
   probes retained this distinction. CR2 showed the wrong operand in
-  38 AMD and 42 Intel cases before the fix.
+  38 AMD and 42 Intel cases before the fix. A Zen 2 EPYC 7V12
+  reports the ES operand for REPE CMPSB as well. The model selects
+  the order with the `repe_cmpsb_source_first` register, which the
+  [harness](../kvm/kvm-harness.cpp) sets on AMD family 19h and
+  later. Zen 3 has not been checked.
 * When the next source or scan faults after one comparison, Zen 4
   saves the last comparison's flags. The Xeon restores the original
   flags as specified on pp. 4-566 and 4-568. This affects SCAS as well
