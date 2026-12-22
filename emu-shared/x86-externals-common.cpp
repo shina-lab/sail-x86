@@ -220,6 +220,20 @@ static void f80_to_lbits(lbits *out, long double val) {
 // IEEE 754 single-precision (f32) operations
 // =========================================================================
 
+// The model passes each SSE/AVX FP extern (__fpe_*) the MXCSR to compute
+// under and takes the exceptions (MXCSR bits 5:0) with the result.  The
+// implementations below read the controls from and accumulate the flags
+// in an MXCSRState, the scratch state of one call.
+template <class R, class F>
+static R fp_eval(MXCSRState &s, u64 mxcsr, F f) {
+  s.mxcsr = (u32)mxcsr;
+  s.pending_flags = 0;
+  R out;
+  out.zr = f();
+  out.zf = s.pending_flags & 0x3F;
+  return out;
+}
+
 // Keep host exceptions masked. FTZ only applies to masked underflow.
 static u32 simd_control(u32 mxcsr) {
   return (mxcsr & ((mxcsr & 0x800) ? 0xE040 : 0x6040)) | 0x1F80;
@@ -324,50 +338,87 @@ static u32 lane_status(u32 mxcsr, u32 flags, U result, U a, u64 b) {
       mxcsr_state.mxcsr, result & 0x3F, type(a), lhs, b);                  \
   return type(a)
 
-u64 Model::z__f32_add(u64 a, u64 b) { SSE_LANE("addss", u32, Add); }
-u64 Model::z__f32_sub(u64 a, u64 b) { SSE_LANE("subss", u32, Sub); }
-u64 Model::z__f32_mul(u64 a, u64 b) { SSE_LANE("mulss", u32, Mul); }
-u64 Model::z__f32_div(u64 a, u64 b) { SSE_LANE("divss", u32, Div); }
-u64 Model::z__f32_min(u64 a, u64 b) { SSE_LANE("minss", u32, None); }
-u64 Model::z__f32_max(u64 a, u64 b) { SSE_LANE("maxss", u32, None); }
-u64 Model::z__f32_sqrt(u64 b) {
+static u64 f32_add_impl(MXCSRState &mxcsr_state, u64 a, u64 b) { SSE_LANE("addss", u32, Add); }
+struct zfpr32 Model::z__fpe_f32_add(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_add_impl(mxcsr_state, a, b); });
+}
+static u64 f32_sub_impl(MXCSRState &mxcsr_state, u64 a, u64 b) { SSE_LANE("subss", u32, Sub); }
+struct zfpr32 Model::z__fpe_f32_sub(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_sub_impl(mxcsr_state, a, b); });
+}
+static u64 f32_mul_impl(MXCSRState &mxcsr_state, u64 a, u64 b) { SSE_LANE("mulss", u32, Mul); }
+struct zfpr32 Model::z__fpe_f32_mul(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_mul_impl(mxcsr_state, a, b); });
+}
+static u64 f32_div_impl(MXCSRState &mxcsr_state, u64 a, u64 b) { SSE_LANE("divss", u32, Div); }
+struct zfpr32 Model::z__fpe_f32_div(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_div_impl(mxcsr_state, a, b); });
+}
+static u64 f32_min_impl(MXCSRState &mxcsr_state, u64 a, u64 b) { SSE_LANE("minss", u32, None); }
+struct zfpr32 Model::z__fpe_f32_min(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_min_impl(mxcsr_state, a, b); });
+}
+static u64 f32_max_impl(MXCSRState &mxcsr_state, u64 a, u64 b) { SSE_LANE("maxss", u32, None); }
+struct zfpr32 Model::z__fpe_f32_max(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_max_impl(mxcsr_state, a, b); });
+}
+static u64 f32_sqrt_impl(MXCSRState &mxcsr_state, u64 b) {
   u64 a = b;
   SSE_LANE("sqrtss", u32, None);
 }
+struct zfpr32 Model::z__fpe_f32_sqrt(uint64_t zmxcsr, u64 b) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_sqrt_impl(mxcsr_state, b); });
+}
 
-u64 Model::z__f64_add(u64 a, u64 b) { SSE_LANE("addsd", u64, Add); }
-u64 Model::z__f64_sub(u64 a, u64 b) { SSE_LANE("subsd", u64, Sub); }
-u64 Model::z__f64_mul(u64 a, u64 b) { SSE_LANE("mulsd", u64, Mul); }
-u64 Model::z__f64_div(u64 a, u64 b) { SSE_LANE("divsd", u64, Div); }
-u64 Model::z__f64_min(u64 a, u64 b) { SSE_LANE("minsd", u64, None); }
-u64 Model::z__f64_max(u64 a, u64 b) { SSE_LANE("maxsd", u64, None); }
-u64 Model::z__f64_sqrt(u64 b) {
+static u64 f64_add_impl(MXCSRState &mxcsr_state, u64 a, u64 b) { SSE_LANE("addsd", u64, Add); }
+struct zfpr64 Model::z__fpe_f64_add(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_add_impl(mxcsr_state, a, b); });
+}
+static u64 f64_sub_impl(MXCSRState &mxcsr_state, u64 a, u64 b) { SSE_LANE("subsd", u64, Sub); }
+struct zfpr64 Model::z__fpe_f64_sub(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_sub_impl(mxcsr_state, a, b); });
+}
+static u64 f64_mul_impl(MXCSRState &mxcsr_state, u64 a, u64 b) { SSE_LANE("mulsd", u64, Mul); }
+struct zfpr64 Model::z__fpe_f64_mul(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_mul_impl(mxcsr_state, a, b); });
+}
+static u64 f64_div_impl(MXCSRState &mxcsr_state, u64 a, u64 b) { SSE_LANE("divsd", u64, Div); }
+struct zfpr64 Model::z__fpe_f64_div(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_div_impl(mxcsr_state, a, b); });
+}
+static u64 f64_min_impl(MXCSRState &mxcsr_state, u64 a, u64 b) { SSE_LANE("minsd", u64, None); }
+struct zfpr64 Model::z__fpe_f64_min(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_min_impl(mxcsr_state, a, b); });
+}
+static u64 f64_max_impl(MXCSRState &mxcsr_state, u64 a, u64 b) { SSE_LANE("maxsd", u64, None); }
+struct zfpr64 Model::z__fpe_f64_max(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_max_impl(mxcsr_state, a, b); });
+}
+static u64 f64_sqrt_impl(MXCSRState &mxcsr_state, u64 b) {
   u64 a = b;
   SSE_LANE("sqrtsd", u64, None);
 }
+struct zfpr64 Model::z__fpe_f64_sqrt(uint64_t zmxcsr, u64 b) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_sqrt_impl(mxcsr_state, b); });
+}
 
-u64 Model::z__f64_to_f32(u64 b) {
+static u64 f64_to_f32_impl(MXCSRState &mxcsr_state, u64 b) {
   u64 a = 0;
   SSE_LANE("cvtsd2ss", u32, Narrow);
 }
+struct zfpr32 Model::z__fpe_f64_to_f32(uint64_t zmxcsr, u64 b) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f64_to_f32_impl(mxcsr_state, b); });
+}
 
-u64 Model::z__f32_to_f64(u64 b) {
+static u64 f32_to_f64_impl(MXCSRState &mxcsr_state, u64 b) {
   u64 a = 0;
   SSE_LANE("cvtss2sd", u64, None);
 }
+struct zfpr64 Model::z__fpe_f32_to_f64(uint64_t zmxcsr, u64 b) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f32_to_f64_impl(mxcsr_state, b); });
+}
 
 #undef SSE_LANE
-
-unit Model::z__put_fp_flags(u64 flags) {
-  mxcsr_state.pending_flags |= flags;
-  return UNIT;
-}
-
-u64 Model::z__take_fp_flags(unit) {
-  u32 flags = mxcsr_state.pending_flags;
-  mxcsr_state.pending_flags = 0;
-  return flags;
-}
 
 // Use full-precision arithmetic for approximations, with fixed rounding
 // and no exception reporting. The lane helpers preserve the host MXCSR.
@@ -381,9 +432,9 @@ static u64 approximate(MXCSRState &state, u32 modes, auto operation) {
 }
 
 // SSE and VEX RCP/RSQRT always use DAZ and FTZ.
-u64 Model::z__f32_rcp(u64 a) {
+static u64 f32_rcp_impl(MXCSRState &mxcsr_state, u64 a) {
   const u32 result = approximate(mxcsr_state, 0x8040, [&] {
-    return z__f32_div(0x3F800000, a);
+    return f32_div_impl(mxcsr_state, 0x3F800000, a);
   });
   // At |x| = 2^126 the exact reciprocal is the smallest normal, so
   // FTZ leaves it alone. Zen 4 and Emerald Rapids both flush the
@@ -392,23 +443,35 @@ u64 Model::z__f32_rcp(u64 a) {
   const u32 keep_magnitude = -u32((a & 0x7FFFFFFF) != 0x7E800000);
   return result & (0x80000000 | keep_magnitude);
 }
-
-u64 Model::z__f32_rsqrt(u64 a) {
-  return approximate(mxcsr_state, 0x8040, [&] {
-    return z__f32_div(0x3F800000, z__f32_sqrt(a));
-  });
+struct zfpr32 Model::z__fpe_f32_rcp(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_rcp_impl(mxcsr_state, a); });
 }
 
-u64 Model::z__f32_round(u64 a, u64 imm) {
+static u64 f32_rsqrt_impl(MXCSRState &mxcsr_state, u64 a) {
+  return approximate(mxcsr_state, 0x8040, [&] {
+    return f32_div_impl(mxcsr_state, 0x3F800000, f32_sqrt_impl(mxcsr_state, a));
+  });
+}
+struct zfpr32 Model::z__fpe_f32_rsqrt(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_rsqrt_impl(mxcsr_state, a); });
+}
+
+static u64 f32_round_impl(MXCSRState &mxcsr_state, u64 a, u64 imm) {
   return round_scaled<8, 23>(a, imm & 15, mxcsr_state);
+}
+struct zfpr32 Model::z__fpe_f32_round(uint64_t zmxcsr, u64 a, u64 imm) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_round_impl(mxcsr_state, a, imm); });
 }
 
 // =========================================================================
 // IEEE 754 double-precision (f64) operations
 // =========================================================================
 
-u64 Model::z__f64_round(u64 a, u64 imm) {
+static u64 f64_round_impl(MXCSRState &mxcsr_state, u64 a, u64 imm) {
   return round_scaled<11, 52>(a, imm & 15, mxcsr_state);
+}
+struct zfpr64 Model::z__fpe_f64_round(uint64_t zmxcsr, u64 a, u64 imm) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_round_impl(mxcsr_state, a, imm); });
 }
 
 // =========================================================================
@@ -430,18 +493,27 @@ static zFPCompareResult compare_fp(u64 a, u64 b) {
   return lhs < rhs ? zFP_LT : lhs > rhs ? zFP_GT : zFP_EQ;
 }
 
-enum zFPCompareResult Model::z__f32_compare(u64 a, u64 b) {
+static enum zFPCompareResult f32_compare_impl(MXCSRState &mxcsr_state, u64 a, u64 b) {
   return compare_fp<8, 23>(f32_daz_bits(a, mxcsr_state.mxcsr),
                            f32_daz_bits(b, mxcsr_state.mxcsr));
 }
+struct zfprcmp Model::z__fpe_f32_compare(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfprcmp>(mxcsr_state, zmxcsr, [&] { return f32_compare_impl(mxcsr_state, a, b); });
+}
 
-enum zFPCompareResult Model::z__f64_compare(u64 a, u64 b) {
+static enum zFPCompareResult f64_compare_impl(MXCSRState &mxcsr_state, u64 a, u64 b) {
   return compare_fp<11, 52>(f64_daz_bits(a, mxcsr_state.mxcsr),
                             f64_daz_bits(b, mxcsr_state.mxcsr));
 }
+struct zfprcmp Model::z__fpe_f64_compare(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfprcmp>(mxcsr_state, zmxcsr, [&] { return f64_compare_impl(mxcsr_state, a, b); });
+}
 
-enum zFPCompareResult Model::z__f16_compare(u64 a, u64 b) {
+static enum zFPCompareResult f16_compare_impl(MXCSRState &mxcsr_state, u64 a, u64 b) {
   return compare_fp<5, 10>(a, b);
+}
+struct zfprcmp Model::z__fpe_f16_compare(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfprcmp>(mxcsr_state, zmxcsr, [&] { return f16_compare_impl(mxcsr_state, a, b); });
 }
 
 // =========================================================================
@@ -522,44 +594,121 @@ static u64 integer_to_fp(MXCSRState &state, u64 a) {
   return sign | ((u64(exponent + bias - 1) << fraction) + significand);
 }
 
-u64 Model::z__int32_to_f32(u64 a) { return integer_to_fp<i32, float>(mxcsr_state, a); }
-u64 Model::z__int64_to_f32(u64 a) { return integer_to_fp<i64, float>(mxcsr_state, a); }
-u64 Model::z__uint32_to_f32(u64 a) { return integer_to_fp<u32, float>(mxcsr_state, a); }
-u64 Model::z__uint64_to_f32(u64 a) { return integer_to_fp<u64, float>(mxcsr_state, a); }
+static u64 int32_to_f32_impl(MXCSRState &mxcsr_state, u64 a) { return integer_to_fp<i32, float>(mxcsr_state, a); }
+struct zfpr32 Model::z__fpe_int32_to_f32(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return int32_to_f32_impl(mxcsr_state, a); });
+}
+static u64 int64_to_f32_impl(MXCSRState &mxcsr_state, u64 a) { return integer_to_fp<i64, float>(mxcsr_state, a); }
+struct zfpr32 Model::z__fpe_int64_to_f32(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return int64_to_f32_impl(mxcsr_state, a); });
+}
+static u64 uint32_to_f32_impl(MXCSRState &mxcsr_state, u64 a) { return integer_to_fp<u32, float>(mxcsr_state, a); }
+struct zfpr32 Model::z__fpe_uint32_to_f32(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return uint32_to_f32_impl(mxcsr_state, a); });
+}
+static u64 uint64_to_f32_impl(MXCSRState &mxcsr_state, u64 a) { return integer_to_fp<u64, float>(mxcsr_state, a); }
+struct zfpr32 Model::z__fpe_uint64_to_f32(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return uint64_to_f32_impl(mxcsr_state, a); });
+}
 
-u64 Model::z__int32_to_f64(u64 a) { return integer_to_fp<i32, double>(mxcsr_state, a); }
-u64 Model::z__int64_to_f64(u64 a) { return integer_to_fp<i64, double>(mxcsr_state, a); }
-u64 Model::z__uint32_to_f64(u64 a) { return integer_to_fp<u32, double>(mxcsr_state, a); }
-u64 Model::z__uint64_to_f64(u64 a) { return integer_to_fp<u64, double>(mxcsr_state, a); }
+static u64 int32_to_f64_impl(MXCSRState &mxcsr_state, u64 a) { return integer_to_fp<i32, double>(mxcsr_state, a); }
+struct zfpr64 Model::z__fpe_int32_to_f64(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return int32_to_f64_impl(mxcsr_state, a); });
+}
+static u64 int64_to_f64_impl(MXCSRState &mxcsr_state, u64 a) { return integer_to_fp<i64, double>(mxcsr_state, a); }
+struct zfpr64 Model::z__fpe_int64_to_f64(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return int64_to_f64_impl(mxcsr_state, a); });
+}
+static u64 uint32_to_f64_impl(MXCSRState &mxcsr_state, u64 a) { return integer_to_fp<u32, double>(mxcsr_state, a); }
+struct zfpr64 Model::z__fpe_uint32_to_f64(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return uint32_to_f64_impl(mxcsr_state, a); });
+}
+static u64 uint64_to_f64_impl(MXCSRState &mxcsr_state, u64 a) { return integer_to_fp<u64, double>(mxcsr_state, a); }
+struct zfpr64 Model::z__fpe_uint64_to_f64(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return uint64_to_f64_impl(mxcsr_state, a); });
+}
 
-u64 Model::z__f32_to_int32(u64 a) { return fp_to_integer<float, i32>(mxcsr_state, a, false); }
-u64 Model::z__f32_to_int64(u64 a) { return fp_to_integer<float, i64>(mxcsr_state, a, false); }
-u64 Model::z__f32_to_int32_trunc(u64 a) { return fp_to_integer<float, i32>(mxcsr_state, a, true); }
-u64 Model::z__f32_to_int64_trunc(u64 a) { return fp_to_integer<float, i64>(mxcsr_state, a, true); }
+static u64 f32_to_int32_impl(MXCSRState &mxcsr_state, u64 a) { return fp_to_integer<float, i32>(mxcsr_state, a, false); }
+struct zfpr32 Model::z__fpe_f32_to_int32(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_to_int32_impl(mxcsr_state, a); });
+}
+static u64 f32_to_int64_impl(MXCSRState &mxcsr_state, u64 a) { return fp_to_integer<float, i64>(mxcsr_state, a, false); }
+struct zfpr64 Model::z__fpe_f32_to_int64(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f32_to_int64_impl(mxcsr_state, a); });
+}
+static u64 f32_to_int32_trunc_impl(MXCSRState &mxcsr_state, u64 a) { return fp_to_integer<float, i32>(mxcsr_state, a, true); }
+struct zfpr32 Model::z__fpe_f32_to_int32_trunc(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_to_int32_trunc_impl(mxcsr_state, a); });
+}
+static u64 f32_to_int64_trunc_impl(MXCSRState &mxcsr_state, u64 a) { return fp_to_integer<float, i64>(mxcsr_state, a, true); }
+struct zfpr64 Model::z__fpe_f32_to_int64_trunc(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f32_to_int64_trunc_impl(mxcsr_state, a); });
+}
 
-u64 Model::z__f32_to_uint32(u64 a) { return fp_to_integer<float, u32>(mxcsr_state, a, false); }
-u64 Model::z__f32_to_uint64(u64 a) { return fp_to_integer<float, u64>(mxcsr_state, a, false); }
-u64 Model::z__f32_to_uint32_trunc(u64 a) { return fp_to_integer<float, u32>(mxcsr_state, a, true); }
-u64 Model::z__f32_to_uint64_trunc(u64 a) { return fp_to_integer<float, u64>(mxcsr_state, a, true); }
+static u64 f32_to_uint32_impl(MXCSRState &mxcsr_state, u64 a) { return fp_to_integer<float, u32>(mxcsr_state, a, false); }
+struct zfpr32 Model::z__fpe_f32_to_uint32(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_to_uint32_impl(mxcsr_state, a); });
+}
+static u64 f32_to_uint64_impl(MXCSRState &mxcsr_state, u64 a) { return fp_to_integer<float, u64>(mxcsr_state, a, false); }
+struct zfpr64 Model::z__fpe_f32_to_uint64(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f32_to_uint64_impl(mxcsr_state, a); });
+}
+static u64 f32_to_uint32_trunc_impl(MXCSRState &mxcsr_state, u64 a) { return fp_to_integer<float, u32>(mxcsr_state, a, true); }
+struct zfpr32 Model::z__fpe_f32_to_uint32_trunc(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_to_uint32_trunc_impl(mxcsr_state, a); });
+}
+static u64 f32_to_uint64_trunc_impl(MXCSRState &mxcsr_state, u64 a) { return fp_to_integer<float, u64>(mxcsr_state, a, true); }
+struct zfpr64 Model::z__fpe_f32_to_uint64_trunc(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f32_to_uint64_trunc_impl(mxcsr_state, a); });
+}
 
-u64 Model::z__f64_to_int32(u64 a) { return fp_to_integer<double, i32>(mxcsr_state, a, false); }
-u64 Model::z__f64_to_int64(u64 a) { return fp_to_integer<double, i64>(mxcsr_state, a, false); }
-u64 Model::z__f64_to_int32_trunc(u64 a) { return fp_to_integer<double, i32>(mxcsr_state, a, true); }
-u64 Model::z__f64_to_int64_trunc(u64 a) { return fp_to_integer<double, i64>(mxcsr_state, a, true); }
+static u64 f64_to_int32_impl(MXCSRState &mxcsr_state, u64 a) { return fp_to_integer<double, i32>(mxcsr_state, a, false); }
+struct zfpr32 Model::z__fpe_f64_to_int32(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f64_to_int32_impl(mxcsr_state, a); });
+}
+static u64 f64_to_int64_impl(MXCSRState &mxcsr_state, u64 a) { return fp_to_integer<double, i64>(mxcsr_state, a, false); }
+struct zfpr64 Model::z__fpe_f64_to_int64(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_to_int64_impl(mxcsr_state, a); });
+}
+static u64 f64_to_int32_trunc_impl(MXCSRState &mxcsr_state, u64 a) { return fp_to_integer<double, i32>(mxcsr_state, a, true); }
+struct zfpr32 Model::z__fpe_f64_to_int32_trunc(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f64_to_int32_trunc_impl(mxcsr_state, a); });
+}
+static u64 f64_to_int64_trunc_impl(MXCSRState &mxcsr_state, u64 a) { return fp_to_integer<double, i64>(mxcsr_state, a, true); }
+struct zfpr64 Model::z__fpe_f64_to_int64_trunc(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_to_int64_trunc_impl(mxcsr_state, a); });
+}
 
-u64 Model::z__f64_to_uint32(u64 a) { return fp_to_integer<double, u32>(mxcsr_state, a, false); }
-u64 Model::z__f64_to_uint64(u64 a) { return fp_to_integer<double, u64>(mxcsr_state, a, false); }
-u64 Model::z__f64_to_uint32_trunc(u64 a) { return fp_to_integer<double, u32>(mxcsr_state, a, true); }
-u64 Model::z__f64_to_uint64_trunc(u64 a) { return fp_to_integer<double, u64>(mxcsr_state, a, true); }
+static u64 f64_to_uint32_impl(MXCSRState &mxcsr_state, u64 a) { return fp_to_integer<double, u32>(mxcsr_state, a, false); }
+struct zfpr32 Model::z__fpe_f64_to_uint32(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f64_to_uint32_impl(mxcsr_state, a); });
+}
+static u64 f64_to_uint64_impl(MXCSRState &mxcsr_state, u64 a) { return fp_to_integer<double, u64>(mxcsr_state, a, false); }
+struct zfpr64 Model::z__fpe_f64_to_uint64(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_to_uint64_impl(mxcsr_state, a); });
+}
+static u64 f64_to_uint32_trunc_impl(MXCSRState &mxcsr_state, u64 a) { return fp_to_integer<double, u32>(mxcsr_state, a, true); }
+struct zfpr32 Model::z__fpe_f64_to_uint32_trunc(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f64_to_uint32_trunc_impl(mxcsr_state, a); });
+}
+static u64 f64_to_uint64_trunc_impl(MXCSRState &mxcsr_state, u64 a) { return fp_to_integer<double, u64>(mxcsr_state, a, true); }
+struct zfpr64 Model::z__fpe_f64_to_uint64_trunc(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_to_uint64_trunc_impl(mxcsr_state, a); });
+}
 
 // x87 FPU state is now managed in Sail (core/x87_regs.sail).
 // The Sail registers zx87_ST, zx87_cw, zx87_sw, zx87_tw are accessed
 // directly by the generated C++ code.
 
 // =========================================================================
-// x87 80-bit FP arithmetic (using host long double)
+// x87 80-bit FP (the __fpx_* externs, run on the host x87)
 // =========================================================================
 
+// Each x87 extern is a pure function of the guest control word cw and its
+// operands.  It returns the result with the status the operation leaves:
+// the exception flags (FSW bits 5..0) in bits 5..0 and C1 (FSW bit 9) in
+// bit 6.
+//
 // Execute on a clean x87 stack with the guest's precision and rounding
 // controls. Register arithmetic also needs the guest's DM, OM and UM.
 // An unmasked denormal operand stops the calculation before rounding.
@@ -573,7 +722,7 @@ u64 Model::z__f64_to_uint64_trunc(u64 a) { return fp_to_integer<double, u64>(mxc
 #define X87_EVAL(masks, out, op, finish, dst, ...)                             \
   do {                                                                         \
     u8 saved[108];                                                             \
-    u16 control = (0x007F & ~(masks)) | (zx87_cw & (0x0F00 | (masks)));        \
+    u16 control = (0x007F & ~(masks)) | (cw & (0x0F00 | (masks)));             \
     u16 status;                                                                \
     asm volatile("fnsave %[saved]\n\t"                                         \
                  "fldcw %[cw]\n\t"                                             \
@@ -584,44 +733,56 @@ u64 Model::z__f64_to_uint64_trunc(u64 a) { return fp_to_integer<double, u64>(mxc
                  "frstor %[saved]"                                             \
                  : [saved] "=&m"(saved), [result] out(dst), [sw] "=m"(status)  \
                  : [cw] "m"(control) __VA_OPT__(,) __VA_ARGS__);               \
-    pending_x87_status |= status & 0x023F;                                     \
+    flags |= x87_flags(status);                                                \
   } while (0)
 
 #define X87_OP(...) X87_EVAL(0, "=m", __VA_ARGS__)
 #define X87_ARITH(...) X87_EVAL(0x001A, "=m", __VA_ARGS__)
 
-u64 Model::z__peek_x87_flags(unit) {
-  return pending_x87_status;
+// The exception flags and C1 of a status word, as the externs return them.
+static u64 x87_flags(u16 sw) {
+  return (sw & 0x3F) | ((sw >> 3) & 0x40);
 }
 
-u64 Model::z__take_x87_flags(unit) {
-  u16 flags = pending_x87_status;
-  pending_x87_status = 0;
-  return flags;
+static void x87_ret(struct zfxr80 *rop, const u8 *r, u64 flags) {
+  bytes_to_bits(&rop->zr, r, 10, 80);
+  rop->zf = flags;
 }
 
 // Pass the original bits to FLD. In particular, no intermediate C++
 // floating-point expression may quiet a signaling NaN.
 #define X87_UNARY(op)                                                         \
   u8 x[10], r[10];                                                            \
+  u64 flags = 0;                                                              \
   bits_to_bytes(a, x, 10);                                                    \
   X87_ARITH("fldt %[x]\n\t" op, "fstpt %[result]\n\t", r, [x] "m"(x));         \
-  bytes_to_bits(rop, r, 10, 80)
+  x87_ret(rop, r, flags)
 
 // ST(0) = a, ST(1) = b.
 #define X87_BINARY(op)                                                        \
   u8 x[10], y[10], r[10];                                                     \
+  u64 flags = 0;                                                              \
   bits_to_bytes(a, x, 10);                                                    \
   bits_to_bytes(b, y, 10);                                                    \
   X87_ARITH("fldt %[y]\n\tfldt %[x]\n\t" op, "fstpt %[result]\n\t", r,         \
          [x] "m"(x), [y] "m"(y));                                             \
-  bytes_to_bits(rop, r, 10, 80)
+  x87_ret(rop, r, flags)
 
-void Model::z__f80_add(lbits *rop, lbits a, lbits b) { X87_BINARY("fadd %%st(1), %%st"); }
-void Model::z__f80_sub(lbits *rop, lbits a, lbits b) { X87_BINARY("fsub %%st(1), %%st"); }
-void Model::z__f80_mul(lbits *rop, lbits a, lbits b) { X87_BINARY("fmul %%st(1), %%st"); }
-void Model::z__f80_div(lbits *rop, lbits a, lbits b) { X87_BINARY("fdiv %%st(1), %%st"); }
-void Model::z__f80_sqrt(lbits *rop, lbits a) { X87_UNARY("fsqrt"); }
+void Model::z__fpx_f80_add(struct zfxr80 *rop, uint64_t cw, lbits a, lbits b) {
+  X87_BINARY("fadd %%st(1), %%st");
+}
+void Model::z__fpx_f80_sub(struct zfxr80 *rop, uint64_t cw, lbits a, lbits b) {
+  X87_BINARY("fsub %%st(1), %%st");
+}
+void Model::z__fpx_f80_mul(struct zfxr80 *rop, uint64_t cw, lbits a, lbits b) {
+  X87_BINARY("fmul %%st(1), %%st");
+}
+void Model::z__fpx_f80_div(struct zfxr80 *rop, uint64_t cw, lbits a, lbits b) {
+  X87_BINARY("fdiv %%st(1), %%st");
+}
+void Model::z__fpx_f80_sqrt(struct zfxr80 *rop, uint64_t cw, lbits a) {
+  X87_UNARY("fsqrt");
+}
 
 void Model::z__f80_abs(lbits *rop, lbits a) {
   f80_to_lbits(rop, fabsl(lbits_to_f80(a)));
@@ -633,17 +794,21 @@ void Model::z__f80_chs(lbits *rop, lbits a) {
 
 // FUCOM distinguishes signaling NaNs and unsupported formats from
 // quiet NaNs. Sail adds IE for a quiet NaN on the ordered forms.
-enum zFPCompareResult Model::z__f80_compare(lbits a, lbits b) {
+struct zfxrcmp Model::z__fpx_f80_compare(uint64_t cw, lbits a, lbits b) {
   u8 x[10], y[10];
   bits_to_bytes(a, x, 10);
   bits_to_bytes(b, y, 10);
   u16 sw;
+  u64 flags = 0;
   X87_OP("fldt %[y]\n\tfldt %[x]\n\tfucom %%st(1)\n\tfnstsw %[result]",
          "", sw, [x] "m"(x), [y] "m"(y));
-  if (sw & 0x0400) return zFP_UNORDERED;
-  if (sw & 0x4000) return zFP_EQ;
-  if (sw & 0x0100) return zFP_LT;
-  return zFP_GT;
+  struct zfxrcmp out;
+  out.zf = flags;
+  if (sw & 0x0400) out.zr = zFP_UNORDERED;
+  else if (sw & 0x4000) out.zr = zFP_EQ;
+  else if (sw & 0x0100) out.zr = zFP_LT;
+  else out.zr = zFP_GT;
+  return out;
 }
 
 // FLD m32fp/m64fp, FST(P) and FIST(P)/FISTTP report exceptions at
@@ -651,104 +816,132 @@ enum zFPCompareResult Model::z__f80_compare(lbits a, lbits b) {
 // integer stores that destination's indefinite value.
 #define X87_LOAD(op)                                                           \
   u8 r[10];                                                                    \
+  u64 flags = 0;                                                               \
   X87_OP(op " %[x]", "fstpt %[result]\n\t", r, [x] "m"(a));                    \
-  bytes_to_bits(rop, r, 10, 80)
+  x87_ret(rop, r, flags)
 
 // FST(P) signals unmasked underflow even for an exact subnormal.
 // Use the guest's range masks and a read/write temporary since the
 // operation can leave it untouched. Sail suppresses the store and pop.
-#define X87_STORE(op, type)                                                    \
+#define X87_STORE(ret, op, type)                                               \
   u8 x[10];                                                                    \
   type r = 0;                                                                  \
+  u64 flags = 0;                                                               \
   bits_to_bytes(a, x, 10);                                                     \
   X87_EVAL(0x18, "+m", "fldt %[x]\n\t" op " %[result]", "", r, [x] "m"(x));    \
-  return r
+  struct ret out;                                                              \
+  out.zr = r;                                                                  \
+  out.zf = flags;                                                              \
+  return out
 
-void Model::z__f80_from_f32(lbits *rop, u64 a) { X87_LOAD("flds"); }
-void Model::z__f80_from_f64(lbits *rop, u64 a) { X87_LOAD("fldl"); }
-u64 Model::z__f80_to_f32(lbits a) { X87_STORE("fstps", u32); }
-u64 Model::z__f80_to_f64(lbits a) { X87_STORE("fstpl", u64); }
-u64 Model::z__f80_to_int16(lbits a) { X87_STORE("fistps", u16); }
-u64 Model::z__f80_to_int32(lbits a) { X87_STORE("fistpl", u32); }
-u64 Model::z__f80_to_int64(lbits a) { X87_STORE("fistpll", u64); }
-u64 Model::z__f80_to_int16_trunc(lbits a) { X87_STORE("fisttps", u16); }
-u64 Model::z__f80_to_int32_trunc(lbits a) { X87_STORE("fisttpl", u32); }
-u64 Model::z__f80_to_int64_trunc(lbits a) { X87_STORE("fisttpll", u64); }
+void Model::z__fpx_f80_from_f32(struct zfxr80 *rop, uint64_t cw, u64 a) { X87_LOAD("flds"); }
+void Model::z__fpx_f80_from_f64(struct zfxr80 *rop, uint64_t cw, u64 a) { X87_LOAD("fldl"); }
+struct zfxr32 Model::z__fpx_f80_to_f32(uint64_t cw, lbits a) { X87_STORE(zfxr32, "fstps", u32); }
+struct zfxr64 Model::z__fpx_f80_to_f64(uint64_t cw, lbits a) { X87_STORE(zfxr64, "fstpl", u64); }
+struct zfxr16 Model::z__fpx_f80_to_int16(uint64_t cw, lbits a) { X87_STORE(zfxr16, "fistps", u16); }
+struct zfxr32 Model::z__fpx_f80_to_int32(uint64_t cw, lbits a) { X87_STORE(zfxr32, "fistpl", u32); }
+struct zfxr64 Model::z__fpx_f80_to_int64(uint64_t cw, lbits a) { X87_STORE(zfxr64, "fistpll", u64); }
+struct zfxr16 Model::z__fpx_f80_to_int16_trunc(uint64_t cw, lbits a) { X87_STORE(zfxr16, "fisttps", u16); }
+struct zfxr32 Model::z__fpx_f80_to_int32_trunc(uint64_t cw, lbits a) { X87_STORE(zfxr32, "fisttpl", u32); }
+struct zfxr64 Model::z__fpx_f80_to_int64_trunc(uint64_t cw, lbits a) { X87_STORE(zfxr64, "fisttpll", u64); }
 
 #undef X87_LOAD
 #undef X87_STORE
 
-void Model::z__f80_from_int32(lbits *rop, u64 a) {
-  f80_to_lbits(rop, (long double)(i32)a);
+// Integers and the constants 0 and 1 load exactly.
+static void x87_exact(struct zfxr80 *rop, long double v) {
+  f80_to_lbits(&rop->zr, v);
+  rop->zf = 0;
 }
 
-void Model::z__f80_from_int64(lbits *rop, u64 a) {
-  f80_to_lbits(rop, (long double)(i64)a);
+void Model::z__fpx_f80_from_int32(struct zfxr80 *rop, uint64_t, u64 a) {
+  x87_exact(rop, (long double)(i32)a);
 }
 
-void Model::z__f80_from_int16(lbits *rop, u64 a) {
-  f80_to_lbits(rop, (long double)(i16)a);
+void Model::z__fpx_f80_from_int64(struct zfxr80 *rop, uint64_t, u64 a) {
+  x87_exact(rop, (long double)(i64)a);
+}
+
+void Model::z__fpx_f80_from_int16(struct zfxr80 *rop, uint64_t, u64 a) {
+  x87_exact(rop, (long double)(i16)a);
 }
 
 // x87 constants
-void Model::z__f80_zzero(lbits *rop, unit) {
-  f80_to_lbits(rop, 0.0L);
+void Model::z__fpx_f80_zzero(struct zfxr80 *rop, uint64_t) {
+  x87_exact(rop, 0.0L);
 }
 
-void Model::z__f80_one(lbits *rop, unit) {
-  f80_to_lbits(rop, 1.0L);
+void Model::z__fpx_f80_one(struct zfxr80 *rop, uint64_t) {
+  x87_exact(rop, 1.0L);
 }
 
 // The x87 constants are rounded using FCW.RC, independently of PC.
 #define X87_CONST(op)                                                         \
   u8 r[10];                                                                   \
+  u64 flags = 0;                                                              \
   X87_OP(op, "fstpt %[result]\n\t", r);                                       \
-  bytes_to_bits(rop, r, 10, 80)
+  x87_ret(rop, r, flags)
 
-void Model::z__f80_log2_10(lbits *rop, unit) { X87_CONST("fldl2t"); }
-void Model::z__f80_log2_e(lbits *rop, unit) { X87_CONST("fldl2e"); }
-void Model::z__f80_pi(lbits *rop, unit) { X87_CONST("fldpi"); }
-void Model::z__f80_log10_2(lbits *rop, unit) { X87_CONST("fldlg2"); }
-void Model::z__f80_ln_2(lbits *rop, unit) { X87_CONST("fldln2"); }
+void Model::z__fpx_f80_log2_10(struct zfxr80 *rop, uint64_t cw) { X87_CONST("fldl2t"); }
+void Model::z__fpx_f80_log2_e(struct zfxr80 *rop, uint64_t cw) { X87_CONST("fldl2e"); }
+void Model::z__fpx_f80_pi(struct zfxr80 *rop, uint64_t cw) { X87_CONST("fldpi"); }
+void Model::z__fpx_f80_log10_2(struct zfxr80 *rop, uint64_t cw) { X87_CONST("fldlg2"); }
+void Model::z__fpx_f80_ln_2(struct zfxr80 *rop, uint64_t cw) { X87_CONST("fldln2"); }
 
 #undef X87_CONST
 
 // libm and x87 differ in range reduction near 2^63. Use x87 to obtain
 // both the actual result and its exception flags. Sail handles inputs
 // outside the trigonometric instructions' range before calling us.
-void Model::z__f80_sin(lbits *rop, lbits a) { X87_UNARY("fsin"); }
-void Model::z__f80_cos(lbits *rop, lbits a) { X87_UNARY("fcos"); }
+void Model::z__fpx_f80_sin(struct zfxr80 *rop, uint64_t cw, lbits a) { X87_UNARY("fsin"); }
+void Model::z__fpx_f80_cos(struct zfxr80 *rop, uint64_t cw, lbits a) { X87_UNARY("fcos"); }
 
 // FSINCOS produces a single C1 which can differ from the combined
-// rounding indicators of FSIN and FCOS. Save both results together.
-void Model::z__f80_sincos(lbits *rop, lbits a) {
+// rounding indicators of FSIN and FCOS. Save both results together:
+// the cosine in bytes 0..9 (bits 79..0), the sine in bytes 10..19.
+void Model::z__fpx_f80_sincos(struct zfxr160 *rop, uint64_t cw, lbits a) {
   u8 x[10], r[20];
+  u64 flags = 0;
   bits_to_bytes(a, x, 10);
   X87_ARITH("fldt %[x]\n\tfsincos", "fstpt (%[r])\n\tfstpt 10(%[r])\n\t", r,
          [x] "m"(x), [r] "r"(r));
-  bytes_to_bits(rop, r, 20, 160);
+  bytes_to_bits(&rop->zr, r, 20, 160);
+  rop->zf = flags;
 }
 
-void Model::z__f80_2xm1(lbits *rop, lbits a) { X87_UNARY("f2xm1"); }
-void Model::z__f80_scale(lbits *rop, lbits a, lbits b) { X87_BINARY("fscale"); }
+void Model::z__fpx_f80_2xm1(struct zfxr80 *rop, uint64_t cw, lbits a) { X87_UNARY("f2xm1"); }
+void Model::z__fpx_f80_scale(struct zfxr80 *rop, uint64_t cw, lbits a, lbits b) {
+  X87_BINARY("fscale");
+}
 
 // FPATAN, FYL2X and FYL2XP1 take y in ST(1) and x in ST(0).
-void Model::z__f80_atan2(lbits *rop, lbits b, lbits a) { X87_BINARY("fpatan"); }
-void Model::z__f80_yl2x(lbits *rop, lbits b, lbits a) { X87_BINARY("fyl2x"); }
-void Model::z__f80_yl2xp1(lbits *rop, lbits b, lbits a) { X87_BINARY("fyl2xp1"); }
+void Model::z__fpx_f80_atan2(struct zfxr80 *rop, uint64_t cw, lbits b, lbits a) {
+  X87_BINARY("fpatan");
+}
+void Model::z__fpx_f80_yl2x(struct zfxr80 *rop, uint64_t cw, lbits b, lbits a) {
+  X87_BINARY("fyl2x");
+}
+void Model::z__fpx_f80_yl2xp1(struct zfxr80 *rop, uint64_t cw, lbits b, lbits a) {
+  X87_BINARY("fyl2xp1");
+}
 
 // FPTAN and FXTRACT push a second result above the old ST(0). Sample
 // the status before popping that result to get at the first one.
 #define X87_LOWER(op)                                                         \
   u8 x[10], r[10];                                                            \
+  u64 flags = 0;                                                              \
   bits_to_bytes(a, x, 10);                                                    \
   X87_ARITH("fldt %[x]\n\t" op, "fstp %%st(0)\n\tfstpt %[result]\n\t", r,      \
          [x] "m"(x));                                                         \
-  bytes_to_bits(rop, r, 10, 80)
+  x87_ret(rop, r, flags)
 
-void Model::z__f80_tan(lbits *rop, lbits a) { X87_LOWER("fptan"); }
-void Model::z__f80_extract_exponent(lbits *rop, lbits a) { X87_LOWER("fxtract"); }
-void Model::z__f80_extract_significand(lbits *rop, lbits a) { X87_UNARY("fxtract"); }
+void Model::z__fpx_f80_tan(struct zfxr80 *rop, uint64_t cw, lbits a) { X87_LOWER("fptan"); }
+void Model::z__fpx_f80_extract_exponent(struct zfxr80 *rop, uint64_t cw, lbits a) {
+  X87_LOWER("fxtract");
+}
+void Model::z__fpx_f80_extract_significand(struct zfxr80 *rop, uint64_t cw, lbits a) {
+  X87_UNARY("fxtract");
+}
 
 #undef X87_LOWER
 
@@ -787,11 +980,11 @@ void Model::z__f80_extract_significand(lbits *rop, lbits a) { X87_UNARY("fxtract
 // NaN); a zero dividend or an infinite divisor give ST(0).
 //
 // Returns the result in bits 79..0 and Q0, Q1, Q2 and C2 in bits 80..83,
-// all zero for a NaN result, which has no quotient. Bits 84 and 85
-// report IE and DE. Invalid operations and NaN propagation take priority
-// over the denormal-operand exception.
-static void f80_prem(lbits *rop, lbits a, lbits b, bool nearest,
-                     u16 cw, zVendor vendor, u16 &status) {
+// all zero for a NaN result, which has no quotient, with IE, DE and UE in
+// the status. Invalid operations and NaN propagation take priority over
+// the denormal-operand exception.
+static void f80_prem(struct zfxr84 *rop, lbits a, lbits b, bool nearest,
+                     u64 cw, zVendor vendor) {
   u8 bytes[11] = {};
   u64 ma, mb;
   u16 sea, seb;
@@ -807,14 +1000,15 @@ static void f80_prem(lbits *rop, lbits a, lbits b, bool nearest,
   u64 m = 0;
   u16 se = 0;
   unsigned cc = 0;  // Q0, Q1, Q2, C2
-  unsigned flags = 0;  // IE, DE
+  unsigned flags = 0;  // IE, DE, UE
   auto unsupported = [](int e, u64 s) { return e != 0 && !(s >> 63); };
   auto is_nan = [](int e, u64 s) { return e == 0x7FFF && (s << 1) != 0; };
   auto finish = [&] {
     memcpy(bytes, &m, 8);
     memcpy(bytes + 8, &se, 2);
-    bytes[10] = u8(cc | (flags << 4));
-    bytes_to_bits(rop, bytes, 11, 86);
+    bytes[10] = u8(cc);
+    bytes_to_bits(&rop->zr, bytes, 11, 84);
+    rop->zf = flags;
   };
   if (unsupported(ea, ma) || unsupported(eb, mb) ||
       (!is_nan(ea, ma) && !is_nan(eb, mb) &&
@@ -910,7 +1104,7 @@ static void f80_prem(lbits *rop, lbits a, lbits b, bool nearest,
     // With an infinite divisor Intel returns a subnormal dividend
     // unchanged. AMD still signals underflow and adjusts the exponent.
     if (e < 1 && !(cw & 0x10) && (eb != 0x7FFF || vendor == zVendor_AMD)) {
-      status |= 0x10;
+      flags |= 0x10;
       e += 24576;
     }
     if (e >= 1) {
@@ -925,28 +1119,30 @@ static void f80_prem(lbits *rop, lbits a, lbits b, bool nearest,
   finish();
 }
 
-void Model::z__f80_prem(lbits *rop, lbits a, lbits b) {
-  f80_prem(rop, a, b, false, zx87_cw, zvendor, pending_x87_status);
+void Model::z__fpx_f80_prem(struct zfxr84 *rop, uint64_t cw, lbits a, lbits b) {
+  f80_prem(rop, a, b, false, cw, zvendor);
 }
 
-void Model::z__f80_prem1(lbits *rop, lbits a, lbits b) {
-  f80_prem(rop, a, b, true, zx87_cw, zvendor, pending_x87_status);
+void Model::z__fpx_f80_prem1(struct zfxr84 *rop, uint64_t cw, lbits a, lbits b) {
+  f80_prem(rop, a, b, true, cw, zvendor);
 }
 
-void Model::z__f80_round(lbits *rop, lbits a) { X87_UNARY("frndint"); }
+void Model::z__fpx_f80_round(struct zfxr80 *rop, uint64_t cw, lbits a) { X87_UNARY("frndint"); }
 
-void Model::z__f80_from_bcd(lbits *rop, lbits a) {
+void Model::z__fpx_f80_from_bcd(struct zfxr80 *rop, uint64_t cw, lbits a) {
   u8 x[10], r[10];
+  u64 flags = 0;
   bits_to_bytes(a, x, 10);
   X87_OP("fbld %[x]", "fstpt %[result]\n\t", r, [x] "m"(x));
-  bytes_to_bits(rop, r, 10, 80);
+  x87_ret(rop, r, flags);
 }
 
-void Model::z__f80_to_bcd(lbits *rop, lbits a) {
+void Model::z__fpx_f80_to_bcd(struct zfxr80 *rop, uint64_t cw, lbits a) {
   u8 x[10], r[10];
+  u64 flags = 0;
   bits_to_bytes(a, x, 10);
   X87_OP("fldt %[x]\n\tfbstp %[result]", "", r, [x] "m"(x));
-  bytes_to_bits(rop, r, 10, 80);
+  x87_ret(rop, r, flags);
 }
 
 #undef X87_BINARY
@@ -954,19 +1150,6 @@ void Model::z__f80_to_bcd(lbits *rop, lbits a) {
 #undef X87_OP
 #undef X87_ARITH
 #undef X87_EVAL
-
-// =========================================================================
-// MXCSR
-// =========================================================================
-
-unit Model::z__ldmxcsr(u64 val) {
-  mxcsr_state.mxcsr = (u32)val;
-  return UNIT;
-}
-
-u64 Model::z__stmxcsr(unit) {
-  return mxcsr_state.mxcsr;
-}
 
 // =========================================================================
 // RDTSC
@@ -1113,36 +1296,60 @@ static u64 fma_lane(FmaOp op, U a, U b, U c, MXCSRState &state) {
   return bits;
 }
 
-u64 Model::z__f32_fmadd(u64 a, u64 b, u64 c) {
+static u64 f32_fmadd_impl(MXCSRState &mxcsr_state, u64 a, u64 b, u64 c) {
   return fma_lane<float, u32>(FmaOp::Add, a, b, c, mxcsr_state);
 }
+struct zfpr32 Model::z__fpe_f32_fmadd(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_fmadd_impl(mxcsr_state, a, b, c); });
+}
 
-u64 Model::z__f32_fmsub(u64 a, u64 b, u64 c) {
+static u64 f32_fmsub_impl(MXCSRState &mxcsr_state, u64 a, u64 b, u64 c) {
   return fma_lane<float, u32>(FmaOp::Sub, a, b, c, mxcsr_state);
 }
+struct zfpr32 Model::z__fpe_f32_fmsub(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_fmsub_impl(mxcsr_state, a, b, c); });
+}
 
-u64 Model::z__f32_fnmadd(u64 a, u64 b, u64 c) {
+static u64 f32_fnmadd_impl(MXCSRState &mxcsr_state, u64 a, u64 b, u64 c) {
   return fma_lane<float, u32>(FmaOp::NegAdd, a, b, c, mxcsr_state);
 }
+struct zfpr32 Model::z__fpe_f32_fnmadd(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_fnmadd_impl(mxcsr_state, a, b, c); });
+}
 
-u64 Model::z__f32_fnmsub(u64 a, u64 b, u64 c) {
+static u64 f32_fnmsub_impl(MXCSRState &mxcsr_state, u64 a, u64 b, u64 c) {
   return fma_lane<float, u32>(FmaOp::NegSub, a, b, c, mxcsr_state);
 }
+struct zfpr32 Model::z__fpe_f32_fnmsub(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_fnmsub_impl(mxcsr_state, a, b, c); });
+}
 
-u64 Model::z__f64_fmadd(u64 a, u64 b, u64 c) {
+static u64 f64_fmadd_impl(MXCSRState &mxcsr_state, u64 a, u64 b, u64 c) {
   return fma_lane<double, u64>(FmaOp::Add, a, b, c, mxcsr_state);
 }
+struct zfpr64 Model::z__fpe_f64_fmadd(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_fmadd_impl(mxcsr_state, a, b, c); });
+}
 
-u64 Model::z__f64_fmsub(u64 a, u64 b, u64 c) {
+static u64 f64_fmsub_impl(MXCSRState &mxcsr_state, u64 a, u64 b, u64 c) {
   return fma_lane<double, u64>(FmaOp::Sub, a, b, c, mxcsr_state);
 }
-
-u64 Model::z__f64_fnmadd(u64 a, u64 b, u64 c) {
-  return fma_lane<double, u64>(FmaOp::NegAdd, a, b, c, mxcsr_state);
+struct zfpr64 Model::z__fpe_f64_fmsub(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_fmsub_impl(mxcsr_state, a, b, c); });
 }
 
-u64 Model::z__f64_fnmsub(u64 a, u64 b, u64 c) {
+static u64 f64_fnmadd_impl(MXCSRState &mxcsr_state, u64 a, u64 b, u64 c) {
+  return fma_lane<double, u64>(FmaOp::NegAdd, a, b, c, mxcsr_state);
+}
+struct zfpr64 Model::z__fpe_f64_fnmadd(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_fnmadd_impl(mxcsr_state, a, b, c); });
+}
+
+static u64 f64_fnmsub_impl(MXCSRState &mxcsr_state, u64 a, u64 b, u64 c) {
   return fma_lane<double, u64>(FmaOp::NegSub, a, b, c, mxcsr_state);
+}
+struct zfpr64 Model::z__fpe_f64_fnmsub(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_fnmsub_impl(mxcsr_state, a, b, c); });
 }
 
 // =========================================================================
@@ -1152,11 +1359,14 @@ u64 Model::z__f64_fnmsub(u64 a, u64 b, u64 c) {
 // and both pairs priority over the accumulator (SDM Vol.2, Table 5-1).
 // =========================================================================
 
-u64 Model::z__vdpbf16ps_elem(u64 dst, u64 src1, u64 src2) {
+static u64 vdpbf16ps_elem_impl(MXCSRState &mxcsr_state, u64 dst, u64 src1, u64 src2) {
   MXCSRState local{.mxcsr = 0x9FC0};  // RNE, DAZ, FTZ, no guest exceptions
   const u32 high = fma_lane<float, u32>(FmaOp::Add, src1 & 0xFFFF0000,
                                         src2 & 0xFFFF0000, dst, local);
   return fma_lane<float, u32>(FmaOp::Add, src1 << 16, src2 << 16, high, local);
+}
+struct zfpr32 Model::z__fpe_vdpbf16ps_elem(uint64_t zmxcsr, u64 dst, u64 src1, u64 src2) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return vdpbf16ps_elem_impl(mxcsr_state, dst, src1, src2); });
 }
 
 // =========================================================================
@@ -1237,16 +1447,22 @@ static u64 scale_fp(u64 a, u64 b, MXCSRState &state, Multiply mul) {
   return mul(sign | (u64(left) << FracBits) | frac, u64(right) << FracBits);
 }
 
-u64 Model::z__f32_scalef(u64 a, u64 b) {
+static u64 f32_scalef_impl(MXCSRState &mxcsr_state, u64 a, u64 b) {
   a = f32_daz_bits(a, mxcsr_state.mxcsr);
   b = f32_daz_bits(b, mxcsr_state.mxcsr);
-  return scale_fp<8, 23>(a, b, mxcsr_state, [this](u64 x, u64 y) { return z__f32_mul(x, y); });
+  return scale_fp<8, 23>(a, b, mxcsr_state, [&](u64 x, u64 y) { return f32_mul_impl(mxcsr_state, x, y); });
+}
+struct zfpr32 Model::z__fpe_f32_scalef(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_scalef_impl(mxcsr_state, a, b); });
 }
 
-u64 Model::z__f64_scalef(u64 a, u64 b) {
+static u64 f64_scalef_impl(MXCSRState &mxcsr_state, u64 a, u64 b) {
   a = f64_daz_bits(a, mxcsr_state.mxcsr);
   b = f64_daz_bits(b, mxcsr_state.mxcsr);
-  return scale_fp<11, 52>(a, b, mxcsr_state, [this](u64 x, u64 y) { return z__f64_mul(x, y); });
+  return scale_fp<11, 52>(a, b, mxcsr_state, [&](u64 x, u64 y) { return f64_mul_impl(mxcsr_state, x, y); });
+}
+struct zfpr64 Model::z__fpe_f64_scalef(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_scalef_impl(mxcsr_state, a, b); });
 }
 
 // VGETEXP returns the unbiased exponent, including for subnormals.
@@ -1270,39 +1486,57 @@ static u64 getexp_fp(u64 a, MXCSRState &state) {
   return std::bit_cast<Bits>(Float(exp - max_exp / 2));
 }
 
-u64 Model::z__f32_getexp(u64 a) {
+static u64 f32_getexp_impl(MXCSRState &mxcsr_state, u64 a) {
   return getexp_fp<8, 23, float, u32>(a, mxcsr_state);
 }
+struct zfpr32 Model::z__fpe_f32_getexp(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_getexp_impl(mxcsr_state, a); });
+}
 
-u64 Model::z__f64_getexp(u64 a) {
+static u64 f64_getexp_impl(MXCSRState &mxcsr_state, u64 a) {
   return getexp_fp<11, 52, double, u64>(a, mxcsr_state);
+}
+struct zfpr64 Model::z__fpe_f64_getexp(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_getexp_impl(mxcsr_state, a); });
 }
 
 // VRCP14 and VRSQRT14 use guest DAZ and FTZ even when underflow
 // exceptions are unmasked. Rounding control and exception masks do
 // not otherwise affect these approximations.
-u64 Model::z__f32_rcp14(u64 a) {
+static u64 f32_rcp14_impl(MXCSRState &mxcsr_state, u64 a) {
   return approximate(mxcsr_state, mxcsr_state.mxcsr, [&] {
-    return z__f32_div(0x3F800000, a);
+    return f32_div_impl(mxcsr_state, 0x3F800000, a);
   });
 }
-
-u64 Model::z__f64_rcp14(u64 a) {
-  return approximate(mxcsr_state, mxcsr_state.mxcsr, [&] {
-    return z__f64_div(0x3FF0000000000000, a);
-  });
+struct zfpr32 Model::z__fpe_f32_rcp14(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_rcp14_impl(mxcsr_state, a); });
 }
 
-u64 Model::z__f32_rsqrt14(u64 a) {
+static u64 f64_rcp14_impl(MXCSRState &mxcsr_state, u64 a) {
   return approximate(mxcsr_state, mxcsr_state.mxcsr, [&] {
-    return z__f32_div(0x3F800000, z__f32_sqrt(a));
+    return f64_div_impl(mxcsr_state, 0x3FF0000000000000, a);
   });
 }
+struct zfpr64 Model::z__fpe_f64_rcp14(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_rcp14_impl(mxcsr_state, a); });
+}
 
-u64 Model::z__f64_rsqrt14(u64 a) {
+static u64 f32_rsqrt14_impl(MXCSRState &mxcsr_state, u64 a) {
   return approximate(mxcsr_state, mxcsr_state.mxcsr, [&] {
-    return z__f64_div(0x3FF0000000000000, z__f64_sqrt(a));
+    return f32_div_impl(mxcsr_state, 0x3F800000, f32_sqrt_impl(mxcsr_state, a));
   });
+}
+struct zfpr32 Model::z__fpe_f32_rsqrt14(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_rsqrt14_impl(mxcsr_state, a); });
+}
+
+static u64 f64_rsqrt14_impl(MXCSRState &mxcsr_state, u64 a) {
+  return approximate(mxcsr_state, mxcsr_state.mxcsr, [&] {
+    return f64_div_impl(mxcsr_state, 0x3FF0000000000000, f64_sqrt_impl(mxcsr_state, a));
+  });
+}
+struct zfpr64 Model::z__fpe_f64_rsqrt14(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_rsqrt14_impl(mxcsr_state, a); });
 }
 
 // AVX512ER uses fixed rounding, DAZ and FTZ irrespective of MXCSR.
@@ -1324,37 +1558,61 @@ static u64 er_approx(MXCSRState &state, U input, u32 exceptions, auto operation)
   return std::bit_cast<U>(result);
 }
 
-u64 Model::z__f32_rcp28(u64 a) {
+static u64 f32_rcp28_impl(MXCSRState &mxcsr_state, u64 a) {
   return er_approx<float>(mxcsr_state, u32(a), 0x05, [](double x) { return 1.0 / x; });
 }
+struct zfpr32 Model::z__fpe_f32_rcp28(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_rcp28_impl(mxcsr_state, a); });
+}
 
-u64 Model::z__f64_rcp28(u64 a) {
+static u64 f64_rcp28_impl(MXCSRState &mxcsr_state, u64 a) {
   return er_approx<double>(mxcsr_state, a, 0x05, [](double x) { return 1.0 / x; });
 }
+struct zfpr64 Model::z__fpe_f64_rcp28(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_rcp28_impl(mxcsr_state, a); });
+}
 
-u64 Model::z__f32_rsqrt28(u64 a) {
+static u64 f32_rsqrt28_impl(MXCSRState &mxcsr_state, u64 a) {
   return er_approx<float>(mxcsr_state, u32(a), 0x05, [](double x) { return 1.0 / std::sqrt(x); });
 }
+struct zfpr32 Model::z__fpe_f32_rsqrt28(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_rsqrt28_impl(mxcsr_state, a); });
+}
 
-u64 Model::z__f64_rsqrt28(u64 a) {
+static u64 f64_rsqrt28_impl(MXCSRState &mxcsr_state, u64 a) {
   return er_approx<double>(mxcsr_state, a, 0x05, [](double x) { return 1.0 / std::sqrt(x); });
 }
-
-u64 Model::z__f32_exp2(u64 a) {
-  return er_approx<float>(mxcsr_state, u32(a), 0x09, [](double x) { return std::exp2(x); });
+struct zfpr64 Model::z__fpe_f64_rsqrt28(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_rsqrt28_impl(mxcsr_state, a); });
 }
 
-u64 Model::z__f64_exp2(u64 a) {
+static u64 f32_exp2_impl(MXCSRState &mxcsr_state, u64 a) {
+  return er_approx<float>(mxcsr_state, u32(a), 0x09, [](double x) { return std::exp2(x); });
+}
+struct zfpr32 Model::z__fpe_f32_exp2(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_exp2_impl(mxcsr_state, a); });
+}
+
+static u64 f64_exp2_impl(MXCSRState &mxcsr_state, u64 a) {
   return er_approx<double>(mxcsr_state, a, 0x09, [](double x) { return std::exp2(x); });
+}
+struct zfpr64 Model::z__fpe_f64_exp2(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_exp2_impl(mxcsr_state, a); });
 }
 
 // VRNDSCALE: round to 2^-imm8[7:4] (see round_scaled for the imm8 layout)
-u64 Model::z__f32_rndscale(u64 a, u64 imm) {
+static u64 f32_rndscale_impl(MXCSRState &mxcsr_state, u64 a, u64 imm) {
   return round_scaled<8, 23>(a, imm, mxcsr_state);
 }
+struct zfpr32 Model::z__fpe_f32_rndscale(uint64_t zmxcsr, u64 a, u64 imm) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_rndscale_impl(mxcsr_state, a, imm); });
+}
 
-u64 Model::z__f64_rndscale(u64 a, u64 imm) {
+static u64 f64_rndscale_impl(MXCSRState &mxcsr_state, u64 a, u64 imm) {
   return round_scaled<11, 52>(a, imm, mxcsr_state);
+}
+struct zfpr64 Model::z__fpe_f64_rndscale(uint64_t zmxcsr, u64 a, u64 imm) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_rndscale_impl(mxcsr_state, a, imm); });
 }
 
 // VGETMANT (SDM Vol. 2C). Work on the encoded fields so that quieting
@@ -1399,12 +1657,18 @@ static u64 getmant(u64 a, u64 imm, MXCSRState &state) {
   return dst_sign | (dst_exp * leading) | frac;
 }
 
-u64 Model::z__f32_getmant(u64 a, u64 imm) {
+static u64 f32_getmant_impl(MXCSRState &mxcsr_state, u64 a, u64 imm) {
   return getmant<8, 23>(a, imm, mxcsr_state);
 }
+struct zfpr32 Model::z__fpe_f32_getmant(uint64_t zmxcsr, u64 a, u64 imm) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_getmant_impl(mxcsr_state, a, imm); });
+}
 
-u64 Model::z__f64_getmant(u64 a, u64 imm) {
+static u64 f64_getmant_impl(MXCSRState &mxcsr_state, u64 a, u64 imm) {
   return getmant<11, 52>(a, imm, mxcsr_state);
+}
+struct zfpr64 Model::z__fpe_f64_getmant(uint64_t zmxcsr, u64 a, u64 imm) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_getmant_impl(mxcsr_state, a, imm); });
 }
 
 // VREDUCE rounds using the immediate or MXCSR.RC and subtracts under
@@ -1432,14 +1696,20 @@ static u64 reduce_fp(u64 a, u64 imm, MXCSRState &state, zVendor vendor,
   return result;
 }
 
-u64 Model::z__f32_reduce(u64 a, u64 imm) {
+static u64 f32_reduce_impl(MXCSRState &mxcsr_state, zVendor zvendor, u64 a, u64 imm) {
   return reduce_fp<8, 23>(a, imm, mxcsr_state, zvendor,
-                          [this](u64 x, u64 y) { return z__f32_sub(x, y); });
+                          [&](u64 x, u64 y) { return f32_sub_impl(mxcsr_state, x, y); });
+}
+struct zfpr32 Model::z__fpe_f32_reduce(uint64_t zmxcsr, u64 a, u64 imm) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_reduce_impl(mxcsr_state, zvendor, a, imm); });
 }
 
-u64 Model::z__f64_reduce(u64 a, u64 imm) {
+static u64 f64_reduce_impl(MXCSRState &mxcsr_state, zVendor zvendor, u64 a, u64 imm) {
   return reduce_fp<11, 52>(a, imm, mxcsr_state, zvendor,
-                           [this](u64 x, u64 y) { return z__f64_sub(x, y); });
+                           [&](u64 x, u64 y) { return f64_sub_impl(mxcsr_state, x, y); });
+}
+struct zfpr64 Model::z__fpe_f64_reduce(uint64_t zmxcsr, u64 a, u64 imm) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_reduce_impl(mxcsr_state, zvendor, a, imm); });
 }
 
 // VFIXUPIMM (SDM Vol. 2C): imm8 selects exception reports independently
@@ -1496,9 +1766,12 @@ static u32 fixupimm_sp_response(u32 dst, u32 src1, u32 tbl, u8 imm, MXCSRState &
   }
 }
 
-u64 Model::z__f32_fixupimm(u64 dst, u64 src1, u64 src2, u64 imm) {
+static u64 f32_fixupimm_impl(MXCSRState &mxcsr_state, u64 dst, u64 src1, u64 src2, u64 imm) {
   src1 = f32_daz_bits(src1, mxcsr_state.mxcsr);
   return fixupimm_sp_response((u32)dst, (u32)src1, (u32)src2, (u8)imm, mxcsr_state);
+}
+struct zfpr32 Model::z__fpe_f32_fixupimm(uint64_t zmxcsr, u64 dst, u64 src1, u64 src2, u64 imm) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f32_fixupimm_impl(mxcsr_state, dst, src1, src2, imm); });
 }
 
 static u64 fixupimm_dp_response(u64 dst, u64 src1, u64 tbl, u8 imm, MXCSRState &state) {
@@ -1545,9 +1818,12 @@ static u64 fixupimm_dp_response(u64 dst, u64 src1, u64 tbl, u8 imm, MXCSRState &
   }
 }
 
-u64 Model::z__f64_fixupimm(u64 dst, u64 src1, u64 src2, u64 imm) {
+static u64 f64_fixupimm_impl(MXCSRState &mxcsr_state, u64 dst, u64 src1, u64 src2, u64 imm) {
   src1 = f64_daz_bits(src1, mxcsr_state.mxcsr);
   return fixupimm_dp_response(dst, src1, src2, (u8)imm, mxcsr_state);
+}
+struct zfpr64 Model::z__fpe_f64_fixupimm(uint64_t zmxcsr, u64 dst, u64 src1, u64 src2, u64 imm) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f64_fixupimm_impl(mxcsr_state, dst, src1, src2, imm); });
 }
 
 // =========================================================================
@@ -1631,52 +1907,106 @@ static u64 f16_to_integer(MXCSRState &env, u16 bits, bool trunc) {
   return U(value);
 }
 
-u64 Model::z__int16_to_f16(u64 a) { return integer_to_f16(mxcsr_state, int16_t(a)); }
-u64 Model::z__f16_to_int16(u64 a) {
+static u64 int16_to_f16_impl(MXCSRState &mxcsr_state, u64 a) { return integer_to_f16(mxcsr_state, int16_t(a)); }
+struct zfpr16 Model::z__fpe_int16_to_f16(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return int16_to_f16_impl(mxcsr_state, a); });
+}
+static u64 f16_to_int16_impl(MXCSRState &mxcsr_state, u64 a) {
   return f16_to_integer<int16_t>(mxcsr_state, a, false);
 }
-u64 Model::z__f16_to_int16_trunc(u64 a) {
+struct zfpr16 Model::z__fpe_f16_to_int16(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_to_int16_impl(mxcsr_state, a); });
+}
+static u64 f16_to_int16_trunc_impl(MXCSRState &mxcsr_state, u64 a) {
   return f16_to_integer<int16_t>(mxcsr_state, a, true);
 }
+struct zfpr16 Model::z__fpe_f16_to_int16_trunc(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_to_int16_trunc_impl(mxcsr_state, a); });
+}
 
-u64 Model::z__int32_to_f16(u64 a) { return integer_to_f16(mxcsr_state, int32_t(a)); }
-u64 Model::z__f16_to_int32(u64 a) {
+static u64 int32_to_f16_impl(MXCSRState &mxcsr_state, u64 a) { return integer_to_f16(mxcsr_state, int32_t(a)); }
+struct zfpr16 Model::z__fpe_int32_to_f16(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return int32_to_f16_impl(mxcsr_state, a); });
+}
+static u64 f16_to_int32_impl(MXCSRState &mxcsr_state, u64 a) {
   return f16_to_integer<int32_t>(mxcsr_state, a, false);
 }
-u64 Model::z__f16_to_int32_trunc(u64 a) {
+struct zfpr32 Model::z__fpe_f16_to_int32(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f16_to_int32_impl(mxcsr_state, a); });
+}
+static u64 f16_to_int32_trunc_impl(MXCSRState &mxcsr_state, u64 a) {
   return f16_to_integer<int32_t>(mxcsr_state, a, true);
 }
+struct zfpr32 Model::z__fpe_f16_to_int32_trunc(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f16_to_int32_trunc_impl(mxcsr_state, a); });
+}
 
-u64 Model::z__int64_to_f16(u64 a) { return integer_to_f16(mxcsr_state, int64_t(a)); }
-u64 Model::z__f16_to_int64(u64 a) {
+static u64 int64_to_f16_impl(MXCSRState &mxcsr_state, u64 a) { return integer_to_f16(mxcsr_state, int64_t(a)); }
+struct zfpr16 Model::z__fpe_int64_to_f16(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return int64_to_f16_impl(mxcsr_state, a); });
+}
+static u64 f16_to_int64_impl(MXCSRState &mxcsr_state, u64 a) {
   return f16_to_integer<int64_t>(mxcsr_state, a, false);
 }
-u64 Model::z__f16_to_int64_trunc(u64 a) {
+struct zfpr64 Model::z__fpe_f16_to_int64(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f16_to_int64_impl(mxcsr_state, a); });
+}
+static u64 f16_to_int64_trunc_impl(MXCSRState &mxcsr_state, u64 a) {
   return f16_to_integer<int64_t>(mxcsr_state, a, true);
 }
+struct zfpr64 Model::z__fpe_f16_to_int64_trunc(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f16_to_int64_trunc_impl(mxcsr_state, a); });
+}
 
-u64 Model::z__uint16_to_f16(u64 a) { return integer_to_f16(mxcsr_state, uint16_t(a)); }
-u64 Model::z__f16_to_uint16(u64 a) {
+static u64 uint16_to_f16_impl(MXCSRState &mxcsr_state, u64 a) { return integer_to_f16(mxcsr_state, uint16_t(a)); }
+struct zfpr16 Model::z__fpe_uint16_to_f16(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return uint16_to_f16_impl(mxcsr_state, a); });
+}
+static u64 f16_to_uint16_impl(MXCSRState &mxcsr_state, u64 a) {
   return f16_to_integer<uint16_t>(mxcsr_state, a, false);
 }
-u64 Model::z__f16_to_uint16_trunc(u64 a) {
+struct zfpr16 Model::z__fpe_f16_to_uint16(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_to_uint16_impl(mxcsr_state, a); });
+}
+static u64 f16_to_uint16_trunc_impl(MXCSRState &mxcsr_state, u64 a) {
   return f16_to_integer<uint16_t>(mxcsr_state, a, true);
 }
+struct zfpr16 Model::z__fpe_f16_to_uint16_trunc(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_to_uint16_trunc_impl(mxcsr_state, a); });
+}
 
-u64 Model::z__uint32_to_f16(u64 a) { return integer_to_f16(mxcsr_state, uint32_t(a)); }
-u64 Model::z__f16_to_uint32(u64 a) {
+static u64 uint32_to_f16_impl(MXCSRState &mxcsr_state, u64 a) { return integer_to_f16(mxcsr_state, uint32_t(a)); }
+struct zfpr16 Model::z__fpe_uint32_to_f16(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return uint32_to_f16_impl(mxcsr_state, a); });
+}
+static u64 f16_to_uint32_impl(MXCSRState &mxcsr_state, u64 a) {
   return f16_to_integer<uint32_t>(mxcsr_state, a, false);
 }
-u64 Model::z__f16_to_uint32_trunc(u64 a) {
+struct zfpr32 Model::z__fpe_f16_to_uint32(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f16_to_uint32_impl(mxcsr_state, a); });
+}
+static u64 f16_to_uint32_trunc_impl(MXCSRState &mxcsr_state, u64 a) {
   return f16_to_integer<uint32_t>(mxcsr_state, a, true);
 }
+struct zfpr32 Model::z__fpe_f16_to_uint32_trunc(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f16_to_uint32_trunc_impl(mxcsr_state, a); });
+}
 
-u64 Model::z__uint64_to_f16(u64 a) { return integer_to_f16(mxcsr_state, uint64_t(a)); }
-u64 Model::z__f16_to_uint64(u64 a) {
+static u64 uint64_to_f16_impl(MXCSRState &mxcsr_state, u64 a) { return integer_to_f16(mxcsr_state, uint64_t(a)); }
+struct zfpr16 Model::z__fpe_uint64_to_f16(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return uint64_to_f16_impl(mxcsr_state, a); });
+}
+static u64 f16_to_uint64_impl(MXCSRState &mxcsr_state, u64 a) {
   return f16_to_integer<uint64_t>(mxcsr_state, a, false);
 }
-u64 Model::z__f16_to_uint64_trunc(u64 a) {
+struct zfpr64 Model::z__fpe_f16_to_uint64(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f16_to_uint64_impl(mxcsr_state, a); });
+}
+static u64 f16_to_uint64_trunc_impl(MXCSRState &mxcsr_state, u64 a) {
   return f16_to_integer<uint64_t>(mxcsr_state, a, true);
+}
+struct zfpr64 Model::z__fpe_f16_to_uint64_trunc(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f16_to_uint64_trunc_impl(mxcsr_state, a); });
 }
 
 // Convert directly from the input bit pattern, without rounding via
@@ -1723,10 +2053,22 @@ static u64 widen_f16(MXCSRState &env, u16 bits) {
   return sign | (u64(exponent) << F) | (frac << (F - 10));
 }
 
-u64 Model::z__f16_to_f32(u64 a) { return widen_f16<8, 23>(mxcsr_state, a); }
-u64 Model::z__f16_to_f64(u64 a) { return widen_f16<11, 52>(mxcsr_state, a); }
-u64 Model::z__f32_to_f16(u64 a) { return narrow_to_f16<8, 23>(mxcsr_state, a); }
-u64 Model::z__f64_to_f16(u64 a) { return narrow_to_f16<11, 52>(mxcsr_state, a); }
+static u64 f16_to_f32_impl(MXCSRState &mxcsr_state, u64 a) { return widen_f16<8, 23>(mxcsr_state, a); }
+struct zfpr32 Model::z__fpe_f16_to_f32(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr32>(mxcsr_state, zmxcsr, [&] { return f16_to_f32_impl(mxcsr_state, a); });
+}
+static u64 f16_to_f64_impl(MXCSRState &mxcsr_state, u64 a) { return widen_f16<11, 52>(mxcsr_state, a); }
+struct zfpr64 Model::z__fpe_f16_to_f64(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr64>(mxcsr_state, zmxcsr, [&] { return f16_to_f64_impl(mxcsr_state, a); });
+}
+static u64 f32_to_f16_impl(MXCSRState &mxcsr_state, u64 a) { return narrow_to_f16<8, 23>(mxcsr_state, a); }
+struct zfpr16 Model::z__fpe_f32_to_f16(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f32_to_f16_impl(mxcsr_state, a); });
+}
+static u64 f64_to_f16_impl(MXCSRState &mxcsr_state, u64 a) { return narrow_to_f16<11, 52>(mxcsr_state, a); }
+struct zfpr16 Model::z__fpe_f64_to_f16(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f64_to_f16_impl(mxcsr_state, a); });
+}
 
 // FP16 operands and results are independent of MXCSR.DAZ and FTZ.
 // A finite operand is (-1)^negative * sig * 2^exp. Keeping this exact
@@ -1780,36 +2122,57 @@ static u16 f16_fma(MXCSRState &env, FmaOp op, Half a, Half b, Half c) {
   return f16_pack(env, sub, addend - product, exp);
 }
 
-u64 Model::z__f16_fmadd(u64 a, u64 b, u64 c) {
+static u64 f16_fmadd_impl(MXCSRState &mxcsr_state, u64 a, u64 b, u64 c) {
   return f16_fma(mxcsr_state, FmaOp::Add, Half(a), Half(b), Half(c));
 }
+struct zfpr16 Model::z__fpe_f16_fmadd(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_fmadd_impl(mxcsr_state, a, b, c); });
+}
 
-u64 Model::z__f16_fmsub(u64 a, u64 b, u64 c) {
+static u64 f16_fmsub_impl(MXCSRState &mxcsr_state, u64 a, u64 b, u64 c) {
   return f16_fma(mxcsr_state, FmaOp::Sub, Half(a), Half(b), Half(c));
 }
+struct zfpr16 Model::z__fpe_f16_fmsub(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_fmsub_impl(mxcsr_state, a, b, c); });
+}
 
-u64 Model::z__f16_fnmadd(u64 a, u64 b, u64 c) {
+static u64 f16_fnmadd_impl(MXCSRState &mxcsr_state, u64 a, u64 b, u64 c) {
   return f16_fma(mxcsr_state, FmaOp::NegAdd, Half(a), Half(b), Half(c));
 }
+struct zfpr16 Model::z__fpe_f16_fnmadd(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_fnmadd_impl(mxcsr_state, a, b, c); });
+}
 
-u64 Model::z__f16_fnmsub(u64 a, u64 b, u64 c) {
+static u64 f16_fnmsub_impl(MXCSRState &mxcsr_state, u64 a, u64 b, u64 c) {
   return f16_fma(mxcsr_state, FmaOp::NegSub, Half(a), Half(b), Half(c));
 }
-
-u64 Model::z__f16_add(u64 a, u64 b) {
-  return z__f16_fmadd(a, 0x3C00, b);
+struct zfpr16 Model::z__fpe_f16_fnmsub(uint64_t zmxcsr, u64 a, u64 b, u64 c) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_fnmsub_impl(mxcsr_state, a, b, c); });
 }
 
-u64 Model::z__f16_sub(u64 a, u64 b) {
-  return z__f16_fmsub(a, 0x3C00, b);
+static u64 f16_add_impl(MXCSRState &mxcsr_state, u64 a, u64 b) {
+  return f16_fmadd_impl(mxcsr_state, a, 0x3C00, b);
+}
+struct zfpr16 Model::z__fpe_f16_add(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_add_impl(mxcsr_state, a, b); });
 }
 
-u64 Model::z__f16_mul(u64 a, u64 b) {
+static u64 f16_sub_impl(MXCSRState &mxcsr_state, u64 a, u64 b) {
+  return f16_fmsub_impl(mxcsr_state, a, 0x3C00, b);
+}
+struct zfpr16 Model::z__fpe_f16_sub(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_sub_impl(mxcsr_state, a, b); });
+}
+
+static u64 f16_mul_impl(MXCSRState &mxcsr_state, u64 a, u64 b) {
   // A zero addend with the product's sign preserves signed zero.
-  return z__f16_fmadd(a, b, (a ^ b) & 0x8000);
+  return f16_fmadd_impl(mxcsr_state, a, b, (a ^ b) & 0x8000);
+}
+struct zfpr16 Model::z__fpe_f16_mul(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_mul_impl(mxcsr_state, a, b); });
 }
 
-u64 Model::z__f16_div(u64 x, u64 y) {
+static u64 f16_div_impl(MXCSRState &mxcsr_state, u64 x, u64 y) {
   Half a(x), b(y);
   if (a.nan() || b.nan()) return f16_nan(mxcsr_state, a, b);
   if ((a.zero() && b.zero()) || (a.inf() && b.inf())) return f16_invalid(mxcsr_state);
@@ -1827,8 +2190,11 @@ u64 Model::z__f16_div(u64 x, u64 y) {
   u64 q = num / b.sig() | (num % b.sig() != 0);
   return f16_pack(mxcsr_state, sign != 0, q, a.exp() - b.exp() - 32);
 }
+struct zfpr16 Model::z__fpe_f16_div(uint64_t zmxcsr, u64 x, u64 y) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_div_impl(mxcsr_state, x, y); });
+}
 
-u64 Model::z__f16_sqrt(u64 x) {
+static u64 f16_sqrt_impl(MXCSRState &mxcsr_state, u64 x) {
   Half a(x);
   if (a.nan()) return f16_nan(mxcsr_state, a);
   if (a.zero()) return a.bits;
@@ -1847,6 +2213,9 @@ u64 Model::z__f16_sqrt(u64 x) {
   root |= root * root != n;
   return f16_pack(mxcsr_state, false, root, (a.exp() - shift) / 2);
 }
+struct zfpr16 Model::z__fpe_f16_sqrt(uint64_t zmxcsr, u64 x) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_sqrt_impl(mxcsr_state, x); });
+}
 
 static u16 f16_minmax(MXCSRState &env, Half a, Half b, bool maximum) {
   if (a.nan() || b.nan()) {
@@ -1859,15 +2228,21 @@ static u16 f16_minmax(MXCSRState &env, Half a, Half b, bool maximum) {
   return (maximum ? x > y : x < y) ? a.bits : b.bits;
 }
 
-u64 Model::z__f16_min(u64 a, u64 b) {
+static u64 f16_min_impl(MXCSRState &mxcsr_state, u64 a, u64 b) {
   return f16_minmax(mxcsr_state, Half(a), Half(b), false);
 }
-
-u64 Model::z__f16_max(u64 a, u64 b) {
-  return f16_minmax(mxcsr_state, Half(a), Half(b), true);
+struct zfpr16 Model::z__fpe_f16_min(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_min_impl(mxcsr_state, a, b); });
 }
 
-u64 Model::z__f16_scalef(u64 x, u64 y) {
+static u64 f16_max_impl(MXCSRState &mxcsr_state, u64 a, u64 b) {
+  return f16_minmax(mxcsr_state, Half(a), Half(b), true);
+}
+struct zfpr16 Model::z__fpe_f16_max(uint64_t zmxcsr, u64 a, u64 b) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_max_impl(mxcsr_state, a, b); });
+}
+
+static u64 f16_scalef_impl(MXCSRState &mxcsr_state, u64 x, u64 y) {
   Half a(x), b(y);
   if (b.inf() && a.nan() && !a.snan()) return b.negative() ? 0 : 0x7C00;
   if (a.nan() || b.nan()) return f16_nan(mxcsr_state, a, b);
@@ -1882,8 +2257,11 @@ u64 Model::z__f16_scalef(u64 x, u64 y) {
   if (b.negative()) scale = -scale;
   return f16_pack(mxcsr_state, a.negative(), a.sig(), a.exp() + scale);
 }
+struct zfpr16 Model::z__fpe_f16_scalef(uint64_t zmxcsr, u64 x, u64 y) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_scalef_impl(mxcsr_state, x, y); });
+}
 
-u64 Model::z__f16_getexp(u64 x) {
+static u64 f16_getexp_impl(MXCSRState &mxcsr_state, u64 x) {
   Half a(x);
   if (a.nan()) return f16_nan(mxcsr_state, a);
   if (a.zero()) return 0xFC00;
@@ -1891,22 +2269,31 @@ u64 Model::z__f16_getexp(u64 x) {
   if (a.denormal()) mxcsr_state.pending_flags |= 2;
   return integer_to_f16(mxcsr_state, a.exp() + int(std::bit_width(a.sig())) - 1);
 }
-
-u64 Model::z__f16_rcp(u64 a) {
-  return approximate(mxcsr_state, 0, [&] {
-    return z__f16_div(0x3C00, a);
-  });
+struct zfpr16 Model::z__fpe_f16_getexp(uint64_t zmxcsr, u64 x) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_getexp_impl(mxcsr_state, x); });
 }
 
-u64 Model::z__f16_rsqrt(u64 a) {
+static u64 f16_rcp_impl(MXCSRState &mxcsr_state, u64 a) {
+  return approximate(mxcsr_state, 0, [&] {
+    return f16_div_impl(mxcsr_state, 0x3C00, a);
+  });
+}
+struct zfpr16 Model::z__fpe_f16_rcp(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_rcp_impl(mxcsr_state, a); });
+}
+
+static u64 f16_rsqrt_impl(MXCSRState &mxcsr_state, u64 a) {
   // Keep the intermediate square root at full single precision.
   return approximate(mxcsr_state, 0, [&] {
-    const u64 root = z__f32_sqrt(z__f16_to_f32(a));
-    return z__f32_to_f16(z__f32_div(0x3F800000, root));
+    const u64 root = f32_sqrt_impl(mxcsr_state, f16_to_f32_impl(mxcsr_state, a));
+    return f32_to_f16_impl(mxcsr_state, f32_div_impl(mxcsr_state, 0x3F800000, root));
   });
 }
+struct zfpr16 Model::z__fpe_f16_rsqrt(uint64_t zmxcsr, u64 a) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_rsqrt_impl(mxcsr_state, a); });
+}
 
-u64 Model::z__f16_rndscale(u64 a, u64 imm) {
+static u64 f16_rndscale_impl(MXCSRState &mxcsr_state, u64 a, u64 imm) {
   u16 result = round_scaled<5, 10>(a, imm, mxcsr_state);
   // Scale 15 can round to 2^-15, a subnormal in binary16. Suppression
   // of PE by imm8[3] does not suppress UE. With UM clear even an exact
@@ -1915,14 +2302,23 @@ u64 Model::z__f16_rndscale(u64 a, u64 imm) {
     mxcsr_state.pending_flags |= 0x10;
   return result;
 }
-
-u64 Model::z__f16_getmant(u64 a, u64 imm) {
-  return getmant<5, 10>(a, imm, mxcsr_state);
+struct zfpr16 Model::z__fpe_f16_rndscale(uint64_t zmxcsr, u64 a, u64 imm) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_rndscale_impl(mxcsr_state, a, imm); });
 }
 
-u64 Model::z__f16_reduce(u64 a, u64 imm) {
+static u64 f16_getmant_impl(MXCSRState &mxcsr_state, u64 a, u64 imm) {
+  return getmant<5, 10>(a, imm, mxcsr_state);
+}
+struct zfpr16 Model::z__fpe_f16_getmant(uint64_t zmxcsr, u64 a, u64 imm) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_getmant_impl(mxcsr_state, a, imm); });
+}
+
+static u64 f16_reduce_impl(MXCSRState &mxcsr_state, zVendor zvendor, u64 a, u64 imm) {
   return reduce_fp<5, 10>(a, imm, mxcsr_state, zvendor,
-                          [this](u64 x, u64 y) { return z__f16_sub(x, y); });
+                          [&](u64 x, u64 y) { return f16_sub_impl(mxcsr_state, x, y); });
+}
+struct zfpr16 Model::z__fpe_f16_reduce(uint64_t zmxcsr, u64 a, u64 imm) {
+  return fp_eval<struct zfpr16>(mxcsr_state, zmxcsr, [&] { return f16_reduce_impl(mxcsr_state, zvendor, a, imm); });
 }
 
 } // namespace x86

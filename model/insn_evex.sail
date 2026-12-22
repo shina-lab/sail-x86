@@ -244,6 +244,8 @@ val evex_write_scalar : forall 'eb, 'eb in {16, 32, 64}.
   (simd_idx, xmmword, Prefixes, int('eb)) -> unit
 function evex_write_scalar(dst, result, pfx, eb) = {
   let mask_bit : bit = evex_kmask64(pfx)[0];
+  // A masked-off scalar element raises no exceptions.
+  if mask_bit == bitzero then simd_fp_discard();
   let merge : bits('eb) = blend(read_simd(128, dst)[('eb - 1)..0], zeros(), pfx.evex_z);
   let lo : bits('eb) = blend(merge, result[('eb - 1)..0], mask_bit);
   write_simd(128, dst, result[127..'eb] @ lo)
@@ -314,6 +316,7 @@ function evex_begin_rc(pfx, is_reg) = {
   let _ = __take_fp_flags();
   if pfx.evex_b & is_reg then {
     let saved = __stmxcsr();
+    simd_fp_sae = true;
     // LL overrides RC (bits 14:13). SAE masks all exceptions during
     // computation, so FTZ still applies even if MXCSR.UM was clear.
     __ldmxcsr((saved & 0xFFFF9FFF) | 0x00001F80 | to_bits(32, pfx.evex_ll * 8192));
@@ -337,6 +340,7 @@ function evex_begin_sae(pfx, src) = {
   match src {
     XRM_reg(_) => if pfx.evex_b then {
       let saved = __stmxcsr();
+      simd_fp_sae = true;
       __ldmxcsr(saved | 0x00001F80);
       Some(saved)
     } else None(),

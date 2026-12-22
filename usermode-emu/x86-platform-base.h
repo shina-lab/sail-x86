@@ -7,7 +7,6 @@
 class X86PlatformBase {
 public:
   MXCSRState mxcsr_state;
-  u16 pending_x87_status = 0;  // Numerical exception flags and rounding C1.
 
   bool should_exit = false;
   int exit_code = 0;

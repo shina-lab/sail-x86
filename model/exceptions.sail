@@ -7,8 +7,14 @@ union exception = {
   VMExit : (dword, qword),  // (exit_reason, exit_qualification)
   // An unmasked x87 exception detected before writing a result. It
   // ends the x87 instruction without delivering an exception; the #MF
-  // waits for the next waiting x87 instruction (dispatch_x87).
+  // waits for the next waiting x87 instruction (check_pending_x87).
   X87Unmasked : unit,
+  // A waiting x87 or MMX instruction that finds an unmasked x87 exception
+  // pending with CR0.NE = 0 and the processor freezing
+  // (check_pending_x87).  The
+  // instruction does nothing and step() enters the halt state with RIP
+  // still at it.
+  X87Freeze : unit,
 }
 
 // System state — tracks whether the CPU is running, halted, or handling a syscall.
@@ -146,8 +152,35 @@ function check_cr0_x87() = if CR0[2] == 0b1 | CR0[3] == 0b1 then raise_NM()
 
 // Native x87 exception delivery (SDM Vol.1 §8.7.1). The instruction
 // that sets FSW.ES has finished. Fault at the next waiting instruction
-// before it can touch the x87 stack or its memory operand. With NE clear
-// the external FERR#/IGNNE# protocol is outside the CPU model.
+// before it can touch the x87 stack or its memory operand.  "All of the
+// x87 FPU instructions except a few special control instructions perform
+// a wait operation ... to check for and handle pending unmasked x87 FPU
+// floating-point exceptions, before they perform their primary operation"
+// (SDM Vol.1 §8.3.12); the non-waiting ones are "FNINIT, FNCLEX, FNSTSW,
+// FNSTSW AX, FNSTCW, FNSTENV, and FNSAVE" (Vol.3A Chapter 6, Interrupt
+// 16), and the MMX instructions list "#MF If there is a pending FPU
+// exception" (Vol.2, e.g. PADDB; APM Vol.5 "x87 floating-point exception
+// pending").  An exception is pending when FSW.ES is set.
+//
+// With CR0.NE = 1 that is #MF, a fault, after the #UD and #NM of decoding.
+// With CR0.NE = 0 the processor signals FERR# and, unless the platform
+// asserts IGNNE#, "freezes just before executing the next waiting
+// instruction" until an interrupt (SDM Vol.1 Appendix D; Vol.3A §2.5,
+// CR0.NE), which the platform may raise from FERR# (IRQ 13 on a PC).
+// That external protocol is the platform's, so it is undefined: the
+// instruction proceeds, or it freezes (X87Freeze), in the halt state
+// with RIP at the instruction, which an interrupt ends to restart it after
+// the handler.  The C emulator proceeds.
+val raise_MF : forall ('a : Type). unit -> 'a
+function raise_MF() = {
+  throw Fault(EXN_MF, 0x00000000);
+  exit()
+}
+
 val check_pending_x87 : unit -> unit
 function check_pending_x87() =
-  if (CR0[5] & x87_sw[7]) == bitone then throw Fault(EXN_MF, 0x00000000)
+  if x87_sw[7] == bitone then {
+    if CR0[5] == bitone then raise_MF();
+    let freeze : bool = undefined;
+    if freeze then throw X87Freeze()
+  }
