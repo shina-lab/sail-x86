@@ -933,7 +933,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 
 ### 4.4 Memory Types and Ordering
 - [N/A] All memory types (UC, WC, WT, WB, WP) and MTRR/PAT interaction — sequential model has no memory hierarchy; all accesses are immediately visible
-- [N/A] Memory ordering guarantees (strong ordering, store-buffer forwarding, LOCK barriers, fence semantics) — sequential model is inherently sequentially consistent; no reordering possible
+- [x] Memory ordering guarantees (strong ordering, store-buffer forwarding, LOCK barriers, fence semantics) — x86-TSO via the concurrency interface and verify/litmus/x86tso.cat; see docs/memory-model.md
 
 ### 4.5 Alignment
 - [N/A] #AC for misaligned access at CPL=3 when CR0.AM=1 and RFLAGS.AC=1 — alignment check exception not modeled
@@ -1052,11 +1052,17 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [x] Invalid LOCK forms give #UD. `defer_lock_1byte` and `defer_lock_2byte`
       select handlers that finish decoding before checking the prefix.
       See the [instruction fetch cases](review-test.md).
-- [x] LOCK'd operations are atomic and act as full memory barriers — sequential model (implicit)
+- [x] LOCK'd operations are atomic and act as full memory barriers — exclusive read/write events (x86tso.cat `atomic`/`implied`); emulator runs them in an exclusive section
 - [x] XCHG implicitly LOCK'd when memory operand — verified
 
 ### 8.2 Alignment and Atomicity
-- [N/A] Atomicity guarantees (naturally-aligned loads/stores, CMPXCHG16B alignment, split-lock detection) — sequential model has no concurrency; all operations are inherently atomic
+- [x] Atomicity guarantees (naturally-aligned loads/stores, CMPXCHG16B alignment) — accesses are split at their atomicity boundaries (mem.sail); split-lock detection not modeled
+
+### 8.3 Multiprocessor Support
+- [x] Processor-initiated locked updates (paging A/D flags, descriptor accessed flag, TSS busy flag) — locked read-modify-writes (phys_set_bits_locked)
+- [x] INIT (Table 12-1 state, BSP to reset vector, AP to wait-for-SIPI; blocked in SMM/VMX root; VM exit in non-root) — mp.sail x86_init_signal
+- [x] Startup IPI (wait-for-SIPI → real mode at VV000h; SIPI VM exit; VMX wait-for-SIPI activity state) — mp.sail x86_startup_ipi
+- [ ] System emulator SMP platform (per-CPU APICs, IPI routing, scheduler) — see docs/memory-model.md
 
 ---
 

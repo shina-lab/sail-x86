@@ -1,0 +1,21 @@
+arch = "x86"
+name = "2+2W"
+symbolic = ["x", "y"]
+
+[thread.0]
+init = { rsi = "x", rdi = "y" }
+code = """
+	mov qword ptr [rsi], 1
+	mov qword ptr [rdi], 2
+"""
+
+[thread.1]
+init = { rsi = "y", rdi = "x" }
+code = """
+	mov qword ptr [rsi], 1
+	mov qword ptr [rdi], 2
+"""
+
+[final]
+expect = "unsat"
+assertion = "*x = 1 & *y = 1"

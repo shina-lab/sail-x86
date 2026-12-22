@@ -53,8 +53,12 @@ function insn_breakpoint_matches(lin, enabled) = {
 // Sets fault_pending/fault_vector/fault_error_code on exception.
 val step : unit -> unit
 function step() = {
+  // A processor in the wait-for-SIPI state executes nothing (SDM Vol.3A
+  // §10.4); it leaves the state only through x86_startup_ipi.
+  if system_state == SysWaitForSIPI then return ();
   fault_pending = false;
   event_delivered = false;
+  locked_insn = false;
   rep_trap_rf = false;
   rep_keep_flags = false;
   // Data breakpoints hit by a MOV SS/POP SS are delivered after the
@@ -159,6 +163,8 @@ function step() = {
       false
     } catch {
       Fault(vec, err) => {
+        // The delivery of the fault is not part of a locked access.
+        locked_insn = false;
         GPR[RSP] = saved_rsp;
         if ~(rep_keep_flags) then {
           write_rflags(saved_rflags);
@@ -200,10 +206,12 @@ function step() = {
       // VMX: VM exit from VMX non-root operation.
       // Save guest state, load host state, record exit info.
       VMExit(reason, qual) => {
+        locked_insn = false;
         complete_vm_exit(reason, qual);
         return ()
       },
     };
+  locked_insn = false;
 
   // Advance RIP unless we faulted or halted.
   // Control-flow instructions set next_rip to the branch target;

@@ -1,0 +1,49 @@
+# isla-axiomatic configuration for the sail-x86 litmus harness
+# (splice_litmus.sail).  Litmus code is Intel syntax.
+
+pc = "RIP"
+
+comment_prefixes = ["#", "//"]
+
+# main() ends a thread itself, at an all-zero opcode, after copying the
+# GPRs to the named litmus registers.
+zero_announce_exit = false
+
+default_sizeof = 8
+
+in_program_order = ["sail_barrier"]
+
+[[toolchain]]
+name = "default"
+assembler = "as --64 -msyntax=intel -mnaked-reg"
+objdump = "objdump -M intel"
+linker = "ld"
+nm = "nm"
+
+[mmu]
+page_table_base = "0x300000"
+page_size = "4096"
+s2_page_table_base = "0x300000"
+s2_page_size = "4096"
+
+[threads]
+base = "0x400000"
+top = "0x500000"
+stride = "0x10000"
+
+[symbolic_addrs]
+base = "0x600000"
+top = "0x700000"
+stride = "0x10"
+
+[registers.defaults]
+rax = "0x0000000000000000"
+rbx = "0x0000000000000000"
+rcx = "0x0000000000000000"
+rdx = "0x0000000000000000"
+rsi = "0x0000000000000000"
+rdi = "0x0000000000000000"
+r8 = "0x0000000000000000"
+r9 = "0x0000000000000000"
+r10 = "0x0000000000000000"
+r11 = "0x0000000000000000"

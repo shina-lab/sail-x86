@@ -1,0 +1,23 @@
+arch = "x86"
+name = "SB+sfences"
+symbolic = ["x", "y"]
+
+[thread.0]
+init = { rsi = "x", rdi = "y" }
+code = """
+	mov qword ptr [rsi], 1
+	sfence
+	mov rax, qword ptr [rdi]
+"""
+
+[thread.1]
+init = { rsi = "y", rdi = "x" }
+code = """
+	mov qword ptr [rsi], 1
+	sfence
+	mov rax, qword ptr [rdi]
+"""
+
+[final]
+expect = "sat"
+assertion = "0:rax = 0 & 1:rax = 0"

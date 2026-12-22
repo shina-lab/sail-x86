@@ -1,0 +1,19 @@
+arch = "x86"
+name = "LOCK-INC"
+symbolic = ["x", "y"]
+
+[thread.0]
+init = { rsi = "x" }
+code = """
+	lock inc qword ptr [rsi]
+"""
+
+[thread.1]
+init = { rsi = "x" }
+code = """
+	lock inc qword ptr [rsi]
+"""
+
+[final]
+expect = "unsat"
+assertion = "*x = 1"

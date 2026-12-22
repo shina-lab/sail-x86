@@ -11,8 +11,11 @@ union exception = {
   X87Unmasked : unit,
 }
 
-// System state — tracks whether the CPU is running, halted, or handling a syscall.
-enum SystemState = { SysRunning, SysHalted, SysSyscall }
+// System state — tracks whether the CPU is running, halted, or handling a
+// syscall.  SysWaitForSIPI is the wait-for-SIPI state of an application
+// processor after INIT (SDM Vol.3A §10.4): it executes nothing until a
+// startup IPI (x86_startup_ipi in mp.sail).
+enum SystemState = { SysRunning, SysHalted, SysSyscall, SysWaitForSIPI }
 register system_state : SystemState
 
 // Fault registers — set by step() when an exception is caught.

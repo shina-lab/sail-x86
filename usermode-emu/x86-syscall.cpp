@@ -1,5 +1,8 @@
 #include "x86-syscall.h"
 #include "x86-helpers.h"
+#include "x86-thread.h"
+#include <mutex>
+#include <sched.h>
 #include <cstring>
 #include <unistd.h>
 #include <sys/mman.h>
@@ -20,6 +23,17 @@ static constexpr int RDX = 2;
 static constexpr int R10 = 10;
 static constexpr int R8 = 8;
 static constexpr int R9 = 9;
+
+// End the whole process: immediately if other threads run, since they
+// would otherwise go on executing, and else through the caller's run loop.
+static void exit_process(x86::Model &model, int code) {
+  if (guest_thread_count() > 1)
+    _exit(code);
+  model.should_exit = true;
+  model.exit_code = code;
+}
+
+static std::mutex brk_mutex;
 
 void emulate_syscall(x86::Model &model) {
   u64 syscall_nr = model.zGPR.data[RAX];
@@ -44,11 +58,13 @@ void emulate_syscall(x86::Model &model) {
     result = (p == MAP_FAILED) ? -(i64)errno : (u64)p;
     break;
   }
-  case SYS_brk:
+  case SYS_brk: {
+    std::lock_guard<std::mutex> lock(brk_mutex);
     if (arg1 != 0 && model.brk_base <= arg1 && arg1 <= model.brk_limit)
       model.brk_current = arg1;
     result = (i64)model.brk_current;
     break;
+  }
   case SYS_getcwd: {
     // getcwd (returns length, not 0/-1)
     char *p = ::getcwd((char *)arg1, (size_t)arg2);
@@ -58,10 +74,27 @@ void emulate_syscall(x86::Model &model) {
 
   // Process control
   case SYS_exit:
-  case SYS_exit_group:
-    model.should_exit = true;
-    model.exit_code = (int)(i32)arg1;
+    guest_thread_exit(model, (int)(i32)arg1);
     result = 0;
+    break;
+  case SYS_exit_group:
+    exit_process(model, (int)(i32)arg1);
+    result = 0;
+    break;
+
+  // Threads.  A new thread gets its own model on its own host thread;
+  // fork-like clones still go to the host kernel, which copies the whole
+  // emulator.  clone3 makes the C library fall back to clone.
+  case SYS_clone:
+    if (arg1 & CLONE_THREAD) {
+      result = guest_clone_thread(model, arg1, arg2, arg3, arg4, arg5);
+    } else {
+      result = syscall(syscall_nr, arg1, arg2, arg3, arg4, arg5, arg6);
+      if (result < 0) result = -errno;
+    }
+    break;
+  case SYS_clone3:
+    result = -ENOSYS;
     break;
   case SYS_arch_prctl: {
     #define ARCH_SET_GS  0x1001
@@ -131,10 +164,8 @@ void emulate_syscall(x86::Model &model) {
   case SYS_kill: {
     int sig = (syscall_nr == SYS_tgkill) ? (int)arg3 :
               (syscall_nr == SYS_tkill) ? (int)arg2 : (int)arg2;
-    if (sig == SIGABRT || sig == SIGKILL || sig == SIGTERM) {
-      model.should_exit = true;
-      model.exit_code = 128 + sig;
-    }
+    if (sig == SIGABRT || sig == SIGKILL || sig == SIGTERM)
+      exit_process(model, 128 + sig);
     result = 0;
     break;
   }

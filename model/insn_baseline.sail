@@ -149,7 +149,7 @@ function load_system_descriptor(sel, task) = {
   } else desc.seg_base;
   if task then {
     // Complete the busy-bit write before committing the task register.
-    write_descriptor_access(addr, raw[47..40] | 0x02);
+    write_descriptor_access(addr, 0x02);
     TR = sel;
     TR_base = base;
     TR_limit = desc.seg_limit;
@@ -711,7 +711,7 @@ function exec_movdir64b(pfx) = {
   let (reg, src) = fetch_modrm(pfx);
   if ~(has_movdir64b) then raise_UD();
   let data : zmmword = rm_mem(src);
-  phys_write(es_dest64_paddr(pfx, reg), data)
+  phys_write_acc(acc_data(), es_dest64_paddr(pfx, reg), data)
 }
 
 // ENQCMD r, m512 (F2 0F 38 F8 /r) and ENQCMDS r, m512 (F3 0F 38 F8 /r),
@@ -1850,7 +1850,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         0x00000482 => VMX_PRIMARY_ALLOWED1 @ 0x0401E172, // VMX_PROCBASED_CTLS
         0x00000483 => 0x003FFFFF00036DFF, // VMX_EXIT_CTLS
         0x00000484 => 0x0000F3FF000011FF, // VMX_ENTRY_CTLS
-        0x00000485 => 0x0000000000040020, // VMX_MISC: four CR3 targets
+        0x00000485 => 0x0000000000040120, // VMX_MISC: LMA store, wait-for-SIPI activity state, four CR3 targets
         0x00000486 => VMX_CR0_FIXED0,
         0x00000487 => VMX_CR0_FIXED1,
         0x00000488 => VMX_CR4_FIXED0,
@@ -2046,7 +2046,7 @@ function dispatch_2byte_gpr(op, pfx) = {
           },
           RM_reg(_) => {
             // /5 mod=11: LFENCE
-            ()
+            mem_barrier(Barrier_LFENCE)
           },
         },
 
@@ -2067,7 +2067,7 @@ function dispatch_2byte_gpr(op, pfx) = {
           },
           RM_reg(r) => match get_mandatory_prefix(pfx) {
             // MFENCE
-            MP_NONE => (),
+            MP_NONE => mem_barrier(Barrier_MFENCE),
             // TPAUSE r32, <edx>, <eax>
             MP_66   => exec_tpause_umwait(r, false),
             // UMWAIT r32, <edx>, <eax>
@@ -2080,7 +2080,7 @@ function dispatch_2byte_gpr(op, pfx) = {
         // /7: CLFLUSH (NP, mem) / CLFLUSHOPT (66, mem) / SFENCE (reg)
         7 => match dest {
           RM_mem(m) => cache_line_access(m),
-          RM_reg(_) => (),
+          RM_reg(_) => mem_barrier(Barrier_SFENCE),
         },
       }
     },

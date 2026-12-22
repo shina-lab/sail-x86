@@ -6,13 +6,9 @@
 // Memory primitives
 // =========================================================================
 
-// Raw physical memory read/write. Size parameter 'n is in bits.
-val __read_mem : forall 'n, 'n > 0. (qword, int('n)) -> bits('n)
-val __write_mem : forall 'n, 'n > 0. (qword, int('n), bits('n)) -> unit
-
-// Slow-path for page-crossing accesses (each byte translated separately).
-val __mem_read_crossing : forall 'n, 'n > 0. (qword, int('n), PTAccess) -> bits('n)
-val __mem_write_crossing : forall 'n, 'n > 0. (qword, int('n), bits('n)) -> unit
+// Physical memory reads and writes are events of Sail's concurrency
+// interface; see mem_interface.sail, which also declares the __read_mem,
+// __write_mem and __mem_barrier primitives the C/C++ emulators implement.
 
 // Software TLB (purely an optimization; removing does not affect correctness).
 val __tlb_lookup : (qword, bool) -> option(qword)

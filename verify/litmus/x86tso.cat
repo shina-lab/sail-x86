@@ -1,0 +1,29 @@
+"x86-TSO"
+(* x86-TSO (Owens, Sarkar and Sewell, TPHOLs 2009; the herd x86tso.cat)
+   over the events of the sail-x86 model (model/mem_interface.sail). *)
+
+include "cos.cat"
+
+accessor fence_kind: x86_barrier = .kind
+accessor F: bool = is sail_barrier
+define MFENCE(ev: Event): bool = F(ev) & (fence_kind(ev) == Barrier_MFENCE)
+
+(* The read and the write of a locked instruction. *)
+accessor locked: bool = .access_kind.locked
+define L(ev: Event): bool = locked(ev)
+
+(* Uniprocessor coherence. *)
+let com = rf | co | fr
+acyclic po-loc | com as sc-per-location
+
+(* No write from another processor between the read and the write of a
+   locked read-modify-write. *)
+empty rmw & (fre; coe) as atomic
+
+(* Program order is preserved except for a write followed by a read
+   (the store buffer), which MFENCE and locked instructions restore. *)
+let ppo = ([M]; po; [M]) \ ([W]; po; [R])
+let mfence = [M]; (po & (_ * MFENCE)); po; [M]
+let implied = ([M]; po; [L]) | ([L]; po; [M])
+let ghb = ppo | mfence | implied | rfe | co | fr
+acyclic ghb as tso

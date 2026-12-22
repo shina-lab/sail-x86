@@ -1,0 +1,23 @@
+arch = "x86"
+name = "SB+lock-adds"
+symbolic = ["x", "y", "z"]
+
+[thread.0]
+init = { rsi = "x", rdi = "y", r8 = "z" }
+code = """
+	mov qword ptr [rsi], 1
+	lock add qword ptr [r8], 0
+	mov rax, qword ptr [rdi]
+"""
+
+[thread.1]
+init = { rsi = "y", rdi = "x", r8 = "z" }
+code = """
+	mov qword ptr [rsi], 1
+	lock add qword ptr [r8], 0
+	mov rax, qword ptr [rdi]
+"""
+
+[final]
+expect = "unsat"
+assertion = "0:rax = 0 & 1:rax = 0"

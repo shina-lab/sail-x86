@@ -4,7 +4,7 @@
 //   4-level (default):  Virtual address → PML4 → PDPT → PD → PT → Physical address
 //   5-level (CR4.LA57): Virtual address → PML5 → PML4 → PDPT → PD → PT → Physical address
 //
-// Page table walks use phys_read to avoid recursion through mem_read.
+// Page table walks use phys_read_acc to avoid recursion through mem_read.
 // Follows the sail-riscv pattern: translate_addr() returns physical address
 // or throws Fault(EXN_PF, error_code) on failure.
 
@@ -49,8 +49,8 @@ function ept_violation_qual(access, present) = {
   qual
 }
 
-// Walk the EPT page table hierarchy. Uses __read_mem directly (not phys_read)
-// to avoid recursion since phys_read calls ept_translate.
+// Walk the EPT page table hierarchy.  Reads the entries with
+// mem_read_event directly (not phys_read), as phys_read calls ept_translate.
 // On violation, throws VMExit(VMEXIT_EPT_VIOLATION, qualification).
 val ept_walk : (qword, PTAccess, qword, range(0, 3)) -> qword
 function ept_walk(gpa, access, table_base, level) = {
@@ -61,7 +61,7 @@ function ept_walk(gpa, access, table_base, level) = {
     0 => zero_extend((gpa[20..12]) : bits(9)),  // PT
   };
   let epte_addr : qword = table_base + (index << 3);
-  let epte : qword = __read_mem(epte_addr, 64);
+  let epte : qword = mem_read_event(64, acc_ttw, epte_addr);
 
   // Check R/W/X permissions (bits 2:0). If all zero, entry not present.
   let r = epte[0];
@@ -130,20 +130,41 @@ function ept_translate(gpa, access) = {
 // Physical memory access (bypass virtual address translation).
 // Used by page table walks and by mem_read/mem_write when paging is off.
 // When EPT is active, translates guest-physical to host-physical first.
-// Size parameter 'n is in bits.
-val phys_read : forall 'n, 'n > 0. (implicit('n), qword) -> bits('n)
-function phys_read(n, addr) = {
+// Size parameter 'n is in bits.  acc is the access kind of the event
+// (mem_interface.sail); phys_read and phys_write are the implicit accesses
+// of the processor itself (descriptor tables, TSS, VMCS, SMRAM, ...).
+val phys_read_acc : forall 'n, 'n > 0. (implicit('n), x86_mem_acc, qword) -> bits('n)
+function phys_read_acc(n, acc, addr) = {
   let pa = a20_mask(addr);
-  if ept_active then __read_mem(ept_translate(pa, PT_Read), n)
-  else __read_mem(pa, n)
+  if ept_active then mem_read_event(n, acc, ept_translate(pa, PT_Read))
+  else mem_read_event(n, acc, pa)
 }
 
-val phys_write : forall 'n, 'n > 0. (implicit('n), qword, bits('n)) -> unit
-function phys_write(n, addr, data) = {
+val phys_write_acc : forall 'n, 'n > 0. (implicit('n), x86_mem_acc, qword, bits('n)) -> unit
+function phys_write_acc(n, acc, addr, data) = {
   let pa = a20_mask(addr);
-  if ept_active then __write_mem(ept_translate(pa, PT_Write), n, data)
-  else __write_mem(pa, n, data)
+  if ept_active then mem_write_event(n, acc, ept_translate(pa, PT_Write), data)
+  else mem_write_event(n, acc, pa, data)
 }
+
+// Set flag bits in a paging-structure entry or descriptor: a locked
+// read-modify-write that ORs `bits` into the current value.  The processor
+// updates the accessed and dirty flags of paging-structure entries, the
+// accessed flag of segment descriptors and the busy flag of TSS
+// descriptors with locked operations (SDM Vol.3A §10.1.2.1, §4.8), so an
+// update by another processor between the read and the write is not lost.
+val phys_set_bits_locked : forall 'n, 'n > 0. (x86_mem_acc, qword, bits('n)) -> unit
+function phys_set_bits_locked(acc, addr, bits) = {
+  let lacc = { acc with locked = true };
+  let old : bits('n) = phys_read_acc(lacc, addr);
+  phys_write_acc(lacc, addr, old | bits)
+}
+
+val phys_read : forall 'n, 'n > 0. (implicit('n), qword) -> bits('n)
+function phys_read(n, addr) = phys_read_acc(n, acc_implicit, addr)
+
+val phys_write : forall 'n, 'n > 0. (implicit('n), qword, bits('n)) -> unit
+function phys_write(n, addr, data) = phys_write_acc(n, acc_implicit, addr, data)
 
 // Build a #PF error code from access type and fault cause.
 val mk_pf_error : (PTAccess, bool, bool) -> dword
@@ -197,22 +218,21 @@ function check_pte_permissions(pte, access) = {
     true
 }
 
+// The accessed flag, and for a write the dirty flag, that a leaf entry
+// still needs.
+val ad_bits_to_set : forall 'n, 'n >= 7. (bits('n), PTAccess) -> bits('n)
+function ad_bits_to_set(pte, access) = {
+  var set : bits('n) = zeros();
+  if pte[5] == 0b0 then set[5] = 0b1;
+  if (access == PT_Write | access == PT_ImplicitWrite) & pte[6] == 0b0 then set[6] = 0b1;
+  set
+}
+
 // Update Accessed and Dirty bits in the PTE if needed.
 val update_accessed_dirty : (qword, qword, PTAccess) -> unit
 function update_accessed_dirty(pte_addr, pte, access) = {
-  var new_pte = pte;
-  var changed : bool = false;
-  // Set Accessed bit if not already set
-  if pte[5] == 0b0 then {
-    new_pte[5] = 0b1;
-    changed = true
-  };
-  // Set Dirty bit for writes if not already set
-  if (access == PT_Write | access == PT_ImplicitWrite) & pte[6] == 0b0 then {
-    new_pte[6] = 0b1;
-    changed = true
-  };
-  if changed then phys_write(pte_addr, new_pte)
+  let set = ad_bits_to_set(pte, access);
+  if set != zeros() then phys_set_bits_locked(acc_ttw, pte_addr, set)
 }
 
 // A non-present entry ignores the other bits. A present entry with
@@ -259,7 +279,7 @@ function pt_walk(linear, access, table_base, level) = {
   let pte_addr : qword = table_base + (index << 3);
 
   // 2. Read PTE from physical memory (bypasses translation)
-  let pte : qword = phys_read(pte_addr);
+  let pte : qword = phys_read_acc(acc_ttw, pte_addr);
 
   // 3–4. Check presence and reserved bits before using the frame.
   check_page_entry(linear, access, pte[0], reserved_page_bits(pte, level, false));
@@ -291,7 +311,7 @@ function pt_walk(linear, access, table_base, level) = {
     // 9. Non-leaf: recurse to next level
     let next_base : qword = pte & 0x000FFFFFFFFFF000;
     // Update Accessed bit on non-leaf entries too
-    if pte[5] == 0b0 then phys_write(pte_addr, pte | 0x0000000000000020);
+    if pte[5] == 0b0 then phys_set_bits_locked(acc_ttw, pte_addr, 0x0000000000000020);
     pt_walk(linear, access, next_base, level - 1)
   } else {
     // level 0 non-leaf = impossible (always leaf)
@@ -316,7 +336,7 @@ function pt_walk_32(linear, access) = {
   // 1. PDE lookup: index = linear[31:22]
   let pde_index : qword = zero_extend((linear[31..22]) : bits(10));
   let pde_addr : qword = pd_base + (pde_index << 2);
-  let pde : dword = phys_read(pde_addr);
+  let pde : dword = phys_read_acc(acc_ttw, pde_addr);
 
   // CPUID.1.EDX[17] advertises PSE-36. A 4 MiB PDE splits the
   // frame number around PAT and a reserved bit (SDM Vol.3A Table
@@ -342,20 +362,15 @@ function pt_walk_32(linear, access) = {
   // 4MB page (CR4.PSE=1 and PDE.PS=1)
   if large then {
     // Update A/D bits
-    var new_pde = pde;
-    var changed : bool = false;
-    if pde[5] == 0b0 then { new_pde[5] = 0b1; changed = true };
-    if (access == PT_Write | access == PT_ImplicitWrite) & pde[6] == 0b0 then {
-      new_pde[6] = 0b1; changed = true
-    };
-    if changed then phys_write(pde_addr, new_pde);
+    let set = ad_bits_to_set(pde, access);
+    if set != zeros() then phys_set_bits_locked(acc_ttw, pde_addr, set);
     large_pa
   } else {
     // 2. PTE lookup: index = linear[21:12]
     let pt_base : qword = zero_extend(pde & 0xFFFFF000);
     let pte_index : qword = zero_extend((linear[21..12]) : bits(10));
     let pte_addr : qword = pt_base + (pte_index << 2);
-    let pte : dword = phys_read(pte_addr);
+    let pte : dword = phys_read_acc(acc_ttw, pte_addr);
 
     // Check present
     if pte[0] == 0b0 then {
@@ -376,14 +391,9 @@ function pt_walk_32(linear, access) = {
     };
 
     // Update A/D bits on PDE and PTE
-    if pde[5] == 0b0 then phys_write(pde_addr, pde | 0x00000020);
-    var new_pte = pte;
-    var pte_changed : bool = false;
-    if pte[5] == 0b0 then { new_pte[5] = 0b1; pte_changed = true };
-    if (access == PT_Write | access == PT_ImplicitWrite) & pte[6] == 0b0 then {
-      new_pte[6] = 0b1; pte_changed = true
-    };
-    if pte_changed then phys_write(pte_addr, new_pte);
+    if pde[5] == 0b0 then phys_set_bits_locked(acc_ttw, pde_addr, 0x00000020);
+    let set = ad_bits_to_set(pte, access);
+    if set != zeros() then phys_set_bits_locked(acc_ttw, pte_addr, set);
 
     // Physical address: PTE[31:12] @ linear[11:0]
     zero_extend((pte & 0xFFFFF000) | zero_extend(linear[11..0]))
@@ -431,7 +441,7 @@ function pt_walk_pae(linear, access) = {
     None() => {
       let base = CR3 & 0x00000000FFFFFFE0;
       let addr = base | zero_extend(64, linear[31..30] @ 0b000);
-      phys_read(addr)
+      phys_read_acc(acc_ttw, addr)
     },
   };
   check_page_entry(linear, access, pdpte[0], pae_invalid_pdpte(pdpte));
@@ -440,7 +450,7 @@ function pt_walk_pae(linear, access) = {
   let pd_base : qword = pdpte & 0x000FFFFFFFFFF000;
   let pde_index : qword = zero_extend((linear[29..21]) : bits(9));
   let pde_addr : qword = pd_base + (pde_index << 3);
-  let pde : qword = phys_read(pde_addr);
+  let pde : qword = phys_read_acc(acc_ttw, pde_addr);
 
   check_page_entry(linear, access, pde[0], reserved_page_bits(pde, 1, true));
 
@@ -460,7 +470,7 @@ function pt_walk_pae(linear, access) = {
     let pt_base : qword = pde & 0x000FFFFFFFFFF000;
     let pte_index : qword = zero_extend((linear[20..12]) : bits(9));
     let pte_addr : qword = pt_base + (pte_index << 3);
-    let pte : qword = phys_read(pte_addr);
+    let pte : qword = phys_read_acc(acc_ttw, pte_addr);
 
     check_page_entry(linear, access, pte[0], reserved_page_bits(pte, 0, true));
 
@@ -470,7 +480,7 @@ function pt_walk_pae(linear, access) = {
     };
 
     // Update A/D on PDE and PTE
-    if pde[5] == 0b0 then phys_write(pde_addr, pde | 0x0000000000000020);
+    if pde[5] == 0b0 then phys_set_bits_locked(acc_ttw, pde_addr, 0x0000000000000020);
     update_accessed_dirty(pte_addr, pte, access);
 
     let ppn : qword = pte & 0x000FFFFFFFFFF000;

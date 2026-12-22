@@ -4,6 +4,7 @@
 #include "sail_x86_model.h"
 #include "x86-cpuid.h"
 #include "x86-helpers.h"
+#include "x86-thread.h"
 #include <cstring>
 #include <cmath>
 #include <cfenv>
@@ -13,7 +14,61 @@
 #include <x86intrin.h>
 
 namespace x86 {
-void Model::z__read_mem(lbits *rop, u64 addr, sail_int n) {
+// =========================================================================
+// Physical memory events (mem_interface.sail)
+// =========================================================================
+//
+// Guest physical addresses are host addresses.  Each event the model emits
+// is one host access of the same size, so that it is single-copy atomic on
+// the host exactly when the model says it is atomic on x86; together with
+// the host being x86-64 too, guest threads running on host threads then
+// see x86-TSO.  The accesses are inline assembly rather than plain C++
+// accesses so that the compiler neither splits, merges nor reorders them.
+// An event of a locked instruction runs in the exclusive section that
+// guest_locked_access() enters (x86-thread.cpp), which ends after the
+// instruction.
+
+static inline void host_load(u8 *buf, u64 addr, i64 nbytes) {
+  switch (nbytes) {
+  case 1: { u8 v; asm volatile("movb (%1), %0" : "=q"(v) : "r"(addr) : "memory"); buf[0] = v; return; }
+  case 2: { u16 v; asm volatile("movw (%1), %0" : "=r"(v) : "r"(addr) : "memory"); memcpy(buf, &v, 2); return; }
+  case 4: { u32 v; asm volatile("movl (%1), %0" : "=r"(v) : "r"(addr) : "memory"); memcpy(buf, &v, 4); return; }
+  case 8: { u64 v; asm volatile("movq (%1), %0" : "=r"(v) : "r"(addr) : "memory"); memcpy(buf, &v, 8); return; }
+  case 16: {
+    __m128i v;
+    asm volatile("movdqu (%1), %0" : "=x"(v) : "r"(addr) : "memory");
+    memcpy(buf, &v, 16);
+    return;
+  }
+  default:
+    asm volatile("" ::: "memory");
+    memcpy(buf, (const void *)addr, nbytes);
+    asm volatile("" ::: "memory");
+    return;
+  }
+}
+
+static inline void host_store(u64 addr, const u8 *buf, i64 nbytes) {
+  switch (nbytes) {
+  case 1: { u8 v = buf[0]; asm volatile("movb %0, (%1)" :: "q"(v), "r"(addr) : "memory"); return; }
+  case 2: { u16 v; memcpy(&v, buf, 2); asm volatile("movw %0, (%1)" :: "r"(v), "r"(addr) : "memory"); return; }
+  case 4: { u32 v; memcpy(&v, buf, 4); asm volatile("movl %0, (%1)" :: "r"(v), "r"(addr) : "memory"); return; }
+  case 8: { u64 v; memcpy(&v, buf, 8); asm volatile("movq %0, (%1)" :: "r"(v), "r"(addr) : "memory"); return; }
+  case 16: {
+    __m128i v;
+    memcpy(&v, buf, 16);
+    asm volatile("movdqu %0, (%1)" :: "x"(v), "r"(addr) : "memory");
+    return;
+  }
+  default:
+    asm volatile("" ::: "memory");
+    memcpy((void *)addr, buf, nbytes);
+    asm volatile("" ::: "memory");
+    return;
+  }
+}
+
+void Model::z__read_mem(lbits *rop, bool locked, u64 addr, sail_int n) {
   i64 nbits = mpz_get_si(n);
   i64 nbytes = nbits / 8;
   u8 buf[128];
@@ -21,11 +76,13 @@ void Model::z__read_mem(lbits *rop, u64 addr, sail_int n) {
     fprintf(stderr, "z__read_mem: nbytes=%ld > 128\n", nbytes);
     abort();
   }
-  memcpy(buf, (void *)addr, nbytes);
+  if (locked)
+    guest_locked_access();
+  host_load(buf, addr, nbytes);
   bytes_to_bits(rop, buf, nbytes, nbits);
 }
 
-unit Model::z__write_mem(u64 addr, sail_int n, lbits data) {
+unit Model::z__write_mem(bool locked, u64 addr, sail_int n, lbits data) {
   i64 nbits = mpz_get_si(n);
   i64 nbytes = nbits / 8;
   u8 buf[128];
@@ -33,53 +90,21 @@ unit Model::z__write_mem(u64 addr, sail_int n, lbits data) {
     fprintf(stderr, "z__write_mem: nbytes=%ld > 128\n", nbytes);
     abort();
   }
+  if (locked)
+    guest_locked_access();
   bits_to_bytes(data, buf, nbytes);
-  memcpy((void *)addr, buf, nbytes);
+  host_store(addr, buf, nbytes);
   return UNIT;
 }
 
-// Page-crossing read/write — translate each byte's virtual address
-// separately, like the system emulator.  With paging disabled (CR0.PG=0,
-// the user-mode emulator's normal state) translate_addr is the identity,
-// so this matches the old direct access; with paging enabled (the KVM
-// harness's #PF tests link this file) a crossing access faults exactly
-// like the non-crossing path instead of bypassing translation.
-void Model::z__mem_read_crossing(lbits *rop, u64 addr, sail_int n, enum zPTAccess access) {
-  i64 nbits = mpz_get_si(n);
-  i64 nbytes = nbits / 8;
-  u8 buf[128];
-  if (nbytes > 128) {
-    fprintf(stderr, "z__mem_read_crossing: nbytes=%ld > 128\n", nbytes);
-    abort();
-  }
-  for (i64 i = 0; i < nbytes; i++) {
-    u64 paddr = ztranslate_addr(addr + i, access);
-    // On #PF the generated code records the exception and returns a
-    // dummy value; propagate instead of dereferencing it.
-    if (have_exception) {
-      bytes_to_bits(rop, buf, nbytes, nbits);
-      return;
-    }
-    buf[i] = *(u8 *)paddr;
-  }
-  bytes_to_bits(rop, buf, nbytes, nbits);
-}
-
-unit Model::z__mem_write_crossing(u64 addr, sail_int n, lbits data) {
-  i64 nbits = mpz_get_si(n);
-  i64 nbytes = nbits / 8;
-  u8 buf[128];
-  if (nbytes > 128) {
-    fprintf(stderr, "z__mem_write_crossing: nbytes=%ld > 128\n", nbytes);
-    abort();
-  }
-  bits_to_bytes(data, buf, nbytes);
-  for (i64 i = 0; i < nbytes; i++) {
-    u64 paddr = ztranslate_addr(addr + i, zPT_Write);
-    if (have_exception)
-      return UNIT;  // #PF recorded; do not touch the dummy address
-    *(u8 *)paddr = buf[i];
-  }
+// LFENCE and SFENCE order nothing among write-back accesses that the host
+// does not already order; MFENCE also orders earlier stores before later
+// loads.
+unit Model::z__mem_barrier(enum zx86_barrier b) {
+  if (b == zBarrier_MFENCE)
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  else
+    asm volatile("" ::: "memory");
   return UNIT;
 }
 

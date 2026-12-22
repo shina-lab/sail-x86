@@ -27,7 +27,7 @@ marshalling for guest memory) or emulated/stubbed.
 | Signals             | 0                 | 6            | 5           |
 | IDs                 | 24                | 0            | 0           |
 | Time                | 10                | 0            | 0           |
-| Threading           | 1                 | 3            | 2           |
+| Threading           | 2                 | 3            | 2           |
 | Resource limits     | 5                 | 1            | 0           |
 | Sockets             | 15                | 0            | 0           |
 | xattr               | 0                 | 12 (stubs)   | 0           |
@@ -232,18 +232,18 @@ syscalls** with assertions. Run via `ctest` as the `syscall_test` target.
 
 | # | Name | Status | Tested | Notes |
 |---|------|--------|--------|-------|
-| 60 | `exit` | Full | **Yes** | |
+| 60 | `exit` | Full | **Yes** | Ends the calling thread (CLONE_CHILD_CLEARTID honored) |
 | 231 | `exit_group` | Full | Indirect | |
 | 158 | `arch_prctl` | Full | Indirect | FS/GS base |
 | 157 | `prctl` | Stub | No | Always returns 0 |
-| 56 | `clone` | **Missing** | | Single-process only |
+| 56 | `clone` | Full | **Yes** | CLONE_THREAD: new guest thread on its own host thread; other clones pass through to the host |
 | 57 | `fork` | **Missing** | | Single-process only |
 | 58 | `vfork` | **Missing** | | |
 | 59 | `execve` | **Missing** | | Single-process only |
 | 61 | `wait4` | **Missing** | | |
 | 247 | `waitid` | **Missing** | | |
 | 322 | `execveat` | **Missing** | | |
-| 435 | `clone3` | **Missing** | | |
+| 435 | `clone3` | Stub | Indirect | Returns ENOSYS so libc falls back to `clone` |
 | 135 | `personality` | **Missing** | | |
 
 ### Signals
@@ -396,8 +396,8 @@ This is correct behavior for a filesystem without xattr support.
 - **mprotect**: No-op — no permission enforcement.
 
 ### Process model
-- **Single-process only**: `fork`, `clone`, `execve`, `wait4` are not supported.
-- **Single-threaded**: Only one thread can exist.
+- **Single-process only**: `fork`, `execve`, `wait4` are not supported.
+- **Threads**: `clone` with CLONE_THREAD runs each guest thread in parallel on its own host thread (see docs/memory-model.md).
 
 ### Signals
 - All signal-related syscalls are no-ops. No signal delivery or handlers.
@@ -409,7 +409,7 @@ This is correct behavior for a filesystem without xattr support.
 - Always reports RLIM_INFINITY. Setting limits is ignored.
 
 ### Missing syscalls (not practical to implement in user-mode emulation)
-- Multi-process: `fork`/`clone`/`clone3`/`vfork`/`execve`/`execveat`/`wait4`/`waitid`
+- Multi-process: `fork`/`vfork`/`execve`/`execveat`/`wait4`/`waitid`
 - Signal delivery: `rt_sigreturn`/`rt_sigpending`/`rt_sigtimedwait`/`rt_sigsuspend`/`rt_sigqueueinfo`
 - Memory locking: `mlock`/`munlock`/`mlockall`/`munlockall`/`mincore`
 - Vectored I/O v2: `preadv`/`pwritev`/`preadv2`/`pwritev2`

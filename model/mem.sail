@@ -7,9 +7,11 @@
 // returns the address unchanged, so all existing instruction code works
 // without modification.
 //
-// Physical memory primitives (__read_mem, __write_mem, phys_read, phys_write)
-// and the address translation function (translate_addr) are defined in
-// paging.sail, which is compiled before this file.
+// Physical memory primitives (phys_read_acc, phys_write_acc, phys_read,
+// phys_write) and the address translation function (translate_addr) are
+// defined in paging.sail, which is compiled before this file.  Every
+// physical access is an event of Sail's concurrency interface
+// (mem_interface.sail).
 
 // Forward declarations so that the read_mem/write_mem overloads are
 // available to all functions in this file (including stack operations).
@@ -84,13 +86,11 @@ function note_io_access(port, nbytes) = {
   }
 }
 
-// Validate every page before a crossing access enters the external byte-copy
-// helper. Keep faulting translations in Sail: an external callback into
-// translate_addr cannot propagate a Sail exception through every backend's
-// foreign-call ABI. In particular, an instruction fetch must not consume
-// bytes from a failed translation. SDM Vol.3A §§7.5–7.6 and Interrupt 14:
-// #PF preserves the faulting instruction for restart; CR2 identifies its
-// failing linear address. Checking all pages also avoids partial MOV stores.
+// Validate every page of a page-crossing access before any piece of it is
+// accessed. SDM Vol.3A §§7.5–7.6 and Interrupt 14: #PF preserves the
+// faulting instruction for restart; CR2 identifies its failing linear
+// address. In particular, an instruction fetch must not consume bytes from
+// a failed translation, and checking all pages avoids partial MOV stores.
 val check_crossing_pages : (qword, int, PTAccess) -> unit
 function check_crossing_pages(addr, nbytes, access) = {
   let _ = translate_addr(addr, access);
@@ -104,19 +104,120 @@ function check_crossing_pages(addr, nbytes, access) = {
   }
 }
 
-// Read 'n bits from memory at the given virtual address.
-// Goes through address translation when paging is enabled.
-// If the access crosses a 4KB page boundary, each byte is translated
-// separately to handle non-contiguous physical pages.
+// The access kind of a linear access (mem_interface.sail).
+val linear_acc : PTAccess -> x86_mem_acc
+function linear_acc(access) = match access {
+  PT_Execute => acc_ifetch,
+  PT_Implicit => acc_implicit,
+  PT_ImplicitWrite => acc_implicit,
+  _ => acc_data(),
+}
+
+// Whether an access of nbytes at linear address addr is one memory event.
+// It must lie within one page, as its pages need not be contiguous.  A
+// data access must moreover be single-copy atomic, "guaranteed to be
+// carried out atomically" (SDM Vol.3A §10.1.1): a byte, and (P6 family
+// on) any 16-, 32- or 64-bit access that fits within a cache line; a
+// 16-byte access aligned on 16 bytes on processors that support AVX
+// ("Processors that enumerate support for Intel AVX ... guarantee that the
+// 16-byte memory operations performed by the following instructions will
+// always be carried out atomically", the aligned SSE/AVX moves and
+// CMPXCHG16B; the model makes every aligned 16-byte access atomic); and
+// a locked access, which "the processor ... treats as an atomic
+// operation" even across cache lines (§10.1.2.2, split locks).  "An x87
+// instruction or an SSE instruction that accesses data larger than a
+// quadword may be implemented using multiple memory accesses" (§10.1.1),
+// and an access that crosses a cache line is not atomic either; those
+// are split into their naturally aligned pieces of at most eight bytes
+// (split_access_piece), each of which is atomic.  Instruction fetches and
+// implicit accesses keep one event per page.
+val single_event_access : (qword, int, x86_mem_acc) -> bool
+function single_event_access(addr, nbytes, acc) = {
+  let in_page : bool = unsigned(addr[11..0]) + nbytes <= 4096;
+  if ~(in_page) then false
+  else if acc.access_type != AT_data | acc.locked then true
+  else if nbytes <= 8 then unsigned(addr[5..0]) + nbytes <= 64
+  else nbytes == 16 & addr[3..0] == 0x0
+}
+
+// The size in bytes of the piece of a split access that starts at addr
+// with remaining bytes still to access: the largest of 8, 4, 2 and 1 that
+// addr is aligned to and that fits in remaining.  Aligned pieces of at
+// most eight bytes never cross a cache line or a page.
+val split_access_piece : (qword, int) -> {1, 2, 4, 8}
+function split_access_piece(addr, remaining) =
+  if addr[2..0] == 0b000 & remaining >= 8 then 8
+  else if addr[1..0] == 0b00 & remaining >= 4 then 4
+  else if addr[0] == bitzero & remaining >= 2 then 2
+  else 1
+
+// Read 'n bits at linear address addr as a sequence of pieces.
+val read_mem_split : forall 'n, 'n > 0. (implicit('n), qword, PTAccess) -> bits('n)
+function read_mem_split(n, addr, access) = {
+  let acc = linear_acc(access);
+  let 'nbytes = n / 8;
+  assert('nbytes > 0 & 8 * 'nbytes == 'n, "memory accesses are whole bytes");
+  var bytes : vector('nbytes, bits(8)) = vector_init(nbytes, 0x00);
+  var off : int = 0;
+  while off < nbytes do {
+    let a : qword = add_bits_int(addr, off);
+    let size = split_access_piece(a, nbytes - off);
+    let pa = translate_addr(a, access);
+    let v : qword = match size {
+      1 => sail_zero_extend(phys_read_acc(8, acc, pa), 64),
+      2 => sail_zero_extend(phys_read_acc(16, acc, pa), 64),
+      4 => sail_zero_extend(phys_read_acc(32, acc, pa), 64),
+      8 => phys_read_acc(64, acc, pa),
+    };
+    foreach (i from 0 to (size - 1)) {
+      let k : int = off + i;
+      assert(0 <= k & k < nbytes);
+      bytes[k] = v[(8 * i + 7) .. (8 * i)]
+    };
+    off = off + size
+  };
+  from_bytes_le(bytes)
+}
+
+// Write 'n bits at linear address addr as a sequence of pieces.
+val write_mem_split : forall 'n, 'n > 0. (implicit('n), qword, bits('n)) -> unit
+function write_mem_split(n, addr, data) = {
+  let acc = acc_data();
+  let 'nbytes = n / 8;
+  assert('nbytes > 0 & 8 * 'nbytes == 'n, "memory accesses are whole bytes");
+  let bytes : vector('nbytes, bits(8)) = to_bytes_le(nbytes, data);
+  var off : int = 0;
+  while off < nbytes do {
+    let a : qword = add_bits_int(addr, off);
+    let size = split_access_piece(a, nbytes - off);
+    var v : qword = zeros();
+    foreach (i from 0 to (size - 1)) {
+      let k : int = off + i;
+      assert(0 <= k & k < nbytes);
+      v[(8 * i + 7) .. (8 * i)] = bytes[k]
+    };
+    let pa = translate_addr(a, PT_Write);
+    match size {
+      1 => phys_write_acc(8, acc, pa, v[7..0]),
+      2 => phys_write_acc(16, acc, pa, v[15..0]),
+      4 => phys_write_acc(32, acc, pa, v[31..0]),
+      8 => phys_write_acc(64, acc, pa, v),
+    };
+    off = off + size
+  }
+}
+
+// Read 'n bits from memory at the given linear address: one memory event
+// when single_event_access allows, otherwise its atomic pieces.
 function read_mem_linear(n, addr, access) = {
   if access == PT_Read then note_data_access(addr, n / 8, false);
-  let page_offset = unsigned(addr & 0x0000000000000FFF);
-  if page_offset + n / 8 <= 4096 then {
+  let acc = linear_acc(access);
+  if single_event_access(addr, n / 8, acc) then {
     let paddr = translate_addr(addr, access);
-    phys_read(n, paddr)
+    phys_read_acc(n, acc, paddr)
   } else {
     check_crossing_pages(addr, n / 8, access);
-    __mem_read_crossing(addr, n, access)
+    read_mem_split(n, addr, access)
   }
 }
 
@@ -130,17 +231,17 @@ function read_mem_data(n, addr) = read_mem_linear(addr, PT_Read)
 // load a descriptor out of a kernel-mapped GDT without a #PF.
 function read_mem_implicit(n, addr) = read_mem_linear(addr, PT_Implicit)
 
-// Write 'n bits to memory at the given virtual address.
-// Same page-crossing logic as mem_read.
+// Write 'n bits to memory at the given linear address.
+// Same splitting as read_mem_linear.
 function write_mem_linear(n, addr, data) = {
   note_data_access(addr, n / 8, true);
-  let page_offset = unsigned(addr & 0x0000000000000FFF);
-  if page_offset + n / 8 <= 4096 then {
+  let acc = acc_data();
+  if single_event_access(addr, n / 8, acc) then {
     let paddr = translate_addr(addr, PT_Write);
-    phys_write(n, paddr, data)
+    phys_write_acc(n, acc, paddr, data)
   } else {
     check_crossing_pages(addr, n / 8, PT_Write);
-    __mem_write_crossing(addr, n, data)
+    write_mem_split(n, addr, data)
   }
 }
 
@@ -271,26 +372,27 @@ function read_descriptor_entry(addr) = {
   read_mem_implicit(addr)
 }
 
-// Setting accessed or busy changes only the access byte. For a write
-// breakpoint, Zen 4 reports that byte and Emerald Rapids reports the
-// entire low entry. Check write permission before changing the cache.
+// Setting accessed or busy changes only the access byte: a locked
+// read-modify-write that sets the given bits in it (SDM Vol.3A §10.1.2.1).
+// For a write breakpoint, Zen 4 reports that byte and Emerald Rapids
+// reports the entire low entry. Check write permission before changing
+// the cache.
 val write_descriptor_access : (qword, byte) -> unit
-function write_descriptor_access(addr, access_byte) = {
+function write_descriptor_access(addr, set_bits) = {
   let paddr = translate_addr(addr + 5, PT_ImplicitWrite);
   if vendor == Vendor_AMD then note_data_access(addr + 5, 1, true)
   else note_data_access(addr, 8, true);
-  phys_write(paddr, access_byte)
+  phys_set_bits_locked(acc_implicit, paddr, set_bits)
 }
 
 // SDM Vol.3A 3.4.5.1: every load of a code/data selector sets A in
 // its descriptor. This is an implicit supervisor write, subject to WP;
-// do it before committing the visible selector or hidden cache.
+// do it before committing the visible selector or hidden cache
+// (write_descriptor_access).
 val access_segment_descriptor : (word, SegDescCache) -> SegDescCache
 function access_segment_descriptor(selector, desc) = {
   if selector[15..2] != zeros() & desc.seg_s == 0b1 & desc.seg_type[0] == 0b0 then {
-    let addr = descriptor_address(selector);
-    let access_byte : byte = read_mem_implicit(addr + 5);
-    write_descriptor_access(addr, access_byte | 0x01);
+    write_descriptor_access(descriptor_address(selector), 0x01);
     {desc with seg_type = desc.seg_type | 0x1}
   } else desc
 }

@@ -39,7 +39,11 @@ static void maybe_trace_phys_write(Model &m, u64 addr, const u8 *buf, i64 nbytes
   fprintf(stderr, "\n");
 }
 
-void Model::z__read_mem(lbits *rop, u64 addr, sail_int n) {
+// Physical memory events (mem_interface.sail).  The system emulator runs
+// one CPU on one host thread, so a locked access needs no host atomicity
+// and a fence has nothing to order.
+void Model::z__read_mem(lbits *rop, bool locked, u64 addr, sail_int n) {
+  (void)locked;
   i64 nbits = mpz_get_si(n);
   i64 nbytes = nbits / 8;
   // Legacy x87 save areas occupy up to 108 bytes, larger than a ZMM.
@@ -52,7 +56,8 @@ void Model::z__read_mem(lbits *rop, u64 addr, sail_int n) {
   bytes_to_bits(rop, buf, nbytes, nbits);
 }
 
-unit Model::z__write_mem(u64 addr, sail_int n, lbits data) {
+unit Model::z__write_mem(bool locked, u64 addr, sail_int n, lbits data) {
+  (void)locked;
   i64 nbits = mpz_get_si(n);
   i64 nbytes = nbits / 8;
   u8 buf[128];
@@ -66,41 +71,7 @@ unit Model::z__write_mem(u64 addr, sail_int n, lbits data) {
   return UNIT;
 }
 
-// Page-crossing read: translate each byte's virtual address separately.
-// Called when a memory access spans a 4KB page boundary, so the second
-// page may map to a non-contiguous physical address.
-void Model::z__mem_read_crossing(lbits *rop, u64 vaddr, sail_int n, enum zPTAccess access) {
-  i64 nbits = mpz_get_si(n);
-  i64 nbytes = nbits / 8;
-  u8 buf[128];
-  if (nbytes > 128) {
-    fprintf(stderr, "z__mem_read_crossing: nbytes=%ld > 128\n", nbytes);
-    abort();
-  }
-  for (i64 i = 0; i < nbytes; i++) {
-    u64 paddr = ztranslate_addr(vaddr + i, access);
-    phys_mem.read_bytes(paddr, &buf[i], 1);
-  }
-  bytes_to_bits(rop, buf, nbytes, nbits);
-}
-
-// Page-crossing write: translate each byte's virtual address separately.
-unit Model::z__mem_write_crossing(u64 vaddr, sail_int n, lbits data) {
-  i64 nbits = mpz_get_si(n);
-  i64 nbytes = nbits / 8;
-  u8 buf[128];
-  if (nbytes > 128) {
-    fprintf(stderr, "z__mem_write_crossing: nbytes=%ld > 128\n", nbytes);
-    abort();
-  }
-  bits_to_bytes(data, buf, nbytes);
-  for (i64 i = 0; i < nbytes; i++) {
-    u64 paddr = ztranslate_addr(vaddr + i, zPT_Write);
-    maybe_trace_phys_write(*this, paddr, &buf[i], 1);
-    phys_mem.write_bytes(paddr, &buf[i], 1);
-  }
-  return UNIT;
-}
+unit Model::z__mem_barrier(enum zx86_barrier) { return UNIT; }
 
 // =========================================================================
 // Software TLB

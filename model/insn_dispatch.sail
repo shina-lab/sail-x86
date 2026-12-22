@@ -1140,6 +1140,7 @@ function decode_execute() = {
     };
     raise_UD()
   };
+  locked_insn = pfx.has_lock;
   if op <= 63 & op % 8 <= 5 then {
     // ALU instructions 00-3F (regular pattern, columns 0-5 only)
     dispatch_alu_opcode(op, pfx)
@@ -1585,6 +1586,8 @@ function decode_execute() = {
       134 => {
         let (reg, dest) = fetch_modrm(pfx);
         check_lock_rm(pfx, dest, false);
+        // XCHG with a memory operand is locked with or without LOCK.
+        match dest { RM_mem(_) => locked_insn = true, RM_reg(_) => () };
         let tmp : byte = read_rmw(dest);
         v(dest) = v(8, reg);
         v(reg) = tmp
@@ -1595,6 +1598,8 @@ function decode_execute() = {
         let os = opsize(pfx);
         let (reg, dest) = fetch_modrm(pfx);
         check_lock_rm(pfx, dest, false);
+        // XCHG with a memory operand is locked with or without LOCK.
+        match dest { RM_mem(_) => locked_insn = true, RM_reg(_) => () };
         let tmp = read_rmw(os, dest);
         v(dest) = v(os, reg);
         v(reg) = tmp
