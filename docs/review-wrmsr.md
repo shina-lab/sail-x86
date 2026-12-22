@@ -37,7 +37,9 @@ fault leaves the old value intact.
   [harness](../kvm/kvm-harness.cpp) also allows SVME and FFXSR
   when CPUID.80000001h:ECX[2] and EDX[25], respectively, are
   set. The AMD guest accepted 1500h and 4500h and the Intel
-  guest faulted. This covers write validation and readback only.
+  guest faulted. KVM with nested SVM also accepts LMSLE (bit 13)
+  unless CPUID.80000008h:EBX[20] marks it must-be-zero, so a
+  Zen 2 guest accepted 2500h. This covers write validation and readback only.
 * TSC_AUX (C0000103h) requires RDTSCP or RDPID. Sail used to
   retain all 64 bits. Intel faults on a nonzero high dword and
   AMD retains only the low dword. Both guests exercised the

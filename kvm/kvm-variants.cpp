@@ -144,8 +144,9 @@ int map1_imm_len(const Insn &in) {
 // or 0 for one the variants do not handle: an opcode invalid in 64-bit
 // mode, a REX prefix not adjacent to the opcode, VEX or EVEX after a
 // prefix that makes it #UD, XOP, an unknown map.
-// The LAR comparison also uses this for legacy ModR/M address sizes
-// in compatibility mode. The variant generator only decodes 64-bit code.
+// The LAR comparison and the AVX-512 feature check (leading_insns) also
+// use this for legacy ModR/M address sizes in compatibility mode. The
+// variant generator only decodes 64-bit code.
 size_t decode(const std::vector<u8> &code, size_t pos, Insn *out, bool compat = false) {
   Insn in;
   size_t p = pos;
@@ -1733,7 +1734,7 @@ std::vector<Insn> leading_insns(const std::vector<u8> &code, bool compat_mode) {
         (pos + 1 >= code.size() || (code[pos + 1] & 0xC0) != 0xC0))
       break;
     Insn in;
-    size_t len = decode(code, pos, &in);
+    size_t len = decode(code, pos, &in, compat_mode);
     if (len == 0) break;
     insns.push_back(in);
     pos += len;

@@ -138,6 +138,12 @@ let R15 : gpr_idx = 15
 enum Vendor = { Vendor_Intel, Vendor_AMD }
 register vendor : Vendor = Vendor_Intel
 
+// Which operand a REPE CMPSB on AMD reads first, and so reports, when both
+// fault: DS:SI on Zen 4, ES:DI as on every other CMPS on Zen 2 (exec_cmps).
+// No CPUID bit enumerates it. The KVM differential harness sets it from
+// the host's family; the emulators keep the default.
+register repe_cmpsb_source_first : bool = false
+
 // Instruction interception and exception injection can change what
 // software observes even on the same CPU. The emulators use native
 // delivery. The differential harness models the guest it runs in KVM.

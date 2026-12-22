@@ -64,6 +64,11 @@ legacy code, SYSRET sets IF and leaves the other flags alone.
 Only SYSRETQ uses all of RCX. For a noncanonical target Intel
 reports #GP(0) at SYSRETQ before changing the flags or CPL.
 AMD commits the return and reports #GP(0) on the CPL 3 fetch.
+A Zen 2 EPYC 7V12 sign-extends the saved RIP from bit 48, one
+above its 48-bit linear-address width, and drops bits 63–49. With
+bit 48 set it faults, while RCX bits 56 or 49 alone return to the
+truncated target. The model follows this on AMD, using bit 57
+when LA57 is available, which agrees with Zen 4.
 The model previously deferred the fault on both CPUs. The tests
 compare the saved RIP and flags as well as the vector and error.
 

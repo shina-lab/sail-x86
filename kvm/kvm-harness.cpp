@@ -193,6 +193,14 @@ bool host_has(u32 leaf, u32 subleaf, CpuidReg reg, unsigned bit) {
          (guest_cpuid(leaf, subleaf)[reg] >> bit & 1);
 }
 
+bool efer_lmsle_writable() {
+  return host_has(0x80000001, 0, CPUID_ECX, 2) && !efer_lmsle_mbz();
+}
+
+bool efer_lmsle_mbz() {
+  return host_cpuid(0x80000008, 0)[CPUID_EBX] >> 20 & 1;
+}
+
 u64 guest_xcr0_supported() {
   if (!host_has(feature::XSAVE))
     return 0x3;
@@ -1245,11 +1253,21 @@ static void set_model_profile(x86::Model &m) {
   using namespace feature;
   m.zenable_features_v1(UNIT);  // every feature off
   m.zvendor = amd_host() ? x86::zVendor_AMD : x86::zVendor_Intel;
+  // Zen 2 (family 17h) reads ES:DI first. Later families keep the
+  // Zen 4 order.
+  if (amd_host()) {
+    u32 sig = host_cpuid(1, 0)[CPUID_EAX];
+    u32 family = (sig >> 8 & 0xF) + ((sig >> 8 & 0xF) == 0xF ? sig >> 20 & 0xFF : 0);
+    m.zrepe_cmpsb_source_first = family >= 0x19;
+  }
   m.zkvm_guest = true;
   // Guest CPUID.80000001h enumerates SVM (ECX[2]) and FFXSR
   // (EDX[25]). KVM accepts the corresponding EFER bits on AMD.
+  // With nested SVM it also accepts LMSLE (bit 13), which only
+  // processors without CPUID.80000008h:EBX[20] (EferLmsleUnsupported) have.
   const auto ext = guest_cpuid(0x80000001, 0);
   m.zefer_guest_controls = ((ext[CPUID_ECX] & (1u << 2)) ? 1u << 12 : 0) |
+                           (efer_lmsle_writable() ? 1u << 13 : 0) |
                            ((ext[CPUID_EDX] & (1u << 25)) ? 1u << 14 : 0);
   // Guest CPUID alone does not determine DR6 write semantics. On
   // Emerald Rapids, clearing BLD in guest CPUID leaves DR6.BLD
