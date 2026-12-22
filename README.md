@@ -37,7 +37,7 @@ itself — memory, peripherals, syscall emulation.
 
 Prerequisites:
 
-- [Sail](https://github.com/rems-project/sail) 0.20+
+- [Sail](https://github.com/rems-project/sail) 0.20.3+
 - GMP (`sudo apt install libgmp-dev`)
 - CMake 3.20+
 - GCC or Clang with C++23 support
