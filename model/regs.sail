@@ -709,6 +709,37 @@ register rtm_force_abort : bool = false
 //                     SS load and holds external interrupts until after the
 //                     next instruction.
 register event_delivered : bool = false
+
+// Event bookkeeping for VMX (SDM Vol.3C §26.2, §28.2):
+//   next_event_type     — the interruption type of the next event handed
+//                         to deliver_exception, when the caller knows it
+//                         better than the EventKind: 4 software interrupt
+//                         (INT n), 5 privileged software exception (INT1),
+//                         6 software exception (INT3, INTO), or the type
+//                         of an event injected at VM entry;
+//   next_event_injected — that event is injected by VM entry, so the
+//                         exception bitmap does not apply to it;
+//   vectoring_info/err  — the event being delivered (IDT-vectoring
+//                         information format, valid bit 31), recorded by
+//                         a VM exit that interrupts its delivery;
+//   pf_prev_cr2         — CR2 before the last page fault set it;
+//   db_prev_dr6/dr7, db_exit_qual — DR6 and DR7 before the last debug
+//                         exception updated them, and the DR6 bits it
+//                         reported.
+// A #PF or #DB that causes a VM exit leaves CR2, DR6 and DR7 unchanged and
+// reports the address or the bits in the exit qualification instead.
+register next_event_type : option(bits(3)) = None()
+register next_event_injected : bool = false
+register vectoring_info : dword = 0x00000000
+// An MTF VM exit pending before the first guest instruction after a VM
+// entry that injected an event (SDM Vol.3C §26.5.2).
+register vmx_mtf_pending : bool = false
+register vectoring_err : dword = 0x00000000
+register vectoring_len : dword = 0x00000000
+register pf_prev_cr2 : qword = 0x0000000000000000
+register db_prev_dr6 : qword = 0x0000000000000000
+register db_prev_dr7 : qword = 0x0000000000000000
+register db_exit_qual : qword = 0x0000000000000000
 register ss_shadow : range(0, 2) = 0
 // STI delays maskable interrupts through the following instruction, but
 // unlike MOV SS it does not suppress debug traps.
@@ -1294,7 +1325,7 @@ register smbase : dword = 0x00030000
 // in_vmx_non_root: true when in VMX non-root operation (guest)
 // vmcs_ptr:        physical address of the current VMCS (None if no current VMCS)
 // vmxon_region_pa: physical address of the VMXON region
-// vmcs:            cached VMCS data (serialized to memory by VMCLEAR)
+// vmcs:            data of the current VMCS (written back to memory by VMCLEAR)
 // =========================================================================
 
 register in_vmx_root     : bool = false
@@ -1302,6 +1333,19 @@ register in_vmx_non_root : bool = false
 register vmcs_ptr        : option(qword) = None()
 register vmxon_region_pa : qword = zeros()
 register vmcs            : VMCS_data = default_vmcs()
+
+// Active VMCSs other than the current one, held on the processor (SDM
+// Vol.3C §25.11.1): VMPTRLD of another VMCS keeps the previous current VMCS
+// here, VMCLEAR writes it back to memory.  The number of slots is
+// implementation-specific; when they are full the model writes slot 0 back,
+// as a processor may at any time.
+register vmcs_slot_pa   : vector(4, option(qword)) = [None(), None(), None(), None()]
+register vmcs_slot_data : vector(4, VMCS_data) =
+  [default_vmcs(), default_vmcs(), default_vmcs(), default_vmcs()]
+
+// Per-byte mask of the model's VMCS memory format (see vmx_vmcs.sail).  It
+// is unspecified, and the same on every processor of a platform.
+register vmcs_format_key : vector(792, byte)
 
 // IA32_FEATURE_CONTROL MSR (0x3A)
 // Bit 0: Lock — once set, WRMSR to this MSR causes #GP(0)
@@ -1314,6 +1358,11 @@ register ia32_feature_control : qword = 0x0000000000000005
 // Avoids re-reading VMCS control bits on every phys_read/phys_write.
 register ept_active : bool = false
 
+// A MOV to CR8 in VMX non-root operation with "use TPR shadow" lowered
+// VTPR below the TPR threshold: a trap-like VM exit follows the
+// instruction (SDM Vol.3C §30.1.2).  step() clears it and takes the exit.
+register vmx_tpr_below_pending : bool = false
+
 // =========================================================================
 // A20 gate
 //
@@ -1323,3 +1372,60 @@ register ept_active : bool = false
 // =========================================================================
 
 register a20_enabled : bool = false
+
+// =========================================================================
+// Model-specific registers the instructions use
+//
+// The fast system call MSRs (SDM Vol.3A §5.8.7-8), IA32_TSC_AUX (RDTSCP,
+// RDPID), IA32_UMWAIT_CONTROL, IA32_PAT and IA32_DEBUGCTL are processor
+// state: they are registers of the model, so that what SYSCALL, SYSENTER
+// and the rest do follows from what WRMSR wrote.  Every other MSR is the
+// environment's (__rdmsr/__wrmsr), for which a proof assumes nothing.
+// IA32_PAT has its power-up value (SDM Vol.3A §13.12.4), the rest 0.
+// =========================================================================
+
+register IA32_STAR : qword = zeros()
+register IA32_LSTAR : qword = zeros()
+register IA32_CSTAR : qword = zeros()
+register IA32_FMASK : qword = zeros()
+register IA32_SYSENTER_CS : qword = zeros()
+register IA32_SYSENTER_ESP : qword = zeros()
+register IA32_SYSENTER_EIP : qword = zeros()
+register IA32_TSC_AUX : qword = zeros()
+register IA32_UMWAIT_CONTROL : qword = zeros()
+register IA32_PAT : qword = 0x0007040600070406
+register IA32_DEBUGCTL : qword = zeros()
+
+// An MSR's value, from its register when the model has one.
+val msr_read : dword -> qword
+function msr_read(idx) = match idx {
+  0xC0000081 => IA32_STAR,
+  0xC0000082 => IA32_LSTAR,
+  0xC0000083 => IA32_CSTAR,
+  0xC0000084 => IA32_FMASK,
+  0x00000174 => IA32_SYSENTER_CS,
+  0x00000175 => IA32_SYSENTER_ESP,
+  0x00000176 => IA32_SYSENTER_EIP,
+  0xC0000103 => IA32_TSC_AUX,
+  0x000000E1 => IA32_UMWAIT_CONTROL,
+  0x00000277 => IA32_PAT,
+  0x000001D9 => IA32_DEBUGCTL,
+  _ => __rdmsr(idx),
+}
+
+// Write an MSR, into its register when the model has one.
+val msr_write : (dword, qword) -> unit
+function msr_write(idx, v) = match idx {
+  0xC0000081 => IA32_STAR = v,
+  0xC0000082 => IA32_LSTAR = v,
+  0xC0000083 => IA32_CSTAR = v,
+  0xC0000084 => IA32_FMASK = v,
+  0x00000174 => IA32_SYSENTER_CS = v,
+  0x00000175 => IA32_SYSENTER_ESP = v,
+  0x00000176 => IA32_SYSENTER_EIP = v,
+  0xC0000103 => IA32_TSC_AUX = v,
+  0x000000E1 => IA32_UMWAIT_CONTROL = v,
+  0x00000277 => IA32_PAT = v,
+  0x000001D9 => IA32_DEBUGCTL = v,
+  _ => __wrmsr(idx, v),
+}

@@ -1,0 +1,32 @@
+# SDM INVVPID: single-context invalidation of VPID 1 succeeds
+arch = "x86"
+name = "INVVPID"
+symbolic = ["vmxon_ptr", "vmxon", "vmcs_ptr", "vmcs", "desc"]
+
+[locations]
+vmxon_ptr = "vmxon"
+vmxon = "1"
+desc = "1"
+
+[section.vmxon_ptr_s]
+address = "0x600000"
+code = """
+	.quad 0x601000
+"""
+
+[section.vmxon_s]
+address = "0x601000"
+code = """
+	.long 1
+"""
+
+[thread.0]
+init = { cpl = "0x0", cr4 = "0x2620", rsi = "vmxon_ptr", rdi = "vmcs_ptr", rdx = "desc", rax = "0x1" }
+code = """
+	vmxon qword ptr [rsi]
+	invvpid rax, xmmword ptr [rdx]
+"""
+
+[final]
+expect = "sat"
+assertion = "0:fault_vec = 256 & 0:sflags = 0"

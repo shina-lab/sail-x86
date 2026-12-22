@@ -430,8 +430,6 @@ function deliver_exception_ia32e(vec, err_code, kind) = {
   // SDM Vol.2A INT, IA-32e-MODE and TRAP-OR-INTERRUPT-GATE.
   // The IDT uses 16-byte entries, but an error code uses vector * 8.
   // INT1 bypasses the DPL check and contributes EXT = 1.
-  let ext : dword = if kind == EV_SoftwareInt then 0x00000000 else 0x00000001;
-  let idt_err : dword = to_bits(32, vec * 8 + 2) | ext;
   if vec * 16 + 15 > unsigned(IDTR_limit) then raise_GP(idt_err);
   let gate = read_idt_gate(vec);
   if gate.gate_s == bitone | (gate.gate_type != 0xE & gate.gate_type != 0xF) then raise_GP(idt_err);
@@ -523,9 +521,16 @@ function deliver_exception_inner(vec, err_code, kind) =
 //
 // If delivery itself faults, the fault is caught and re-entered through
 // this function, which applies the escalation rules before retrying.
-// Triple fault throws Fault(EXN_MC, 0) as an unrecoverable signal.
-val deliver_exception : (exception_vector, dword, EventKind) -> unit
-function deliver_exception(vec, err_code, kind) = {
+// Triple fault throws Fault(EXN_MC, 0) as an unrecoverable signal; in VMX
+// non-root operation it is VM exit 2 instead (SDM Vol.3C §26.2), which
+// records no IDT-vectoring information (§28.2.4).
+// Nested delivery recurses with one unit of fuel less (a termination measure
+// for Lean); running out is a model failure, like the C emulator's stack.
+// (Flags rather than early returns: Sail's Lean backend mistypes a try in a
+// function with early returns.)
+val deliver_exception_fuel : (nat, exception_vector, dword, EventKind) -> unit
+termination_measure deliver_exception_fuel(fuel, _, _, _) = fuel
+function deliver_exception_fuel(fuel, vec, err_code, kind) = {
   // Single-step bookkeeping (fetch_execute.sail): an event delivered during
   // an instruction means no single-step trap after it, and delivery ends
   // the STI and MOV SS/POP SS shadows (SDM Vol.3A §7.8.1, §7.8.3).
@@ -539,24 +544,51 @@ function deliver_exception(vec, err_code, kind) = {
   // again once the frame is pushed.
   if kind == EV_Exception & is_fault_class(vec) then RF = 0b1;
 
-  // VMX exception bitmap check (SDM §25.2):
-  // If in VMX non-root and the exception vector's bit is set in the
-  // exception bitmap, cause a VM exit instead of delivering through IDT.
-  if in_vmx_non_root & kind != EV_ExternalInt & vec <= 31 then {
-    if vmcs.exception_bitmap[vec] == 0b1 then {
-      // Qualification: bits 31:0 encode vector (7:0), type (10:8),
-      // error-code valid (bit 11), and NMI unblocking (bit 12).
-      let has_ec : bool = has_error_code(vec);
-      let int_type : bits(3) = if vec == 2 then 0b010 else 0b011; // NMI vs hardware exception
-      let qual : qword = zero_extend(to_bits(32, vec))
-                       | (zero_extend(int_type) << 8)
-                       | (if has_ec then 0x0000000000000800 else 0x0000000000000000);
-      // Also set exit_interruption_info and error code
-      vmcs.exit_interruption_info = to_bits(32, vec) | (zero_extend(int_type) << 8)
-                                  | (if has_ec then 0x00000800 else 0x00000000)
-                                  | 0x80000000;
+  // The interruption type (SDM Vol.3C Table 25-17): 0 external
+  // interrupt, 3 hardware exception, or what the caller recorded.
+  let typ : bits(3) = match next_event_type {
+    Some(t) => t,
+    None() => if kind == EV_ExternalInt then 0b000
+              else if kind == EV_SoftwareInt then 0b100 else 0b011,
+  };
+  let injected = next_event_injected;
+  next_event_type = None();
+  next_event_injected = false;
+  // An error code goes with a hardware exception that has one, outside
+  // real-address mode.
+  let has_ec : bool = typ == 0b011 & has_error_code(vec) & CR0[0] == 0b1;
+
+  // VMX exception bitmap (SDM Vol.3C §26.2): in VMX non-root operation an
+  // exception (hardware, INT1, INT3 or INTO; not INT n, an interrupt or an
+  // event injected by VM entry) whose bit is set causes a VM exit instead
+  // of delivery.  For #PF the bit is inverted unless the error code
+  // matches the page-fault error-code mask and match fields.  #PF and #DB
+  // leave CR2, DR6 and DR7 as they were and report the address or the
+  // debug-exception bits in the exit qualification (§28.2.1).
+  if in_vmx_non_root & vec <= 31 & ~(injected)
+     & (typ == 0b011 | typ == 0b101 | typ == 0b110) then {
+    let bit : bool = vmcs.exception_bitmap[vec] == 0b1;
+    let exits : bool =
+      if vec == EXN_PF then
+        bit == ((err_code & vmcs.page_fault_error_mask) == vmcs.page_fault_error_match)
+      else bit;
+    if exits then {
+      sw_return_rip = None();
+      let qual : qword =
+        if vec == EXN_PF then {
+          let addr = CR2;
+          CR2 = pf_prev_cr2;
+          addr
+        } else if vec == EXN_DB & typ == 0b011 then {
+          DR6 = db_prev_dr6;
+          DR7 = db_prev_dr7;
+          db_exit_qual
+        } else zeros();
+      vmcs.exit_interruption_info = 0x80000000 | (zero_extend(typ) << 8) | to_bits(32, vec)
+                                  | (if has_ec then 0x00000800 else 0x00000000);
       if has_ec then vmcs.exit_interruption_errcode = err_code;
-      vmcs.exit_instr_length = 0x00000000;
+      vmcs.exit_instr_length = if typ == 0b011 then zeros()
+                               else (decode_pos - insn_start)[31..0];
       throw VMExit(VMEXIT_EXCEPTION_NMI, qual)
     }
   };
@@ -565,16 +597,20 @@ function deliver_exception(vec, err_code, kind) = {
   let second_class = if kind == EV_Exception then classify_exception(vec) else EC_Benign;
 
   // === Double-fault escalation (SDM Vol.3 Table 7-5) ===
-  if exception_depth >= 2 then {
+  let escalated : bool = if exception_depth >= 2 then {
     // Currently delivering #DF
     match second_class {
       EC_Benign => (),  // Handle serially: deliver benign exception normally
       _ => {
         // Contributory or page fault during #DF → shutdown (triple fault)
         exception_depth = 0;
-        throw Fault(EXN_MC, 0x00000000)
+        if in_vmx_non_root then {
+          vectoring_info = zeros();
+          throw VMExit(VMEXIT_TRIPLE_FAULT, 0x0000000000000000)
+        } else throw Fault(EXN_MC, 0x00000000)
       },
-    }
+    };
+    false
   } else if exception_depth == 1 then {
     // Currently delivering another exception — check escalation
     let escalate : bool = match delivering_exc_class {
@@ -585,37 +621,57 @@ function deliver_exception(vec, err_code, kind) = {
     if escalate then {
       // Escalate to #DF
       exception_depth = 2;
-      deliver_exception(EXN_DF, 0x00000000, EV_Exception);
-      return ()
-    };
-    // Handle serially: update class for further nesting checks
-    delivering_exc_class = second_class;
-  };
-
-  // Set nesting state for the duration of this delivery
-  if exception_depth == 0 then {
-    exception_depth = 1;
-    delivering_exc_class = second_class;
-  };
-
-  // Attempt delivery — catch faults and re-enter with escalation
-  let saved_cpl = cur_cpl;
-  // A fault delivering INT1 saves the address past F1 on the Xeon,
-  // but that of F1 on Zen 4. Other #DB events have no INT1 override.
-  let icebp = vendor == Vendor_Intel & kind == EV_Exception & vec == EXN_DB;
-  let retry_ip = if icebp then sw_return_rip else None();
-  try {
-    deliver_exception_inner(vec, err_code, kind)
-  } catch {
-    Fault(vec2, err2) => {
-      cur_cpl = saved_cpl;
-      sw_return_rip = retry_ip;
-      // Fault during delivery — re-enter with escalation logic (always an exception)
-      deliver_exception(vec2, err2, EV_Exception);
-      return ()
+      if fuel > 0 then deliver_exception_fuel(fuel - 1, EXN_DF, 0x00000000, EV_Exception)
+        else assert(false, "deliver_exception: nesting too deep");
+      true
+    } else {
+      // Handle serially: update class for further nesting checks
+      delivering_exc_class = second_class;
+      false
     }
-  };
+  } else false;
+  if ~(escalated) then {
 
-  // Successful delivery — reset nesting
-  exception_depth = 0;
+    // Set nesting state for the duration of this delivery
+    if exception_depth == 0 then {
+      exception_depth = 1;
+      delivering_exc_class = second_class;
+    };
+
+    // Attempt delivery — catch faults and re-enter with escalation
+    // A VM exit during the delivery records the event being delivered
+    // as IDT-vectoring information (SDM Vol.3C §28.2.4).
+    vectoring_info = 0x80000000 | (zero_extend(typ) << 8) | to_bits(32, vec)
+                   | (if has_ec then 0x00000800 else 0x00000000);
+    vectoring_err = err_code;
+    vectoring_len = if injected then vmcs.entry_instr_length
+                    else (decode_pos - insn_start)[31..0];
+    let saved_cpl = cur_cpl;
+    // A fault delivering INT1 saves the address past F1 on the Xeon,
+    // but that of F1 on Zen 4. Other #DB events have no INT1 override.
+    let icebp = vendor == Vendor_Intel & kind == EV_Exception & vec == EXN_DB;
+    let retry_ip = if icebp then sw_return_rip else None();
+    let delivered : bool = try {
+      deliver_exception_inner(vec, err_code, kind);
+      vectoring_info = zeros();
+      true
+    } catch {
+      Fault(vec2, err2) => {
+        // The stack pushes run at the new CPL; the nested event is
+        // delivered from the interrupted context.
+        cur_cpl = saved_cpl;
+        sw_return_rip = retry_ip;
+        // Fault during delivery — re-enter with escalation logic (always an exception)
+        if fuel > 0 then deliver_exception_fuel(fuel - 1, vec2, err2, EV_Exception)
+        else assert(false, "deliver_exception: nesting too deep");
+        false
+      }
+    };
+
+    // Successful delivery — reset nesting
+    if delivered then exception_depth = 0
+  }
 }
+
+val deliver_exception : (exception_vector, dword, EventKind) -> unit
+function deliver_exception(vec, err_code, kind) = deliver_exception_fuel(64, vec, err_code, kind)

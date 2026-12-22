@@ -1180,7 +1180,7 @@ TEST(sti_sysexit_delivers_irq_in_user_context) {
   m.zSegReg.data[x86::SEG_CS] = 8;
   m.zSegReg.data[x86::SEG_SS] = 0x10;
   write_idt_gate_32(m.phys_mem, IDT32_BASE, 8, 0x200000, 8, 0xE, 0, true);
-  m.z__wrmsr(0x174, 8);
+  m.zIA32_SYSENTER_CS = 8;
   const u8 code[] = {0xFB, 0x0F, 0x35};
   m.phys_mem.write_bytes(CODE_ADDR, code, sizeof(code));
   m.zRIP = CODE_ADDR;

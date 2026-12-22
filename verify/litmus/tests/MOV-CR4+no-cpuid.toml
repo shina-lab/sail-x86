@@ -1,0 +1,14 @@
+# R-VMXON-EXC-2: CR4.VMXE is reserved without CPUID.VMX, MOV to CR4 is #GP(0)
+arch = "x86"
+name = "MOV-CR4+no-cpuid"
+symbolic = []
+
+[thread.0]
+init = { cpl = "0x0", cpuid_vmx = "0x0", rax = "0x2620" }
+code = """
+	mov cr4, rax
+"""
+
+[final]
+expect = "sat"
+assertion = "0:fault_vec = 13"

@@ -1,0 +1,14 @@
+# SDM INVEPT: #UD outside VMX operation, before the CPL check
+arch = "x86"
+name = "INVEPT+user"
+symbolic = ["vmxon_ptr", "vmxon", "vmcs_ptr", "vmcs", "desc"]
+
+[thread.0]
+init = { rdx = "desc" }
+code = """
+	invept rax, xmmword ptr [rdx]
+"""
+
+[final]
+expect = "sat"
+assertion = "0:fault_vec = 6"

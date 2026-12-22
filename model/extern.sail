@@ -25,7 +25,7 @@ val __rdtsc : unit -> qword
 val __rdrand64 : unit -> (qword, bit)
 val __rdseed64 : unit -> (qword, bit)
 
-// MSR read/write — implemented in C++ as a key-value store
+// The MSRs the model has no register for (see msr_read in regs.sail)
 val __rdmsr : dword -> qword
 val __wrmsr : (dword, qword) -> unit
 

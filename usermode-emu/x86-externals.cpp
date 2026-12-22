@@ -129,7 +129,6 @@ u64 Model::z__read_cr8(unit) { return zCR8; }
 unit Model::z__write_cr8(u64) { return UNIT; }
 
 void x86_externals_reset_msrs() { msr_store.clear(); }
-void x86_externals_set_msr(u64 msr, u64 value) { msr_store[msr] = value; }
 
 u64 Model::z__rdmsr(u64 msr) {
   if (msr == 0x10) return z__rdtsc(UNIT);

@@ -1387,8 +1387,8 @@ TEST(umonitor_wait_and_fast_return) {
     ASSERT_EQ(model.zumonitor_armed, false);
     ASSERT_EQ(run_code(model, 0x100000, arm, sizeof(arm), 1), RUN_OK);
     ASSERT_EQ(model.zumonitor_armed, true);
-    model.z__wrmsr(0x174, 8);
-    model.z__wrmsr(0xC0000081, 0x0010000000000000ULL);
+    model.zmsr_write(0x174, 8);
+    model.zmsr_write(0xC0000081, 0x0010000000000000ULL);
     model.zGPR.data[1] = 0x1000;
     model.zGPR.data[2] = 0x2000;
     model.zGPR.data[11] = 2;
@@ -1609,7 +1609,7 @@ TEST(amd_long_mode_sysenter_sysexit) {
         model.zSegCache.data[x86::SEG_CS].zseg_l = !compat;
         model.zSegCache.data[x86::SEG_CS].zseg_db = compat;
         model.zcur_cpl = cpl;
-        model.z__wrmsr(0x174, 0);
+        model.zmsr_write(0x174, 0);
         const u8 code[] = {0x0F, opcode};
         ASSERT_EQ(run_code(model, 0x100000, code, sizeof(code), 1), RUN_FAULTED);
         ASSERT_EQ(model.zfault_vector, 6);
@@ -1878,8 +1878,8 @@ TEST(msr_features) {
       model.zhas_rdtscp = false;
       model.zGPR.data[1] = msr;
       const u8 op[] = {0x0F, u8(wr ? 0x30 : 0x32)};
-      // VM functions and tertiary controls are absent from this profile.
-      bool fault = !hw || msr == 0x491 || msr == 0x492 || (wr && msr != 0xC0000103);
+      // This profile has VM functions but no tertiary controls.
+      bool fault = !hw || msr == 0x492 || (wr && msr != 0xC0000103);
       ASSERT_EQ(run_code(model, 0x100000, op, sizeof(op), 1), fault ? RUN_FAULTED : RUN_OK);
       if (fault) ASSERT_EQ(model.zfault_vector, 13);
       model.model_fini();
@@ -1905,31 +1905,31 @@ TEST(msr_addresses) {
   };
   for (u32 index : {0x3A, 0x17B, 0x210, 0x251, 0x25A, 0x267, 0x270, 0x493,
                     0x570, 0x6A0, 0x6A8, 0xD90, 0xD9F}) {
-    m.z__wrmsr(index, 0x1234);
+    m.zmsr_write(index, 0x1234);
     access(index, false, true);
     access(index, true, true);
-    ASSERT_EQ(m.z__rdmsr(index), 0x1234);
+    ASSERT_EQ(m.zmsr_read(index), 0x1234);
   }
   // VM_HSAVE_PA and VIRT_SPEC_CTRL are distinct. Neither extension
   // exists in the model's CPU profiles (APM Vol. 2 Appendix A).
   for (auto vendor : {x86::zVendor_Intel, x86::zVendor_AMD}) {
     m.zvendor = vendor;
     for (u32 index : {0xC0010117u, 0xC001011Fu}) {
-      m.z__wrmsr(index, 0x1234);
+      m.zmsr_write(index, 0x1234);
       access(index, false, true);
       access(index, true, true);
-      ASSERT_EQ(m.z__rdmsr(index), 0x1234);
+      ASSERT_EQ(m.zmsr_read(index), 0x1234);
     }
   }
   for (u32 index : {0xFE, 0x179}) {
-    u64 initial = m.z__rdmsr(index);
+    u64 initial = m.zmsr_read(index);
     access(index, false, false);
     ASSERT_EQ(m.zGPR.data[0], initial);
     access(index, true, true);
-    ASSERT_EQ(m.z__rdmsr(index), initial);
+    ASSERT_EQ(m.zmsr_read(index), initial);
   }
   for (u32 index : {0x200, 0x20F, 0x250, 0x258, 0x259, 0x268, 0x26F, 0x2FF}) {
-    m.z__wrmsr(index, 0);
+    m.zmsr_write(index, 0);
     access(index, false, false);
     ASSERT_EQ(m.zGPR.data[0], 0);
   }
@@ -1945,7 +1945,7 @@ TEST(wrmsr_memory_types) {
   auto write = [&](u32 msr, u64 value, bool valid) {
     if (tests_failed != failures_before) return;
     constexpr u8 code[] = {0x0f, 0x30};
-    u64 old = m.z__rdmsr(msr);
+    u64 old = m.zmsr_read(msr);
     m.zGPR.data[0] = u32(value);
     m.zGPR.data[1] = msr;
     m.zGPR.data[2] = value >> 32;
@@ -1955,10 +1955,10 @@ TEST(wrmsr_memory_types) {
       ASSERT_EQ(m.zfault_error_code, 0);
       ASSERT_EQ(m.zRIP, 0x100000);
     }
-    ASSERT_EQ(m.z__rdmsr(msr), valid ? value : old);
+    ASSERT_EQ(m.zmsr_read(msr), valid ? value : old);
   };
   for (u32 msr : {0x250, 0x277}) {
-    m.z__wrmsr(msr, 0);
+    m.zmsr_write(msr, 0);
     for (int byte = 0; byte < 8; ++byte) {
       for (u64 type = 0; type < 256; ++type) {
         bool valid = type == 0 || type == 1 || type == 4 || type == 5 || type == 6 ||
@@ -1970,8 +1970,8 @@ TEST(wrmsr_memory_types) {
   }
   const unsigned width = m.zcpuid(0x80000008, 0).ztup0 & 255;
   for (u32 index : {0x200, 0x20e}) {
-    m.z__wrmsr(index, 0);
-    m.z__wrmsr(index + 1, 0);
+    m.zmsr_write(index, 0);
+    m.zmsr_write(index + 1, 0);
     for (unsigned bit = 0; bit < 64; ++bit) {
       write(index, 1ULL << bit, bit == 0 || bit == 2 || (bit >= 12 && bit < width));
       write(index + 1, 1ULL << bit, bit >= 11 && bit < width);
@@ -1979,7 +1979,7 @@ TEST(wrmsr_memory_types) {
     write(index, 0x1006, true);
     write(index, 0x1007, false);
   }
-  m.z__wrmsr(0x2ff, 0);
+  m.zmsr_write(0x2ff, 0);
   for (unsigned bit = 0; bit < 64; ++bit)
     write(0x2ff, 1ULL << bit, bit == 0 || bit == 2 || bit == 10 || bit == 11);
   write(0x2ff, 0xc06, true);
@@ -2034,7 +2034,7 @@ TEST(wrmsr_controls) {
     ASSERT_EQ(m.zEFER, native_amd ? 0x500 : 0xD01);
     write(0xC0000103, 0x12345678, false);
     write(0xC0000103, 0x10ABCDEF0, !amd);
-    ASSERT_EQ(m.z__rdmsr(0xC0000103), amd ? 0xABCDEF0 : 0x12345678);
+    ASSERT_EQ(m.zmsr_read(0xC0000103), amd ? 0xABCDEF0 : 0x12345678);
     m.model_fini();
   }
 }
@@ -2567,7 +2567,7 @@ TEST(cpuid_rdtscp) {
     model.za20_enabled = true;
     model.zsystem_mode = allowed; // faults return to the caller without an IDT
     model.tsc = 0x89ABCDEF01234567;
-    model.z__wrmsr(0xC0000103, 0xFEDCBA98);
+    model.zmsr_write(0xC0000103, 0xFEDCBA98);
     model.zGPR.data[0] = model.zGPR.data[1] = model.zGPR.data[2] = ~0ULL;
     ASSERT_EQ(run_code(model, 0x100000, rdtscp, sizeof(rdtscp), 1), allowed ? RUN_OK : RUN_FAULTED);
     ASSERT_EQ(model.zRIP, allowed ? 0x100003 : 0x100000);
@@ -5820,10 +5820,10 @@ TEST(sysenter_cpl0) {
     x86::Model m;
     init_model(m);
     m.zvendor = vendor;
-    m.z__wrmsr(0x175, 0x1ff00);
-    m.z__wrmsr(0x176, 0x10008);
+    m.zmsr_write(0x175, 0x1ff00);
+    m.zmsr_write(0x176, 0x10008);
     for (unsigned cs : {0, 1, 2, 3, 8, 9, 10, 11}) {
-      m.z__wrmsr(0x174, cs);
+      m.zmsr_write(0x174, cs);
       m.zGPR.data[4] = 0x20000;
       m.zIF_flag = m.zDF = 1;
       int result = run_code(m, 0x10000, code, sizeof(code), 1);
@@ -5848,7 +5848,7 @@ TEST(sysenter_cpl0) {
     x86::Model real;
     init_model_16(real);
     real.zvendor = vendor;
-    real.z__wrmsr(0x174, 8);
+    real.zmsr_write(0x174, 8);
     ASSERT_EQ(run_code(real, 0x1000, code, sizeof(code), 1), RUN_FAULTED);
     ASSERT_EQ(real.zfault_vector, 13);
     ASSERT_EQ(real.zfault_error_code, 0);
@@ -5872,9 +5872,9 @@ TEST(sysenter_paging_width) {
       m.zCR4 |= 1UL << 12;
     }
     const u64 target = 1UL << 47;
-    m.z__wrmsr(0x174, 8);
-    m.z__wrmsr(0x175, 0x1ff00);
-    m.z__wrmsr(0x176, target);
+    m.zmsr_write(0x174, 8);
+    m.zmsr_write(0x175, 0x1ff00);
+    m.zmsr_write(0x176, target);
     m.zIF_flag = 1;
     const u8 code[] = {0x0f, 0x34};
     ASSERT_EQ(run_code(m, 0x10000, code, sizeof(code), 1), la57 ? RUN_OK : RUN_FAULTED);

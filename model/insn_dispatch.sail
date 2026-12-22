@@ -336,7 +336,10 @@ function exec_rep(rep, op, os, asz, pfx) = {
     // a repeat prefix, are exact" (APM Vol.2 §13.1.1.4 p.397).  So whether
     // the group goes on is undefined.
     let group_continues : bool = undefined;
-    if (pending_dbp != 0x0 & ~(group_continues) | TF == 0b1) & v(asz, RCX) != zeros() then {
+    // With the "monitor trap flag" control, an MTF VM exit follows the
+    // first iteration (SDM Vol.3C §26.5.2).
+    let mtf : bool = in_vmx_non_root & vmcs.primary_proc_controls[27] == 0b1;
+    if (pending_dbp != 0x0 & ~(group_continues) | TF == 0b1 | mtf) & v(asz, RCX) != zeros() then {
       next_rip = Some(insn_start);
       rep_trap_rf = true;
       return ()
@@ -692,9 +695,8 @@ function dispatch_opcode_2byte(opcode, pfx) = {
       } else if op3 == 128 & get_mandatory_prefix(pfx) == MP_66 then {
         exec_invept(pfx)
       } else if op3 == 129 & get_mandatory_prefix(pfx) == MP_66 then {
-        // IA32_VMX_EPT_VPID_CAP[32] is clear. INVVPID is unavailable.
-        let _ = fetch_modrm_raw(pfx);
-        raise_UD()
+        // 66 0F 38 81: INVVPID r, m128 (SDM Vol.3C §31.3)
+        exec_invvpid(pfx)
       } else if op3 == 130 & get_mandatory_prefix(pfx) == MP_66 then {
         // 66 0F 38 82: INVPCID r32/r64, m128 (SDM Vol.2A
         // pp.3-487–489, APM Vol.3 pp.401–402). Both decode checks
@@ -2125,6 +2127,7 @@ function decode_execute() = {
       204 => {
         if system_mode then {
           sw_return_rip = Some(decode_pos);
+          next_event_type = Some(0b110);
           deliver_exception(3, 0x00000000, EV_SoftwareInt);
           next_rip = Some(RIP)  // deliver_exception set RIP to handler
         } else {
@@ -2157,6 +2160,7 @@ function decode_execute() = {
         if OF == 0b1 then {
           if system_mode then {
             sw_return_rip = Some(decode_pos);
+            next_event_type = Some(0b110);
             deliver_exception(EXN_OF, 0x00000000, EV_SoftwareInt);
             next_rip = Some(RIP)
           } else {
@@ -2397,6 +2401,7 @@ function decode_execute() = {
         DR6 = dr6_after_db(true);
         if system_mode then {
           sw_return_rip = Some(decode_pos);
+          next_event_type = Some(0b101);
           deliver_exception(EXN_DB, 0x00000000, EV_Exception);
           next_rip = Some(RIP)
         } else {

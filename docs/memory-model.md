@@ -48,6 +48,13 @@ in three places:
   - the accessed and dirty flags in paging-structure entries;
   - the accessed flag of segment descriptors;
   - the TSS busy flag set by `LTR`.
+- **TLBs and paging-structure caches.** Each processor's walks may use
+  cached entries (`ptc` in `model/paging.sail`) that another processor's
+  writes to the paging structures have made stale, until the processor
+  itself invalidates them (INVLPG, MOV to CR3, a page fault, ...); a
+  TLB shootdown therefore has to reach every processor. Caches fill
+  nondeterministically, also speculatively before any instruction. The
+  litmus splice translates with the identity and has no cached entries.
 
 ### Multiprocessor signals (`model/mp.sail`)
 
@@ -61,7 +68,7 @@ platform calls between instructions:
   - It resets the general-purpose, segment, control, debug and
     descriptor-table registers.
   - It keeps the x87, SSE, AVX and AVX-512 state, MXCSR, XCR0 and the
-    MSRs, and flushes the TLB.
+    MSRs, and flushes the emulator's software TLB.
   - The BSP (`IA32_APIC_BASE.BSP`) restarts at the reset vector. An AP
     enters `SysWaitForSIPI`, in which `step()` executes nothing.
   - It returns false when INIT is blocked (in SMM or VMX root operation),
@@ -122,10 +129,11 @@ The harness has these parts:
 
 | File | Purpose |
 |---|---|
-| `splice_litmus.sail` | Litmus `main()`, which isla-axiomatic runs once per thread. It sets up 64-bit user mode with identity translation and runs instructions until it fetches an all-zero opcode. |
-| `litmus_regs.sail` | Named scalar registers that tests can initialise and observe: `rax`, `rbx`, `rcx`, `rdx`, `rsi`, `rdi`, `r8`–`r11` |
-| `x86_litmus.toml` | isla-axiomatic configuration. Tests are written in Intel syntax and assembled with GNU `as`. |
-| `x86tso.cat` | x86-TSO from Owens, Sarkar and Sewell, written in Isla's cat dialect |
+| `splice_litmus.sail` | Litmus `main()`, which isla-axiomatic runs once per thread. It sets up 64-bit mode with identity translation, user mode unless the test's `cpl`, `cr4`, `cpuid_vmx` and `cs_l` say otherwise, and runs instructions until it fetches an all-zero opcode or one faults. VM exits complete as in `step()`. |
+| `litmus_regs.sail` | Named scalar registers that tests can initialise and observe: `rax`, `rbx`, `rcx`, `rdx`, `rsi`, `rdi`, `r8`–`r11`; the inputs `cpl`, `cr4`, `cpuid_vmx`, `cs_l`; the outputs `fault_vec` (256 if no fault), `sflags` (RFLAGS & 0x8D5), `vmx_mode`, `vmcs_cur`, `vmcs_launch`, `vm_err`, `exit_rsn` |
+| `x86_litmus.toml` | isla-axiomatic configuration. Tests are written in Intel syntax and assembled with GNU `as`. Symbolic addresses are 4KB apart. |
+| `x86tso.cat` | x86-TSO from Owens, Sarkar and Sewell, written in Isla's cat dialect; used for multi-threaded tests |
+| `uniproc.cat` | Uniprocessor coherence, which allows the same executions as x86-TSO for one thread; used for single-threaded tests, where `x86tso.cat` is too slow to solve |
 | `tests/*.toml` | Tests, each with an `expect = "sat"` or `"unsat"` field |
 
 It requires Sail with the Isla plugin and a built
@@ -139,7 +147,12 @@ ISLA_PLUGIN=/path/to/sail_plugin_isla.cmxs ./generate_ir.sh   # ~35 min, writes 
 
 The tests cover SB with no fences, `mfence`, `xchg`, `lock add`, `sfence`
 and `lfence`, plus SB+rfi, MP, LB, 2+2W, IRIW, CoRR, and INC with and
-without LOCK. Each test has an expected result: allowed or forbidden. To
+without LOCK. The single-threaded `VM*`, `INV*` and `MOV-CR4*` tests
+check the VMX instructions against the SDM. A VMX test places each region
+it reads as a `[section]` at a symbolic address and mirrors its contents
+in `[locations]`, so the values
+are concrete during execution and agree with the initial state.
+Each test has an expected result: allowed or forbidden. To
 check that every axiom is needed, weaken `x86tso.cat` and run the tests
 again:
 - without `mfence`, SB+mfences becomes allowed;
@@ -148,9 +161,13 @@ again:
 
 The harness has these restrictions:
 - each instruction is at most 8 bytes (the opcode is the 8 bytes at RIP);
-- only the ten named registers are available;
+- only the named registers above are available;
 - address translation is the identity;
-- there are no faults or interrupts.
+- a fault ends the thread and is reported in `fault_vec`; there are no
+  interrupts.
+- a test may not write a whole VMCS back to memory (VMCLEAR of the
+  current VMCS or of an active one): Z3 does not solve the ~100 extra
+  writes within 25 minutes. `system_test_vmx` covers that case.
 
 ## Limitations
 

@@ -516,11 +516,10 @@ static constexpr u32 FAST_CALL_MSRS[] = {
   MSR_IA32_TSC_AUX,                                // RDPID, RDTSCP
 };
 
-// The model's __rdmsr/__wrmsr externals keep their values here
-// (usermode-emu/x86-externals.cpp).
+// The model's __rdmsr/__wrmsr externals keep the MSRs it has no register
+// for here (usermode-emu/x86-externals.cpp).
 namespace x86 {
 void x86_externals_reset_msrs();
-void x86_externals_set_msr(u64 msr, u64 value);
 // Port I/O: the value an IN returns for a port, and the log of the model's
 // accesses in the packed form the externals define (direction, size, port,
 // value), compared with the guest's KVM_EXIT_IO sequence.
@@ -1473,14 +1472,14 @@ ArchState run_sail(const TestCase &tc, MemPages *pages_out, FaultInfo *fault_out
   model.zx87_init(UNIT);
 
   // The guest runs with EFER.LME and LMA; far transfers and the fast system
-  // calls consult them.  A test's MSRs override EFER and fill the externals'
-  // MSR store, which is empty otherwise.
+  // calls consult them.  A test's MSRs go through the model's msr_write:
+  // into its registers, or the externals' MSR store, empty otherwise.
   model.zEFER = 0x500;
   x86::x86_externals_reset_msrs();
   x86::x86_externals_reset_port_io();
   for (auto [msr, value] : tc.msrs) {
     if (msr == MSR_IA32_EFER) model.zEFER = value;
-    else x86::x86_externals_set_msr(msr, value);
+    else model.zmsr_write(msr, value);
   }
 
   // System mode: the model delivers exceptions through the guest's IDT, and

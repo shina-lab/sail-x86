@@ -1,0 +1,30 @@
+# SDM VMXON: revision identifier with bit 31 set is VMfailInvalid
+arch = "x86"
+name = "VMXON+rev31"
+symbolic = ["vmxon_ptr", "vmxon", "vmcs_ptr", "vmcs"]
+
+[locations]
+vmxon_ptr = "vmxon"
+vmxon = "2147483649"
+
+[section.vmxon_ptr_s]
+address = "0x600000"
+code = """
+	.quad 0x601000
+"""
+
+[section.vmxon_s]
+address = "0x601000"
+code = """
+	.long 0x80000001
+"""
+
+[thread.0]
+init = { cpl = "0x0", cr4 = "0x2620", rsi = "vmxon_ptr", rdi = "vmcs_ptr" }
+code = """
+	vmxon qword ptr [rsi]
+"""
+
+[final]
+expect = "sat"
+assertion = "0:fault_vec = 256 & 0:vmx_mode = 0 & 0:sflags = 1"

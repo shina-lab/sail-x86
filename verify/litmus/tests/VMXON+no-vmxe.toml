@@ -1,0 +1,30 @@
+# R-VMXON-UD, P-c: VMXON with CR4.VMXE clear is #UD
+arch = "x86"
+name = "VMXON+no-vmxe"
+symbolic = ["vmxon_ptr", "vmxon", "vmcs_ptr", "vmcs"]
+
+[locations]
+vmxon_ptr = "vmxon"
+vmxon = "1"
+
+[section.vmxon_ptr_s]
+address = "0x600000"
+code = """
+	.quad 0x601000
+"""
+
+[section.vmxon_s]
+address = "0x601000"
+code = """
+	.long 1
+"""
+
+[thread.0]
+init = { cpl = "0x0", cr4 = "0x620", rsi = "vmxon_ptr", rdi = "vmcs_ptr" }
+code = """
+	vmxon qword ptr [rsi]
+"""
+
+[final]
+expect = "sat"
+assertion = "0:fault_vec = 6 & 0:vmx_mode = 0"

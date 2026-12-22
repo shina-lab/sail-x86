@@ -121,8 +121,9 @@ unit Model::z__tlb_flush(unit) {
 // MSR register file
 // =========================================================================
 //
-// MSRs that alias Sail registers (EFER, FS_BASE, GS_BASE, KERNEL_GS_BASE)
-// are handled directly in the Sail model. All other MSRs are stored here.
+// MSRs with a register in the Sail model (EFER, FS/GS base, the SYSCALL
+// and SYSENTER MSRs, TSC_AUX, PAT, ...; see msr_read in regs.sail) are
+// handled there.  All other MSRs are stored here.
 
 static std::unordered_map<u32, u64> msr_store;
 
@@ -144,9 +145,7 @@ u64 Model::z__rdmsr(u64 addr) {
 
   // Default values for common MSRs
   switch (msr) {
-  case 0x277:  return 0x0007040600070406ULL; // IA32_PAT (default)
   case 0x1A0:  return 1;           // IA32_MISC_ENABLE (bit 0 = FAST_STRING)
-  case 0xC0000103: return 0;       // IA32_TSC_AUX
   case 0x17:  return 0;           // IA32_PLATFORM_ID
   case 0x34:  return 0;           // MSR_SMI_COUNT
   // Note: IA32_FEATURE_CONTROL (0x3A) is handled in the Sail model's RDMSR dispatch
@@ -159,14 +158,8 @@ u64 Model::z__rdmsr(u64 addr) {
   case 0x48:  return 0;           // IA32_SPEC_CTRL (Spectre mitigations — none)
   case 0x122: return 0;           // IA32_TSX_CTRL (TSX — not supported)
   case 0x492: return 0;           // IA32_VMX_PROCBASED_CTLS3 (no tertiary controls)
-  case 0xE1:  return 0;           // IA32_UMWAIT_CONTROL
-  case 0x1D9: return 0;           // IA32_DEBUGCTL (debug/trace — not supported)
   case 0x1C4: return 0;           // IA32_XFD (Extended Feature Disable — not supported)
   case 0x1C5: return 0;           // IA32_XFD_ERR
-  case 0xC0000081: return 0;      // IA32_STAR (SYSCALL segment selectors — set by kernel via WRMSR)
-  case 0xC0000082: return 0;      // IA32_LSTAR (64-bit SYSCALL target RIP)
-  case 0xC0000083: return 0;      // IA32_CSTAR (compat-mode SYSCALL target RIP)
-  case 0xC0000084: return 0;      // IA32_FMASK (SYSCALL RFLAGS mask)
   default:
     { static int rdmsr_warn = 0;
       if (rdmsr_warn++ < 10)

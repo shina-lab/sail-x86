@@ -1,0 +1,31 @@
+# SDM INVEPT: unsupported type is VMfail(28), VMfailInvalid without a current VMCS
+arch = "x86"
+name = "INVEPT+type0"
+symbolic = ["vmxon_ptr", "vmxon", "vmcs_ptr", "vmcs", "desc"]
+
+[locations]
+vmxon_ptr = "vmxon"
+vmxon = "1"
+
+[section.vmxon_ptr_s]
+address = "0x600000"
+code = """
+	.quad 0x601000
+"""
+
+[section.vmxon_s]
+address = "0x601000"
+code = """
+	.long 1
+"""
+
+[thread.0]
+init = { cpl = "0x0", cr4 = "0x2620", rsi = "vmxon_ptr", rdi = "vmcs_ptr", rdx = "desc" }
+code = """
+	vmxon qword ptr [rsi]
+	invept rax, xmmword ptr [rdx]
+"""
+
+[final]
+expect = "sat"
+assertion = "0:fault_vec = 256 & 0:sflags = 1"
