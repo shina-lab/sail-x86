@@ -10,17 +10,16 @@ val isla_read_mem = impure "platform_read_mem"
 val isla_write_mem = impure "platform_write_mem"
   : forall 'n, 'n > 0. (bits(2), int(64), bits(64), int('n), bits(8 * 'n)) -> bool
 
-// Override memory primitives to use Isla's platform memory
-function phys_read(addr, n) = isla_read_mem(0b00, 64, addr, n)
-function phys_write(addr, n, data) = {
+// Override memory primitives to use Isla's platform memory.  Every
+// physical access of the model goes through phys_read_acc/phys_write_acc.
+function phys_read_acc(n, acc, addr) = isla_read_mem(0b00, 64, addr, n)
+function phys_write_acc(n, acc, addr, data) = {
   let _ = isla_write_mem(0b00, 64, addr, n, data);
   ()
 }
 
 function translate_addr(linear, access) = linear
 function __check_pending_irq() = -1
-function __mem_read_crossing(addr, n, access) = phys_read(addr, n)
-function __mem_write_crossing(addr, n, data) = phys_write(addr, n, data)
 
 // Override fetch to read from insn_buf register.
 // Uses byte index from low 4 bits of decode_pos (base is page-aligned).

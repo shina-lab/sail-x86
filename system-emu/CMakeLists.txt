@@ -141,6 +141,11 @@ target_link_libraries(system_test_reset PRIVATE x86_system_model)
 add_dependencies(system_test_reset generated_sail_x86_model)
 add_test(NAME system_reset COMMAND system_test_reset)
 
+add_executable(system_test_mp tests/test-mp.cpp)
+target_link_libraries(system_test_mp PRIVATE x86_system_model)
+add_dependencies(system_test_mp generated_sail_x86_model)
+add_test(NAME system_mp COMMAND system_test_mp)
+
 add_executable(system_test_vmx tests/test-vmx.cpp)
 target_link_libraries(system_test_vmx PRIVATE x86_system_model)
 add_dependencies(system_test_vmx generated_sail_x86_model)

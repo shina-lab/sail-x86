@@ -19,9 +19,11 @@ instruction sets, plus the system level: segmentation, paging
 real, [virtual-8086](docs/virtual-8086.md) and compatibility modes, SMM,
 and VMX virtualization (Linux/KVM
 runs as a nested hypervisor on the model's VMX).  SGX, AMX, CET, MPX,
-and TSX are out of scope, as is any concurrency or memory-ordering
-model; see docs/x86-64-completeness-checklist.md for the per-unit
-inventory.
+and TSX are out of scope; see docs/x86-64-completeness-checklist.md
+for the per-unit inventory.  Memory accesses go through Sail's
+concurrency interface, so the model can be run against an x86-TSO
+memory model with isla-axiomatic, and the user-mode emulator runs guest
+threads in parallel; see [docs/memory-model.md](docs/memory-model.md).
 
 The Sail model can be compiled to C++ using the Sail compiler and serves
 as the CPU core in two emulators: a user-mode emulator that runs real

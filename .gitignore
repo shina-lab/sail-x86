@@ -8,3 +8,4 @@ test/build/
 verify/ir/
 __pycache__/
 Testing/
+verify/litmus/ir/

@@ -1,0 +1,33 @@
+arch = "x86"
+name = "IRIW"
+symbolic = ["x", "y"]
+
+[thread.0]
+init = { rsi = "x" }
+code = """
+	mov qword ptr [rsi], 1
+"""
+
+[thread.1]
+init = { rsi = "x", rdi = "y" }
+code = """
+	mov rax, qword ptr [rsi]
+	mov rbx, qword ptr [rdi]
+"""
+
+[thread.2]
+init = { rsi = "y" }
+code = """
+	mov qword ptr [rsi], 1
+"""
+
+[thread.3]
+init = { rsi = "y", rdi = "x" }
+code = """
+	mov rax, qword ptr [rsi]
+	mov rbx, qword ptr [rdi]
+"""
+
+[final]
+expect = "unsat"
+assertion = "1:rax = 1 & 1:rbx = 0 & 3:rax = 1 & 3:rbx = 0"

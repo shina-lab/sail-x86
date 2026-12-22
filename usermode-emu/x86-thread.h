@@ -1,78 +1,60 @@
 #pragma once
 
+// Guest threads of the user-mode emulator.
+//
+// Every guest thread runs on its own host thread with its own x86::Model,
+// and all of them run concurrently.  Guest memory is host memory, and each
+// memory event of the model is one host access of the same size and
+// atomicity (x86-externals.cpp), so plain guest loads and stores get the
+// host's x86-TSO ordering for free.  A locked instruction (LOCK prefix or
+// XCHG with memory) must read and write its operand with no other access
+// in between; a thread executing one first stops every other thread at an
+// instruction boundary (an "exclusive section", as in QEMU's
+// start_exclusive).  A thread that is outside the model, e.g. blocked in a
+// system call, does not hold up an exclusive section.
+
 #include "sail_x86_model.h"
 #include <atomic>
-#include <condition_variable>
-#include <mutex>
-#include <pthread.h>
-#include <unordered_map>
-#include <vector>
+#include <sys/types.h>
 
-struct ProcessState;
-
-// Per-thread information stored in the shared process state.
-struct ThreadInfo {
-  x86::Model *model;
-  ProcessState *process = nullptr;
+struct GuestThread {
+  x86::Model *model = nullptr;
+  pid_t tid = 0;
+  // CLONE_CHILD_CLEARTID: zeroed and futex-woken when the thread exits.
   u64 clear_child_tid = 0;
-  pthread_t pthread;
-  pid_t tid;
-  std::atomic<bool> alive{true};
+  // Whether the thread is inside x86::Model::zstep().
+  std::atomic<bool> running{false};
+  // Whether the thread holds the exclusive section.
+  bool exclusive = false;
 };
 
-// Shared state across all threads in the emulated process.
-struct ProcessState {
-  // Process-wide exit flag.  Set by exit_group(); each thread checks this.
-  std::atomic<bool> exiting{false};
-  std::atomic<int> exit_code{0};
+// Register the initial thread; call once before running it.
+void guest_threads_init(x86::Model &model);
 
-  // brk heap (shared across threads)
-  std::mutex brk_mutex;
-  u64 brk_base = 0;
-  u64 brk_current = 0;
-  u64 brk_limit = 0;
+// Execute one instruction of the calling guest thread.
+void guest_step(x86::Model &model);
 
-  // Thread registry
-  std::mutex thread_mutex;
-  std::vector<ThreadInfo *> threads;
-  std::atomic<pid_t> next_tid;
+// Called by the model for each memory event of a locked instruction.
+// Enters the exclusive section on the instruction's first such event; a
+// no-op when the process has a single thread.
+void guest_locked_access();
 
-  // Futex support
-  struct FutexWaiter {
-    std::condition_variable cv;
-    bool woken = false;
-  };
-  std::mutex futex_mutex;
-  std::unordered_multimap<u64, FutexWaiter *> futex_waiters;
+// clone() with CLONE_THREAD; returns the new thread's id or -errno.
+i64 guest_clone_thread(x86::Model &parent, u64 flags, u64 stack, u64 ptid,
+                       u64 ctid, u64 tls);
 
-  // Debug mode
-  bool debug = false;
+// The number of guest threads that have not exited.
+int guest_thread_count();
 
-  pid_t alloc_tid() { return next_tid.fetch_add(1); }
+// exit(): terminate the calling guest thread.  The last thread to exit
+// terminates the process with its code; otherwise this returns and the
+// caller's run loop must stop running the thread (model.should_exit).
+void guest_thread_exit(x86::Model &model, int code);
 
-  void register_thread(ThreadInfo *info) {
-    std::lock_guard<std::mutex> lock(thread_mutex);
-    threads.push_back(info);
-  }
+// Run the calling thread's model until it exits or faults; returns the
+// process exit code for a fault and otherwise the thread's exit code.
+int guest_run(x86::Model &model, bool debug);
 
-  void exit_all(int code) {
-    exit_code.store(code);
-    exiting.store(true);
-  }
-
-  int futex_wait(u64 uaddr, u32 expected);
-  int futex_wake(u64 uaddr, int count);
-};
-
-// Copy CPU register state from parent to child model.
-// Both models must have been model_init()'d first.
+// Copy the architectural state of a CPU to another model.  Both models
+// must have been initialised (model_init and initialize_registers).
 void clone_cpu_state(x86::Model &child, const x86::Model &parent);
-
-// Thread entry point — runs the emulator step loop.
-void *thread_entry(void *arg);
-
-// Global mutex for Sail model execution.  The generated Sail C++ code uses
-// ~50K file-scope temporaries (pre-allocated mpz_t/lbits scratch), making
-// concurrent zstep() calls unsafe.  All threads must hold this lock while
-// calling zstep() or emulate_syscall().
-extern std::mutex sail_step_mutex;

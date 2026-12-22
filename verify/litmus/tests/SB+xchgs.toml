@@ -1,0 +1,21 @@
+arch = "x86"
+name = "SB+xchgs"
+symbolic = ["x", "y"]
+
+[thread.0]
+init = { rsi = "x", rdi = "y", rcx = "1" }
+code = """
+	xchg qword ptr [rsi], rcx
+	mov rax, qword ptr [rdi]
+"""
+
+[thread.1]
+init = { rsi = "y", rdi = "x", rcx = "1" }
+code = """
+	xchg qword ptr [rsi], rcx
+	mov rax, qword ptr [rdi]
+"""
+
+[final]
+expect = "unsat"
+assertion = "0:rax = 0 & 1:rax = 0"

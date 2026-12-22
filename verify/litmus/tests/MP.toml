@@ -1,0 +1,21 @@
+arch = "x86"
+name = "MP"
+symbolic = ["x", "y"]
+
+[thread.0]
+init = { rsi = "x", rdi = "y" }
+code = """
+	mov qword ptr [rsi], 1
+	mov qword ptr [rdi], 1
+"""
+
+[thread.1]
+init = { rsi = "x", rdi = "y" }
+code = """
+	mov rax, qword ptr [rdi]
+	mov rbx, qword ptr [rsi]
+"""
+
+[final]
+expect = "unsat"
+assertion = "1:rax = 1 & 1:rbx = 0"

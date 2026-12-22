@@ -11,6 +11,7 @@ core {
     extern.sail,
     vmx_types.sail,
     regs.sail,
+    mem_interface.sail,
     rflags.sail,
     exceptions.sail,
     simd_fp_exceptions.sail,
@@ -65,4 +66,5 @@ decode {
     insn_evex_dispatch.sail,
     insn_dispatch.sail,
     fetch_execute.sail,
+    mp.sail,
 }

@@ -16,6 +16,13 @@ add_custom_command(
 )
 
 add_custom_command(
+  OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/concurrency-test
+  COMMAND gcc -static -O2 -pthread -o ${CMAKE_CURRENT_BINARY_DIR}/concurrency-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/concurrency-test.c
+  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/concurrency-test.c
+)
+
+add_custom_command(
   OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/syscall-test
   COMMAND gcc -static -nostdlib -o ${CMAKE_CURRENT_BINARY_DIR}/syscall-test
     ${CMAKE_CURRENT_SOURCE_DIR}/syscall-test.c
@@ -115,6 +122,7 @@ add_custom_command(
 
 add_custom_target(test-binaries ALL
   DEPENDS
+    ${CMAKE_CURRENT_BINARY_DIR}/concurrency-test
     ${CMAKE_CURRENT_BINARY_DIR}/hello
     ${CMAKE_CURRENT_BINARY_DIR}/hello-libc
     ${CMAKE_CURRENT_BINARY_DIR}/syscall-test
@@ -257,3 +265,9 @@ add_test(
   NAME wc
   COMMAND sh -c "echo 'one two three' | ${SIM} /usr/bin/wc -w | grep -q 3"
 )
+
+# Test: guest threads run in parallel, LOCKed instructions are atomic, and
+# memory-ordering litmus tests never show an outcome x86-TSO forbids.
+add_test(NAME concurrency-threads COMMAND ${SIM} ${CMAKE_CURRENT_BINARY_DIR}/concurrency-test threads)
+add_test(NAME concurrency-atomics COMMAND ${SIM} ${CMAKE_CURRENT_BINARY_DIR}/concurrency-test atomics)
+add_test(NAME concurrency-litmus  COMMAND ${SIM} ${CMAKE_CURRENT_BINARY_DIR}/concurrency-test litmus)

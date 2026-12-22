@@ -4,6 +4,7 @@ add_library(x86_model
     x86-externals.cpp
     ../emu-shared/x86-externals-common.cpp
     x86-syscall.cpp
+    x86-thread.cpp
     x86-elf.cpp
     "${CMAKE_BINARY_DIR}/sail_x86_model.cpp"
     "${CMAKE_BINARY_DIR}/sail_x86_model.h"
@@ -16,8 +17,9 @@ target_include_directories(x86_model
         "${CMAKE_BINARY_DIR}"
 )
 
+find_package(Threads REQUIRED)
 target_link_libraries(x86_model
-    PUBLIC sail_runtime
+    PUBLIC sail_runtime Threads::Threads
 )
 
 target_compile_options(x86_model PRIVATE -maes -mpclmul -msha -mgfni -msse4.2 -mrdrnd -mrdseed -Wno-unused-parameter)

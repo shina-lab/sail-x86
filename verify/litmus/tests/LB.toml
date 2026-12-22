@@ -1,0 +1,21 @@
+arch = "x86"
+name = "LB"
+symbolic = ["x", "y"]
+
+[thread.0]
+init = { rsi = "x", rdi = "y" }
+code = """
+	mov rax, qword ptr [rsi]
+	mov qword ptr [rdi], 1
+"""
+
+[thread.1]
+init = { rsi = "y", rdi = "x" }
+code = """
+	mov rax, qword ptr [rsi]
+	mov qword ptr [rdi], 1
+"""
+
+[final]
+expect = "unsat"
+assertion = "0:rax = 1 & 1:rax = 1"

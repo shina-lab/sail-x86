@@ -2,6 +2,8 @@
 #include "x86-helpers.h"
 #include "x86-elf.h"
 #include "x86-syscall.h"
+#include "x86-thread.h"
+#include <pthread.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -102,53 +104,21 @@ int main(int argc, char *argv[], char *envp[]) {
             elf.entry_point, initial_rsp, model.brk_current, elf.interp_base);
   }
 
-  u64 insn_count = 0;
-
-  while (!model.should_exit) {
-    if (debug) {
-      fprintf(stderr, "[%lu] RIP=0x%lx RAX=0x%lx RCX=0x%lx RDX=0x%lx RSP=0x%lx\n",
-              insn_count, model.zRIP,
-              model.zGPR.data[0], model.zGPR.data[1],
-              model.zGPR.data[2], model.zGPR.data[4]);
-      // Heap watchpoint: dump first 64 bytes of brk after it's been expanded
-    }
-
-    model.zstep(UNIT);
-
-    if (model.zfault_pending) {
-      i64 vec = model.zfault_vector;
-      u32 err = model.zfault_error_code;
-      fprintf(stderr, "sail-x86: fault #%ld (error code 0x%x) at RIP=0x%lx after %lu instructions\n",
-              vec, err, model.zRIP, insn_count);
-      if (debug) {
-        fprintf(stderr, "  bytes:");
-        u8 insn_bytes[16];
-        memcpy(insn_bytes, (void *)model.zRIP, 16);
-        for (int i = 0; i < 16; i++)
-          fprintf(stderr, " %02x", insn_bytes[i]);
-        fprintf(stderr, "\n");
-      }
-      model.model_fini();
-      return 128 + (int)vec;
-    } else if (model.zsystem_state == x86::zSysSyscall) {
-      if (debug) {
-        u64 nr = model.zGPR.data[0];
-        fprintf(stderr, "[%lu] SYSCALL nr=%lu arg1=0x%lx arg2=0x%lx arg3=0x%lx\n",
-                insn_count, nr, model.zGPR.data[7], model.zGPR.data[6], model.zGPR.data[2]);
-      }
-      emulate_syscall(model);
-      model.zsystem_state = x86::zSysRunning;
-      insn_count++;
-    } else {
-      insn_count++;
-    }
+  guest_threads_init(model);
+  int code = guest_run(model, debug);
+  if (!model.should_exit) {
+    // The thread faulted, which terminates the process.
+    model.model_fini();
+    return code;
   }
+  // The main thread called exit() while other threads run on; the process
+  // ends when the last of them exits.
+  if (guest_thread_count() > 0)
+    pthread_exit(nullptr);
 
-  if (debug) {
-    fprintf(stderr, "sail-x86: exited with code %d after %lu instructions\n",
-            model.exit_code, insn_count);
-  }
+  if (debug)
+    fprintf(stderr, "sail-x86: exited with code %d\n", code);
 
   model.model_fini();
-  _exit(model.exit_code);
+  _exit(code);
 }

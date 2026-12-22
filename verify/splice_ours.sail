@@ -17,14 +17,16 @@ val isla_write_mem = impure "platform_write_mem"
 // store is visible to later loads.  Any access outside the window, or at a
 // symbolic address, aborts the trace: a proof that depends on such memory
 // fails rather than passing vacuously.
-// (Size parameter 'n is in bits, matching paging.sail.)
-function phys_read(n, addr) = {
+// (Size parameter 'n is in bits, matching paging.sail.)  Every physical
+// access of the model goes through phys_read_acc/phys_write_acc, and the
+// access kind does not matter here.
+function phys_read_acc(n, acc, addr) = {
   let off = unsigned(addr - 0x0000000000007000);
   assert(off < 256 & 8 * off + n <= 2048, "load outside the symbolic memory window");
   mem_window[(8 * off + n - 1) .. (8 * off)]
 }
 
-function phys_write(n, addr, data) = {
+function phys_write_acc(n, acc, addr, data) = {
   let off = unsigned(addr - 0x0000000000007000);
   assert(off < 256 & 8 * off + n <= 2048, "store outside the symbolic memory window");
   mem_window[(8 * off + n - 1) .. (8 * off)] = data
@@ -33,8 +35,6 @@ function phys_write(n, addr, data) = {
 function translate_addr(linear, access) = linear
 function __check_pending_irq() = negate(1)
 function __check_pending_smi() = false
-function __mem_read_crossing(addr, n, access) = undefined
-function __mem_write_crossing(addr, n, data) = ()
 
 // Override fetch to read from insn_buf register.
 // Uses byte index from low 4 bits of decode_pos (base is page-aligned).

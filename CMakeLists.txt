@@ -53,13 +53,31 @@ execute_process(
 )
 message(STATUS "Sail library directory: ${sail_dir}")
 
-# Sail C runtime.
+# Sail C runtime.  sail.c keeps GMP scratch values in file-scope statics;
+# the user-mode emulator runs one model per guest thread on concurrent host
+# threads, so build a copy of it whose scratch values are per thread.
+file(READ "${sail_dir}/lib/sail.c" sail_c_src)
+set(sail_c_statics
+    "static sail_int sail_lib_tmp1, sail_lib_tmp2, sail_lib_tmp3;"
+    "static real sail_lib_tmp_real;")
+foreach(decl IN LISTS sail_c_statics)
+    string(FIND "${sail_c_src}" "${decl}" pos)
+    if (pos EQUAL -1)
+        message(FATAL_ERROR "sail.c no longer declares: ${decl}")
+    endif()
+    string(REPLACE "static " "static __thread " decl_tls "${decl}")
+    string(REPLACE "${decl}" "${decl_tls}" sail_c_src "${sail_c_src}")
+endforeach()
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/sail_runtime/sail.c"
+     CONTENT "${sail_c_src}" @ONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${sail_dir}/lib/sail.c")
+
 add_library(sail_runtime
     "${sail_dir}/lib/elf.c"
     "${sail_dir}/lib/elf.h"
     "${sail_dir}/lib/rts.c"
     "${sail_dir}/lib/rts.h"
-    "${sail_dir}/lib/sail.c"
+    "${CMAKE_BINARY_DIR}/sail_runtime/sail.c"
     "${sail_dir}/lib/sail.h"
     "${sail_dir}/lib/sail_failure.c"
     "${sail_dir}/lib/sail_failure.h"

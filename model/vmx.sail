@@ -193,8 +193,10 @@ function check_vmentry_guest_state() = {
   if entry_ctl[9] == 0b1 & vmcs.guest_rflags[17] == 0b1 then return false;
 
   // Activity state checks (SDM §29.3.1.5):
-  // Must be 0 (active) or 1 (HLT)
-  if unsigned(vmcs.guest_activity_state) > 1 then return false;
+  // Must be 0 (active), 1 (HLT) or 3 (wait-for-SIPI); shutdown (2) is
+  // not supported.
+  if unsigned(vmcs.guest_activity_state) > 3 |
+     vmcs.guest_activity_state == 0x00000002 then return false;
 
   // VM86 uses fixed segment caches, including a data-type CS cache
   // (SDM Vol.3C, Checks on Guest Segment Registers).
@@ -433,10 +435,11 @@ function vm_entry(is_launch) = {
             else unsigned(vmcs.guest_cs_selector[1..0]);
 
   // --- Activity state ---
-  if vmcs.guest_activity_state == 0x00000001 then
-    system_state = SysHalted
-  else
-    system_state = SysRunning;
+  system_state = match vmcs.guest_activity_state {
+    0x00000001 => SysHalted,
+    0x00000003 => SysWaitForSIPI,
+    _ => SysRunning,
+  };
 
   // --- VM-entry MSR load (SDM §27.6) ---
   if unsigned(vmcs.entry_msr_load_count) > 0 then {
@@ -568,8 +571,11 @@ function complete_vm_exit(reason, qual) = {
   vmcs.guest_ldtr_access[16] = if LDTR_valid then 0b0 else 0b1;
 
   // Save activity state
-  vmcs.guest_activity_state = if system_state == SysHalted
-    then 0x00000001 else 0x00000000;
+  vmcs.guest_activity_state = match system_state {
+    SysHalted => 0x00000001,
+    SysWaitForSIPI => 0x00000003,
+    _ => 0x00000000,
+  };
 
   // --- Record exit information ---
   vmcs.exit_reason = reason;
