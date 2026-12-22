@@ -719,7 +719,7 @@ function vex_check_form(map, opcode, pfx) = {
   let pfx = if cur_mode != LongMode then { pfx with vex_vvvv = pfx.vex_vvvv % 8 } else pfx;
   let op : range(0, 255) = unsigned(opcode);
   // VZEROUPPER and VZEROALL have no ModR/M byte.
-  if map != 1 | op != 119 then {
+  let pfx : Prefixes = if map != 1 | op != 119 then {
     let modrm = vex_peek_modrm();
     if ~(vex_digit_valid(map, opcode, unsigned(modrm[5..3]))) then raise_UD();
     if map == 2 & 144 <= op & op <= 147 then {
@@ -749,11 +749,14 @@ function vex_check_form(map, opcode, pfx) = {
       _ => false,
     };
     let k_vvvv : bool = k_reg & map == 1 & op != 68 & op < 144;
-    // Zen 4 uses the low three bits of an opmask operand. Reserved
-    // vvvv fields still have to be 1111b, as checked by vex_form_valid.
-    if vendor == Vendor_Intel & ((k_reg & pfx.rex_r == 0b1) | (k_vvvv & pfx.vex_vvvv >= 8))
-    then raise_UD()
-  };
+    // Zen 4 uses the low three bits of an opmask operand, so the bits it
+    // ignores are cleared. Reserved vvvv fields still have to be 1111b, as
+    // checked by vex_form_valid.
+    if (k_reg & pfx.rex_r == 0b1) | (k_vvvv & pfx.vex_vvvv >= 8) then {
+      if vendor == Vendor_Intel then raise_UD();
+      { pfx with rex_r = 0b0, vex_vvvv = pfx.vex_vvvv % 8 }
+    } else pfx
+  } else pfx;
   if ~(vex_feature_present(map, opcode, pfx)) then raise_UD();
   // The opmask instructions need the AVX-512 state (Table 2-65, "TYPE K20
   // Exception Definition": "State requirement, Table 2-39 not met").

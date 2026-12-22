@@ -137,10 +137,16 @@ function check_legacy_sse() = {
 // manual's XSAVE pages name it.  The APM's #UD for "any SSE instruction
 // (uses ZMM/YMM/XMM registers) ... when CR0.EM = 1" (Vol.2 §8.2.7), and
 // for AVX-512 under "CR0.EM = 1" (Vol.4 §3.2.1), was not observed on
-// Zen 4 in general. VLDMXCSR and VSTMXCSR on that host do follow the
-// legacy EM rule (dispatch_vex_with_byte2).
+// Zen 4 in general; it is a fault of one manual only, which the model
+// raises when cpu_vex_em_ud is set (check_cr0_em_vex). VLDMXCSR and VSTMXCSR on
+// that host do follow the legacy EM rule (dispatch_vex_with_byte2).
 val check_cr0_ts : unit -> unit
 function check_cr0_ts() = if CR0[3] == 0b1 then raise_NM()
+
+// The APM's #UD for VEX- and EVEX-encoded instructions when CR0.EM = 1:
+// raised if cpu_vex_em_ud is set, before the #NM of check_cr0_ts.
+val check_cr0_em_vex : unit -> unit
+function check_cr0_em_vex() = if CR0[2] == 0b1 & cpu_vex_em_ud then raise_UD()
 
 // x87 instructions (Vol.3A Table 2-2), FXSAVE and FXRSTOR: #NM if EM = 1
 // or TS = 1.  FXSAVE and FXRSTOR: "#NM If CR0.TS[bit 3] = 1. If
@@ -153,7 +159,8 @@ function check_cr0_ts() = if CR0[3] == 0b1 then raise_NM()
 val check_cr0_x87 : unit -> unit
 function check_cr0_x87() = if CR0[2] == 0b1 | CR0[3] == 0b1 then raise_NM()
 
-// Native x87 exception delivery (SDM Vol.1 §8.7.1). The instruction
+// Native x87 exception delivery (SDM Vol.1 §8.7.1): the wait of a waiting
+// x87 instruction, WAIT/FWAIT and the MMX instructions.  The instruction
 // that sets FSW.ES has finished. Fault at the next waiting instruction
 // before it can touch the x87 stack or its memory operand.  "All of the
 // x87 FPU instructions except a few special control instructions perform

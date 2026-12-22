@@ -397,6 +397,21 @@ function access_segment_descriptor(selector, desc) = {
   } else desc
 }
 
+// A null selector in DS, ES, FS, GS or SS makes the segment unusable
+// (seg_present = 0, check_seg_access): the processor reads no descriptor
+// (SDM Vol.2B MOV: "IF segment selector is NULL THEN SegmentRegister :=
+// segment selector; (* Segment is marked as not usable *)").  Intel
+// processors clear the base, AMD ones before NullSelectorClearsBase
+// (CPUID 8000_0021H:EAX[6]) keep it (cpu_null_selector_keeps_base), which
+// shows in FS and GS in 64-bit mode.
+val null_segment : segreg_idx -> unit
+function null_segment(idx) = {
+  let old = SegCache[idx];
+  SegCache[idx] = {old with seg_present = 0b0,
+                            seg_base = if cpu_null_selector_keeps_base then old.seg_base
+                                       else zeros()}
+}
+
 val load_segment_register : (segreg_idx, word) -> unit
 function load_segment_register(idx, selector) = {
   // Do memory reads (GDT lookup) before writing the segment register,
@@ -407,7 +422,10 @@ function load_segment_register(idx, selector) = {
       write_segreg(idx, selector);
       SegCache[idx].seg_base = zero_extend(selector) << 4
     },
-    _ => {
+    _ => if idx != CS & selector[15..2] == zeros() then {
+      write_segreg(idx, selector);
+      null_segment(idx)
+    } else {
       // SDM §3.4.4: In all modes (including 64-bit), segment loads read the
       // GDT/LDT and populate the hidden descriptor cache. For DS/ES/SS in
       // 64-bit mode, the cached values are ignored during address calculation
@@ -650,11 +668,14 @@ function read_descriptor(selector) = {
 }
 
 // A null selector does not refer to GDT entry zero. Mark the cache
-// unusable even at offset zero, which would fit a zero limit.
+// unusable even at offset zero, which would fit a zero limit. The base
+// is kept or cleared as in null_segment.
 val load_null_segment : (segreg_idx, word) -> unit
 function load_null_segment(idx, selector) = {
+  let old_base = SegCache[idx].seg_base;
   write_segreg(idx, selector);
-  SegCache[idx] = {default_seg_desc_cache() with seg_present = bitzero, seg_limit = zeros()}
+  SegCache[idx] = {default_seg_desc_cache() with seg_present = bitzero, seg_limit = zeros(),
+                   seg_base = if cpu_null_selector_keeps_base then old_base else zeros()}
 }
 
 // Load SS, DS, ES, FS or GS on behalf of MOV Sreg, POP Sreg and the LxS

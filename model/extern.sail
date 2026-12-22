@@ -58,6 +58,48 @@ val __port_out8  : (word, byte)  -> unit
 val __port_out16 : (word, word) -> unit
 val __port_out32 : (word, dword) -> unit
 
+// The externs above are the environment: devices, other agents, the
+// operating system of the user-mode emulator.  The C and C++ emulators
+// implement them.  For any other target (Lean, Isla, ...) the model gives
+// them bodies that assume nothing the hardware does not promise: an input
+// is an undefined value, which a proof must consider in full, and an
+// output is lost.  A proof about such a target is therefore one for every
+// environment.  The user-mode environment calls, __syscall and
+// __software_interrupt, are no-ops here: a proof about a user-mode
+// program has to model what the operating system does at them itself.
+$iftarget c cpp
+$define X86_EMULATOR_HOST
+$endif
+
+$ifndef X86_EMULATOR_HOST
+function __tlb_lookup(_, _) = None()
+function __tlb_insert(_, _, _) = ()
+function __tlb_flush() = ()
+function __rdtsc() = undefined
+function __rdrand64() = (undefined, undefined)
+function __rdseed64() = (undefined, undefined)
+function __rdmsr(_) = undefined
+function __wrmsr(_, _) = ()
+function __read_cr8() = undefined
+function __write_cr8(_) = ()
+function __syscall(_, _) = ()
+function __software_interrupt(_) = ()
+// No interrupt, or any vector the interrupt controllers can deliver.
+function __check_pending_irq() = {
+  let pending : bool = undefined;
+  let vec : byte = undefined;
+  if pending then unsigned(vec) else -1
+}
+function __check_pending_smi() = undefined
+function __wait() = ()
+function __port_in8(_) = undefined
+function __port_in16(_) = undefined
+function __port_in32(_) = undefined
+function __port_out8(_, _) = ()
+function __port_out16(_, _) = ()
+function __port_out32(_, _) = ()
+$endif
+
 // =========================================================================
 // FP enums
 // =========================================================================

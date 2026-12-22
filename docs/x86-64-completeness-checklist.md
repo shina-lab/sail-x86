@@ -922,7 +922,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [N/A] Segment descriptor loading and caching — flat model assumed; FS/GS base set via MSRs
 - [x] Flat model (DS/ES/SS base = 0 in 64-bit long mode) — verified in apply_segment(): only FS/GS add base
 - [x] FS/GS non-zero base in 64-bit mode — verified, FS_BASE/GS_BASE added in apply_segment()
-- [N/A] Segment limit checking (in compat/legacy mode) — compat/legacy mode not targeted
+- [x] Segment limit and type checking outside 64-bit mode — data accesses (check_seg_limit, check_seg_access: writable data for stores, no execute-only code for loads, #GP/#SS through an unusable segment), the stack (push/pop) and instruction fetch (CS.limit); a null selector leaves its segment unusable (null_segment)
 - [N/A] Code segment (conforming vs non-conforming) — full segment descriptor model not implemented; 64-bit flat mode assumed
 - [N/A] Stack segment (SS.DPL = CPL) — SS descriptor not explicitly modeled; CPL tracked via cur_cpl register
 

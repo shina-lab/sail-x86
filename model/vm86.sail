@@ -15,6 +15,8 @@ function iret_to_vm86(ip, cs, flags) = {
   let ds : word = pop(32)[15..0];
   let fs : word = pop(32)[15..0];
   let gs : word = pop(32)[15..0];
+  if cpu_vm86_iret_limit_gp & (unsigned(ip) > 65535 | unsigned(ip) > unsigned(SegCache[CS].seg_limit)) then
+    raise_GP0();
   cur_mode = Virtual8086Mode;
   cur_cpl = 3;
   write_rflags(flags);
@@ -31,7 +33,8 @@ function iret_to_vm86(ip, cs, flags) = {
   // IRETD entry loads the low 16 bits of EIP: "RIP = temp_RIP AND
   // 0x0000FFFF" (APM Vol.3 IRET p.409).  The SDM's "IF EIP not within CS
   // limit THEN #GP(0)" (Vol.2A IRET, RETURN-TO-VIRTUAL-8086-MODE) is a
-  // fault of one manual only, which the model does not raise.
+  // fault of one manual only, raised when cpu_vm86_iret_limit_gp is set,
+  // before any state changes (see the top of the function).
   next_rip = Some(zero_extend(ip[15..0]))
 }
 

@@ -108,6 +108,16 @@ After building sail-llvm in `~/sail-llvm`, run
 cd build && ctest -j$(nproc) --output-on-failure
 ```
 
+## Differences between processors
+
+Where processors or their manuals differ in behaviour that is fixed for
+any one processor (CPUID's identity, faults that only one manual
+describes, ...), the model has a configuration register like `vendor`
+(`model/regs.sail`); the emulators keep its default.  For targets other
+than the C/C++ emulators, the externs of `model/extern.sail` that model
+the environment (RDTSC, port reads, unknown MSRs, ...) return undefined
+values and drop their outputs.
+
 ## Project structure
 
 - `model/` — Sail specification (~40 files)

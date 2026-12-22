@@ -188,6 +188,10 @@ function cpuid_basic_edx() = {
   edx
 }
 
+// A CPUID leaf of the processor's identity (cpuid_leaf2 etc. in regs.sail).
+val cpuid_regs : bits(128) -> (dword, dword, dword, dword)
+function cpuid_regs(v) = (v[31..0], v[63..32], v[95..64], v[127..96])
+
 // CPUID — returns (EAX, EBX, ECX, EDX) for a given leaf/subleaf.
 // Feature-dependent leaves are built from has_* registers and XCR0.
 val cpuid : (dword, dword) -> (dword, dword, dword, dword)
@@ -210,16 +214,14 @@ function cpuid(leaf, subleaf) = {
   match leaf_val {
     // Leaf 0: Vendor string + max basic leaf (1EH with AMX, whose leaves
     // 1DH and 1EH are valid only when MAX_LEAF reaches them).
-    // We report "GenuineIntel" because system libraries (e.g. glibc)
-    // select code paths based on the vendor string. Presenting as a
-    // genuine Intel CPU ensures the same feature negotiation that would
-    // happen on real hardware.
-    0 => (max_basic, 0x756E6547, 0x6C65746E, 0x49656E69),
+    // The vendor string is cpuid_vendor_id (regs.sail).
+    0 => (max_basic, cpuid_vendor_id[31..0], cpuid_vendor_id[63..32],
+          cpuid_vendor_id[95..64]),
 
     // Leaf 1: Family/Model/Stepping, feature bits
     1 => {
-      let eax : dword = 0x000506E3;  // Family 6, Model 5E, Stepping 3
-      let ebx : dword = 0x00010800;  // CLFLUSH=8, max logical=1
+      let eax : dword = cpuid_signature;
+      let ebx : dword = cpuid_leaf1_ebx;
 
       // AVX and AVX2 are CPU capabilities. All profiles with YMM
       // hardware support both. Only OSXSAVE tracks CR4.OSXSAVE
@@ -247,10 +249,10 @@ function cpuid(leaf, subleaf) = {
     },
 
     // Leaf 2: Cache/TLB descriptors
-    2 => (0x76036301, 0x00F0B5FF, 0x00000000, 0x00C30000),
+    2 => cpuid_regs(cpuid_leaf2),
 
     // Leaf 4: Deterministic cache parameters — no more caches
-    4 => (0x00000000, 0x00000000, 0x00000000, 0x00000000),
+    4 => cpuid_regs(cpuid_leaf4),
 
     // Leaf 5: one 64-byte monitor line and the interrupt-break
     // extension. EDX reports one C0 and one C1 substate as on Zen 4.
@@ -387,12 +389,11 @@ function cpuid(leaf, subleaf) = {
 
     // Leaf 0x15: Time Stamp Counter / Core Crystal Clock
     // EAX = denominator, EBX = numerator, ECX = crystal frequency (Hz)
-    // TSC freq = crystal_freq * numerator / denominator = 25MHz * 40 / 1 = 1GHz
-    21 => (0x00000001, 0x00000028, 0x017D7840, 0x00000000),
+    21 => cpuid_regs(cpuid_leaf15),
 
     // Leaf 0x16: Processor Frequency Information (MHz)
     // EAX = base freq, EBX = max freq, ECX = bus freq
-    22 => (0x000003E8, 0x000003E8, 0x00000064, 0x00000000),
+    22 => cpuid_regs(cpuid_leaf16),
 
     // Leaf 0x80000000: Max extended leaf
     2147483648 => (max_extended, 0x00000000, 0x00000000, 0x00000000),
@@ -421,10 +422,10 @@ function cpuid(leaf, subleaf) = {
       (0x00000000, 0x00000000, ecx, edx)
     },
 
-    // Leaves 0x80000002-0x80000004: Processor brand string "Sail x86-64 Emulator"
-    2147483650 => (0x6C696153, 0x36387820, 0x2034362D, 0x6C756D45),
-    2147483651 => (0x726F7461, 0x00000000, 0x00000000, 0x00000000),
-    2147483652 => (0x00000000, 0x00000000, 0x00000000, 0x00000000),
+    // Leaves 0x80000002-0x80000004: Processor brand string (cpuid_brand)
+    2147483650 => cpuid_regs(cpuid_brand[127..0]),
+    2147483651 => cpuid_regs(cpuid_brand[255..128]),
+    2147483652 => cpuid_regs(cpuid_brand[383..256]),
 
     // Leaf 0x80000007: Advanced power management — invariant TSC (bit 8)
     2147483655 => (0x00000000, 0x00000000, 0x00000000, 0x00000100),

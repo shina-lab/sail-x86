@@ -144,6 +144,52 @@ register vendor : Vendor = Vendor_Intel
 // the host's family; the emulators keep the default.
 register repe_cmpsb_source_first : bool = false
 
+// Behaviour that differs between processors, or between the manuals, but
+// is fixed for any one processor.  Like vendor and repe_cmpsb_source_first
+// these are configuration registers rather than undefined values, which
+// would let one processor behave differently from one instruction to the
+// next: a proof about the model that holds for every value of them holds
+// for every processor.  The emulators keep the defaults.
+
+// The APM's #UD for VEX- and EVEX-encoded instructions when CR0.EM = 1
+// (check_cr0_em_vex), not observed on Zen 4.
+register cpu_vex_em_ud : bool = false
+
+// #UD for VEX.W1 VPEXTRD outside 64-bit mode, which both manuals define
+// but a Zen 4 raises.
+register cpu_vpextrd_w1_ud : bool = false
+
+// Whether loading a null selector into DS, ES, FS, GS or SS keeps the
+// segment base (null_segment): Intel processors and AMD ones with
+// NullSelectorClearsBase (CPUID 8000_0021H:EAX[6]) clear it, earlier AMD
+// processors keep it.
+register cpu_null_selector_keeps_base : bool = false
+
+// The SDM's #GP(0) for an IRET to virtual-8086 mode whose EIP lies beyond
+// the CS limit (iret_to_vm86), which the APM does not raise.
+register cpu_vm86_iret_limit_gp : bool = false
+
+// The processor's identity in CPUID, which differs from one processor to
+// the next.  Each leaf is EDX @ ECX @ EBX @ EAX, except the vendor string
+// (EDX @ ECX @ EBX of leaf 0) and leaf 1, of which EAX (family, model and
+// stepping) and EBX (CLFLUSH line size, logical processor count, brand
+// index and initial APIC ID) are identity.  The defaults are a genuine
+// Intel processor, because system libraries (e.g. glibc) select code
+// paths based on the vendor string, named "Sail x86-64 Emulator".
+register cpuid_vendor_id : bits(96) = 0x49656E69 @ 0x6C65746E @ 0x756E6547
+register cpuid_signature : dword = 0x000506E3  // Family 6, Model 5E, Stepping 3
+register cpuid_leaf1_ebx : dword = 0x00010800  // CLFLUSH 64 bytes, 1 logical processor
+// Leaf 2: cache and TLB descriptors
+register cpuid_leaf2 : bits(128) = 0x00C30000 @ 0x00000000 @ 0x00F0B5FF @ 0x76036301
+// Leaf 4: deterministic cache parameters, no caches
+register cpuid_leaf4 : bits(128) = sail_zeros(128)
+// Leaf 15H: TSC / core crystal clock, 25 MHz * 40 / 1 = 1 GHz
+register cpuid_leaf15 : bits(128) = 0x00000000 @ 0x017D7840 @ 0x00000028 @ 0x00000001
+// Leaf 16H: base, maximum and bus frequency in MHz
+register cpuid_leaf16 : bits(128) = 0x00000000 @ 0x00000064 @ 0x000003E8 @ 0x000003E8
+// Leaves 8000_0002H-8000_0004H: the brand string
+register cpuid_brand : bits(384) = sail_zeros(224) @ 0x726F7461 @ 0x6C756D45 @ 0x2034362D @ 0x36387820 @ 0x6C696153
+
 // Instruction interception and exception injection can change what
 // software observes even on the same CPU. The emulators use native
 // delivery. The differential harness models the guest it runs in KVM.

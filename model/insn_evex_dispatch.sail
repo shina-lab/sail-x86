@@ -137,6 +137,7 @@ function dispatch_evex_with_p0(p0, lpfx) = {
   if ~(avx512_enabled()) then raise_UD();
   let pfx = evex_check_form(mmm, opcode, pfx);
   // #NM if CR0.TS = 1, after the #UD of its encoding (check_cr0_ts).
+  check_cr0_em_vex();
   check_cr0_ts();
   match mmm {
     1 => dispatch_evex_0f(opcode, pfx),
