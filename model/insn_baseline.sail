@@ -228,6 +228,7 @@ function cpuid(leaf, subleaf) = {
       if has_ssse3      then ecx = ecx | 0x00000200;  // bit 9 (SSSE3)
       if has_fma        then ecx = ecx | 0x00001000;  // bit 12
       if has_cx16       then ecx = ecx | 0x00002000;  // bit 13 (CX16)
+      if has_pcid       then ecx = ecx | 0x00020000;  // bit 17 (PCID)
       if has_sse4_1     then ecx = ecx | 0x00080000;  // bit 19 (SSE4.1)
       if has_sse4_2     then ecx = ecx | 0x00100000;  // bit 20 (SSE4.2)
       if has_movbe      then ecx = ecx | 0x00400000;  // bit 22
@@ -409,7 +410,8 @@ function cpuid(leaf, subleaf) = {
       // KVM supplies one CPUID entry across modes on both hosts.
       // SYSCALL still uses check_syscall_mode.
       let shared = cpuid_basic_edx() & 0x0183F3FF & sign_extend(bool_to_bit(vendor == Vendor_AMD));
-      var edx : dword = shared | 0x24100000;  // NX(20), PAGE_1GB(26), LM(29)
+      var edx : dword = shared | 0x20100000;  // NX(20), LM(29)
+      edx[26] = bool_to_bit(has_page1gb);
       edx[27] = bool_to_bit(has_rdtscp);
       edx[11] = bool_to_bit(cur_mode == LongMode) | bool_to_bit(vendor == Vendor_AMD)
               | bool_to_bit(kvm_guest);
@@ -425,7 +427,7 @@ function cpuid(leaf, subleaf) = {
     2147483655 => (0x00000000, 0x00000000, 0x00000000, 0x00000100),
 
     // Leaf 0x80000008: Address sizes
-    // EAX[7:0] = physical address bits (39), EAX[15:8] = virtual address bits
+    // EAX[7:0] = physical address bits (MAXPHYADDR), EAX[15:8] = virtual address bits
     // Virtual: 57 with LA57, 48 without
     // EBX[2] = RstrFpErrPtrs (has_rstr_fp_err_ptrs in regs.sail; reserved
     // in the SDM)
@@ -1473,7 +1475,19 @@ function dispatch_2byte_gpr(op, pfx) = {
                   let raw = get_seg_base(m.seg) + fixup_addr(m.addr);
                   let linear = if cur_mode == LongMode then raw else zero_extend(64, raw[31..0]);
                   vmx_exit_if_invlpg(linear);
-                  if is_canonical_linear(linear) then __tlb_flush()
+                  if is_canonical_linear(linear) then {
+                    // The TLB entries for the page, global ones included,
+                    // and all paging-structure-cache entries of the current
+                    // PCID (SDM Vol.3A §4.10.4.1).
+                    let pcid = ptc_cur_pcid();
+                    ptc_invalidate({ ptc_sel_linear() with
+                                     sel_pcid = Some(pcid), sel_addr = Some(linear),
+                                     sel_leaf = Some(true) });
+                    ptc_invalidate({ ptc_sel_linear() with
+                                     sel_pcid = Some(pcid), sel_globals = false,
+                                     sel_leaf = Some(false) });
+                    __tlb_flush()
+                  }
                 },
                 RM_reg(_) => raise_UD(),
               }
@@ -1614,7 +1628,10 @@ function dispatch_2byte_gpr(op, pfx) = {
           if vendor == Vendor_Intel & pg == bitone & CR4[5] == bitone &
              EFER[8] == bitzero & CR0[31..29] != cr_val[31..29] then
             load_pae_pdptes(CR3);
+          // Clearing PG invalidates all cached entries (SDM Vol.3A §4.10.4.1).
+          if CR0[31] == bitone & pg == bitzero then ptc_invalidate(ptc_sel_linear());
           CR0 = cr_val;
+          __tlb_flush();
           // EFER.LMA = EFER.LME & CR0.PG (SDM Vol.3 §4.1.1)
           let lme = EFER[8];
           EFER[10] = lme & pg;  // Update LMA
@@ -1638,6 +1655,12 @@ function dispatch_2byte_gpr(op, pfx) = {
           if vendor == Vendor_Intel & CR0[31] == bitone & CR4[5] == bitone &
              EFER[10] == bitzero then load_pae_pdptes(cr_val);
           CR3 = 0b0 @ cr_val[62..0];
+          // With CR4.PCIDE, bit 63 = 1 keeps the cached entries of the new
+          // PCID; otherwise the non-global entries of the PCID are
+          // invalidated (SDM Vol.3A §4.10.4.1).
+          if CR4[17] == bitone then {
+            if cr_val[63] == bitzero then ptc_invalidate_pcid(cr_val[11..0])
+          } else ptc_invalidate_pcid(zeros());
           __tlb_flush()
         },
         4 => {
@@ -1652,7 +1675,15 @@ function dispatch_2byte_gpr(op, pfx) = {
              EFER[10] == bitzero &
              ((CR4 ^ cr_val) & 0x00000000001000B0) != zeros() then
             load_pae_pdptes(CR3);
-          CR4 = cr_val
+          // Changing PGE, or clearing PCIDE, invalidates all cached entries;
+          // changing PAE, or setting SMEP, those of the current PCID (SDM
+          // Vol.3A §4.10.4.1).
+          if cr_val[7] != CR4[7] | (CR4[17] == bitone & cr_val[17] == bitzero) then
+            ptc_invalidate(ptc_sel_linear())
+          else if cr_val[5] != CR4[5] | (CR4[20] == bitzero & cr_val[20] == bitone) then
+            ptc_invalidate_pcid(ptc_cur_pcid());
+          CR4 = cr_val;
+          __tlb_flush()
         },
         8 => {
           CR8 = cr_val[3..0];
@@ -1745,7 +1776,9 @@ function dispatch_2byte_gpr(op, pfx) = {
 
       // Handle EFER specially since it has a Sail register
       if ecx == 0xC0000080 then {
-        EFER = msr_val[63..11] @ EFER[10] @ msr_val[9..8] @ 0b0000000 @ msr_val[0]
+        EFER = msr_val[63..11] @ EFER[10] @ msr_val[9..8] @ 0b0000000 @ msr_val[0];
+        // NXE changes the access rights of cached translations.
+        __tlb_flush()
       } else if ecx == 0x0000003A then {
         // IA32_FEATURE_CONTROL: #GP(0) if lock bit (bit 0) is already set
         if ia32_feature_control[0] == 0b1 then raise_GP0();

@@ -112,10 +112,10 @@ unit Model::z__mem_barrier(enum zx86_barrier b) {
 // Software TLB — no-op stubs for user mode (paging is disabled)
 // =========================================================================
 
-void Model::z__tlb_lookup(struct zoptionzIbzK *rop, u64, bool) {
+void Model::z__tlb_lookup(struct zoptionzIbzK *rop, u64, u64) {
   rop->kind = Kind_zNonezIbzK;
 }
-unit Model::z__tlb_insert(u64, u64, bool) { return UNIT; }
+unit Model::z__tlb_insert(u64, u64, u64) { return UNIT; }
 unit Model::z__tlb_flush(unit) { return UNIT; }
 
 // =========================================================================

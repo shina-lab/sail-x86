@@ -77,11 +77,11 @@ unit Model::z__mem_barrier(enum zx86_barrier) { return UNIT; }
 // Software TLB
 // =========================================================================
 
-void Model::z__tlb_lookup(struct zoptionzIbzK *rop, u64 linear, bool is_write) {
+void Model::z__tlb_lookup(struct zoptionzIbzK *rop, u64 linear, u64 key) {
   u64 vpn = (u64)linear >> 12;
   int idx = vpn & (TLB_SIZE - 1);
   auto &e = tlb[idx];
-  if (e.valid && e.vpn == vpn && (!is_write || e.writable)) {
+  if (e.vpn == vpn && (e.keys >> key) & 1) {
     u64 paddr = (e.ppn << 12) | ((u64)linear & 0xFFF);
     // Clean up previous Some value if present
     if (rop->kind == Kind_zSomezIbzK) {
@@ -97,21 +97,23 @@ void Model::z__tlb_lookup(struct zoptionzIbzK *rop, u64 linear, bool is_write) {
   rop->kind = Kind_zNonezIbzK;
 }
 
-unit Model::z__tlb_insert(u64 linear, u64 paddr, bool is_write) {
+unit Model::z__tlb_insert(u64 linear, u64 paddr, u64 key) {
   u64 vpn = (u64)linear >> 12;
   u64 ppn = (u64)paddr >> 12;
   int idx = vpn & (TLB_SIZE - 1);
   auto &e = tlb[idx];
-  e.vpn = vpn;
-  e.ppn = ppn;
-  e.valid = true;
-  e.writable = is_write;
+  if (!(e.keys && e.vpn == vpn && e.ppn == ppn)) {
+    e.vpn = vpn;
+    e.ppn = ppn;
+    e.keys = 0;
+  }
+  e.keys |= (u16)(1u << key);
   return UNIT;
 }
 
 unit Model::z__tlb_flush(unit) {
   for (int i = 0; i < TLB_SIZE; i++)
-    tlb[i].valid = false;
+    tlb[i].keys = 0;
   return UNIT;
 }
 

@@ -740,6 +740,13 @@ function dispatch_opcode_2byte(opcode, pfx) = {
         let non_canonical : bit = ~(((0b0 @ diff) - 1)[17]);
         let fault : bit = bad_reserved | (is_type_01 & bad_pcid) | (is_type_0 & non_canonical);
         if fault == 0b1 then raise_GP0();
+        // Types 0, 1 and 3 spare global translations (SDM Vol.2B INVPCID).
+        let sel = { ptc_sel_linear() with sel_globals = inv_type != 0x0000000000000002 };
+        match inv_type[1..0] {
+          0b00 => ptc_invalidate({ sel with sel_pcid = Some(pcid), sel_addr = Some(desc[127..64]) }),
+          0b01 => ptc_invalidate({ sel with sel_pcid = Some(pcid) }),
+          _ => ptc_invalidate(sel),
+        };
         __tlb_flush()
       } else if (op3 == 240 | op3 == 241) then {
         // MOVBE (0F 38 F0/F1) or CRC32 (F2 0F 38 F0/F1)

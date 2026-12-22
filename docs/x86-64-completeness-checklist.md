@@ -675,7 +675,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 
 #### 1.25.4 Cache/Memory Management
 - [x] INVLPG (invalidate TLB entry) — verified: 0F 01 /7 memory-only, CPL=0
-- [N/A] INVPCID (invalidate process-context identifier) — [modeled in the all-features profile](review-invalidate.md#invpcid) since this inventory
+- [x] INVPCID (invalidate process-context identifier) — types 0-3 invalidate the cached entries they select
 - [x] WBINVD (write-back and invalidate cache) — verified: NOP with CPL=0 check; WBNOINVD not implemented (hint variant)
 - [x] CLFLUSH, CLFLUSHOPT, CLWB (cache-line flush/writeback) — NOP in sequential model (0F AE /7 mem)
 - [N/A] CLDEMOTE (cache-line demote) — cache hint, NOP in sequential model
@@ -881,7 +881,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [x] TR (selector + hidden base/limit/attributes) — verified: TR : word, TR_base : qword, TR_limit : dword in regs.sail:337-341
 
 ### 3.13 MSRs (Commonly Used)
-- [x] IA32_EFER (SCE, LME, LMA, NXE) — verified: native Sail register, bit positions in regs.sail:322-326
+- [x] IA32_EFER (SCE, LME, LMA, NXE) — verified: native Sail register, bit positions in regs.sail:322-326; WRMSR and VM-entry/exit MSR loads go through `efer_write_ok`/`efer_write` (paging.sail): other bits and a change of LME while CR0.PG=1 are #GP(0) (a VM-entry failure with reason 34 in the entry MSR-load area), and LMA is read-only
 - [x] IA32_STAR, IA32_LSTAR, IA32_FMASK (SYSCALL/SYSRET) — verified: read via __rdmsr(0xC0000081/82/84)
 - [N/A] IA32_CSTAR (compat mode SYSCALL) — compat mode not targeted
 - [x] IA32_FS_BASE, IA32_GS_BASE, IA32_KERNEL_GS_BASE — verified: native Sail registers in regs.sail:191-193
@@ -917,14 +917,17 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [N/A] Stack segment (SS.DPL = CPL) — SS descriptor not explicitly modeled; CPL tracked via cur_cpl register
 
 ### 4.3 Paging
-- [x] 4-level paging (PML4 → PDPT → PD → PT) — verified: pt_walk with level 3→0 recursion
+- [x] 4-level paging (PML4 → PDPT → PD → PT) — verified: lin_walk with level 3→0 recursion, one walker for 32-bit, PAE, 4-level and 5-level paging; access rights combined over all levels
 - [N/A] 5-level paging (PML5, when CR4.LA57 = 1) — 5-level paging not targeted; 4-level paging sufficient for Linux boot
 - [x] 4KB pages — verified: level 0 leaf, offset[11:0]
 - [x] 2MB large pages (PS bit in PDE) — verified: level 1 leaf with PS=1, offset[20:0]
-- [x] 1GB huge pages (PS bit in PDPTE) — verified: level 2 leaf with PS=1, offset[29:0]
+- [x] 1GB huge pages (PS bit in PDPTE) — verified: level 2 leaf with PS=1, offset[29:0]; with `has_page1gb` (CPUID.80000001H:EDX[26]), else PS in a PDPTE is reserved
 - [x] Page table entry format (P, R/W, U/S, PWT, PCD, A, D, PS, G, NX) — verified: P, R/W, U/S, A, D, PS, NX checked
-- [x] CR3 (page-directory base register) — verified: used in translate_addr, masked to PPN
-- [N/A] PCID (process-context identifiers, CR4.PCIDE) — TLB not modeled; no caching
+- [x] Reserved bits (#PF with RSVD) — paging.sail `pte_reserved`: bits 51:MAXPHYADDR (62:MAXPHYADDR with PAE paging), XD without EFER.NXE, PS in a PML5E/PML4E, large-page bits 29:13 and 20:13, and PSE-36 bits of 4 MB pages; MAXPHYADDR is the `maxphyaddr` register (CPUID.80000008H, default 39)
+- [x] PAE PDPTE registers — loaded by MOV to CR3, MOV to CR0/CR4 changing CD/NW/PG/PAE/PGE/PSE/SMEP, VM entry (the guest-PDPTE fields with EPT), VM exit and RSM; a reserved bit is #GP(0) or, as the model also admits, an RSVD #PF at use; the walk may also reread the PDPTE from memory (AMD nested paging). A host PDPTE failure at VM exit is a VMX abort, which is not modeled
+- [x] CR3 (page-directory base register) — verified: used in translate_addr, masked to PPN; in IA-32e mode bits 63:52 are #GP(0), bits 51:MAXPHYADDR #GP(0) or accepted
+- [x] PCID (process-context identifiers, CR4.PCIDE) — cached entries are tagged with the PCID; MOV to CR3 bit 63 keeps them; setting CR4.PCIDE is #GP(0) without `has_pcid`, outside IA-32e mode or with CR3[11:0] ≠ 0
+- [x] TLBs and paging-structure caches — nondeterministic (paging.sail `ptc`): walks may use any entry not yet invalidated as the SDM requires, and fills, also speculative ones, happen at will; EPT entries and VPIDs likewise
 - [x] NX (no-execute) bit support (IA32_EFER.NXE) — verified: XD bit[63] checked when EFER.NXE=1
 - [N/A] SMEP (CR4.SMEP — supervisor can't execute user pages) — access control checks not fully modeled; Linux boots with noapic/nolapic
 - [N/A] SMAP (CR4.SMAP — supervisor can't access user pages unless AC=1) — STAC/CLAC implemented but SMAP check not enforced in page walk
