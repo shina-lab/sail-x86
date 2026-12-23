@@ -2186,10 +2186,10 @@ TEST(ept_misconfig_exit) {
   model.model_fini();
 }
 
-// A guest with MTF (primary control 27) and a 64-bit #UD gate to
+// A guest with a 64-bit #UD gate to
 // GUEST_HANDLER; the VMLAUNCH has run, in system mode.
 static void launch_mtf_guest(x86::Model &model, const u8 *code, size_t len,
-                             u32 inject = 0) {
+                             u32 inject = 0, bool mtf = true) {
   init_vmx_model(model);
   setup_guest_vmcs(model, code, len);
   model.phys_mem.write64(GUEST_GDT + 0x08, 0x00AF9B000000FFFFUL);
@@ -2199,7 +2199,7 @@ static void launch_mtf_guest(x86::Model &model, const u8 *code, size_t len,
   model.zvmcs.zguest_gdtr_limit = 0x17;
   model.zvmcs.zguest_idtr_base = GUEST_IDT;
   model.zvmcs.zguest_idtr_limit = 0xFFF;
-  model.zvmcs.zprimary_proc_controls |= 1U << 27;
+  if (mtf) model.zvmcs.zprimary_proc_controls |= 1U << 27;
   model.zvmcs.zentry_interruption_info = inject;
   model.zsystem_state = x86::zSysRunning;  // setup_guest_vmcs ends in HLT
   model.zsystem_mode = true;
@@ -2269,10 +2269,11 @@ TEST(monitor_trap_flag) {
     ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_HANDLER);
     model.model_fini();
   }
-  {  // Injected type 7, a pending MTF VM exit: before the first instruction.
+  // A pending MTF exit is injected independently of the MTF control.
+  for (bool mtf : {false, true}) {
     x86::Model model;
     u8 code[] = { 0x90 };
-    launch_mtf_guest(model, code, sizeof(code), 0x80000700);
+    launch_mtf_guest(model, code, sizeof(code), 0x80000700, mtf);
     ASSERT_TRUE(!model.zin_vmx_non_root);
     ASSERT_EQ(model.zvmcs.zexit_reason, 0x25U);
     ASSERT_EQ(model.zvmcs.zguest_rip, GUEST_CODE);
@@ -2319,6 +2320,27 @@ TEST(vmx_structures_bypass_ept) {
   ASSERT_EQ(model.phys_mem.read64(MSR_STORE + 8), 0x1234UL);
   ASSERT_EQ(model.phys_mem.read64(MSR_STORE + EPT_SHIFT + 8), 0UL);
   model.model_fini();
+}
+
+TEST(entry_msr_load_invalid_header) {
+  // VM entry must fail before writing an invalid MSR-list entry.
+  for (u64 header : {0xC0000100ULL, 0xC0000101ULL, 0x808ULL, 0x1C0000102ULL}) {
+    x86::Model model;
+    init_vmx_model(model);
+    setup_vm86_guest(model);
+    model.phys_mem.write64(DATA_ADDR, header);
+    model.phys_mem.write64(DATA_ADDR + 8, 0x1234);
+    model.zvmcs.zentry_msr_load_addr = DATA_ADDR;
+    model.zvmcs.zentry_msr_load_count = 1;
+    const u8 launch[] = {0x0F, 0x01, 0xC2};
+    model.zsystem_state = x86::zSysRunning;
+    run_code(model, CODE_ADDR, launch, sizeof(launch), 1);
+    ASSERT_EQ(model.zin_vmx_non_root, false);
+    ASSERT_EQ(model.zvmcs.zexit_reason, 0x80000022U);
+    ASSERT_EQ(model.zvmcs.zexit_qualification, 1UL);
+    ASSERT_EQ(model.zKERNEL_GS_BASE, 0UL);
+    model.model_fini();
+  }
 }
 
 TEST(entry_msr_load_efer_fails) {
@@ -2371,7 +2393,7 @@ TEST(pae_guest_pdptes_from_vmcs) {
     } else {
       ASSERT_EQ(model.zin_vmx_non_root, true);
       ASSERT_TRUE(model.zpae_pdptes.kind == x86::Kind_zSomezIbzK);
-      ASSERT_EQ((u64)mpz_get_ui(*model.zpae_pdptes.variants.zSomezIbzK.bits), pdpte);
+      ASSERT_EQ((u64)CONVERT_OF(fbits, lbits)(model.zpae_pdptes.variants.zSomezIbzK, true), pdpte);
     }
     model.model_fini();
   }
@@ -3181,6 +3203,7 @@ int main() {
   run_test_vmx_structures_bypass_ept();
   run_test_monitor_trap_flag();
   run_test_pae_guest_pdptes_from_vmcs();
+  run_test_entry_msr_load_invalid_header();
   run_test_entry_msr_load_efer_fails();
   run_test_vmread_vmwrite_32bit();
   printf("\n%d passed, %d failed\n", tests_passed, tests_failed);

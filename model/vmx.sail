@@ -147,8 +147,7 @@ function vmx_valid_msr_list(addr, count) = {
 }
 
 // The VM-entry interruption-information field of a valid event (SDM
-// Vol.3C §29.2.1.3): no reserved type (1, or 7 without the monitor trap
-// flag); NMI vector 2; hardware exception vector at most 31; an error code
+// Vol.3C §29.2.1.3): no reserved type (1); NMI vector 2; hardware exception vector at most 31; an error code
 // exactly for a hardware exception that has one, outside unrestricted
 // real mode, with bits 31:16 clear; reserved bits 30:12 clear; an
 // instruction length of 1 to 15 for a software interrupt or exception.
@@ -164,9 +163,9 @@ function vmx_injection_ok() = {
     & (vec == 0x08 | vec == 0x0A | vec == 0x0B | vec == 0x0C | vec == 0x0D
        | vec == 0x0E | vec == 0x11);
   let len = unsigned(vmcs.entry_instr_length);
-  // Type 7 (other event) with vector 0 is a pending MTF VM exit, valid with
-  // the "monitor trap flag" control.
-  (typ != 0b111 | vec == 0x00 & vmcs.primary_proc_controls[27] == 0b1)
+  // This processor supports MTF. A pending MTF exit can be injected even
+  // when the monitor trap flag is clear (SDM Vol.3C §29.6.2).
+  (typ != 0b111 | vec == 0x00)
   & typ != 0b001
   & (typ != 0b010 | vec == 0x02)
   & (typ != 0b011 | unsigned(vec) <= 31)
@@ -893,9 +892,8 @@ function vm_entry(is_launch) = {
     _ => SysRunning,
   };
 
-  // --- VM-entry MSR load (SDM §27.6) ---
-  // An entry on which WRMSR would #GP fails VM entry, with its 1-based index as
-  // exit qualification (SDM §27.8).
+  // VM-entry MSR load (SDM Vol.3C §§29.4, 29.8). A failed entry reports
+  // its one-based index. Earlier entries have already taken effect.
   var msr_fail : qword = zeros();
   if unsigned(vmcs.entry_msr_load_count) > 0 then {
     var msr_off : qword = zeros();
@@ -903,15 +901,18 @@ function vm_entry(is_launch) = {
     var msr_rem : dword = vmcs.entry_msr_load_count;
     while unsigned(msr_rem) > 0 & msr_fail == zeros() do {
       let entry_addr : qword = vmcs.entry_msr_load_addr + msr_off;
-      let msr_idx : dword = host_phys_read(entry_addr);
+      let header : qword = host_phys_read(entry_addr);
+      let msr_idx = header[31..0];
       let msr_val : qword = host_phys_read(entry_addr + 8);
       msr_idx_n = msr_idx_n + 1;
-      match msr_idx {
+      // The upper dword is reserved. FS/GS base and x2APIC registers
+      // cannot be loaded from this area.
+      if header[63..32] != zeros() | msr_idx == 0xC0000100 | msr_idx == 0xC0000101
+         | msr_idx[31..8] == 0x000008 then msr_fail = msr_idx_n
+      else match msr_idx {
         0xC0000080 =>
           if efer_write_ok(msr_val) then efer_write(msr_val)
           else msr_fail = msr_idx_n,
-        0xC0000100 => SegCache[FS].seg_base = msr_val,
-        0xC0000101 => SegCache[GS].seg_base = msr_val,
         0xC0000102 => KERNEL_GS_BASE = msr_val,
         _ => msr_write(msr_idx, msr_val),
       };
