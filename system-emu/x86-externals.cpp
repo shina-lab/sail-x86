@@ -39,11 +39,7 @@ static void maybe_trace_phys_write(Model &m, u64 addr, const u8 *buf, i64 nbytes
   fprintf(stderr, "\n");
 }
 
-// Physical memory events (mem_interface.sail).  The system emulator runs
-// one CPU on one host thread, so a locked access needs no host atomicity
-// and a fence has nothing to order.
-void Model::z__read_mem(lbits *rop, bool locked, u64 addr, sail_int n) {
-  (void)locked;
+void Model::z__read_mem(lbits *rop, u64 addr, sail_int n) {
   i64 nbits = mpz_get_si(n);
   i64 nbytes = nbits / 8;
   // Legacy x87 save areas occupy up to 108 bytes, larger than a ZMM.
@@ -56,8 +52,7 @@ void Model::z__read_mem(lbits *rop, bool locked, u64 addr, sail_int n) {
   bytes_to_bits(rop, buf, nbytes, nbits);
 }
 
-unit Model::z__write_mem(bool locked, u64 addr, sail_int n, lbits data) {
-  (void)locked;
+unit Model::z__write_mem(u64 addr, sail_int n, lbits data) {
   i64 nbits = mpz_get_si(n);
   i64 nbytes = nbits / 8;
   u8 buf[128];
@@ -70,8 +65,6 @@ unit Model::z__write_mem(bool locked, u64 addr, sail_int n, lbits data) {
   phys_mem.write_bytes(addr, buf, nbytes);
   return UNIT;
 }
-
-unit Model::z__mem_barrier(enum zx86_barrier) { return UNIT; }
 
 // =========================================================================
 // Software TLB

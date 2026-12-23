@@ -4,7 +4,6 @@
 #include "sail_x86_model.h"
 #include "x86-cpuid.h"
 #include "x86-helpers.h"
-#include "x86-thread.h"
 #include <cstring>
 #include <cmath>
 #include <cfenv>
@@ -14,61 +13,7 @@
 #include <x86intrin.h>
 
 namespace x86 {
-// =========================================================================
-// Physical memory events (mem_interface.sail)
-// =========================================================================
-//
-// Guest physical addresses are host addresses.  Each event the model emits
-// is one host access of the same size, so that it is single-copy atomic on
-// the host exactly when the model says it is atomic on x86; together with
-// the host being x86-64 too, guest threads running on host threads then
-// see x86-TSO.  The accesses are inline assembly rather than plain C++
-// accesses so that the compiler neither splits, merges nor reorders them.
-// An event of a locked instruction runs in the exclusive section that
-// guest_locked_access() enters (x86-thread.cpp), which ends after the
-// instruction.
-
-static inline void host_load(u8 *buf, u64 addr, i64 nbytes) {
-  switch (nbytes) {
-  case 1: { u8 v; asm volatile("movb (%1), %0" : "=q"(v) : "r"(addr) : "memory"); buf[0] = v; return; }
-  case 2: { u16 v; asm volatile("movw (%1), %0" : "=r"(v) : "r"(addr) : "memory"); memcpy(buf, &v, 2); return; }
-  case 4: { u32 v; asm volatile("movl (%1), %0" : "=r"(v) : "r"(addr) : "memory"); memcpy(buf, &v, 4); return; }
-  case 8: { u64 v; asm volatile("movq (%1), %0" : "=r"(v) : "r"(addr) : "memory"); memcpy(buf, &v, 8); return; }
-  case 16: {
-    __m128i v;
-    asm volatile("movdqu (%1), %0" : "=x"(v) : "r"(addr) : "memory");
-    memcpy(buf, &v, 16);
-    return;
-  }
-  default:
-    asm volatile("" ::: "memory");
-    memcpy(buf, (const void *)addr, nbytes);
-    asm volatile("" ::: "memory");
-    return;
-  }
-}
-
-static inline void host_store(u64 addr, const u8 *buf, i64 nbytes) {
-  switch (nbytes) {
-  case 1: { u8 v = buf[0]; asm volatile("movb %0, (%1)" :: "q"(v), "r"(addr) : "memory"); return; }
-  case 2: { u16 v; memcpy(&v, buf, 2); asm volatile("movw %0, (%1)" :: "r"(v), "r"(addr) : "memory"); return; }
-  case 4: { u32 v; memcpy(&v, buf, 4); asm volatile("movl %0, (%1)" :: "r"(v), "r"(addr) : "memory"); return; }
-  case 8: { u64 v; memcpy(&v, buf, 8); asm volatile("movq %0, (%1)" :: "r"(v), "r"(addr) : "memory"); return; }
-  case 16: {
-    __m128i v;
-    memcpy(&v, buf, 16);
-    asm volatile("movdqu %0, (%1)" :: "x"(v), "r"(addr) : "memory");
-    return;
-  }
-  default:
-    asm volatile("" ::: "memory");
-    memcpy((void *)addr, buf, nbytes);
-    asm volatile("" ::: "memory");
-    return;
-  }
-}
-
-void Model::z__read_mem(lbits *rop, bool locked, u64 addr, sail_int n) {
+void Model::z__read_mem(lbits *rop, u64 addr, sail_int n) {
   i64 nbits = mpz_get_si(n);
   i64 nbytes = nbits / 8;
   u8 buf[128];
@@ -76,13 +21,11 @@ void Model::z__read_mem(lbits *rop, bool locked, u64 addr, sail_int n) {
     fprintf(stderr, "z__read_mem: nbytes=%ld > 128\n", nbytes);
     abort();
   }
-  if (locked)
-    guest_locked_access();
-  host_load(buf, addr, nbytes);
+  memcpy(buf, (void *)addr, nbytes);
   bytes_to_bits(rop, buf, nbytes, nbits);
 }
 
-unit Model::z__write_mem(bool locked, u64 addr, sail_int n, lbits data) {
+unit Model::z__write_mem(u64 addr, sail_int n, lbits data) {
   i64 nbits = mpz_get_si(n);
   i64 nbytes = nbits / 8;
   u8 buf[128];
@@ -90,21 +33,8 @@ unit Model::z__write_mem(bool locked, u64 addr, sail_int n, lbits data) {
     fprintf(stderr, "z__write_mem: nbytes=%ld > 128\n", nbytes);
     abort();
   }
-  if (locked)
-    guest_locked_access();
   bits_to_bytes(data, buf, nbytes);
-  host_store(addr, buf, nbytes);
-  return UNIT;
-}
-
-// LFENCE and SFENCE order nothing among write-back accesses that the host
-// does not already order; MFENCE also orders earlier stores before later
-// loads.
-unit Model::z__mem_barrier(enum zx86_barrier b) {
-  if (b == zBarrier_MFENCE)
-    __atomic_thread_fence(__ATOMIC_SEQ_CST);
-  else
-    asm volatile("" ::: "memory");
+  memcpy((void *)addr, buf, nbytes);
   return UNIT;
 }
 

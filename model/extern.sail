@@ -7,8 +7,8 @@
 // =========================================================================
 
 // Physical memory reads and writes are events of Sail's concurrency
-// interface; see mem_interface.sail, which also declares the __read_mem,
-// __write_mem and __mem_barrier primitives the C/C++ emulators implement.
+// interface; see mem_interface.sail, which also declares the __read_mem
+// and __write_mem primitives the C/C++ emulators implement.
 
 // Software TLB (purely an optimization; removing does not affect correctness).
 // The key names the access the cached translation was checked for (see

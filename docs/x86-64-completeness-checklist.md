@@ -1066,7 +1066,7 @@ All 132/213/231 forms, scalar and packed, float32 and float64:
 - [x] Invalid LOCK forms give #UD. `defer_lock_1byte` and `defer_lock_2byte`
       select handlers that finish decoding before checking the prefix.
       See the [instruction fetch cases](review-test.md).
-- [x] LOCK'd operations are atomic and act as full memory barriers — exclusive read/write events (x86tso.cat `atomic`/`implied`); emulator runs them in an exclusive section
+- [x] LOCK'd operations are atomic and act as full memory barriers — exclusive read/write events (x86tso.cat `atomic`/`implied`)
 - [x] XCHG implicitly LOCK'd when memory operand — verified
 
 ### 8.2 Alignment and Atomicity

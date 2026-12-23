@@ -4,7 +4,7 @@
 // concurrency interface (lib/concurrency_interface, version 2):
 // sail_mem_read and sail_mem_write for reads and writes, sail_barrier for
 // the fence instructions.  A sequential emulator implements the events
-// with plain memory (the __read_mem/__write_mem/__mem_barrier externs);
+// with plain memory (the __read_mem and __write_mem externs);
 // isla-axiomatic turns them into the events of a candidate execution and
 // checks it against a memory model such as x86-TSO
 // (verify/litmus/x86tso.cat).
@@ -127,20 +127,16 @@ let acc_implicit : x86_mem_acc = struct { access_type = AT_implicit, locked = fa
 val acc_data : unit -> x86_mem_acc
 function acc_data() = struct { access_type = AT_data, locked = locked_insn }
 
-// The emulators implement memory events directly.  The C++ code gets
-// whether the access belongs to a locked instruction, so that it can make
-// the instruction's read and write one atomic step among host threads, and
-// the fence kind, so that it can order host memory.  Going through the
-// generic interface would convert every access to and from a vector of
-// bytes and decide its kind at run time.
+// Both emulators run a single processor. Read and write memory directly
+// and treat fences as no-ops. Other targets retain the access kind and
+// fence events for the memory model.
 $iftarget c cpp
 $define X86_EMULATOR_MEMORY
 $endif
 
 $ifdef X86_EMULATOR_MEMORY
-val __read_mem : forall 'n, 'n > 0. (bool, qword, int('n)) -> bits('n)
-val __write_mem : forall 'n, 'n > 0. (bool, qword, int('n), bits('n)) -> unit
-val __mem_barrier : x86_barrier -> unit
+val __read_mem : forall 'n, 'n > 0. (qword, int('n)) -> bits('n)
+val __write_mem : forall 'n, 'n > 0. (qword, int('n), bits('n)) -> unit
 $endif
 
 // One read event of 'n bits from physical (host-physical, after EPT)
@@ -148,7 +144,7 @@ $endif
 // has none, so an Err from the platform is a broken invariant.
 val mem_read_event : forall 'n, 'n > 0. (implicit('n), x86_mem_acc, qword) -> bits('n)
 $ifdef X86_EMULATOR_MEMORY
-function mem_read_event(n, acc, addr) = __read_mem(acc.locked, addr, n)
+function mem_read_event(n, _, addr) = __read_mem(addr, n)
 $else
 function mem_read_event(n, acc, addr) = {
   let 'nbytes = n / 8;
@@ -173,7 +169,7 @@ $endif
 // One write event of 'n bits to physical (host-physical) memory.
 val mem_write_event : forall 'n, 'n > 0. (implicit('n), x86_mem_acc, qword, bits('n)) -> unit
 $ifdef X86_EMULATOR_MEMORY
-function mem_write_event(n, acc, addr, data) = __write_mem(acc.locked, addr, n, data)
+function mem_write_event(n, _, addr, data) = __write_mem(addr, n, data)
 $else
 function mem_write_event(n, acc, addr, data) = {
   let 'nbytes = n / 8;
@@ -194,7 +190,7 @@ $endif
 
 val mem_barrier : x86_barrier -> unit
 $ifdef X86_EMULATOR_MEMORY
-function mem_barrier(b) = __mem_barrier(b)
+function mem_barrier(_) = ()
 $else
 function mem_barrier(b) = sail_barrier(struct { kind = b })
 $endif
