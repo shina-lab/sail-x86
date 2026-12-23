@@ -879,6 +879,7 @@ function dispatch_vex_with_byte2(first_byte, b1, lpfx) = {
       check_cr0_sse()
     } else {
       if ~(avx_enabled()) then raise_UD();
+      check_cr0_em_vex();
       check_cr0_ts()
     }
   };

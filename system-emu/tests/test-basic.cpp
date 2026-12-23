@@ -2492,6 +2492,31 @@ TEST(cpuid_syscall_mode) {
   }
 }
 
+// CR0.EM raises #UD before CR0.TS can raise #NM on processors configured
+// to check EM. Test both encodings of VADDPS.
+TEST(vex_em_configuration) {
+  const u8 vex[] = {0xC5, 0xF8, 0x58, 0xC0};
+  const u8 evex[] = {0x62, 0xF1, 0x7C, 0x48, 0x58, 0xC0};
+  for (bool use_evex : {false, true}) {
+    for (bool check_em : {false, true}) {
+      x86::Model model;
+      init_model(model);
+      model.zCR4 |= 1ULL << 18;
+      model.zXCR0 = 0xE7;
+      model.zCR0 |= 4;
+      model.zcpu_vex_em_ud = check_em;
+      for (bool ts : {false, true}) {
+        if (ts) model.zCR0 |= 8;
+        ASSERT_EQ(run_code(model, 0x5000, use_evex ? evex : vex,
+                           use_evex ? sizeof(evex) : sizeof(vex), 1),
+                  check_em || ts ? RUN_FAULTED : RUN_OK);
+        if (check_em || ts) ASSERT_EQ(model.zfault_vector, check_em ? 6 : 7);
+      }
+      model.model_fini();
+    }
+  }
+}
+
 // Loading a null selector clears the segment base unless the processor is
 // configured to keep it, like AMD processors before NullSelectorClearsBase.
 TEST(null_selector_base_configuration) {
@@ -7246,6 +7271,7 @@ int main() {
   run_test_packed_integer_extensions();
   run_test_cpuid_avx_state();
   run_test_cpuid_syscall_mode();
+  run_test_vex_em_configuration();
   run_test_null_selector_base_configuration();
   run_test_cpuid_fsgsbase();
   run_test_tsc_msr();
