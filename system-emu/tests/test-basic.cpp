@@ -2420,6 +2420,30 @@ TEST(packed_integer_extensions) {
   m.model_fini();
 }
 
+// CPUID leaf 0 must return the same vendor ID on every invocation.
+TEST(cpuid_vendor_id) {
+  const u8 cpuid[] = {0x0F, 0xA2};
+  for (bool amd : {false, true}) {
+    x86::Model model;
+    init_model(model);
+    const char *vendor = amd ? "AuthenticAMD" : "GenuineIntel";
+    if (amd) {
+      // The configuration stores EBX, ECX, EDX from low to high.
+      const u32 fields[] = {0x68747541, 0x444D4163, 0x69746E65}; // Auth, cAMD, enti
+      x86::bytes_to_bits(&model.zcpuid_vendor_id, (const u8 *)fields, sizeof(fields), 96);
+    }
+    for (int i = 0; i < 2; i++) {
+      model.zGPR.data[0] = model.zGPR.data[1] = 0;
+      ASSERT_EQ(run_code(model, 0x100000, cpuid, sizeof(cpuid), 1), RUN_OK);
+      // The string is returned in EBX, EDX, ECX order.
+      u32 id[] = {(u32)model.zGPR.data[3], (u32)model.zGPR.data[2],
+                  (u32)model.zGPR.data[1]};
+      ASSERT_EQ(memcmp(id, vendor, sizeof(id)), 0);
+    }
+    model.model_fini();
+  }
+}
+
 // AVX and AVX2 enumerate CPU capabilities. Changing the OS state
 // affects OSXSAVE and the XSAVE area size, even when AVX cannot run.
 TEST(cpuid_avx_state) {
@@ -7269,6 +7293,7 @@ int main() {
   run_test_cli_sti();
   run_test_vptest_masks();
   run_test_packed_integer_extensions();
+  run_test_cpuid_vendor_id();
   run_test_cpuid_avx_state();
   run_test_cpuid_syscall_mode();
   run_test_vex_em_configuration();
